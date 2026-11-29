@@ -32,6 +32,12 @@ extern "C" {
 // A-operand from the scaled fragments in place) are both warp-local.
 #define FA_TQ 128
 #define FA_TKV 32
+// #865: the f16 arm's tile buffers (record 120), per head dim and measured: the
+// deeper rotation wins at hd 128 (3 buffers, -2.8%) and is flat-to-worse at hd 64
+// (2 buffers, its record-118 shape). One authority, because the kernel's NBUF, the
+// launcher's shared-memory size and the hd-128 opt-in must agree.
+#define FA_NBUF_F16_HD128 3
+#define FA_NBUF_F16_HD64 2
 // #865 item 2: one warp per 16 query rows, so the block's thread count follows the
 // tile (2 threads per query row, i.e. 8 warps at FA_TQ = 128). The tile serves
 // twice as many queries per staged K/V byte and per __syncthreads() as the
@@ -151,18 +157,25 @@ __global__ void fa_prefill_kv(
     // row land on the same bank group (8-way conflict per load). +8 halves
     // (144 B / 272 B) shifts each row by 4 banks.
     const int sstr = hd + 8;
-    // #865: the f16 arm double-buffers its K/V tiles — one tile is prefetched into
-    // the other buffer while the previous one is consumed — so the copy no longer
-    // sits on the critical path. The pair is affordable at the 128-row tile because
-    // the block count is set by registers, not shared memory: a block is 52,224 B
-    // single- and 69,632 B double-buffered at hd 128 (34,816 / 52,224 B at hd 64)
-    // against a 102,400 B shared budget, while 256 threads at 127-131 registers are
-    // 33.5 K of the 65,536 register file — one block either way.
+    // #865: the f16 arm keeps THREE K/V tile buffers and prefetches two tiles ahead
+    // (record 120's profile: the kernel is latency-bound at one resident block per
+    // SM, 26% of its stall cycles on the L1TEX scoreboard the staging waits on and
+    // 11% on `__syncthreads`). The rotation also removes the trailing barrier: the
+    // prefetch is issued *after* this tile's compute and lands in the buffer the
+    // *previous* iteration read, which every warp has already left by the barrier
+    // at the top of this one — so one barrier per 32-key tile instead of two.
     //
-    // The packed arm cannot double-buffer: its staging is a synchronous dequant
+    // The footprint is affordable at the 128-row tile: the block count is set by
+    // registers (256 threads at 128-132 registers = 33.5 K of the 65,536 file, one
+    // block) and the three buffers are 87,040 B at hd 128 / 46,080 B at hd 64,
+    // inside the 102,400 B per-SM budget. hd 64 stays under the 48 KiB default cap.
+    //
+    // The packed arm cannot prefetch: its staging is a synchronous dequant
     // (#858/#862 move that into the once-per-layer plane), not a copy, so it keeps
     // one pair and the stage-then-wait shape.
-    constexpr int NBUF = (LAYOUT == KV_LAYOUT_F16) ? 2 : 1;
+    constexpr int NBUF = (LAYOUT == KV_LAYOUT_F16)
+                             ? (HD == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64)
+                             : 1;
     __half* Qs = reinterpret_cast<__half*>(smem);
     __half* Kb = Qs + FA_TQ * sstr;                 // NBUF tile rows
     __half* Vb = Kb + NBUF * FA_TKV * sstr;
@@ -257,25 +270,46 @@ __global__ void fa_prefill_kv(
     float m0 = -INFINITY, m1 = -INFINITY, l0 = 0.0f, l1 = 0.0f;
 
     const int kt0 = CAUSAL ? 0 : (win_lo / FA_TKV) * FA_TKV;
-    // #865: tile kt0 goes into buffer 0 before the loop; each iteration then issues
-    // tile kt + FA_TKV into the other buffer and retires only the group *before*
-    // it (`wait_group 1`), so the copy of the next tile overlaps this tile's
-    // QK^T / softmax / P@V. The trailing __syncthreads() is what keeps the buffer
-    // the next iteration writes from being the one this iteration still reads.
-    if (NBUF == 2 && kt0 < kv_end) {
-        fa_stage_kv_async<MAP, LAYOUT>(k, v, Kb, Vb, bound, mt, kt0, kv_end, hk, hd, stride_kv,
-                                       sstr, tid, FA_NT, row_bytes);
+    // #865: `PREF = NBUF - 1` tiles are staged before the loop and each iteration
+    // retires only the group *before* its own, so `PREF` copies stay in flight
+    // while the maths runs. The prefetch for tile kt + PREF goes in *after* the
+    // compute, into the buffer the previous iteration read — every warp has left
+    // that read by the barrier at the top of this iteration, which is why the
+    // rotation needs one `__syncthreads()` per tile and the single-buffer arm (the
+    // packed layouts) still needs its trailing one.
+    constexpr int PREF = NBUF - 1;
+    if (NBUF >= 2 && kt0 < kv_end) {
+        for (int p = 0; p < PREF; p++) {
+            const int kp = kt0 + p * FA_TKV;
+            if (kp >= kv_end) break;
+            fa_stage_kv_async<MAP, LAYOUT>(k, v, Kb + p * FA_TKV * sstr, Vb + p * FA_TKV * sstr,
+                                           bound, mt, kp, kv_end, hk, hd, stride_kv, sstr, tid,
+                                           FA_NT, row_bytes);
 #if __CUDA_ARCH__ >= 800
-        asm volatile("cp.async.commit_group;\n");
+            asm volatile("cp.async.commit_group;\n");
 #endif
+        }
     }
     int bidx = 0;
     for (int kt = kt0; kt < kv_end; kt += FA_TKV) {
         // stage K/V tile (padded stride, zero-filled beyond kv_end)
-        if (NBUF == 2) {
+        if (NBUF == 3) {
+#if __CUDA_ARCH__ >= 800
+            // Two prefetches are in flight: retire this tile's group, keep the one
+            // the previous iteration put behind it (and, on the last tile, none).
+            if (kt + FA_TKV < kv_end) {
+                asm volatile("cp.async.wait_group 1;\n");
+            } else {
+                asm volatile("cp.async.wait_group 0;\n");
+            }
+#endif
+        } else if (NBUF == 2) {
+            // The hd-64 shape keeps the record-118/119 scheme, which measured better
+            // there: prefetch one tile at the top (the trailing barrier below is what
+            // makes the write safe) and retire its own group immediately.
             const int nxt = kt + FA_TKV;
-            __half* Kn = Kb + (bidx ^ 1) * FA_TKV * sstr;
-            __half* Vn = Vb + (bidx ^ 1) * FA_TKV * sstr;
+            __half* Kn = Kb + ((bidx + 1) % 2) * FA_TKV * sstr;
+            __half* Vn = Vb + ((bidx + 1) % 2) * FA_TKV * sstr;
 #if __CUDA_ARCH__ >= 800
             if (nxt < kv_end) {
                 fa_stage_kv_async<MAP, LAYOUT>(k, v, Kn, Vn, bound, mt, nxt, kv_end, hk, hd,
@@ -283,12 +317,9 @@ __global__ void fa_prefill_kv(
                 asm volatile("cp.async.commit_group;\n");
                 asm volatile("cp.async.wait_group 1;\n");
             } else {
-                // last tile: nothing prefetched, so retire the one in flight
                 asm volatile("cp.async.wait_group 0;\n");
             }
 #else
-            // pre-sm80: no cp.async, so the prefetch is the same synchronous copy
-            // done one tile earlier — no overlap, but the identical instruction mix
             if (nxt < kv_end) {
                 fa_stage_kv_async<MAP, LAYOUT>(k, v, Kn, Vn, bound, mt, nxt, kv_end, hk, hd,
                                                stride_kv, sstr, tid, FA_NT, row_bytes);
@@ -419,13 +450,40 @@ __global__ void fa_prefill_kv(
                 wmma::mma_sync(acc[ob], pa[kk0 / 16], vb, acc[ob]);
             }
         }
-        __syncthreads();
-        bidx ^= (NBUF - 1);
+        // #865: only the triple scheme prefetches here (two tiles ahead, into the
+        // buffer the previous iteration read — safe without a trailing barrier,
+        // because every warp left that read before the barrier at the top of this
+        // iteration). The other two stage at the top and keep the trailing barrier.
+        if (NBUF == 3) {
+            const int nxt2 = kt + PREF * FA_TKV;
+            __half* Kn = Kb + ((bidx + PREF) % NBUF) * FA_TKV * sstr;
+            __half* Vn = Vb + ((bidx + PREF) % NBUF) * FA_TKV * sstr;
+#if __CUDA_ARCH__ >= 800
+            if (nxt2 < kv_end) {
+                fa_stage_kv_async<MAP, LAYOUT>(k, v, Kn, Vn, bound, mt, nxt2, kv_end, hk, hd,
+                                               stride_kv, sstr, tid, FA_NT, row_bytes);
+                asm volatile("cp.async.commit_group;\n");
+            }
+#else
+            // pre-sm80: the same synchronous copy, one tile earlier — no overlap,
+            // but the identical instruction mix and a correct result.
+            if (nxt2 < kv_end) {
+                fa_stage_kv_async<MAP, LAYOUT>(k, v, Kn, Vn, bound, mt, nxt2, kv_end, hk, hd,
+                                               stride_kv, sstr, tid, FA_NT, row_bytes);
+            }
+#endif
+        } else {
+            // The hd-64 rotation and the single-buffer packed arm both stage into a
+            // tile at the top of the next iteration, so they keep the trailing
+            // barrier; the triple rotation above is what makes it unnecessary.
+            __syncthreads();
+        }
+        bidx = (bidx + 1) % NBUF;
     }
 
     // write out: acc / l — rows with l == 0 stay 0 (fully masked). Full tiles
-    // store the fragments straight to global o; the tail tile stages through
-    // shared memory so rows t >= nt can be skipped.
+    // store the fragments straight to global o; the tail tile writes per element
+    // with a row predicate (record 119 — it used to stage through shared memory).
     if (tile_full) {
         float i0 = (l0 > 0.0f) ? 1.0f / l0 : 0.0f;
         float i1 = (l1 > 0.0f) ? 1.0f / l1 : 0.0f;
@@ -534,7 +592,7 @@ int launch_dequant_kv_q8_0_f16(
 // the opt-in is back for that head dim (ADR-0034: eager in the pre-warm, lazily
 // re-checked here as defence in depth). hd 64 needs none (27,648 / 36,864 B).
 static bool fa_optin_hd128(void) {
-    const int smem_f16 = (int)(((size_t)FA_TQ + 4 * FA_TKV) * (128 + 8) * 2);
+    const int smem_f16 = (int)(((size_t)FA_TQ + 2 * FA_NBUF_F16_HD128 * FA_TKV) * (128 + 8) * 2);
     const int smem_q8 = (int)(((size_t)FA_TQ + 2 * FA_TKV) * (128 + 8) * 2);
 #define FA_OPTIN(C, M, L)                                                                    \
     minfer_smem_optin("attr:fa_prefill_kv", "fa_prefill_kv<" #C "," #M "," #L ",128>",        \
@@ -574,7 +632,9 @@ int launch_fa_prefill_kv(
     // budget and both **over the 48 KiB default per-block cap** — so the dynamic
     // smem opt-in is required again for every shape (ADR-0034: eager in the
     // pre-warm, lazily re-checked here as defence in depth).
-    const size_t nbuf = (layout == KV_LAYOUT_F16) ? 2 : 1;
+    const size_t nbuf = (layout == KV_LAYOUT_F16)
+                            ? (hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64)
+                            : 1;
     size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
     if (hd == 128) {
         // Cached: the first launch (the capture warmup, #218) makes the driver
