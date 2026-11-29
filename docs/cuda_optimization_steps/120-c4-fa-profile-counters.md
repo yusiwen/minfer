@@ -94,10 +94,13 @@ flight the staging's L2 latency cannot be hidden by other blocks.
 With 2.02 warps per scheduler and no-eligible at 71%, the remaining levers are occupancy and
 per-warp parallelism, and both are priced in registers/shared memory at the 128-row tile:
 
-- 2 resident blocks would need ≤ 51.2 KB smem and ≤ 128 registers; the minimum smem at this tile is
-  52,224 B (`Qs` 34,816 + one K/V pair 17,408) — **1,024 B over**. A stride of `hd + 4` instead of
-  `hd + 8` would fit, at the risk of the ldmatrix bank pattern the stride exists to fix; that is a
-  measurement, not a guess, and it is the next thing to try.
+- 2 resident blocks would need ≤ 128 registers (met) and a smaller block than this tile's 52,224 B
+  minimum (`Qs` 34,816 + one K/V pair 17,408). **Corrected by [121](./121-c4-fa-shape-study.md)**: the
+  2-block boundary is *not* 51.2 KB — 47,872 B gives two blocks and 52,224 B gives one — and a
+  2-block shape was measured there: **429.0 µs against this record's 372.6 µs**, i.e. occupancy is
+  reachable and still loses to the pipeline. The `hd + 4` stride idea is dead on its own merits too:
+  `ldmatrix` needs 16-byte alignment, so a stride of 132 halves is not a legal shape (the first
+  attempt produced a wrong answer, not a slow one).
 - Two query-row fragments per warp would add ILP (the 22% `wait` stall) but doubles the accumulator
   fragments: 16 × 8 floats = 128 registers for `acc` alone → spills at this tile.
 - The math-pipe-throttle 16% says the mma issue rate is already near what 8 warps can sustain, so
