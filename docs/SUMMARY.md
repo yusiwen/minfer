@@ -283,6 +283,7 @@
         - [122 — the same cell against llama.cpp: attention is at parity, the Q8_0 GEMM is the gap (MEAS-ONLY)](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md)
         - [123 — #871 step 1: the Q8_0 prefill GEMM per shape — a uniform ~4.7×, worst on ffn_down (MEAS-ONLY)](./cuda_optimization_steps/123-q80-gemm-decomposition.md)
         - [124 — #871 step 2: deeper staging and wider loads — two negative results, and the 34-byte block behind them (CLOSED, no change)](./cuda_optimization_steps/124-q80-gemm-staging-depth.md)
+        - [125 — #871 step 3: the aligned p32 payload plane — implemented, measured, rejected (CLOSED, no change)](./cuda_optimization_steps/125-q80-gemm-p32-plane.md)
 
 # Sampling and Chat Templates
 
