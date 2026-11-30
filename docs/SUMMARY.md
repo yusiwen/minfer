@@ -280,6 +280,7 @@
         - [119 — #865: a 128-row FA tile — −7.9% on the hd-128 launch, bit-identical, and the smem pair becomes affordable (LANDED)](./cuda_optimization_steps/119-c4-fa-tile-128.md)
         - [120 — #865: the FA launch under counters — where the 56% is, and a 2.7% win from the barrier it named (LANDED)](./cuda_optimization_steps/120-c4-fa-profile-counters.md)
         - [121 — #865: the tile-shape study — occupancy is reachable and still loses (CLOSED, no change)](./cuda_optimization_steps/121-c4-fa-shape-study.md)
+        - [122 — the same cell against llama.cpp: attention is at parity, the Q8_0 GEMM is the gap (MEAS-ONLY)](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md)
 
 # Sampling and Chat Templates
 
