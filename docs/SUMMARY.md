@@ -282,6 +282,7 @@
         - [121 — #865: the tile-shape study — occupancy is reachable and still loses (CLOSED, no change)](./cuda_optimization_steps/121-c4-fa-shape-study.md)
         - [122 — the same cell against llama.cpp: attention is at parity, the Q8_0 GEMM is the gap (MEAS-ONLY)](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md)
         - [123 — #871 step 1: the Q8_0 prefill GEMM per shape — a uniform ~4.7×, worst on ffn_down (MEAS-ONLY)](./cuda_optimization_steps/123-q80-gemm-decomposition.md)
+        - [124 — #871 step 2: deeper staging and wider loads — two negative results, and the 34-byte block behind them (CLOSED, no change)](./cuda_optimization_steps/124-q80-gemm-staging-depth.md)
 
 # Sampling and Chat Templates
 
