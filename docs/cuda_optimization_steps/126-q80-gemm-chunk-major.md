@@ -4,9 +4,10 @@
 > every row laid out contiguously — makes the prefill GEMM's B staging read each chunk as **one
 > coalesced run** instead of 64 blocks at a `nb·34`-byte stride. Measured: global-load sectors per
 > launch **−10.9%** on every class, and the `pp2048` wall **8 758.6 → 9 139.9 tok/s (1.0435×)** over
-> three alternating rounds. Bit-identical (a parity arm compares the two orders bit for bit, and 65/65
-> model dump files match with the flag on). Landed **opt-in** (`MINFER_MMQ_Q80_KMAJOR=1`) because the
-> plane costs **+100% of the q8_0 weight bytes**.
+> three alternating rounds, and **8 797.2 → 9 264.1 tok/s (1.0531x)** on a quiet box after the
+> co-tenant was stopped (§3.5), with the GEMM family total −3.0%). Bit-identical (a parity arm compares
+> the two orders bit for bit, and 65/65 model dump files match with the flag on). Landed **opt-in**
+> (`MINFER_MMQ_Q80_KMAJOR=1`) because the plane costs **+100% of the q8_0 weight bytes**.
 > **Date**: 2026-12-01. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0).
 
 ## 1. Why chunk-major, from the measured sector counts
@@ -64,6 +65,23 @@ asserts the outputs agree bit for bit (green), and the model dump comparison on 
 during those runs and single-launch medians moved ±30% between identical shapes (`attn_k` and `attn_v`
 are the same shape and read −4.3% / +31.8% in the same pass). The wall number is the robust one — it
 sums 28 layers × 7 GEMMs and was taken as alternating rounds.
+
+## 3.5 Quiet-box re-measurement (the co-tenant stopped)
+
+Re-run with the GPU idle (0% utilisation, no compute apps, same binary, flag off vs on):
+
+| | flag off | flag on | |
+|---|---:|---:|---|
+| `pp2048` f16 wall, 3 alternating rounds | 8 797.2 tok/s | **9 264.1 tok/s** | **1.0531×** (ranges 8 710-8 902 vs 9 223-9 335, no overlap) |
+| `mmq_nt_kernel` family total (nsys, 10 passes × 193 launches) | 1 744.6 ms | 1 692.7 ms | **−3.0%** |
+| `mmq_nt_kernel` per-launch median | 844.7 µs | 826.0 µs | −2.2% |
+| all-kernel GPU total | 2 290.5 ms | 2 235.2 ms | −2.4% |
+| global-load sectors / launch | 24.1 M (`attn_q`) | 21.5 M | **−10.9%** |
+
+So the loaded-box reading (+4.35%) was a lower bound: on a quiet device the same change reads **+5.3%
+wall** with the GEMM family **−3.0%**. The gap between −3% on the family and +5.3% on the wall is the
+host-gap denominator: with every kernel faster, the same host-side gaps take a larger share of the wall,
+so the wall case is the honest one to quote for a prefill user.
 
 ## 4. What is left, now with a mechanism
 
