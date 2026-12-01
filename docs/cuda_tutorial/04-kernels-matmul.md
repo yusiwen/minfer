@@ -60,7 +60,7 @@ Of those 101, **47 are matmul-family kernels** (names matching
 | Decode MMVQ (int8 dots) | `q4_k_q8_mmvq` (`mmvq_skipwrite.cu:201`), `q6_k_q8_mmvq` (`:268`), `q4_0_q8_mmvq` (`mmvq_multi.cu:446`), `q8_0_p32_q8_mmvq` (`:655`) (+ `_v2`/`_multi`/`_pf` variants) | one weight row per 256-thread block, `__dp4a` over quantized activations | **this chapter** (§3.3–3.4) |
 | Prefill GEMM (f16) | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `gemm_qb_nt_kernel` (`gemm_fused_dequant.cu:218`) | tiled tensor-core GEMM over dequantized f16 weights | **this chapter** (§3.5) |
 | Prefill MMQ (int8) | `mmq_nt_kernel` (`mmq_int8.cu:246`), `mmq_raw_nb_kernel` (`mmq_nb.cu:9`), `mmq_raw_nb_bt_kernel` (`:289`), `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`), `mmq_ksplit_reduce_kernel` (`mmq_nb.cu:589`) | tiled int8 tensor-core GEMM, raw weight bytes | **this chapter** (§3.6 — pointer only) |
-| Activation quantize | `quantize_q8_0_pad40` (`mmvq_aquant.cu:27`), `quantize_q8_0_pad40_t` (`:85`), `quantize_q8_0` (`ops_elementwise.cu:12`) | f32 activations → 40-byte q8 blocks for the quantized paths | **this chapter** (§3.3–3.6) |
+| Activation quantize | `quantize_q8_0_pad40` (`mmvq_aquant.cu:27`), `quantize_q8_0_pad40_t` (`:89`), `quantize_q8_0` (`ops_elementwise.cu:12`) | f32 activations → 40-byte q8 blocks for the quantized paths | **this chapter** (§3.3–3.6) |
 
 Three things the table does not show:
 
@@ -732,13 +732,13 @@ its pieces in a profile:
 - **Activation prepass**: `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`)
   quantizes f32 activations to int8 *and writes them pre-transposed and
   swizzled* into the exact layout the GEMM stages (`mmq_nb.cu:289`, fed by
-  `prefill_mmq.rs:135`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
-  reordered" (`mmvq_aquant.cu:82-84`).
+  `prefill_mmq.rs:137`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
+  reordered" (`mmvq_aquant.cu:86-88`).
 - **The GEMM**: `mmq_raw_nb_bt_kernel` (`mmq_nb.cu:289`) — raw
   quantized weight bytes staged per tile, decoded in registers next to the
   `mma.m16n8k32.s8` instruction, per-k-block scale rescale, f32
   accumulation. The q4_K route enters at `launch_mmq_raw_nb_bt_nt`
-  (`src/cuda/methods/prefill_mmq.rs:56` / `mmq_nb.cu:601`); Q6_K has its own BT
+  (`src/cuda/methods/prefill_mmq.rs:58` / `mmq_nb.cu:601`); Q6_K has its own BT
   kernel `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`);
   non-BT-consumable shapes fall back to `mmq_nt_kernel` (`mmq_int8.cu:246`).
 - **Split-K**: when the grid is M-starved (small `nt`), doc 92's auto

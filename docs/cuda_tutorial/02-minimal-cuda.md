@@ -440,7 +440,7 @@ resources leak-proof: every pinned allocation has a `Drop` impl calling
 `CaptureStaging` `src/cuda.rs:`). Device memory is the interesting
 half-exception. A *weight* buffer is not RAII-managed at all: weights live
 for the whole process, keyed by name in the registry
-(`weights: Mutex<HashMap<String, (CudaPtr, usize)>>`, `CudaState::weights` (`src/cuda.rs:109`)), and
+(`weights: Mutex<HashMap<String, (CudaPtr, usize)>>`, `CudaState::weights` (`src/cuda.rs:739`)), and
 the registry's replace rule deliberately leaks the stale buffer because a
 live captured CUDA Graph may still reference the old pointer
 `register_weight` (`src/cuda/methods/weights.rs:41`)) — leaking *by decision, with a bound and a comment*
