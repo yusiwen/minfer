@@ -285,6 +285,7 @@
         - [124 — #871 step 2: deeper staging and wider loads — two negative results, and the 34-byte block behind them (CLOSED, no change)](./cuda_optimization_steps/124-q80-gemm-staging-depth.md)
         - [125 — #871 step 3: the aligned p32 payload plane — implemented, measured, rejected (CLOSED, no change)](./cuda_optimization_steps/125-q80-gemm-p32-plane.md)
         - [126 — #871 step 4: the chunk-major q8_0 weight plane — −10.9% sectors, +4.4% wall (LANDED, opt-in)](./cuda_optimization_steps/126-q80-gemm-chunk-major.md)
+        - [127 — #871 step 5: the chunk-major A scratch — +8.1% in its configuration, +10.3% vs the shipped default (LANDED, opt-in)](./cuda_optimization_steps/127-q80-gemm-a-chunk-major.md)
 
 # Sampling and Chat Templates
 

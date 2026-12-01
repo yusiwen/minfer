@@ -357,7 +357,7 @@ supported models use, and the same pair Metal's `prefill_flash_enabled` accepts.
 *instantiated* once per head dim, so the tile arithmetic (`hd/16` output fragments) and the smem
 budget are compile-time shapes rather than runtime arguments (#845; a third head dim would need a
 new instantiation, which is why the launcher refuses one);
-`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:281`) as the A/B escape hatch; and
+`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:283`) as the A/B escape hatch; and
 `layout != KV_LAYOUT_F32` (the FA tile is `__half`, and the launcher is instantiated only for the f16
 and packed layouts, so a f32 cache keeps the general kernel). The launcher returns `−1` for a head
 dim it has no instantiation for and for a launch it could not issue, and the wrapper then falls

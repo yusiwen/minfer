@@ -129,12 +129,13 @@ impl CudaState {
         id: i32,
         nt: i32,
         stream: *mut std::ffi::c_void,
+        cm: bool,
     ) -> usize {
         let need = (nt as usize) * (id as usize / 32) * 40;
         let key = (x as usize, id as usize, nt as usize);
         let mut map = self.mmq_cache.lock().unwrap();
         let cache = map.entry(current_stream_key()).or_default();
-        if cache.active && cache.key == key && !cache.transposed {
+        if cache.active && cache.key == key && !cache.transposed && cache.cm == cm {
             let q8 = Self::get_or_grow(&self.buf_q8_prefill, need) as usize;
             if q8 == cache.q8 {
                 return q8;
@@ -152,10 +153,11 @@ impl CudaState {
             return 0;
         }
         let q8 = Self::get_or_grow(&self.buf_q8_prefill, need);
-        launch_quantize_q8_0_pad40(x, q8 as *mut u8, id, nt, stream);
+        launch_quantize_q8_0_pad40(x, q8 as *mut u8, id, nt, stream, if cm { 1 } else { 0 });
         cache.active = true;
         cache.key = key;
         cache.transposed = false;
+        cache.cm = cm;
         cache.dead_write = false;
         cache.qa8 = 0;
         cache.sda = 0;
@@ -194,7 +196,7 @@ impl CudaState {
         let q8 = Self::get_or_grow(&self.buf_q8_decode, need) as *mut u8;
         let stream = self.stream();
         unsafe {
-            launch_quantize_q8_0_pad40(x, q8, id as i32, nt as i32, stream);
+            launch_quantize_q8_0_pad40(x, q8, id as i32, nt as i32, stream, 0);
         }
         if !Self::no_decode_a_fuse() {
             self.record_mmq_cache_native(key.0, nt, id, q8 as usize);

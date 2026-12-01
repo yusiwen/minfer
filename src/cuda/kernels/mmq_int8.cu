@@ -47,14 +47,18 @@
 
 // A-side q8 staging: thread t handles token row t>>2 (words t&3 and 4+(t&3)).
 __device__ __forceinline__ void mmq_stage_a(
-    const uint8_t* __restrict__ q8x, int i0, int nt, int nb32, int kb,
+    const uint8_t* __restrict__ q8x, int a_cm, int i0, int nt, int nb32, int kb,
     int* qa, float* da, int* sa
 ) {
     int r = threadIdx.x >> 2, q = threadIdx.x & 3;
     int tok = i0 + r;
     int w0 = 0, w1 = 0; float d = 0.0f; int s = 0;
     if (tok < nt) {
-        const uint8_t* blk = q8x + ((size_t)tok * nb32 + kb) * 40;
+        // record 127: a chunk-major A scratch puts a 32-k chunk's 64 token blocks
+        // contiguously (2 560 B, ~80 sectors) instead of one block per token at an
+        // `nb32·40` stride (~128).
+        const size_t ab = a_cm ? ((size_t)kb * nt + (size_t)tok) : ((size_t)tok * nb32 + kb);
+        const uint8_t* blk = q8x + ab * 40;
         w0 = *(const uint32_t*)(blk + 4 + 4 * q);
         w1 = *(const uint32_t*)(blk + 20 + 4 * q);
         if (q == 0) {
@@ -242,7 +246,7 @@ template <int TYPE, int KSPLIT, bool HAS_OFF>
 __global__ void __launch_bounds__(256) mmq_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
     float* __restrict__ C, int nt, int od, int id, int bstride,
-    const uint8_t* __restrict__ wkm
+    const uint8_t* __restrict__ wkm, int a_cm
 ) {
 #if __CUDA_ARCH__ >= 800
     // mma.m16n8k32 (s8) needs sm_80+; sm_75 keeps the f16 w16-cache path.
@@ -275,7 +279,7 @@ __global__ void __launch_bounds__(256) mmq_nt_kernel(
     for (int kd = 0; kd < MMQ_KD; kd++) {                                       \
         const int c = (kt) * MMQ_KD + kd;                                       \
         if (c < nchunk) {                                                       \
-            mmq_stage_a(q8x, i0, nt, nb32, c,                                   \
+            mmq_stage_a(q8x, a_cm, i0, nt, nb32, c,                             \
                         qa + ((b) * MMQ_KD + kd) * (MMQ_BI * MMQ_WS),           \
                         sda + ((b) * MMQ_KD + kd) * MMQ_BI,                     \
                         ssa + ((b) * MMQ_KD + kd) * MMQ_BI);                    \
@@ -434,7 +438,7 @@ extern "C" int cuda_mmq_smem_bytes() { return mmq_dynamic_smem_bytes(); }
 extern "C" int launch_mmq_nt(
     int type_id, const uint8_t* w, const uint8_t* q8, float* c,
     int nt, int od, int id, int q6_stride, cudaStream_t stream,
-    const uint8_t* wkm
+    const uint8_t* wkm, int a_cm
 ) {
     dim3 grid((nt + 63) / 64, (od + 63) / 64);
     // dynamic shared: qa+qb tiles, sda/sds/sds1/sdm (float) + ssa (int)
@@ -446,7 +450,7 @@ extern "C" int launch_mmq_nt(
                               reinterpret_cast<const void*>(&(KERN)), smem)) {       \
             minfer_launch_prelude("launch:mmq_nt", NAME);                            \
             (KERN)<<<grid, 256, minfer_launch_smem("launch:mmq_nt", smem), stream>>>( \
-                w, q8, c, nt, od, id, q6_stride, wkm);                               \
+                w, q8, c, nt, od, id, q6_stride, wkm, a_cm);                         \
             ok = minfer_launch_ok("launch:mmq_nt", NAME) ? 1 : 0;                    \
         }                                                                            \
     } while (0)

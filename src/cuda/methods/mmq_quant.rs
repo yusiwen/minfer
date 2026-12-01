@@ -63,6 +63,8 @@ extern "C" {
         dim: i32,
         nt: i32,
         stream: *mut std::ffi::c_void,
+        // record 127: write the blocks chunk-major (1) or row-major (0).
+        cm: i32,
     );
     // P6 r34: transposed-A q8_0 quantize prepass — emits the qs plane swizzled
     // per-64-token-block ([ntb][nchunk][2048]) and the d|ssum packed scale

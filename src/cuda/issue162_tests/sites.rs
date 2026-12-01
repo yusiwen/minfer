@@ -154,7 +154,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         launch_gather_rows_f32(ctx.cf(0), ctx.cf(1), ctx.f(2), 64, 2, st);
     });
     go!(&["launch:quantize_q8_0_pad40"], || unsafe {
-        launch_quantize_q8_0_pad40(ctx.cf(0), ctx.mu(1), 256, 2, st);
+        launch_quantize_q8_0_pad40(ctx.cf(0), ctx.mu(1), 256, 2, st, 0);
     });
     go!(&["launch:quantize_q8_0_pad40_t"], || unsafe {
         launch_quantize_q8_0_pad40_t(ctx.cf(0), ctx.mu(1), ctx.mu(2), 256, 2, 8, 1, st);
@@ -646,6 +646,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             40,
             st,
             std::ptr::null(),
+            0,
         );
     });
     // The two NB-BT launchers: `w_dsc`/`w_exp` selects the instantiation, and
