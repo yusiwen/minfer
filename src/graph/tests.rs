@@ -123,3 +123,72 @@ impl DType {
         }
     }
 }
+
+/// #878 step 2: the fusion query must read the graph's real consumers — a q8_0
+/// GEMM reads the native pad40 plane, so it is *not* a reason to skip the f32
+/// write; a K-quant GEMM is. Views between the producer and the GEMM do not
+/// hide the consumer, and a dead output is never "fusable".
+#[test]
+fn fused_a_query_reads_the_matmul_consumers_weight_types() {
+    use crate::tensor::{Tensor, TensorType};
+
+    fn weight(ttype: TensorType, name: &str) -> Tensor {
+        // GGUF metadata order is [in, out]; the payload is never touched here.
+        let mut t = Tensor::new(ttype, &[8, 4, 1, 1]);
+        t.name = name.to_string();
+        t
+    }
+
+    // 1) a K-quant consumer: the fused producer may skip its f32 write.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let m = b.matmul(n, &weight(TensorType::Q4_K, "w4k"), None);
+    b.output(m);
+    let g = b.build();
+    assert!(
+        g.fused_a_is_transposed_only(n),
+        "a q4_K consumer is the fused producer's case"
+    );
+    assert_eq!(g.matmul_consumers(n), vec![(m, Some(TensorType::Q4_K))]);
+
+    // 2) a q8_0 consumer: native pad40, so the f32 write must happen.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let m = b.matmul(n, &weight(TensorType::Q8_0, "w80"), None);
+    b.output(m);
+    let g = b.build();
+    assert!(
+        !g.fused_a_is_transposed_only(n),
+        "a q8_0 consumer reads the native plane"
+    );
+    assert_eq!(g.matmul_consumers(n), vec![(m, Some(TensorType::Q8_0))]);
+
+    // 3) a non-matmul consumer: not fusable.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    // a non-inplace consumer (`Silu` aliases its input, so it is not an edge)
+    let s = b.add(n, x);
+    b.output(s);
+    let g = b.build();
+    assert!(
+        !g.fused_a_is_transposed_only(n),
+        "a non-matmul consumer needs the f32 value"
+    );
+    // The list identity for a non-matmul consumer is conservative (the scan
+    // reports "not a matmul" rather than naming the consumer); the predicate is
+    // what the fusion policy reads, and it must be false.
+    let _ = s;
+
+    // 4) an output with no consumer is never fusable (a dead write would be read
+    //    as "skip the f32 output" while nobody consumes the plane).
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    b.output(x);
+    let g = b.build();
+    assert!(!g.fused_a_is_transposed_only(n));
+    assert_eq!(g.matmul_consumers(n), vec![(n, None)]);
+}

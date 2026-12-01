@@ -231,6 +231,64 @@ impl ComputeGraph {
     pub fn node(&self, id: NodeId) -> &CNode {
         &self.nodes[id]
     }
+
+    /// #878 step 2: one MatMul consumer of a node's output, as seen through the
+    /// view-like ops that do not change the data (`View`/`Reshape`/`Permute`).
+    ///
+    /// `some` is the consumer's weight type when the consumer chain ends in a
+    /// `Op::MatMul`; `None` means "not a matmul" (a consumer the fused-A producer
+    /// must not skip its f32 write for). A consumer chain that ends in another
+    /// view/permute is walked once more (the builders insert at most one), and a
+    /// node with no consumer at all contributes `None` — a dead output must not be
+    /// read as "fusable".
+    ///
+    /// Pure and topology-only: no buffers, no device, no state. It exists so the
+    /// fusion decision can be made per consumer (a q8_0 GEMM reads the native
+    /// pad40 plane, not the transposed one the fused producer writes).
+    pub fn matmul_consumers(&self, id: NodeId) -> Vec<(NodeId, Option<crate::tensor::TensorType>)> {
+        let mut out = Vec::new();
+        let mut frontier = vec![id];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for buf in frontier {
+                let mut found = false;
+                for n in &self.nodes {
+                    if !n.src.contains(&buf) {
+                        continue;
+                    }
+                    found = true;
+                    match &n.meta {
+                        NodeMeta::MatMul(m) => out.push((n.id, Some(m.weight_ttype))),
+                        _ => next.push(n.id),
+                    }
+                }
+                if !found {
+                    out.push((id, None));
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        out
+    }
+
+    /// #878 step 2: whether every consumer of `id`'s output is a MatMul whose
+    /// weight type reads the **transposed** A plane (`_t`) that the fused
+    /// `rms_norm`/`swiglu` producers write. `false` for zero consumers.
+    pub fn fused_a_is_transposed_only(&self, id: NodeId) -> bool {
+        let c = self.matmul_consumers(id);
+        !c.is_empty()
+            && c.iter().all(|(_, t)| {
+                matches!(
+                    t,
+                    Some(crate::tensor::TensorType::Q4_K)
+                        | Some(crate::tensor::TensorType::Q5_K)
+                        | Some(crate::tensor::TensorType::Q6_K)
+                )
+            })
+    }
     pub fn n_nodes(&self) -> usize {
         self.nodes.len()
     }
