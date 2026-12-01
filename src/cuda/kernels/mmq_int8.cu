@@ -73,8 +73,8 @@ __device__ __forceinline__ void mmq_stage_a(
 // mirrors the bqa_* dequantizers / MMVQ kernels exactly.
 template <int TYPE>
 __device__ __forceinline__ void mmq_stage_b(
-    const uint8_t* __restrict__ W, int j0, int od, int nb32, int c, int bstride,
-    int* qb, float* ds, float* dm, float* ds1
+    const uint8_t* __restrict__ W, const uint8_t* __restrict__ wkm, int j0, int od,
+    int nb32, int c, int bstride, int* qb, float* ds, float* dm, float* ds1
 ) {
     int t = threadIdx.x;
     int r = t >> 1, half = t & 1;          // 2 threads per row (q8_0: 4)
@@ -97,7 +97,13 @@ __device__ __forceinline__ void mmq_stage_b(
         return;
     }
     if constexpr (TYPE == 0) {          // q8_0: 34B blocks, signed payload
-        const uint8_t* blk = W + (size_t)j * (nb32 * 34) + (size_t)c * 34;
+        // record 126: with the chunk-major plane (`wkm` non-null) a 32-k chunk's
+        // blocks for all rows are CONTIGUOUS — 64 rows × 34 B = 2,176 B in ~68
+        // sectors instead of 64 blocks at a nb·34-byte stride in ~128. Same
+        // instructions and the same bytes; fewer sectors.
+        const uint8_t* blk = (wkm != nullptr)
+                                 ? wkm + ((size_t)c * od + (size_t)j) * 34
+                                 : W + (size_t)j * (nb32 * 34) + (size_t)c * 34;
         if (half == 0) ds[r] = h2f(*(const uint16_t*)blk);
         #pragma unroll
         for (int w = half; w < 8; w += 4)
@@ -235,7 +241,8 @@ __device__ __forceinline__ void mmq_stage_b(
 template <int TYPE, int KSPLIT, bool HAS_OFF>
 __global__ void __launch_bounds__(256) mmq_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
-    float* __restrict__ C, int nt, int od, int id, int bstride
+    float* __restrict__ C, int nt, int od, int id, int bstride,
+    const uint8_t* __restrict__ wkm
 ) {
 #if __CUDA_ARCH__ >= 800
     // mma.m16n8k32 (s8) needs sm_80+; sm_75 keeps the f16 w16-cache path.
@@ -272,7 +279,7 @@ __global__ void __launch_bounds__(256) mmq_nt_kernel(
                         qa + ((b) * MMQ_KD + kd) * (MMQ_BI * MMQ_WS),           \
                         sda + ((b) * MMQ_KD + kd) * MMQ_BI,                     \
                         ssa + ((b) * MMQ_KD + kd) * MMQ_BI);                    \
-            mmq_stage_b<TYPE>(W, j0, od, nb32, c, bstride,                      \
+            mmq_stage_b<TYPE>(W, wkm, j0, od, nb32, c, bstride,                 \
                               qb + ((b) * MMQ_KD + kd) * (MMQ_BJ * MMQ_WS),     \
                               sds + ((b) * MMQ_KD + kd) * MMQ_BJ,               \
                               sdm + ((b) * MMQ_KD + kd) * MMQ_BJ,               \
@@ -426,7 +433,8 @@ extern "C" int cuda_mmq_smem_bytes() { return mmq_dynamic_smem_bytes(); }
 // caller turns a 0 into an `Err`.
 extern "C" int launch_mmq_nt(
     int type_id, const uint8_t* w, const uint8_t* q8, float* c,
-    int nt, int od, int id, int q6_stride, cudaStream_t stream
+    int nt, int od, int id, int q6_stride, cudaStream_t stream,
+    const uint8_t* wkm
 ) {
     dim3 grid((nt + 63) / 64, (od + 63) / 64);
     // dynamic shared: qa+qb tiles, sda/sds/sds1/sdm (float) + ssa (int)
@@ -438,7 +446,7 @@ extern "C" int launch_mmq_nt(
                               reinterpret_cast<const void*>(&(KERN)), smem)) {       \
             minfer_launch_prelude("launch:mmq_nt", NAME);                            \
             (KERN)<<<grid, 256, minfer_launch_smem("launch:mmq_nt", smem), stream>>>( \
-                w, q8, c, nt, od, id, q6_stride);                                    \
+                w, q8, c, nt, od, id, q6_stride, wkm);                               \
             ok = minfer_launch_ok("launch:mmq_nt", NAME) ? 1 : 0;                    \
         }                                                                            \
     } while (0)

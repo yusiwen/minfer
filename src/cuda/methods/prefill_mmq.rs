@@ -22,6 +22,9 @@ extern "C" {
         id: i32,
         q6_stride: i32,
         stream: *mut std::ffi::c_void,
+        // record 126: the chunk-major q8_0 weight plane (each 32-k chunk's blocks
+        // contiguous), or null to read the row-major raw weight.
+        wkm: *const u8,
     ) -> i32;
     // P6: raw-byte staging MMQ (q4_K, whole 256-k super-blocks).
     pub(crate) fn launch_mmq_raw_wide_nt(
@@ -459,6 +462,15 @@ impl CudaState {
             if q8 == 0 {
                 return Err("cuda: prefill MMQ q8 scratch OOM".to_string());
             }
+            // record 126: a q8_0 weight registered with the chunk-major plane reads
+            // each 32-k chunk's blocks contiguously (~68 sectors per chunk instead of
+            // ~128), which is what the GEMM's staging is bound by (record 123/125).
+            let wkm = if type_id == 0 {
+                self.q80_kmajor_plane(wptr as usize)
+                    .unwrap_or(std::ptr::null())
+            } else {
+                std::ptr::null()
+            };
             if launch_mmq_nt(
                 type_id,
                 wptr as *const u8,
@@ -469,6 +481,7 @@ impl CudaState {
                 id as i32,
                 block_stride,
                 stream,
+                wkm,
             ) == 0
             {
                 // #147: same contract as launch_mmq_raw_nt above.

@@ -1015,6 +1015,52 @@ impl CudaState {
     }
 
     /// doc 104: p32 plane pair for a registered q8_0 weight, if built.
+    /// record 126: register a q8_0 weight in CHUNK-MAJOR order — the blocks of one
+    /// 32-k chunk for every row are contiguous, so the prefill staging reads a
+    /// chunk in one coalesced run (64 rows × 34 B = 2,176 B, ~68 sectors) instead
+    /// of 64 blocks at a `nb·34`-byte stride (~128 sectors). Same bytes, same
+    /// instructions, no padding; the raw registration stays for every other
+    /// consumer.
+    pub fn register_weight_q80_kmajor(&self, name: &str, data: &[u8], od: usize, id: usize) {
+        if od == 0 || id == 0 || id % 32 != 0 {
+            return;
+        }
+        let nb = id / 32;
+        if data.len() < od * nb * 34 {
+            return;
+        }
+        if !self.plane_budget_ok(od * nb * 34) {
+            return;
+        }
+        let mut km = vec![0u8; od * nb * 34];
+        for c in 0..nb {
+            for j in 0..od {
+                let src = (j * nb + c) * 34;
+                let dst = (c * od + j) * 34;
+                km[dst..dst + 34].copy_from_slice(&data[src..src + 34]);
+            }
+        }
+        let orig = {
+            let w = self.weights.lock().unwrap();
+            match w.get(name) {
+                Some((p, sz)) if *sz == data.len() => p.0 as usize,
+                _ => return,
+            }
+        };
+        let pname = format!("{name}\u{1}kmaj");
+        self.register_weight(&pname, &km);
+        let w = self.weights.lock().unwrap();
+        if let Some((ppp, _)) = w.get(&pname) {
+            self.q80_kmajor.lock().unwrap().insert(orig, ppp.0 as usize);
+        }
+    }
+
+    /// The chunk-major plane registered for the raw q8_0 weight pointer, if any.
+    pub fn q80_kmajor_plane(&self, wptr: usize) -> Option<*const u8> {
+        let m = self.q80_kmajor.lock().unwrap();
+        m.get(&wptr).map(|p| *p as *const u8)
+    }
+
     pub fn q80_p32_planes(&self, wptr: usize) -> Option<(*const u8, *const u8)> {
         let map = self.q80_p32.lock().unwrap();
         map.get(&wptr)

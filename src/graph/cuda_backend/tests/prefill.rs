@@ -397,9 +397,15 @@ fn cuda_prefill_mmq_parity() {
         state.register_weight("mmq_w5k", &wq5k);
         state.register_weight("mmq_w6k_raw", &wq6k);
         state.register_weight_q6k_padded("mmq_w6k_pad", &wq6k, od, id);
+        // record 126: the same q8_0 bytes registered a second time in chunk-major
+        // order, so the prefill dispatch stages a 32-k chunk as one contiguous run.
+        // The output must be bit-identical to the row-major raw path.
+        state.register_weight("mmq_w80km", &wq80);
+        state.register_weight_q80_kmajor("mmq_w80km", &wq80, od, id);
 
-        let cases: [(TensorType, &str, bool); 9] = [
+        let cases: [(TensorType, &str, bool); 10] = [
             (TensorType::Q8_0, "mmq_w80", false),
+            (TensorType::Q8_0, "mmq_w80km", false),
             (TensorType::Q4_0, "mmq_w40", false),
             (TensorType::Q4_1, "mmq_w41", false),
             (TensorType::Q5_0, "mmq_w50", false),
@@ -409,13 +415,14 @@ fn cuda_prefill_mmq_parity() {
             (TensorType::Q6_K, "mmq_w6k_raw", false),
             (TensorType::Q6_K, "mmq_w6k_pad", true),
         ];
+        let mut raw_q80: Option<Vec<f32>> = None;
         for (ttype, name, padded) in cases {
             if state.cc() < 800 {
                 eprintln!("skipping: mma.m16n8k32 s8 needs sm_80+ (cc {})", state.cc());
                 return;
             }
             let wbytes: &[u8] = match name {
-                "mmq_w80" => &wq80,
+                "mmq_w80" | "mmq_w80km" => &wq80,
                 "mmq_w40" => &wq40,
                 "mmq_w41" => &wq41,
                 "mmq_w50" => &wq50,
@@ -434,6 +441,20 @@ fn cuda_prefill_mmq_parity() {
             let got = cb.copy_to_host(out).unwrap();
             let want = reference(ttype, wbytes, &xs, od, id, nt, padded);
             assert_close(name, &got, &want, 1e-3);
+            // record 126: the chunk-major staging path must be bit-identical to the
+            // row-major one (only the global read order differs).
+            if name == "mmq_w80" {
+                raw_q80 = Some(got.clone());
+            } else if name == "mmq_w80km" {
+                let raw = raw_q80.as_ref().expect("the raw q8_0 arm ran first");
+                for (a, b) in got.iter().zip(raw.iter()) {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "chunk-major differs at {a} vs {b}"
+                    );
+                }
+            }
         }
     }
 }

@@ -635,7 +635,18 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         });
     }
     go!(&["launch:mmq_nt"], || unsafe {
-        launch_mmq_nt(0, ctx.u(0), ctx.u(1), ctx.f(2), 2, 8, 64, 40, st);
+        launch_mmq_nt(
+            0,
+            ctx.u(0),
+            ctx.u(1),
+            ctx.f(2),
+            2,
+            8,
+            64,
+            40,
+            st,
+            std::ptr::null(),
+        );
     });
     // The two NB-BT launchers: `w_dsc`/`w_exp` selects the instantiation, and
     // the k-split reduce is its own token (the kernel's token returns before

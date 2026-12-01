@@ -292,6 +292,7 @@ impl CudaState {
             nb_bt_only: std::sync::atomic::AtomicBool::new(true),
             padded_weights: Mutex::new(HashMap::new()),
             q80_p32: Mutex::new(HashMap::new()),
+            q80_kmajor: Mutex::new(HashMap::new()),
             q6k_exp: Mutex::new(HashMap::new()),
             q6k_exp_warned: std::sync::atomic::AtomicBool::new(false),
             q6k_dpl: Mutex::new(HashMap::new()),
