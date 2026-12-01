@@ -291,7 +291,7 @@ phrase) means deciding *how big* that notepad is before anything is written.
 minfer's allocator owns it as **persistent regions**: each layer gets two
 buffers, K and V, each sized `n_kv_embd × n_ctx` f32 elements, allocated the
 first time any node of that layer mentions the layer and then **never freed
-and never recycled** `ensure_kv` (`alloc.rs:995`). `n_kv_embd` is the KV width —
+and never recycled** `ensure_kv` (`alloc.rs:1003`). `n_kv_embd` is the KV width —
 128 for Qwen2.5-0.5B (2 KV heads × head-dim 64), 1024 for Qwen3-4B — and
 `n_ctx` is the context budget from the CLI (`--n-ctx`, default 4096). The
 store/load node shapes carry the size `kvcache_store` (`builder.rs:661`) builds the store
@@ -340,7 +340,7 @@ The graph declares three inputs for a prefill — `token_ids` (`models/qwen2/gra
 `[nt,1,1,1]`, `positions` `[nt,1,1,1]`, and (when the tail-row
 optimization is active) `tail_ids` — all typed `DType::I32` in the IR. Yet
 every pool buffer is f32 (§2.1). The bridge is `fill_input_i32`
-`fill_input_i32` (`alloc.rs:1927`): each u32 is packaged as `f32::from_bits(v)` — a pure
+`fill_input_i32` (`alloc.rs:1935`): each u32 is packaged as `f32::from_bits(v)` — a pure
 bit reinterpretation, *not* a numeric conversion — and written into the input
 node's buffer via the backend's `write_host`. On the consumer side the
 kernels run the inverse, `x.to_bits()`, recovering the exact integer:
@@ -388,7 +388,7 @@ the consumer's inputs across `execute` (`scheduler.rs:`, the phase-A staging enq
 allocator's `copy_across`, which routes through `copy_to_cpu` (a host round
 trip — Metal/CUDA buffers here are CPU-visible, so this is a plain memcpy)
 and then `write_host` into a buffer on the *destination* pool
-`copy_across` (`alloc.rs:2501`), the staging copy).
+`copy_across` (`alloc.rs:2509`), the staging copy).
 
 That destination staging buffer must be **fresh** — `alloc_fresh_in` (`alloc.rs:`)
 — never drawn from the recycle free list. The trait
@@ -623,7 +623,7 @@ The `else` branch matters as much as the `if`: a cross-backend or
 multi-consumer input silently falls back to a normal buffer. Aliasing is an
 optimization with strict preconditions, never an assumption.
 
-**Excerpt 5 — persistent region creation** `ensure_kv` (`alloc.rs:995`).
+**Excerpt 5 — persistent region creation** `ensure_kv` (`alloc.rs:1003`).
 
 ```rust
 /// Per-layer KV persistent regions (K and V), created on first use on the
@@ -657,8 +657,8 @@ The region is also sized on **first use only**: if a later graph asked for a
 different size, it would silently get the old buffer — one reason `n_ctx`
 must stay consistent across a run (§3.3, question 3).
 
-**Excerpt 6 — I32 input filling** `fill_input_i32` (`alloc.rs:1927`) plus the routing tail
-of `fill_input_impl`, `alloc.rs:2129`).
+**Excerpt 6 — I32 input filling** `fill_input_i32` (`alloc.rs:1935`) plus the routing tail
+of `fill_input_impl`, `alloc.rs:2137`).
 
 ```rust
 /// Fill an I32 input (token ids / positions). Stored as `f32::from_bits`
@@ -702,7 +702,7 @@ let data = self
     .ok_or_else(|| format!("node {node_id} host read failed"))?;
 self.write_cross_staging(dst, &data)
 
-// `write_cross_staging` (`alloc.rs:2682`) → `write_pool` (`alloc.rs:2862`): one
+// `write_cross_staging` (`alloc.rs:2690`) → `write_pool` (`alloc.rs:2870`): one
 // registry lookup through the handle, never a `match` on a backend variant.
 match self.pool_mut(dst.backend) {
     Some(pool) => pool.write_host(dst.id, data),
