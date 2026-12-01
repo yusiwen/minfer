@@ -437,3 +437,72 @@ fn metal_prefill_determinism() {
         }
     }
 }
+
+/// #878 step 3: validate the fused-A consumer query on the **real** graph before
+/// any arm consumes it. This model's prefill MatMuls are all q8_0, so every
+/// norm/SwiGLU whose output feeds one must answer "not transposed-only" — the
+/// fusion would cost it the coalesced staging (record 127), and each such node
+/// must have at least one real matmul consumer (otherwise the query would be
+/// vacuous on a node nobody reads).
+#[test]
+fn fused_a_query_on_the_real_qwen3_graph_is_false_for_q8_0_consumers() {
+    use crate::graph::ops::Op;
+    let Some((_, q3, ids, positions)) = load_qwen3() else {
+        eprintln!("Qwen3-0.6B q8_0 not cached; skipping");
+        return;
+    };
+    #[cfg(feature = "cuda")]
+    let _model_load_guard = crate::cuda::CudaState::model_load_guard();
+    let n_ctx = q3.hparams.max_seq_len as usize;
+    // the prefill graph is the one the fused producers gate on (`n >= 16`)
+    let g = Qwen3Graph::build(
+        &q3,
+        &crate::graph::params::GraphParams {
+            n_tokens: ids.len(),
+            n_out: 1,
+            gtype: crate::graph::params::GraphType::Prefill,
+            cparams: crate::graph::params::CParams {
+                n_ctx,
+                ..Default::default()
+            },
+            weights_version: 0,
+        },
+    );
+    let mut with_matmul = 0usize;
+    let mut all_q8_0 = 0usize;
+    for n in &g.nodes {
+        if !matches!(n.op, Op::RmsNorm { .. } | Op::SwiGLU { .. }) {
+            continue;
+        }
+        let c = g.matmul_consumers(n.id);
+        if c.is_empty() {
+            continue; // final norm / tail nodes have no matmul consumer
+        }
+        with_matmul += 1;
+        assert!(
+            c.iter().all(|(_, t)| t.is_some()),
+            "{}: every consumer must be a matmul in this graph, got {:?}",
+            n.name,
+            c
+        );
+        assert!(
+            !g.fused_a_is_transposed_only(n.id),
+            "{}: a q8_0 consumer must not read as transposed-only",
+            n.name
+        );
+        if c.iter()
+            .all(|(_, t)| *t == Some(crate::tensor::TensorType::Q8_0))
+        {
+            all_q8_0 += 1;
+        }
+    }
+    assert!(
+        with_matmul > 0,
+        "the prefill graph must have norms feeding matmuls"
+    );
+    assert_eq!(
+        with_matmul, all_q8_0,
+        "every norm/swiglu with a matmul consumer feeds a q8_0 weight in this model"
+    );
+    let _ = (ids, positions);
+}
