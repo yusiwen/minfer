@@ -511,6 +511,14 @@ impl GraphAllocator {
     /// back to their pools, while **persistent regions (KV cache) survive** —
     /// they are the KV cache and must persist across prefill→decode rebuilds.
     pub fn alloc_graph(&mut self, graph: &ComputeGraph) -> Result<(), String> {
+        // #878 step 4: the fused-A decision is topology, so it is computed here
+        // (the allocator holds the graph) and carried onto the CUDA backend as
+        // inert data — the execute path has no graph handle. CUDA-only: the
+        // Metal path has no quantized-A producer to fuse.
+        #[cfg(feature = "cuda")]
+        if let Some(cb) = self.cuda_mut() {
+            cb.set_fused_a_map(graph);
+        }
         let prev: Vec<(Backend, usize)> = self.buf_alive.keys().copied().collect();
         for (b, id) in prev {
             self.free_in_pool(b, id);

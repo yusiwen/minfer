@@ -83,8 +83,12 @@ pub struct EngineConfig {
     pub mmq_a_transpose: bool,
     /// `MINFER_MMQ_Q6K_NB`; on unless `0`.
     pub mmq_q6k_nb: bool,
-    /// `MINFER_MMQ_Q80_KMAJOR=1` — register q8_0 weights in chunk-major order and
-    /// read the prefill GEMM's B staging from that plane (record 126).
+    /// `MINFER_MMQ_Q80_KMAJOR` — register q8_0 weights in chunk-major order and
+    /// read the prefill GEMM's B staging from that plane (records 126/127),
+    /// plus the chunk-major A scratch. **On unless `0`**: measured 1.0613x at
+    /// `pp2048` on 0.6B Q8_0 (record 128), at +100% of the q8_0 weight bytes —
+    /// the registration is behind `plane_budget_ok`, so a device that cannot
+    /// afford the plane keeps the raw layout.
     pub mmq_q80_kmajor: bool,
     /// `MINFER_Q6K_DPL`; on unless `0`.
     pub q6k_dpl: bool,
@@ -334,7 +338,7 @@ impl EngineConfig {
             mmq_raw_nb: std::env::var("MINFER_MMQ_RAW_NB").map_or(true, |v| v != "0"),
             mmq_a_transpose: std::env::var("MINFER_MMQ_A_TRANSPOSE").map_or(true, |v| v != "0"),
             mmq_q6k_nb: std::env::var("MINFER_MMQ_Q6K_NB").map_or(true, |v| v != "0"),
-            mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").as_deref() == Ok("1"),
+            mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").map_or(true, |v| v != "0"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),
             mmq_a_fuse: match std::env::var("MINFER_MMQ_A_FUSE").as_deref() {
                 Err(std::env::VarError::NotPresent) => 2,
