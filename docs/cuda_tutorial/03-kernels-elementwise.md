@@ -121,7 +121,7 @@ family (the FFI surface, e.g. `launch_add_f32` (`src/cuda/methods/elementwise.rs
 and wraps each in a small safe method on `CudaState`. The graph backend never
 sees kernel names; it sees graph ops. The three call sites this chapter follows:
 
-- `Op::Add` → `CudaState::add_f32` — `src/graph/cuda_backend.rs:1088`
+- `Op::Add` → `CudaState::add_f32` — `src/graph/cuda_backend.rs:1120`
 - the MatMul bias epilogue → `CudaState::add_bias_f32` — `:1514`
 - `Op::GetRows` → `embed_rows_on_gpu` / `gather_rows_f32_on_gpu` — `:972` / `:986`
 
@@ -194,7 +194,7 @@ without global synchronization. #162 brackets each launch with
 The Rust call chain: the backend's `Op::Add` arm checks that both inputs have
 the same element count as the output and calls
 `CudaState::add_f32` (`src/cuda/methods/elementwise.rs`), which is a thin FFI shim.
-The dispatch site is `Op::Add` (`src/graph/cuda_backend.rs:1083`):
+The dispatch site is `Op::Add` (`src/graph/cuda_backend.rs:1115`):
 
 ```rust
 Op::Add => {
@@ -353,7 +353,7 @@ grid has `od * nb` threads. Reading it line by line:
   row-major and each row is exactly `nb` blocks, the flat block index `g` is
   *also* the byte offset in units of 18. This only works because the row
   length `id` is a multiple of 32 — the backend gates it before dispatching:
-  the MatMul arm rejects `id % 32 != 0` (`src/graph/cuda_backend.rs:1724`, the quant-block gate) and the f16
+  the MatMul arm rejects `id % 32 != 0` (`src/graph/cuda_backend.rs:1763`, the quant-block gate) and the f16
   warm path requires `id % 256 == 0` (`warm_w16`, `src/cuda/methods/prefill_f16.rs:89`).
 - **`h2f(...)`** — the shared helper `h2f` (`src/cuda/kernels/common.cuh:101`): reinterpret the
   2 scale bytes as `__half` and convert to f32. The scale is stored f16, read
@@ -493,7 +493,7 @@ what is new is the *gather* around it:
 
 - **`int id = __float_as_int(ids[t]);`** — the graph convention that integer
   inputs (token ids, positions) ride through f32 buffers as **bit patterns**
-  (`f32::from_bits(v)` at fill time — `fill_input_i32` (`src/graph/alloc.rs:1927`)).
+  (`f32::from_bits(v)` at fill time — `fill_input_i32` (`src/graph/alloc.rs:1935`)).
   `__float_as_int` is a *bit reinterpretation*, not a
   numeric conversion: it hands back the exact i32 that was stored. A reading
   note in the forensics spirit: the family comment above still says "read
@@ -519,7 +519,7 @@ matrix picks one row (doc 05's graph excerpt shows the node:
 `embed(3) GetRows — h = one token_embd row per id, [896, nt]`). The output is
 token-major f32 `[nt][896]` — the layout every later kernel assumes.
 
-**Dispatch.** The backend arm `Op::GetRows` (`src/graph/cuda_backend.rs:1047`) matches
+**Dispatch.** The backend arm `Op::GetRows` (`src/graph/cuda_backend.rs:1079`) matches
 `Op::GetRows` on metadata: with `NodeMeta::Embed` it calls
 `embed_rows_on_gpu` (`:972`), with plain metadata it calls the generic
 `gather_rows_f32_on_gpu` (`:986`) — the same `GetRows` node serves the
@@ -553,7 +553,7 @@ that carries the idea.
 | Kernel (file:line) | Purpose | The one interesting line |
 |---|---|---|
 | `convert_f32_f16_kernel` (`gemm_wmma.cu:203`) | f32 activations → f16, feeding the wmma prefill GEMM | `:208` — `base = (…blockIdx.x * blockDim.x + threadIdx.x) * 8`: the thread index is **multiplied by 8**; each thread `float4`-loads 8 f32 and stores 4 `__half2` (`:213`), 8× fewer transactions for the same traffic (the P1 comment at `:206`). Launcher `launch_convert_f16` `:833` sizes the grid over `n/8`. |
-| `f32_bits_to_i32` (`ops_elementwise.cu:249`) | positions/token ids arrive as I32-as-f32 bit patterns; rope/store/attention kernels want raw `int*` | `:256` — `dst[tid] = __float_as_int(src[tid]);` the whole kernel *is* that line: one device-side bit reinterpretation pass, so the per-layer path never syncs with the host (comment `:243`). Rust entry `bits_to_i32` `src/cuda/methods/kvstore.rs:185`, called from `positions_i32` (`cuda_backend.rs:2082`, launch `:2112`). |
+| `f32_bits_to_i32` (`ops_elementwise.cu:249`) | positions/token ids arrive as I32-as-f32 bit patterns; rope/store/attention kernels want raw `int*` | `:256` — `dst[tid] = __float_as_int(src[tid]);` the whole kernel *is* that line: one device-side bit reinterpretation pass, so the per-layer path never syncs with the host (comment `:243`). Rust entry `bits_to_i32` `src/cuda/methods/kvstore.rs:185`, called from `positions_i32` (`cuda_backend.rs:2121`, launch `:2151`). |
 | `gather_rows_f32` (`ops_misc.cu:145`) | the quant-free `GetRows`: `out[t*n+i] = x[ids[t]*n+i]` | `:157` — `out[idx] = src[(long long)id * n + i];` the classic gather: one flat index decoded into `(t, i)`, the id looked up per thread. Same `(1, 18)`-style dispatch you saw in §3.3 is what routes F32 embeddings and the tail-row selects here. |
 
 All three are one-thread-per-element kernels with the usual ceil-div launcher;
