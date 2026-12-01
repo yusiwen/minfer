@@ -470,12 +470,11 @@ impl CudaState {
             return Ok(());
         }
         unsafe {
-            // record 127: chunk-major A scratch. Only when the fused-A producer
-            // is off: with a fused producer the native scratch is not the source
-            // of truth, and a layout mismatch would force a re-quantize of a
-            // possibly-dead f32 `x` (the trap recorded on #871).
-            let a_cm =
-                type_id == 0 && crate::config::get().mmq_q80_kmajor && self.mmq_a_fuse_mode() == 0;
+            // record 127 / #878 step 4: the fused-A producer is now consumer-gated
+            // (it does not run for a q8_0 GEMM), so the layout no longer has to be
+            // gated on the fuse mode — the native quantize owns this scratch by
+            // construction.
+            let a_cm = type_id == 0 && crate::config::get().mmq_q80_kmajor;
             let q8 = self.mmq_quantize_native(x as *const f32, id as i32, nt as i32, stream, a_cm);
             if q8 == 0 {
                 return Err("cuda: prefill MMQ q8 scratch OOM".to_string());

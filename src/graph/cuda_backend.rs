@@ -114,6 +114,9 @@ pub struct CudaBackend {
     /// Direct-launch warmup counter per (uid, range): the 3rd consecutive
     /// execution enters capture (llama.cpp warms up twice).
     graph_runs: std::collections::HashMap<(u64, (usize, usize)), u32>,
+    /// #878 step 4: nodes whose fused A producer is safe (every consumer reads
+    /// the transposed plane); computed per graph by `set_fused_a_map`.
+    fused_a_transposed: std::collections::HashSet<usize>,
     /// Open capture window (armed by `graph_replay`, closed by `synchronize`).
     capturing: Option<(u64, (usize, usize))>,
     /// `MINFER_NO_CUDA_GRAPH=1` (at construction) or a capture failure
@@ -237,6 +240,34 @@ unsafe impl Send for CudaBackend {}
 unsafe impl Sync for CudaBackend {}
 
 impl CudaBackend {
+    /// #878 step 4: the preparation-time answer to "may the fused A producer run
+    /// for this node?". Computed once per graph from the topology (see
+    /// `ComputeGraph::fused_a_is_transposed_only`) — the execute path has no graph
+    /// handle, so the decision is carried here as inert data.
+    pub(crate) fn set_fused_a_map(&mut self, graph: &crate::graph::ComputeGraph) {
+        self.fused_a_transposed = graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.op,
+                    crate::graph::ops::Op::RmsNorm { .. } | crate::graph::ops::Op::SwiGLU
+                )
+            })
+            .filter(|n| graph.fused_a_is_transposed_only(n.id))
+            .map(|n| n.id)
+            .collect();
+    }
+
+    /// Whether the fused A producer may run for `node` (only when every consumer
+    /// reads the transposed `_t` plane, i.e. a K-quant GEMM).
+    #[inline]
+    pub(crate) fn fused_a_ok(&self, node: usize) -> bool {
+        self.fused_a_transposed.contains(&node)
+    }
+}
+
+impl CudaBackend {
     /// #153: build a backend whose kernels address the KV regions in `layout`
     /// (`crate::cuda::KV_LAYOUT_*`). `GraphAllocator::enable_cuda` derives it from
     /// the engine's resolved `KvFormat` (`cuda::layout_of`), so the tag is per
@@ -273,6 +304,7 @@ impl CudaBackend {
             pos_scratch: std::collections::HashMap::new(),
             graph_execs: Vec::new(),
             graph_runs: std::collections::HashMap::new(),
+            fused_a_transposed: std::collections::HashSet::new(),
             capturing: None,
             graphs_mode,
             prefill_capture,
@@ -1139,7 +1171,11 @@ impl CudaBackend {
                 // OOM degrades to mode 1, then to the unfused pair.
                 let dim = node.out_shape[0];
                 let rows = if dim > 0 { n / dim } else { 0 };
-                if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 {
+                // #878 step 4: the fused producer may run only when every consumer
+                // reads the transposed plane — a q8_0 GEMM reads the native pad40
+                // plane and would lose its coalesced staging (record 127).
+                let fuse_ok = self.fused_a_ok(node.id);
+                if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && fuse_ok {
                     match self.state.mmq_a_fuse_mode() {
                         2 => {
                             if self
@@ -1213,7 +1249,10 @@ impl CudaBackend {
                 // last-layer FFN run on the G3-tail n_out=1 rows, below the
                 // n >= 16 gate). r52 mode 2 additionally skips the f32 output
                 // write — same window-safety contract as the swiglu arm.
-                if n >= 16 && d % 256 == 0 {
+                // #878 step 4: same consumer gate as the SwiGLU arm — a q8_0 GEMM
+                // must keep the f32 write and the native quantize.
+                let fuse_ok = self.fused_a_ok(node.id);
+                if n >= 16 && d % 256 == 0 && fuse_ok {
                     match self.state.mmq_a_fuse_mode() {
                         2 => {
                             if self
