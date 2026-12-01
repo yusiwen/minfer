@@ -732,13 +732,13 @@ its pieces in a profile:
 - **Activation prepass**: `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:85`)
   quantizes f32 activations to int8 *and writes them pre-transposed and
   swizzled* into the exact layout the GEMM stages (`mmq_nb.cu:289`, fed by
-  `prefill_mmq.rs:132`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
+  `prefill_mmq.rs:135`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
   reordered" (`mmvq_aquant.cu:82-84`).
 - **The GEMM**: `mmq_raw_nb_bt_kernel` (`mmq_nb.cu:289`) — raw
   quantized weight bytes staged per tile, decoded in registers next to the
   `mma.m16n8k32.s8` instruction, per-k-block scale rescale, f32
   accumulation. The q4_K route enters at `launch_mmq_raw_nb_bt_nt`
-  (`src/cuda/methods/prefill_mmq.rs:53` / `mmq_nb.cu:601`); Q6_K has its own BT
+  (`src/cuda/methods/prefill_mmq.rs:56` / `mmq_nb.cu:601`); Q6_K has its own BT
   kernel `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`);
   non-BT-consumable shapes fall back to `mmq_nt_kernel` (`mmq_int8.cu:242`).
 - **Split-K**: when the grid is M-starved (small `nt`), doc 92's auto
