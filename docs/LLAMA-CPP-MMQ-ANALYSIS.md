@@ -1,3 +1,11 @@
+
+## The q8_0 chunk-major weight plane (`MINFER_MMQ_Q80_KMAJOR`)
+
+Off by default (record 126). With it on, a q8_0 weight is registered a second time in
+chunk-major order — the blocks of one 32-k chunk for every row are contiguous — so the
+prefill GEMM's B staging reads a chunk as one coalesced run (32-k chunk sectors −10.9%,
+`pp2048` +4.4%) at the cost of +100% of the q8_0 weight bytes. The raw registration stays
+for every other consumer.
 # llama.cpp MMQ — quantized-weight int8 tensor-core matmul: structure, numerics, SASS census, and minfer contrast
 
 This document consolidates every established fact about llama.cpp's MMQ ("matrix-matrix

@@ -808,6 +808,8 @@ pub struct CudaState {
     /// ORIGINAL raw byte length, so `has_weight_of_size` can still match
     /// tensors by their raw GGUF size.
     padded_weights: Mutex<HashMap<String, usize>>,
+    /// record 126: raw q8_0 weight pointer -> chunk-major plane pointer.
+    q80_kmajor: Mutex<HashMap<usize, usize>>,
     // doc 104: q8_0 p32 split planes — original weight device ptr -> (payload, d)
     q80_p32: Mutex<HashMap<usize, (usize, usize)>>,
     /// r53: pre-expanded q6_K B planes (dense centered-int8, `od * id` bytes,

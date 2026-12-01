@@ -83,6 +83,9 @@ pub struct EngineConfig {
     pub mmq_a_transpose: bool,
     /// `MINFER_MMQ_Q6K_NB`; on unless `0`.
     pub mmq_q6k_nb: bool,
+    /// `MINFER_MMQ_Q80_KMAJOR=1` — register q8_0 weights in chunk-major order and
+    /// read the prefill GEMM's B staging from that plane (record 126).
+    pub mmq_q80_kmajor: bool,
     /// `MINFER_Q6K_DPL`; on unless `0`.
     pub q6k_dpl: bool,
     /// `MINFER_MMQ_A_FUSE` — 0 off, 1 fused, 2 fused + skip the f32 write
@@ -231,6 +234,7 @@ impl Default for EngineConfig {
             mmq_raw_nb: true,
             mmq_a_transpose: true,
             mmq_q6k_nb: true,
+            mmq_q80_kmajor: false,
             q6k_dpl: true,
             mmq_a_fuse: 2,
             mmq_ksplit_target: None,
@@ -330,6 +334,7 @@ impl EngineConfig {
             mmq_raw_nb: std::env::var("MINFER_MMQ_RAW_NB").map_or(true, |v| v != "0"),
             mmq_a_transpose: std::env::var("MINFER_MMQ_A_TRANSPOSE").map_or(true, |v| v != "0"),
             mmq_q6k_nb: std::env::var("MINFER_MMQ_Q6K_NB").map_or(true, |v| v != "0"),
+            mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").as_deref() == Ok("1"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),
             mmq_a_fuse: match std::env::var("MINFER_MMQ_A_FUSE").as_deref() {
                 Err(std::env::VarError::NotPresent) => 2,
