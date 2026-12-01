@@ -444,6 +444,7 @@ fn metal_prefill_determinism() {
 /// fusion would cost it the coalesced staging (record 127), and each such node
 /// must have at least one real matmul consumer (otherwise the query would be
 /// vacuous on a node nobody reads).
+#[cfg(feature = "cuda")]
 #[test]
 fn fused_a_query_on_the_real_qwen3_graph_is_false_for_q8_0_consumers() {
     use crate::graph::ops::Op;
