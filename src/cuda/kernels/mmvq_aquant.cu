@@ -27,7 +27,7 @@
 __global__ void quantize_q8_0_pad40(
     const float* __restrict__ x,
     uint8_t* __restrict__ y,
-    int dim, int nt
+    int dim, int nt, int cm
 ) {
     int nb = dim / 32;
     int total = nt * nb;
@@ -36,7 +36,11 @@ __global__ void quantize_q8_0_pad40(
     int t = tid / nb;
     int b = tid % nb;
     const float* src = x + (size_t)t * dim + b * 32;
-    uint8_t* dst = y + ((size_t)t * nb + b) * Q8PB;
+    // record 127: `cm` writes the blocks CHUNK-major (a 32-k chunk's tokens
+    // contiguous) so the MMQ prefill's A staging reads a chunk as one coalesced
+    // run. Same bytes, same math.
+    uint8_t* dst = cm ? y + ((size_t)b * nt + t) * Q8PB
+                      : y + ((size_t)t * nb + b) * Q8PB;
     // P6: tree-reduced amax (the serial fmaxf chain was latency-bound)
     // and 16B loads / 4B register-packed stores. Math is bit-identical:
     // max is exact for any association, the rintf pass is unchanged.
@@ -349,7 +353,7 @@ __global__ void swiglu_quant_f32_t(
 extern "C" {
 
 void launch_quantize_q8_0_pad40(
-    const float* x, uint8_t* y, int dim, int nt, cudaStream_t stream
+    const float* x, uint8_t* y, int dim, int nt, cudaStream_t stream, int cm
 ) {
     int nb = dim / 32;
     long long total = (long long)nt * nb;
@@ -357,7 +361,7 @@ void launch_quantize_q8_0_pad40(
     long long grid = (total + block - 1) / block;
     if (grid > 2147483647LL) grid = 2147483647LL;
     minfer_launch_prelude("launch:quantize_q8_0_pad40", "quantize_q8_0_pad40");
-    quantize_q8_0_pad40<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad40", block), 0, stream>>>(x, y, dim, nt);
+    quantize_q8_0_pad40<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad40", block), 0, stream>>>(x, y, dim, nt, cm);
     minfer_launch_ok("launch:quantize_q8_0_pad40", "quantize_q8_0_pad40");
 }
 

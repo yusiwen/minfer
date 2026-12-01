@@ -62,10 +62,10 @@ family. Here is the map (file and line):
 | Embedding gather | `embed_rows_q8_0` (`ops_misc.cu:160`) … `embed_rows_q4_1` (`:671`) | token ids → dequantized weight rows | **this chapter** |
 | Small helpers | `gather_rows_f32` (`ops_misc.cu:145`), `f32_bits_to_i32` (`ops_elementwise.cu:249`), `convert_f32_f16_kernel` (`gemm_wmma.cu:203`) | glue: format conversion, device-side decodes | **this chapter** (quick-read) |
 | Decode matvec (MMVQ) | `q4_k_q8_mmvq_multi` (`mmvq_multi.cu:25`), `q4_0_q8_mmvq` (`:446`) | one output row per block, dp4a integer dots | ch 04 |
-| Prefill GEMM | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `mmq_nt_kernel` (`mmq_int8.cu:242`) | tiled tensor-core GEMM, f16 or int8 | ch 04 |
+| Prefill GEMM | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `mmq_nt_kernel` (`mmq_int8.cu:246`) | tiled tensor-core GEMM, f16 or int8 | ch 04 |
 | Attention | `gqa_attn_f32_f16kv` (`attention_decode.cu:18`), `fa_prefill_kv` (`attention_prefill.cu:141`) | GQA attention, flash-style prefill | ch 05 |
 | Fused decode tail | `attn_bias_rope_store_f32` (`kv_store.cu:153`), `attn_rope_store_f32` (`:326`), `attn_rope_store_q8_0` (`:396`) | bias×3 + rope×2 + store×2 in one launch; the `attn_rope_store_*` pair is the no-bias variant | ch 05 |
-| Activation quantize | `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:85`), `rms_norm_quant_f32_t` (`:169`) | f32 activations → q8 blocks for MMQ | ch 04 |
+| Activation quantize | `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`), `rms_norm_quant_f32_t` (`:169`) | f32 activations → q8 blocks for MMQ | ch 04 |
 
 Two structural facts the table hides, and both matter for reading:
 
@@ -406,14 +406,14 @@ kernels in a profile:
   (`:690`) per weight. `warm_w16` (`src/cuda/methods/prefill_f16.rs:89`) maps
   `TensorType` → the same type ids and calls
   `w16_get`, which launches the dequant). But only for models whose matmul
-  weights total ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:718`) = 2 GiB **and**
+  weights total ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:722`) = 2 GiB **and**
   when the int8 MMQ prefill path is not active
   (`mmq_active` (`qwen2/loader.rs:750`)). A 0.5B Q4_0 model is far below that bar (its
   largest tensor, `tok_embd`, is 76.6 MB in Q4_0 — §4.1) and therefore runs
   **no** dequant at load today.
 - Otherwise `launch_dequant_f16` runs **per call** into a scratch buffer,
   from the f16 prefill GEMM path
-  `prefill_gemm_f16` (`src/cuda/methods.rs:224`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
+  `prefill_gemm_f16` (`src/cuda/methods.rs:226`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
 - Why a cache at all: the two-pass prefill GEMM used to dequantize W on
   *every* call — "288 ms per 7B @2K forward" — because weights are immutable
   after registration, the dequant result is cached per weight pointer

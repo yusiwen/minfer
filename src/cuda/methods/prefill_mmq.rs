@@ -25,6 +25,8 @@ extern "C" {
         // record 126: the chunk-major q8_0 weight plane (each 32-k chunk's blocks
         // contiguous), or null to read the row-major raw weight.
         wkm: *const u8,
+        // record 127: 1 when `q8` is the chunk-major A scratch.
+        a_cm: i32,
     ) -> i32;
     // P6: raw-byte staging MMQ (q4_K, whole 256-k super-blocks).
     pub(crate) fn launch_mmq_raw_wide_nt(
@@ -383,8 +385,13 @@ impl CudaState {
                     // run when a buffer is present (the original unconditional
                     // `q8` came from a pre-call get_or_grow, now inside the
                     // helper).
-                    let q8 =
-                        self.mmq_quantize_native(x as *const f32, id as i32, nt as i32, stream);
+                    let q8 = self.mmq_quantize_native(
+                        x as *const f32,
+                        id as i32,
+                        nt as i32,
+                        stream,
+                        false,
+                    );
                     // Direction-A NB raw-nibble kernel is KD=8-native; it
                     // activates only under the full MMQ gate set. launcher
                     // returns 0 on KD!=8 or smem/reg cap failure -> clean
@@ -407,8 +414,13 @@ impl CudaState {
                     }
                 }
                 if !nb_ok {
-                    let q8 =
-                        self.mmq_quantize_native(x as *const f32, id as i32, nt as i32, stream);
+                    let q8 = self.mmq_quantize_native(
+                        x as *const f32,
+                        id as i32,
+                        nt as i32,
+                        stream,
+                        false,
+                    );
                     if q8 == 0 {
                         // r52: mmq_quantize_native refuses a mode-2 dead-write
                         // A (and plain q8 OOM is pre-checked at fn entry) —
@@ -458,7 +470,13 @@ impl CudaState {
             return Ok(());
         }
         unsafe {
-            let q8 = self.mmq_quantize_native(x as *const f32, id as i32, nt as i32, stream);
+            // record 127: chunk-major A scratch. Only when the fused-A producer
+            // is off: with a fused producer the native scratch is not the source
+            // of truth, and a layout mismatch would force a re-quantize of a
+            // possibly-dead f32 `x` (the trap recorded on #871).
+            let a_cm =
+                type_id == 0 && crate::config::get().mmq_q80_kmajor && self.mmq_a_fuse_mode() == 0;
+            let q8 = self.mmq_quantize_native(x as *const f32, id as i32, nt as i32, stream, a_cm);
             if q8 == 0 {
                 return Err("cuda: prefill MMQ q8 scratch OOM".to_string());
             }
@@ -482,6 +500,7 @@ impl CudaState {
                 block_stride,
                 stream,
                 wkm,
+                if a_cm { 1 } else { 0 },
             ) == 0
             {
                 // #147: same contract as launch_mmq_raw_nt above.

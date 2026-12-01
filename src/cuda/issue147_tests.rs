@@ -308,6 +308,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
             40,
             stream,
             std::ptr::null(),
+            0,
         )
     });
     // launch_mmq_raw_nb_nt.
@@ -540,6 +541,7 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
             40,
             stream,
             std::ptr::null(),
+            0,
         )
     });
     assert_launch_failure(s, "launch:mmq_raw_nb", "mmq_raw_nb_kernel<8>", || unsafe {

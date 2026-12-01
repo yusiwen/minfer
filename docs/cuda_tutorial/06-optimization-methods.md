@@ -510,7 +510,7 @@ from llama.cpp (the MMQ analysis doc), then re-derived kernel by kernel over
 ~30 rounds.
 
 - **Where minfer uses it**: the A-plane prepass
-  (`quantize_q8_0_pad40_t`, `src/cuda/kernels/mmvq_aquant.cu:85` — the pre-transposed,
+  (`quantize_q8_0_pad40_t`, `src/cuda/kernels/mmvq_aquant.cu:89` — the pre-transposed,
   64-token-blocked layout), the raw-byte NB/BT GEMM family
   (`mmq_raw_nb_bt_kernel`, `src/cuda/kernels/mmq_nb.cu:289`; q6_K variant
   `mmq_raw_nb_bt_q6k_kernel`, `src/cuda/kernels/mmq_bt_q6k.cu:42`), dispatched for `nt ≥ 9`

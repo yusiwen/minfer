@@ -685,6 +685,9 @@ struct MmqCache {
     /// True when the cached buffers hold the transposed pad40_t layout
     /// (buf_qa8_t + buf_sda_t); false => native pad40 (buf_q8_prefill).
     transposed: bool,
+    /// record 127: true when `buf_q8_prefill` holds the chunk-major native pad40
+    /// layout (a 32-k chunk's tokens contiguous).
+    cm: bool,
     /// r52: true when the entry was recorded by a mode-2 (skip-write) fused
     /// producer — the f32 src was NEVER written, so the plane is the only
     /// valid form of that activation. Any cache path that would re-quantize
@@ -704,6 +707,7 @@ impl Default for MmqCache {
             active: false,
             key: (0, 0, 0),
             transposed: false,
+            cm: false,
             dead_write: false,
             qa8: 0,
             sda: 0,
