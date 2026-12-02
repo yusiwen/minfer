@@ -190,7 +190,7 @@ impl CudaState {
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
         {
-            Some(kd) if kd == 4 || kd == 8 => {
+            Some(kd) if unsafe { cuda_mmq_kd_supported(kd as i32) } == 1 => {
                 eprintln!("minfer/cuda: MMQ staging depth {kd} forced by MINFER_MMQ_KD");
                 kd
             }
