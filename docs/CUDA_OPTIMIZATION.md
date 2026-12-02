@@ -461,6 +461,7 @@ Appendix B points at the cross-cutting methodology.
 | C4 MMQ KD=4 | 129: **`MMQ_KD=4` — two resident blocks beat one** — dynamic smem 94 208 → 47 104 B, 2 blocks/SM hide staging latency; the pre-registered note flips on a quiet device: `pp2048` **9 541.6 → 10 352.0 tok/s (1.0850×)**, 65/65 dumps bit-identical | 🟢 |
 | C4 MMQ KD runtime | 130: **the staging depth is chosen by the device** — `mmq_nt_kernel` templated on `KD` (4 and 8 instantiated), `pick_kd` decides once per device from the shared-memory cap, `MINFER_MMQ_KD` overrides, the init log names it; both arms through one binary: `pp2048` **10 282.9 vs 9 564.9 = 1.0751×**, 65/65 dumps identical, parity green at both depths | 🟢 |
 | C4 MMQ KD=2 | 131: **four resident blocks win** — depth 2 instantiated (23 552 B → 4 blocks/SM), rule = maximise blocks up to four then largest depth; `ffn_down` at depth 4 is memory-latency bound (76.9% memory, 49.4% L1TEX scoreboard stalls, 3.88 warps/scheduler); `pp2048` **10 590.8 tok/s**, 1.0219× depth 4, 1.11× depth 8; bit-identical; parity at 2/4/8 | 🟢 |
+| C4 MMQ async A | 132: **4-byte `cp.async` for the A staging — correct, no gain, reverted** — bit-exact (parity) but the wall is flat (async 10 642.3/10 530.7/10 504.6 vs sync 10 591.1/10 560.1/10 590.8 vs reverted 10 635.6, ±0.9%). 4-byte copies have no wide-load advantage, pad40 (40 B) forbids 16 B, and the stall is weight-side → the transport change needs a 16-B-aligned layout first | 🔴 |
 
 ### Methodology
 
