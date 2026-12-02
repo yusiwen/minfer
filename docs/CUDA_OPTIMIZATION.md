@@ -460,6 +460,7 @@ Appendix B points at the cross-cutting methodology.
 | C4 Q8_0 fuse policy | 128: **fuse only where the consumer reads the transposed plane** — q8_0 GEMMs keep the f32 write + native quantize, K-quant ones keep the fusion (decided once per graph, allocator → backend); one knob, default **on**: `pp2048` **8 990.4 → 9 541.6 tok/s (1.0613×)**, 65/65 dumps identical | 🟢 |
 | C4 MMQ KD=4 | 129: **`MMQ_KD=4` — two resident blocks beat one** — dynamic smem 94 208 → 47 104 B, 2 blocks/SM hide staging latency; the pre-registered note flips on a quiet device: `pp2048` **9 541.6 → 10 352.0 tok/s (1.0850×)**, 65/65 dumps bit-identical | 🟢 |
 | C4 MMQ KD runtime | 130: **the staging depth is chosen by the device** — `mmq_nt_kernel` templated on `KD` (4 and 8 instantiated), `pick_kd` decides once per device from the shared-memory cap, `MINFER_MMQ_KD` overrides, the init log names it; both arms through one binary: `pp2048` **10 282.9 vs 9 564.9 = 1.0751×**, 65/65 dumps identical, parity green at both depths | 🟢 |
+| C4 MMQ KD=2 | 131: **four resident blocks win** — depth 2 instantiated (23 552 B → 4 blocks/SM), rule = maximise blocks up to four then largest depth; `ffn_down` at depth 4 is memory-latency bound (76.9% memory, 49.4% L1TEX scoreboard stalls, 3.88 warps/scheduler); `pp2048` **10 590.8 tok/s**, 1.0219× depth 4, 1.11× depth 8; bit-identical; parity at 2/4/8 | 🟢 |
 
 ### Methodology
 

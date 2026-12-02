@@ -28,26 +28,23 @@ pub(crate) fn smem_bytes(kd: u32) -> usize {
     (2 * kd * (BI * WS) + 2 * kd * (BJ * WS) + 2 * kd * BI + 4 * 2 * kd * BI) * 4
 }
 
-/// The staging depth this device prefers, and whether it gets two resident blocks with it.
+/// The staging depth this device prefers, and how many blocks per SM it gets with it.
 ///
-/// Rule: the largest `kd` whose tile fits **two** blocks per SM (that is the win record 129 measured),
-/// falling back to the largest that fits one block at all. `candidates` is what the build offers —
-/// today only the compiled `MMQ_KD`, once the kernel is templated on it, `[4, 8]`.
-pub(crate) fn pick_kd(cap: usize, candidates: &[u32]) -> Option<(u32, bool)> {
-    let two = candidates
-        .iter()
-        .copied()
-        .filter(|&kd| 2 * smem_bytes(kd) <= cap)
-        .max();
-    if let Some(kd) = two {
-        return Some((kd, true));
+/// Rule: **maximise resident blocks** (up to four — the curve flattens there: records 129 and 131
+/// measured one, two and four resident blocks at 9.5 k, 10.3 k and 10.6 k tok/s), then take the largest
+/// depth at that block count. `candidates` is what the build instantiates (`[2, 4, 8]`).
+pub(crate) fn pick_kd(cap: usize, candidates: &[u32]) -> Option<(u32, u32)> {
+    for target in [4u32, 2, 1] {
+        let best = candidates
+            .iter()
+            .copied()
+            .filter(|&kd| (target as usize) * smem_bytes(kd) <= cap)
+            .max();
+        if let Some(kd) = best {
+            return Some((kd, target));
+        }
     }
-    candidates
-        .iter()
-        .copied()
-        .filter(|&kd| fits(cap, kd))
-        .max()
-        .map(|kd| (kd, false))
+    None
 }
 
 /// Whether the tile at `kd` fits the device's per-block opt-in cap at all.

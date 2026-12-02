@@ -437,7 +437,7 @@ extern "C" int cuda_mmq_smem_bytes(int kd) { return mmq_dynamic_smem_bytes(kd); 
 
 // #884: the staging depths this translation unit instantiates, so the host
 // selector never asks for one that was not compiled.
-extern "C" int cuda_mmq_kd_supported(int kd) { return (kd == 4 || kd == 8) ? 1 : 0; }
+extern "C" int cuda_mmq_kd_supported(int kd) { return (kd == 2 || kd == 4 || kd == 8) ? 1 : 0; }
 
 // #147: returns 1 = launched and accepted, 0 = refused (the dynamic-smem
 // opt-in failed or the launch errored; both are named at the site). The Rust
@@ -475,7 +475,8 @@ extern "C" int launch_mmq_nt(
         case 6: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",6,1,true>", (mmq_nt_kernel<KDV, 6, 1, true>)); break; \
         default: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",7,2,false>", (mmq_nt_kernel<KDV, 7, 2, false>)); break; \
     }
-    if (kd == 4) { MMQ_TYPE_SWITCH(4) }
+    if (kd == 2) { MMQ_TYPE_SWITCH(2) }
+    else if (kd == 4) { MMQ_TYPE_SWITCH(4) }
     else if (kd == 8) { MMQ_TYPE_SWITCH(8) }
     else {
         // Refuse loudly: the Rust caller turns a 0 into an `Err` naming this site.

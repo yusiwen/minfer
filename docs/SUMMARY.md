@@ -289,6 +289,7 @@
         - [128 — #878 step 4: the fused-A producer is consumer-gated, and the chunk-major planes are the default (LANDED)](./cuda_optimization_steps/128-q80-gemm-fuse-policy.md)
         - [129 — #882 phase 1: `MMQ_KD=4` — two resident blocks beat one (LANDS, +8.5% wall)](./cuda_optimization_steps/129-mmq-kd4-occupancy.md)
         - [130 — #884 step 2: the MMQ staging depth is chosen by the device (LANDS)](./cuda_optimization_steps/130-mmq-kd-runtime-selection.md)
+        - [131 — #882: the occupancy curve — four resident blocks win, `KD=2` is the default (LANDS)](./cuda_optimization_steps/131-mmq-kd2-four-blocks.md)
 
 # Sampling and Chat Templates
 
