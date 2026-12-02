@@ -192,6 +192,22 @@ impl CudaState {
                 );
                 tier_mmq = false;
             }
+            // #884: the staging depth is still compiled in, but the device's preference is a rule.
+            // Name the gap on any box where they disagree (the rule prefers two resident blocks;
+            // record 129 measured that as the win). Silent on GB10, where both are 4.
+            let compiled_kd = unsafe { cuda_mmq_kd_compiled() };
+            if let Some((want, two)) =
+                crate::cuda::mmq_config::pick_kd(smem_have.max(0) as usize, &[4, 8])
+            {
+                if want != compiled_kd.max(0) as u32 {
+                    eprintln!(
+                        "minfer/cuda: this device prefers MMQ_KD={want} ({} blocks/SM, {} B of {smem_have} B); \
+                         the build uses MMQ_KD={compiled_kd} — re-tune before trusting the prefill numbers (#884)",
+                        if two { 2 } else { 1 },
+                        crate::cuda::mmq_config::smem_bytes(want)
+                    );
+                }
+            }
         }
 
         // ── Issue #223: eager prefill-GEMM dynamic-smem pre-warm ──────────────
