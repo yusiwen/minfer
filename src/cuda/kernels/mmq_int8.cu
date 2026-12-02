@@ -42,8 +42,11 @@
 // threads per row (one 16B half each) so consecutive threads read
 // consecutive bytes instead of striding across rows.
 
-                // ~94KB smem/block, llama.cpp ITER_K-style; measured faster than
-                // KD=4 (2 blocks/SM) under load — revisit on a quiet GPU
+// KD=4 keeps the block at 47 104 B of dynamic smem (the KD=8 tile was
+// 94 208 B, one block/SM against the 101 376 B cap); two resident blocks hide
+// the staging latency instead of one. The earlier note read "measured faster
+// than KD=4 (2 blocks/SM) under load — revisit on a quiet GPU"; the quiet-GPU
+// re-test (record 129) went the other way: +8.5% at `pp2048`, bit-identical.
 
 // A-side q8 staging: thread t handles token row t>>2 (words t&3 and 4+(t&3)).
 __device__ __forceinline__ void mmq_stage_a(
