@@ -274,7 +274,7 @@ above; that is why `matmul_f32act` and `attention_*` look slightly over their se
 
 - `minfer_prewarm_kernels` (9188–9237) is decomposed into one `extern "C"
   minfer_prewarm_<family>_kernels()` per file plus a dispatcher that **keeps the symbol name** the
-  Rust side declares at `src/cuda/methods/prefill_mmq.rs:53`.
+  Rust side declares at `src/cuda/methods/prefill_mmq.rs:55`.
 - **Grouping into PRs (revised): 5–6 groups, not one family each** — the file count grew from 10 to 20,
   so the natural batches are: (1) `common.cuh` + `guard.cu` (the infrastructure), (2) attention (3
   files), (3) the MMQ prefill family (4 files), (4) the MMVQ decode family (4 files), (5) ops/KV/gemm

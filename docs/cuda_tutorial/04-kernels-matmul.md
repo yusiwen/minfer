@@ -441,7 +441,7 @@ The one-line answer to "which kernel does decode's Matmul dispatch to?":
   after `decode_quantize_native` (`src/cuda/methods.rs:182`) has produced (or memoized,
   the MmqCache) the pad40 q8 activation plane via `quantize_q8_0_pad40`.
 - **prefill (`nt ≥ 9`)**: the same arm → `mmq_active()` →
-  `prefill_mmq` (`src/cuda/methods/prefill_mmq.rs:137`) → for Q4_K: transposed-A prepass
+  `prefill_mmq` (`src/cuda/methods/prefill_mmq.rs:139`) → for Q4_K: transposed-A prepass
   `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`) then
   `launch_mmq_raw_nb_bt_nt` (`mmq_nb.cu:601`) →
   **`mmq_raw_nb_bt_kernel`** (`mmq_nb.cu:289`); Q6_K has its own BT kernel
@@ -732,13 +732,13 @@ its pieces in a profile:
 - **Activation prepass**: `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`)
   quantizes f32 activations to int8 *and writes them pre-transposed and
   swizzled* into the exact layout the GEMM stages (`mmq_nb.cu:289`, fed by
-  `prefill_mmq.rs:137`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
+  `prefill_mmq.rs:139`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
   reordered" (`mmvq_aquant.cu:86-88`).
 - **The GEMM**: `mmq_raw_nb_bt_kernel` (`mmq_nb.cu:289`) — raw
   quantized weight bytes staged per tile, decoded in registers next to the
   `mma.m16n8k32.s8` instruction, per-k-block scale rescale, f32
   accumulation. The q4_K route enters at `launch_mmq_raw_nb_bt_nt`
-  (`src/cuda/methods/prefill_mmq.rs:58` / `mmq_nb.cu:601`); Q6_K has its own BT
+  (`src/cuda/methods/prefill_mmq.rs:60` / `mmq_nb.cu:601`); Q6_K has its own BT
   kernel `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`);
   non-BT-consumable shapes fall back to `mmq_nt_kernel` (`mmq_int8.cu:249`).
 - **Split-K**: when the grid is M-starved (small `nt`), doc 92's auto
