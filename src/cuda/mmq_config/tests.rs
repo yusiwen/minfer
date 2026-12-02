@@ -26,7 +26,8 @@ fn the_rule_maximises_resident_blocks_then_takes_the_largest_depth() {
 }
 
 #[test]
-fn a_cap_below_the_smallest_tile_reports_no_candidate() {
-    assert!(fits(GB10_CAP, 8) && fits(GB10_CAP, 4));
-    assert!(!fits(40_000, 4), "47 104 B cannot fit a 40 KB cap");
+fn the_shallowest_tile_still_needs_its_own_bytes() {
+    // 23 552 B is the smallest tile; a 20 KB cap cannot host it.
+    assert_eq!(pick_kd(20_000, &[2, 4, 8]), None);
+    assert_eq!(pick_kd(23_552, &[2, 4, 8]), Some((2, 1)));
 }
