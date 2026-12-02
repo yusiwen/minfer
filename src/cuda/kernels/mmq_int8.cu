@@ -435,6 +435,10 @@ static int mmq_dynamic_smem_bytes() {
 
 extern "C" int cuda_mmq_smem_bytes() { return mmq_dynamic_smem_bytes(); }
 
+// #884: the KD this translation unit was compiled with, for the host-side
+// selector's "is the compiled constant the right one for this device?" check.
+extern "C" int cuda_mmq_kd_compiled() { return MMQ_KD; }
+
 // #147: returns 1 = launched and accepted, 0 = refused (the dynamic-smem
 // opt-in failed or the launch errored; both are named at the site). The Rust
 // caller turns a 0 into an `Err`.

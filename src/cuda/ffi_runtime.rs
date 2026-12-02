@@ -93,6 +93,9 @@ extern "C" {
     // every arch, so the per-block check below subsumes it.
     pub(crate) fn cuda_shared_per_block_optin() -> i32;
     pub(crate) fn cuda_mmq_smem_bytes() -> i32;
+    /// #884: the `MMQ_KD` the MMQ translation unit was compiled with, so the host
+    /// can compare the device's preferred staging depth against it.
+    pub(crate) fn cuda_mmq_kd_compiled() -> i32;
     // CUDA Graph APIs
     pub(crate) fn cudaStreamBeginCapture(stream: *mut std::ffi::c_void, mode: i32) -> i32;
     pub(crate) fn cudaStreamEndCapture(
