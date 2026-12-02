@@ -287,6 +287,7 @@
         - [126 — #871 step 4: the chunk-major q8_0 weight plane — −10.9% sectors, +4.4% wall (LANDED, opt-in)](./cuda_optimization_steps/126-q80-gemm-chunk-major.md)
         - [127 — #871 step 5: the chunk-major A scratch — +8.1% in its configuration, +10.3% vs the shipped default (LANDED, opt-in)](./cuda_optimization_steps/127-q80-gemm-a-chunk-major.md)
         - [128 — #878 step 4: the fused-A producer is consumer-gated, and the chunk-major planes are the default (LANDED)](./cuda_optimization_steps/128-q80-gemm-fuse-policy.md)
+        - [129 — #882 phase 1: `MMQ_KD=4` — two resident blocks beat one (LANDS, +8.5% wall)](./cuda_optimization_steps/129-mmq-kd4-occupancy.md)
 
 # Sampling and Chat Templates
 
