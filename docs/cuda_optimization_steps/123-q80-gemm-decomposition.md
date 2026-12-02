@@ -73,10 +73,25 @@ resident blocks is what both use).
 
 ## 5. Caveats
 
+> **Errata (2026-12-02, [#882](https://github.com/yusiwen/minfer/issues/882)):** the absolute µs in §2
+> are **not reproducible** on this box. Re-taking the same four classes with the same command shape gives
+> **1.6×–3.3× larger** numbers (`attn_q` 246.8 → 848.6 µs, `attn_k` 271.9 → 486.2), and the factor is
+> **shape-dependent**, so it is not a single global lock. Ruled out by runs, not by reasoning: the warmup
+> pass (`--launch-skip 193` reproduces the numbers), clock control (`--clock-control none` reproduces
+> them), and device throttling (the SM clock reaches 2 509 MHz under load against a 3 003 MHz maximum).
+> The traffic and instruction counts *do* reproduce (`attn_q`: 20.4 M sectors / 43.3 M instructions
+> against record 127's 21.5 M / 42.7 M at the same shape), and the wall improved in the same period.
+>
+> Consequence: **per-class absolute µs are within-record comparisons only.** The campaign's measurable
+> bar is **global-load sectors per launch + `smsp__inst_executed` per launch + the `pp2048` wall**; a
+> per-class take must record its exact `ncu` command line and the observed SM clock beside the numbers.
+> `ffn_down`'s bar as written in §"Bar for the follow-up" (1 600 → ≤ 730 normalized, i.e. 248.4 → ≤ 113.4
+> µs per launch) therefore **cannot be judged**; the data-driven targets are the counts plus the wall.
+
 - `ncu` locks clocks, so absolute µs here are not the runtime numbers (nsys per pass: ours 177.8 ms of
   GEMM against llama's 31.3 ms = 5.7× — the ratio differs from the table's 4.68× because the medians
   weight the seven shapes differently). The per-class *ratios* are the comparable quantity, measured
-  under the same lock.
+  under the same lock — **with the errata above: the lock does not reproduce on this box.**
 - One layer (layer 0) on our side, assumed representative of all 28 (the graph is uniform; record 122
   showed 193 launches/pass on both engines).
 - llama's `ffn_down` (45.6 µs/GMAC) is its best class — its stream-K split pays off most on the long-K
