@@ -196,13 +196,13 @@ impl CudaState {
             }
             Some(other) => {
                 eprintln!(
-                    "minfer/cuda: MINFER_MMQ_KD={other} is not instantiated (4 or 8) — ignored"
+                    "minfer/cuda: MINFER_MMQ_KD={other} is not instantiated (2, 4 or 8) — ignored"
                 );
-                crate::cuda::mmq_config::pick_kd(smem_cap, &[4, 8])
+                crate::cuda::mmq_config::pick_kd(smem_cap, &[2, 4, 8])
                     .map(|(kd, _)| kd)
                     .unwrap_or(4)
             }
-            None => crate::cuda::mmq_config::pick_kd(smem_cap, &[4, 8])
+            None => crate::cuda::mmq_config::pick_kd(smem_cap, &[2, 4, 8])
                 .map(|(kd, _)| kd)
                 .unwrap_or(4),
         };
@@ -216,14 +216,12 @@ impl CudaState {
                 );
                 tier_mmq = false;
             }
+            let blocks = crate::cuda::mmq_config::pick_kd(smem_cap, &[2, 4, 8])
+                .map(|(_, b)| b)
+                .unwrap_or(1);
             eprintln!(
-                "minfer/cuda: MMQ staging depth kd={mmq_kd} ({} B of {smem_have} B per-block cap, two blocks/SM: {})",
-                crate::cuda::mmq_config::smem_bytes(mmq_kd),
-                if 2 * crate::cuda::mmq_config::smem_bytes(mmq_kd) <= smem_have.max(0) as usize {
-                    "yes"
-                } else {
-                    "no"
-                }
+                "minfer/cuda: MMQ staging depth kd={mmq_kd} ({} B of {smem_have} B per-block cap, {blocks} block(s)/SM)",
+                crate::cuda::mmq_config::smem_bytes(mmq_kd)
             );
         }
 

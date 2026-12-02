@@ -12,15 +12,17 @@ fn smem_bytes_matches_the_kernel_formula() {
 }
 
 #[test]
-fn the_two_block_rule_prefers_the_larger_depth_that_still_fits_twice() {
-    // GB10: 2 * 47 104 = 94 208 <= 101 376, so 4 is the largest depth with two blocks.
-    assert_eq!(pick_kd(GB10_CAP, &[4, 8]), Some((4, true)));
-    // A 200 KB cap would fit 8 twice — the rule follows the resource, not the box.
-    assert_eq!(pick_kd(200_000, &[4, 8]), Some((8, true)));
-    // A 48 KB cap cannot fit 4 twice (94 208 > 48 000) but fits it once.
-    assert_eq!(pick_kd(48_000, &[4, 8]), Some((4, false)));
+fn the_rule_maximises_resident_blocks_then_takes_the_largest_depth() {
+    // GB10: 4 * 23 552 = 94 208 <= 101 376 fits depth 2 four times; depth 4 only twice.
+    assert_eq!(pick_kd(GB10_CAP, &[2, 4, 8]), Some((2, 4)));
+    // A 200 KB cap fits depth 4 four times (188 416), and 4 is the largest depth with four blocks.
+    assert_eq!(pick_kd(200_000, &[2, 4, 8]), Some((4, 4)));
+    // 48 KB: four blocks are impossible (94 208 > 48 000), two fit at depth 2 (47 104).
+    assert_eq!(pick_kd(48_000, &[2, 4, 8]), Some((2, 2)));
+    // 30 KB: only one block, at the shallowest depth (23 552).
+    assert_eq!(pick_kd(30_000, &[2, 4, 8]), Some((2, 1)));
     // Below the smallest tile: no candidate at all.
-    assert_eq!(pick_kd(10_000, &[4, 8]), None);
+    assert_eq!(pick_kd(10_000, &[2, 4, 8]), None);
 }
 
 #[test]

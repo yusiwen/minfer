@@ -1,12 +1,12 @@
 
 ## The MMQ staging depth (`MINFER_MMQ_KD`)
 
-The staging depth is the number of 32-element K-chunks one shared-memory buffer holds (4 or
-8, i.e. 128 or 256 K elements). It is **chosen per device at startup** from the device's
-per-block shared-memory cap: the rule prefers the largest depth whose tile fits **two**
-resident blocks per multiprocessor (record 129: on an idle GB10 `kd=4` beats `kd=8` by 8.5%;
-the opposite reading came from a *loaded* device), falling back to the largest that fits one.
-`MINFER_MMQ_KD=4|8` forces a depth — say so in the log line, which names the chosen value and
+The staging depth is the number of 32-element K-chunks one shared-memory buffer holds (2, 4 or
+8, i.e. 64, 128 or 256 K elements). It is **chosen per device at startup** from the device's
+per-block shared-memory cap: the rule **maximises resident blocks up to four**, then takes the largest depth at that
+count (records 129/131: on an idle GB10 `kd=4` beats `kd=8` by 8.5% and `kd=2` beats `kd=4`
+by 2.2%; the opposite reading for 4-vs-8 came from a *loaded* device).
+`MINFER_MMQ_KD=2|4|8` forces a depth — say so in the log line, which names the chosen value and
 whether two blocks fit — and any other value is refused with the selector's answer used
 instead. Record 130 has the templating and the measurement.
 
