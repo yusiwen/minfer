@@ -27,6 +27,8 @@ extern "C" {
         wkm: *const u8,
         // record 127: 1 when `q8` is the chunk-major A scratch.
         a_cm: i32,
+        // #884: the staging depth (4 or 8), chosen per device at init.
+        kd: i32,
     ) -> i32;
     // P6: raw-byte staging MMQ (q4_K, whole 256-k super-blocks).
     pub(crate) fn launch_mmq_raw_wide_nt(
@@ -500,6 +502,7 @@ impl CudaState {
                 stream,
                 wkm,
                 if a_cm { 1 } else { 0 },
+                self.mmq_kd as i32,
             ) == 0
             {
                 // #147: same contract as launch_mmq_raw_nt above.

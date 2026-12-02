@@ -470,9 +470,11 @@ static __device__ __forceinline__ void gemm_cp_wait0() { asm volatile("cp.async.
 #define MMQ_BI 64   // tokens (i) per block tile
 #define MMQ_BJ 64   // od rows (j) per block tile
 #define MMQ_WS 9    // shared words per tile row: 8 data + 1 bank-conflict pad
-#define MMQ_KD 4    // 32-k chunks staged per buffer (128-k); 94 208 B -> 47 104 B smem,
-                    // so two blocks fit per SM (record 129 / #882 phase 1, re-testing the
-                    // lead the KD=8 note left open: "revisit on a quiet GPU")
+// #884: the staging depth is a *template* parameter (4 or 8) chosen per device at
+// init — see `mmq_config::pick_kd` and record 129. This constant is only the
+// fallback for a device the selector cannot classify, and the value the
+// translation unit's default instantiation uses.
+#define MMQ_KD 4
 
 
 static __device__ __forceinline__ void mmq_mma_k32(int* d, const int* a, const int* b) {

@@ -182,9 +182,33 @@ impl CudaState {
         // device's opt-in limit. Degrading here routes prefill to the f16
         // GEMM path instead of failing launches on 100 KB-class devices.
         // GB10 passes (identical to the previous unconditional behavior).
+        // #884: pick the MMQ staging depth from the device, once. The rule prefers
+        // two resident blocks (record 129: +8.5% on an idle device); the compile-time
+        // default is the fallback for a device the selector cannot classify.
+        let smem_cap = unsafe { cuda_shared_per_block_optin() }.max(0) as usize;
+        let mmq_kd = match std::env::var("MINFER_MMQ_KD")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            Some(kd) if kd == 4 || kd == 8 => {
+                eprintln!("minfer/cuda: MMQ staging depth {kd} forced by MINFER_MMQ_KD");
+                kd
+            }
+            Some(other) => {
+                eprintln!(
+                    "minfer/cuda: MINFER_MMQ_KD={other} is not instantiated (4 or 8) — ignored"
+                );
+                crate::cuda::mmq_config::pick_kd(smem_cap, &[4, 8])
+                    .map(|(kd, _)| kd)
+                    .unwrap_or(4)
+            }
+            None => crate::cuda::mmq_config::pick_kd(smem_cap, &[4, 8])
+                .map(|(kd, _)| kd)
+                .unwrap_or(4),
+        };
         let mut tier_mmq = tier_mmq;
         if tier_mmq {
-            let smem_need = unsafe { cuda_mmq_smem_bytes() };
+            let smem_need = unsafe { cuda_mmq_smem_bytes(mmq_kd as i32) };
             let smem_have = unsafe { cuda_shared_per_block_optin() };
             if smem_need > smem_have {
                 eprintln!(
@@ -192,22 +216,15 @@ impl CudaState {
                 );
                 tier_mmq = false;
             }
-            // #884: the staging depth is still compiled in, but the device's preference is a rule.
-            // Name the gap on any box where they disagree (the rule prefers two resident blocks;
-            // record 129 measured that as the win). Silent on GB10, where both are 4.
-            let compiled_kd = unsafe { cuda_mmq_kd_compiled() };
-            if let Some((want, two)) =
-                crate::cuda::mmq_config::pick_kd(smem_have.max(0) as usize, &[4, 8])
-            {
-                if want != compiled_kd.max(0) as u32 {
-                    eprintln!(
-                        "minfer/cuda: this device prefers MMQ_KD={want} ({} blocks/SM, {} B of {smem_have} B); \
-                         the build uses MMQ_KD={compiled_kd} — re-tune before trusting the prefill numbers (#884)",
-                        if two { 2 } else { 1 },
-                        crate::cuda::mmq_config::smem_bytes(want)
-                    );
+            eprintln!(
+                "minfer/cuda: MMQ staging depth kd={mmq_kd} ({} B of {smem_have} B per-block cap, two blocks/SM: {})",
+                crate::cuda::mmq_config::smem_bytes(mmq_kd),
+                if 2 * crate::cuda::mmq_config::smem_bytes(mmq_kd) <= smem_have.max(0) as usize {
+                    "yes"
+                } else {
+                    "no"
                 }
-            }
+            );
         }
 
         // ── Issue #223: eager prefill-GEMM dynamic-smem pre-warm ──────────────
@@ -305,6 +322,7 @@ impl CudaState {
             cc: std::sync::atomic::AtomicI32::new(major * 100 + minor),
             tier_mmq,
             sm_count,
+            mmq_kd,
             nb_bt_only: std::sync::atomic::AtomicBool::new(true),
             padded_weights: Mutex::new(HashMap::new()),
             q80_p32: Mutex::new(HashMap::new()),

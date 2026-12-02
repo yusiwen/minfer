@@ -796,6 +796,9 @@ pub struct CudaState {
     /// T2: SM count (queried at init, previously print-only) — feeds the
     /// auto-ksplit target parameterization.
     sm_count: i32,
+    /// #884: the MMQ staging depth chosen for this device at init
+    /// (`mmq_config::pick_kd`), cached so the launch path never re-queries.
+    mmq_kd: u32,
     /// r60: true while every quantized weight registered on this device is
     /// NB-BT-consumable (q4_K / q6_K) — the r52 mode-2 (skip-write fused
     /// producer) window proof assumes the fused pad40_t plane is consumed
