@@ -29,7 +29,7 @@
 #
 # The line below states what the checker counts, and the checker compares it: refresh it in
 # the same change that adds a knob or moves one between the tables (#628).
-# Measured 2026-11-27: 99 production reads — 84 documented, 15 internal.
+# Measured 2026-12-02: 100 production reads — 85 documented, 15 internal.
 
 [documented]
 
@@ -63,6 +63,7 @@ MINFER_MMQ_Q4K_DSC = "docs/inference_e2e_walkthrough/15-cuda-backend.md"
 MINFER_MMQ_Q6K_EXP = "docs/inference_e2e_walkthrough/15-cuda-backend.md"
 MINFER_MMQ_Q6K_NB = "docs/CUDA-BACKEND-DESIGN.md"
 MINFER_MMQ_Q80_KMAJOR = "docs/LLAMA-CPP-MMQ-ANALYSIS.md"
+MINFER_MMQ_KD = "docs/LLAMA-CPP-MMQ-ANALYSIS.md"
 MINFER_MMQ_RAW = "docs/CUDA-BACKEND-DESIGN.md"
 MINFER_MMQ_RAW_KD = "docs/LLAMA-CPP-MMQ-ANALYSIS.md"
 MINFER_MMQ_RAW_NB = "docs/CUDA-BACKEND-DESIGN.md"
