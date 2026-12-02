@@ -47,10 +47,5 @@ pub(crate) fn pick_kd(cap: usize, candidates: &[u32]) -> Option<(u32, u32)> {
     None
 }
 
-/// Whether the tile at `kd` fits the device's per-block opt-in cap at all.
-pub(crate) fn fits(cap: usize, kd: u32) -> bool {
-    smem_bytes(kd) <= cap
-}
-
 #[cfg(test)]
 mod tests;
