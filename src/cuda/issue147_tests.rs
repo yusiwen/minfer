@@ -296,7 +296,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
         },
     );
     // launch_mmq_nt (the MMQ_LAUNCH macro; one call per quant type).
-    assert_attr_failure(s, "attr:mmq_nt", "mmq_nt_kernel<0,1,false>", || unsafe {
+    assert_attr_failure(s, "attr:mmq_nt", "mmq_nt_kernel<4,0,1,false>", || unsafe {
         launch_mmq_nt(
             0,
             w as *const u8,
@@ -309,6 +309,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
             stream,
             std::ptr::null(),
             0,
+            4,
         )
     });
     // launch_mmq_raw_nb_nt.
@@ -529,21 +530,27 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
             )
         },
     );
-    assert_launch_failure(s, "launch:mmq_nt", "mmq_nt_kernel<0,1,false>", || unsafe {
-        launch_mmq_nt(
-            0,
-            w as *const u8,
-            q8 as *const u8,
-            c as *mut f32,
-            1,
-            64,
-            64,
-            40,
-            stream,
-            std::ptr::null(),
-            0,
-        )
-    });
+    assert_launch_failure(
+        s,
+        "launch:mmq_nt",
+        "mmq_nt_kernel<4,0,1,false>",
+        || unsafe {
+            launch_mmq_nt(
+                0,
+                w as *const u8,
+                q8 as *const u8,
+                c as *mut f32,
+                1,
+                64,
+                64,
+                40,
+                stream,
+                std::ptr::null(),
+                0,
+                4,
+            )
+        },
+    );
     assert_launch_failure(s, "launch:mmq_raw_nb", "mmq_raw_nb_kernel<8>", || unsafe {
         launch_mmq_raw_nb_nt(
             5,

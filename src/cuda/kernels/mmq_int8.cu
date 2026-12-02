@@ -245,7 +245,7 @@ __device__ __forceinline__ void mmq_stage_b(
 // KSPLIT: 1 = one m16n8k32 per chunk (types 0-6); 2 = two m16n8k16 with
 // separate int accumulators (q6_K's per-16 sub-scales). HAS_OFF = the
 // min-carrying types (rank-1 offset term in the rescale).
-template <int TYPE, int KSPLIT, bool HAS_OFF>
+template <int KD, int TYPE, int KSPLIT, bool HAS_OFF>
 __global__ void __launch_bounds__(256) mmq_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
     float* __restrict__ C, int nt, int od, int id, int bstride,
@@ -258,12 +258,12 @@ __global__ void __launch_bounds__(256) mmq_nt_kernel(
     // chunk — 2.5 TMAC/s on GB10. 8 chunks per buffer amortize it 8×.
     extern __shared__ int mmq_sh[];
     int* qa = mmq_sh;                                   // [2][KD][BI*WS]
-    int* qb = qa + 2 * MMQ_KD * (MMQ_BI * MMQ_WS);      // [2][KD][BJ*WS]
-    int* ssa = qb + 2 * MMQ_KD * (MMQ_BJ * MMQ_WS);     // [2][KD][BI]
-    float* sda = reinterpret_cast<float*>(ssa + 2 * MMQ_KD * MMQ_BI);
-    float* sds = sda + 2 * MMQ_KD * MMQ_BI;             // [2][KD][BJ]
-    float* sds1 = sds + 2 * MMQ_KD * MMQ_BI;            // q6_K: second 16-sub
-    float* sdm = sds1 + 2 * MMQ_KD * MMQ_BI;
+    int* qb = qa + 2 * KD * (MMQ_BI * MMQ_WS);      // [2][KD][BJ*WS]
+    int* ssa = qb + 2 * KD * (MMQ_BJ * MMQ_WS);     // [2][KD][BI]
+    float* sda = reinterpret_cast<float*>(ssa + 2 * KD * MMQ_BI);
+    float* sds = sda + 2 * KD * MMQ_BI;             // [2][KD][BJ]
+    float* sds1 = sds + 2 * KD * MMQ_BI;            // q6_K: second 16-sub
+    float* sdm = sds1 + 2 * KD * MMQ_BI;
 
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
@@ -274,23 +274,23 @@ __global__ void __launch_bounds__(256) mmq_nt_kernel(
     const int j0w = wm * 16;
     const int nb32 = id >> 5;
     const int nchunk = id >> 5;
-    const int nktile = (nchunk + MMQ_KD - 1) / MMQ_KD;
+    const int nktile = (nchunk + KD - 1) / KD;
 
     float sum[16] = {0.0f};   // [nh][h][l]: 2 B-frags × 2 A-frags × 4 C regs
 
 #define MMQ_STAGE_TILE(kt, b)                                                   \
-    for (int kd = 0; kd < MMQ_KD; kd++) {                                       \
-        const int c = (kt) * MMQ_KD + kd;                                       \
+    for (int kd = 0; kd < KD; kd++) {                                       \
+        const int c = (kt) * KD + kd;                                       \
         if (c < nchunk) {                                                       \
             mmq_stage_a(q8x, a_cm, i0, nt, nb32, c,                             \
-                        qa + ((b) * MMQ_KD + kd) * (MMQ_BI * MMQ_WS),           \
-                        sda + ((b) * MMQ_KD + kd) * MMQ_BI,                     \
-                        ssa + ((b) * MMQ_KD + kd) * MMQ_BI);                    \
+                        qa + ((b) * KD + kd) * (MMQ_BI * MMQ_WS),           \
+                        sda + ((b) * KD + kd) * MMQ_BI,                     \
+                        ssa + ((b) * KD + kd) * MMQ_BI);                    \
             mmq_stage_b<TYPE>(W, wkm, j0, od, nb32, c, bstride,                 \
-                              qb + ((b) * MMQ_KD + kd) * (MMQ_BJ * MMQ_WS),     \
-                              sds + ((b) * MMQ_KD + kd) * MMQ_BJ,               \
-                              sdm + ((b) * MMQ_KD + kd) * MMQ_BJ,               \
-                              sds1 + ((b) * MMQ_KD + kd) * MMQ_BJ);             \
+                              qb + ((b) * KD + kd) * (MMQ_BJ * MMQ_WS),     \
+                              sds + ((b) * KD + kd) * MMQ_BJ,               \
+                              sdm + ((b) * KD + kd) * MMQ_BJ,               \
+                              sds1 + ((b) * KD + kd) * MMQ_BJ);             \
         }                                                                       \
     }
 
@@ -301,16 +301,16 @@ __global__ void __launch_bounds__(256) mmq_nt_kernel(
     for (int kt = 0; kt < nktile; ++kt, buf ^= 1) {
         if (kt + 1 < nktile) MMQ_STAGE_TILE(kt + 1, buf ^ 1)
 
-        for (int kd = 0; kd < MMQ_KD; kd++) {
-            const int c = kt * MMQ_KD + kd;
+        for (int kd = 0; kd < KD; kd++) {
+            const int c = kt * KD + kd;
             if (c >= nchunk) break;
-            const int* qat = qa + (buf * MMQ_KD + kd) * (MMQ_BI * MMQ_WS);
-            const int* qbt = qb + (buf * MMQ_KD + kd) * (MMQ_BJ * MMQ_WS);
-            const float* sdat = sda + (buf * MMQ_KD + kd) * MMQ_BI;
-            const int* ssat = ssa + (buf * MMQ_KD + kd) * MMQ_BI;
-            const float* sdst = sds + (buf * MMQ_KD + kd) * MMQ_BJ;
-            const float* sds1t = sds1 + (buf * MMQ_KD + kd) * MMQ_BJ;
-            const float* sdmt = sdm + (buf * MMQ_KD + kd) * MMQ_BJ;
+            const int* qat = qa + (buf * KD + kd) * (MMQ_BI * MMQ_WS);
+            const int* qbt = qb + (buf * KD + kd) * (MMQ_BJ * MMQ_WS);
+            const float* sdat = sda + (buf * KD + kd) * MMQ_BI;
+            const int* ssat = ssa + (buf * KD + kd) * MMQ_BI;
+            const float* sdst = sds + (buf * KD + kd) * MMQ_BJ;
+            const float* sds1t = sds1 + (buf * KD + kd) * MMQ_BJ;
+            const float* sdmt = sdm + (buf * KD + kd) * MMQ_BJ;
 
             // A fragments: 2× 16-token halves; B fragments: 2× 8-row halves.
             // Fragment word layout is the k32 one for every type; KSPLIT=2
@@ -427,17 +427,17 @@ extern "C" int cuda_shared_per_block_optin() {
 // truth shared by launch_mmq_nt and the Rust-side feasibility check (the
 // formula is owned by the kernel it serves; MMQ_BI/BJ/KD/WS are the tile
 // constants at the top of this file).
-static int mmq_dynamic_smem_bytes() {
-    return (2 * MMQ_KD * (MMQ_BI * MMQ_WS) + 2 * MMQ_KD * (MMQ_BJ * MMQ_WS)
-            + 2 * MMQ_KD * MMQ_BI + 4 * 2 * MMQ_KD * MMQ_BI)
+static int mmq_dynamic_smem_bytes(int kd) {
+    return (2 * kd * (MMQ_BI * MMQ_WS) + 2 * kd * (MMQ_BJ * MMQ_WS)
+            + 2 * kd * MMQ_BI + 4 * 2 * kd * MMQ_BI)
            * 4;
 }
 
-extern "C" int cuda_mmq_smem_bytes() { return mmq_dynamic_smem_bytes(); }
+extern "C" int cuda_mmq_smem_bytes(int kd) { return mmq_dynamic_smem_bytes(kd); }
 
-// #884: the KD this translation unit was compiled with, for the host-side
-// selector's "is the compiled constant the right one for this device?" check.
-extern "C" int cuda_mmq_kd_compiled() { return MMQ_KD; }
+// #884: the staging depths this translation unit instantiates, so the host
+// selector never asks for one that was not compiled.
+extern "C" int cuda_mmq_kd_supported(int kd) { return (kd == 4 || kd == 8) ? 1 : 0; }
 
 // #147: returns 1 = launched and accepted, 0 = refused (the dynamic-smem
 // opt-in failed or the launch errored; both are named at the site). The Rust
@@ -445,12 +445,15 @@ extern "C" int cuda_mmq_kd_compiled() { return MMQ_KD; }
 extern "C" int launch_mmq_nt(
     int type_id, const uint8_t* w, const uint8_t* q8, float* c,
     int nt, int od, int id, int q6_stride, cudaStream_t stream,
-    const uint8_t* wkm, int a_cm
+    const uint8_t* wkm, int a_cm, int kd
 ) {
     dim3 grid((nt + 63) / 64, (od + 63) / 64);
     // dynamic shared: qa+qb tiles, sda/sds/sds1/sdm (float) + ssa (int)
-    const int smem = mmq_dynamic_smem_bytes();
+    const int smem = mmq_dynamic_smem_bytes(kd);
     int ok = 0;
+    // #884: two staging depths are instantiated; every type keeps its own
+    // KSPLIT/HAS_OFF shape, so the dispatch is a 2-way outer switch over a
+    // per-type inner one. An unsupported `kd` is refused at the site.
 #define MMQ_LAUNCH(NAME, KERN)                                                       \
     do {                                                                             \
         if (minfer_smem_optin("attr:mmq_nt", NAME,                                   \
@@ -461,16 +464,26 @@ extern "C" int launch_mmq_nt(
             ok = minfer_launch_ok("launch:mmq_nt", NAME) ? 1 : 0;                    \
         }                                                                            \
     } while (0)
-    switch (type_id) {
-        case 0: MMQ_LAUNCH("mmq_nt_kernel<0,1,false>", (mmq_nt_kernel<0, 1, false>)); break;
-        case 1: MMQ_LAUNCH("mmq_nt_kernel<1,1,false>", (mmq_nt_kernel<1, 1, false>)); break;
-        case 2: MMQ_LAUNCH("mmq_nt_kernel<2,1,true>", (mmq_nt_kernel<2, 1, true>)); break;
-        case 3: MMQ_LAUNCH("mmq_nt_kernel<3,1,false>", (mmq_nt_kernel<3, 1, false>)); break;
-        case 4: MMQ_LAUNCH("mmq_nt_kernel<4,1,true>", (mmq_nt_kernel<4, 1, true>)); break;
-        case 5: MMQ_LAUNCH("mmq_nt_kernel<5,1,true>", (mmq_nt_kernel<5, 1, true>)); break;
-        case 6: MMQ_LAUNCH("mmq_nt_kernel<6,1,true>", (mmq_nt_kernel<6, 1, true>)); break;
-        default: MMQ_LAUNCH("mmq_nt_kernel<7,2,false>", (mmq_nt_kernel<7, 2, false>)); break;
+#define MMQ_TYPE_SWITCH(KDV)                                                          \
+    switch (type_id) {                                                                \
+        case 0: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",0,1,false>", (mmq_nt_kernel<KDV, 0, 1, false>)); break; \
+        case 1: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",1,1,false>", (mmq_nt_kernel<KDV, 1, 1, false>)); break; \
+        case 2: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",2,1,true>", (mmq_nt_kernel<KDV, 2, 1, true>)); break; \
+        case 3: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",3,1,false>", (mmq_nt_kernel<KDV, 3, 1, false>)); break; \
+        case 4: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",4,1,true>", (mmq_nt_kernel<KDV, 4, 1, true>)); break; \
+        case 5: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",5,1,true>", (mmq_nt_kernel<KDV, 5, 1, true>)); break; \
+        case 6: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",6,1,true>", (mmq_nt_kernel<KDV, 6, 1, true>)); break; \
+        default: MMQ_LAUNCH("mmq_nt_kernel<" #KDV ",7,2,false>", (mmq_nt_kernel<KDV, 7, 2, false>)); break; \
     }
+    if (kd == 4) { MMQ_TYPE_SWITCH(4) }
+    else if (kd == 8) { MMQ_TYPE_SWITCH(8) }
+    else {
+        // Refuse loudly: the Rust caller turns a 0 into an `Err` naming this site.
+        fprintf(stderr,
+                "minfer/cuda: launch_mmq_nt refused: staging depth %d is not instantiated "
+                "(only 4 and 8; see #884)\n", kd);
+    }
+#undef MMQ_TYPE_SWITCH
 #undef MMQ_LAUNCH
     return ok;
 }

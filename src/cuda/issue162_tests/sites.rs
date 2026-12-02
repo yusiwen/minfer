@@ -647,6 +647,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             st,
             std::ptr::null(),
             0,
+            4,
         );
     });
     // The two NB-BT launchers: `w_dsc`/`w_exp` selects the instantiation, and
