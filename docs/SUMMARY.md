@@ -291,6 +291,7 @@
         - [130 — #884 step 2: the MMQ staging depth is chosen by the device (LANDS)](./cuda_optimization_steps/130-mmq-kd-runtime-selection.md)
         - [131 — #882: the occupancy curve — four resident blocks win, `KD=2` is the default (LANDS)](./cuda_optimization_steps/131-mmq-kd2-four-blocks.md)
         - [132 — #882 phase 2a: 4-byte `cp.async` for the A staging — correct, no gain (REVERTED)](./cuda_optimization_steps/132-mmq-async-a-negative.md)
+        - [133 — #882 phase 2b: an 8-byte A-fragment read (`int2` pairs) — correct, no gain (REVERTED)](./cuda_optimization_steps/133-mmq-int2-a-negative.md)
 
 # Sampling and Chat Templates
 
