@@ -5,19 +5,20 @@
 > rebuilt once and then reused for every step** → the same loop runs unchanged
 > on the GPU backends (docs 14–15, which swap out the kernels *inside* the
 > loop, never the loop itself).
-> **Code**: the decode loop in `src/engine/generate.rs` (`generate` L75, the
-> plain loop L284–351, the speculative round loop L166–283, the repeat window
-> `REPEAT_LAST_N` L142 — the session's own copy is `conversation.rs:458` — the
+> **Code**: the decode loop in `src/engine/generate.rs` (`generate` :90, the
+> plain loop :322–394, the speculative branch :192–320, the repeat window
+> `REPEAT_LAST_N` :168 — the session's own copy is `conversation.rs:458` — the
 > stop gates `special.is_stop` (`src/models/mod.rs:350`) and
 > `sampler::match_stop_suffix` (`src/sampler.rs:120`)); the cached forward
-> `src/models/qwen2/graph.rs::forward_cached` (L460); the reuse decision
-> `src/graph/cache.rs::try_reuse` (L69); the params `src/graph/params.rs`
-> (`GraphParams` L88); the allocator's persistent KV regions `src/graph/alloc.rs`
-> (`alloc_graph` L513, `ensure_kv` L995); the per-step execution
-> `BackendScheduler::execute`; and the multi-turn session `src/conversation.rs`
-> (`user_turn` L760, `generate_assistant_with_logits` L1274). The CLI's own half
-> is the call and the presentation: `crates/minfer-cli/src/main.rs` (L1547–1754). Lines verified at
-> commit `2204738`.
+> `src/models/qwen2/graph.rs::forward_cached` (:469); the reuse decision
+> `src/graph/cache.rs::try_reuse` (:69); the params `src/graph/params.rs`
+> (`GraphParams` :88); the allocator's persistent KV regions `src/graph/alloc.rs`
+> (`alloc_graph` :513, `ensure_kv` :1003); the per-step execution
+> `BackendScheduler::execute` (:137); and the multi-turn session
+> `src/conversation.rs` (`user_turn` :803, `generate_assistant_with_logits`
+> :1379). The CLI's own half is the call and the presentation:
+> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `f6153cd`
+> (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -47,8 +48,10 @@ including the tokens the model itself just wrote. So the engine enters a loop:
 Step 2 is a full transformer forward — 24 layers, every weight matrix — but
 for **one** token instead of `nt`. That single-token forward is called a
 **decode step**, and the loop that repeats it is the **decode loop**. In
-`src/engine/generate.rs` it is a plain Rust `while` loop (`generate.rs:323`);
-everything dramatic about LLM inference — chatbots streaming words one at a
+`src/engine/generate.rs` the non-speculative path is a plain Rust `while`
+(`generate.rs:322`); with a draft engine the same per-token body sits in the
+speculative round loop (`:192–320`), which emits 1..=d+1 tokens per round.
+Everything dramatic about LLM inference — chatbots streaming words one at a
 time — is this loop running hundreds of times per second.
 
 Since #763 S6b that file *is* the loop: the decode control flow, the sampler
@@ -83,7 +86,7 @@ those params — it is input *data***. Equal params ⇒ identical graph ⇒ the
 cached graph, its backend assignment, its buffers, and above all its KV
 regions can be reused as-is; the only thing that changes per step is a handful
 of bytes written into the input nodes. The reuse decision itself is a
-six-field struct comparison in `GraphCache::try_reuse` (`cache.rs:`) —
+five-field struct comparison in `GraphCache::try_reuse` (`cache.rs:`) —
 no graph traversal, no node-by-node diff.
 
 That rule is why the KV regions must live *outside* the graph, in an allocator
@@ -171,10 +174,10 @@ Two structural things to notice before any code:
   *first*, from the logits the *previous* iteration's forward produced (or
   from prefill's logits on iteration one), and only then runs the forward
   that produces logits for the *next* iteration. The forward is the last
-  statement of the body — `ModelDef::forward`
+  statement of the body — `ModelDef::forward_graph_cached`
   (`src/engine/generate.rs:384`), not the first.
 - **The rebuild happens inside the first `forward`, invisibly.** The loop
-  calls `model.forward(...)` on every step; the cache check
+  calls `model.forward_graph_cached(...)` on every step; the cache check
   (`try_reuse`) is inside `forward_cached`. The loop never knows whether a
   given call rebuilt or reused — from the loop's point of view every step is
   "fill two small inputs, execute, get logits".
@@ -264,8 +267,11 @@ technicality:
 And then the third row is the payoff: step 2's params and step 3's params are
 *equal* — same `n_tokens`, same `n_out`, same `gtype`, same `cparams` — so
 every remaining decode step of the run takes the reuse branch and does zero
-structural work. Within one generation run there is **exactly one rebuild**
-(prefill → first decode) and **zero** after it.
+structural work. A plain single-shot run rebuilds **once** (prefill → first
+decode) and not again. A speculative run rebuilds per distinct `n_tokens`:
+the round loop's adaptive draft length changes `nt`, and `GraphParams.n_tokens`
+is part of the reuse identity, so the cache holds up to `MAX_CACHED_GRAPHS`
+shapes and alternates between them without re-assigning.
 
 It is worth being explicit about what does *not* appear in the comparison:
 the token ids, the positions, and `n_past`. Those are execution data, injected
@@ -318,7 +324,7 @@ second line of checks: `GraphCache::verify_structural`
 `verify_structural` (`cache.rs:`) compares two graphs built from equal params node by node
 (op, shape, dependencies) and is wired into tests, so a *non-deterministic*
 builder — the one way params-equality could lie — is caught in CI rather
-than in production. In release builds the six-field comparison is all there
+than in production. In release builds the five-field comparison is all there
 is, and it is enough *because* the builder is deterministic by contract
 (`src/models/qwen2/graph.rs:`: "deterministic in `params` — the reuse invariant").
 
@@ -454,7 +460,7 @@ lossless.
 
 **One forward call per step, five hidden phases.** The loop's single
 `model.forward_graph_cached(..., cache)` — `ModelDef::forward_graph_cached`
-(`src/engine/generate.rs:384`) — expands inside `forward_cached` into: build params (six fields) → try_reuse
+(`src/engine/generate.rs:384`) — expands inside `forward_cached` into: build params (five fields) → try_reuse
 (usually a hit) → fill 2–3 small inputs → one `scheduler.execute` walk → copy
 the output buffer back. On a rebuild step the same call additionally runs
 build → register → assign → fuse → alloc. The loop code has no idea any of that
@@ -1139,7 +1145,7 @@ never skip the build — the expensive half of the rebuild — so it saves
 nothing. The shipped design inverts the burden of proof: the *builder* is
 required to be deterministic in `GraphParams` (each architecture's `build`
 doc-comment carries the invariant, `src/models/qwen2/graph.rs:`), and once that
-contract holds, six field comparisons are a complete decision procedure.
+contract holds, five field comparisons are a complete decision procedure.
 The failure mode of the contract (a non-deterministic builder) is covered
 in debug builds by `verify_structural` (`cache.rs:`), which
 re-derives the graph and compares node-by-node — a test-only safety net
@@ -1165,11 +1171,11 @@ would zero the KV cache and chat would forget itself at every turn
 boundary; if it were a global keyed by nothing, two concurrent sessions
 (server mode, `OPENAI-CHAT-API-PLAN.md`) would share and corrupt each
 other's regions. Hence the three ownership tiers that exist in the tree:
-the CLI's plain mode uses a process-wide static cache (`graph_cache()`,
-`src/models/qwen2/graph.rs:` — one run, one session); the conversation engine holds a
-session-private cache (`conversation.rs:`, the `GraphEngine` `cache` field); the server hands each slot
-its own cache via `forward_graph_cached` (`models/mod.rs:`). Same
-mechanism, scoped ownership.
+there is no process-global cache any more (#799). The CLI constructs one
+`GraphCache` and hands it to `engine::generate`; the conversation engine owns a
+session-private cache (the `GraphEngine` `cache` field); the server gives each
+slot its own via `forward_graph_cached` (`models/mod.rs:265`). Same mechanism,
+caller-owned scope.
 
 **Positions as data — the founding decision.** The plan's first revision
 note tells the story of the alternative (`docs/COMPUTE-GRAPH-DESIGN.md`
@@ -1349,13 +1355,14 @@ the evidence is on stderr of any plain run.
   `kind` label).
   Compare a prefill dump against a decode dump (feed a 1-token prompt) to
   see exactly which nodes the rebuild adds or removes.
-- **`MINFER_GRAPH_DUMP=<dir>`.** Writes `logits_decode.f32` plus every
-  layer's `kv{ℓ}_decode.f32` *per step, overwritten in place*
-  (`src/models/qwen2/graph.rs:`). Each file is the full persistent region (fixed
-  2 MiB for 0.5B at `--n-ctx 4096`), so across steps you watch the *valid
-  prefix* of `kv0_decode.f32` grow — 512 B of new K values per step
-  (128 f32) — which is the append-only KV made tangible; the per-step
-  logits dumps let you diff GPU vs CPU decode runs layer by layer.
+- **`MINFER_GRAPH_DUMP=<dir>`.** Writes `logits_{decode|prefill}_{seq:05}.f32`
+  (a process-wide counter, so successive steps are *not* overwritten) plus every
+  layer's `kv{layer}k_{tag}.f32` and `kv{layer}v_{tag}.f32`
+  (`src/models/qwen2/graph.rs:707-745`). Each file is the full persistent
+  region (fixed 2 MiB for 0.5B at `--n-ctx 4096`), so across steps you watch the
+  *valid prefix* of the K/V files grow — 512 B of new K values per step
+  (128 f32) — which is the append-only KV made tangible; the per-step logits
+  dumps let you diff GPU vs CPU decode runs layer by layer.
 - **Unit tests.** `src/graph/cache.rs` covers the reuse contract directly:
   `reuse_requires_equal_params` (`cache/tests.rs:126` — n_tokens / gtype /
   weights_version changes all force rebuilds),

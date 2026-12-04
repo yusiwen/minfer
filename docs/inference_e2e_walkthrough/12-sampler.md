@@ -7,10 +7,12 @@
 > the sampler turns that list into a single integer — the next piece of text.
 > **Code**: `src/sampler.rs` (`apply_penalties` :71, `recent_window` :108,
 > `match_stop_suffix` :120, `apply_top_k` :141, `apply_top_p` :165,
-> `sample_temperature` :242, `sample_with_config` :1181) and its call site,
-> the decode loop in `crates/minfer-cli/src/main.rs` :1553–1791 (`GenParams` defaults :73–140,
-> seeded RNG :1566, sampling call :1729–1744, stop gates :1749–1768,
-> `is_stop_token` :1868) — lines verified at commit `15fa45c`.
+> `sample_temperature` :242, `sample_with_config_grammar` :1105,
+> `sample_with_config` :1202); the decode loop moved to
+> `src/engine/generate.rs` (:322–394), with the seeded RNG at :167, the sampling
+> call at :206 and the stop gates at :215–234. `GenParams` defaults live in
+> `crates/minfer-cli/src/main.rs:93-143`. Lines verified at `f6153cd`
+> (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -76,31 +78,57 @@ buffer to the next stage:
               ← the output of the last forward (docs 09–11)
      │
      ▼
- apply_penalties      repeat ×/÷ rule + frequency −count·f + presence −p
-                      one pass over the last-64 token window
-     │                (temp == 0? → greedy argmax here and skip the rest)
-     ▼
- apply_top_k          keep the k=40 highest logits, mask the rest to −∞
+ apply_logit_bias     (optional) per-token additive bias
      │
      ▼
- apply_top_p          nucleus: keep the smallest set of tokens whose softmax
-     │                probability sums ≥ p (0.95); mask the rest to −∞
-     ▼
- sample_temperature   logits × 1/temp (0.8) → softmax → multinomial draw
-     │                ← one uniform random number from StdRng(seed = 42)
-     ▼
- SampledToken { token_id: u32, logit: f32 }
+ apply_penalties      repeat ×/÷ + frequency −count·f + presence −p
+                      over the last-64 token window
      │
      ▼
- stop gates           is_stop_token(eos/<|im_end|>)?  match_stop_suffix()?
-     │                generated.len() < n_predict?
+ apply_dry            (optional) DRY n-gram penalty
+     │
+     ▼
+ grammar mask         (optional) F2 pushdown-automaton token mask
+     │
+     ▼
+ greedy shortcut      temp == 0 → argmax, skip every stage below
+     │
+     ▼
+ top_k → typical → top_p → min_p → XTC
+     │                (each optional; top_k defaults to 40, the rest are no-ops)
+     ▼
+ temperature ×1/temp → softmax → multinomial draw
+     │                or mirostat (mutually exclusive; temperature is ignored)
+     ▼
+ SampledToken { token_id: u32 }
+     │
+     ▼
+ stop gates           special.is_stop(eos/<|im_end|>/<|eot_id|>/<|eom_id|>)?
+     │                match_stop_suffix()?  generated.len() < n_predict?
      ▼
  decode_bytes → stdout  ·  doc 13 feeds token_id back into the graph
 ```
 
 Everything before the last box is deterministic arithmetic on the logits.
-The single random element is one uniform number per generated token. Fix
-that number stream (the seed) and the entire run becomes reproducible.
+The single random element is one uniform number per generated token (XTC's
+keep/discard coin is drawn from the same stream). Fix that number stream (the
+seed) and the entire run becomes reproducible.
+
+Only the penalty pass, top-k, top-p and temperature are on by default. The
+full order — the one the code implements — is:
+
+`logit bias → penalties → DRY → grammar mask → greedy shortcut → top-k →
+typical → top-p → min-p → XTC → temperature | mirostat`
+
+Each optional stage is a no-op until configured, and each has a CLI flag
+(doc 01 collects them, `src/sampler.rs:360-455` defines the defaults):
+`--logit-bias`; `--dry-multiplier`/`--dry-base`/`--dry-allowed-length`/
+`--dry-penalty-last-n`/`--dry-sequence-breaker(s)`; `--grammar`/`--json-schema`;
+`--typical`; `--min-p`; `--xtc-probability`/`--xtc-threshold`;
+`--mirostat`/`--mirostat-tau`/`--mirostat-eta`/`--mirostat-m`. Two interactions
+are refusals rather than clamps: `--spec-draft` refuses mirostat, and
+`--spec-draft` plus a grammar is refused. The grammar mask sits **before** the
+greedy shortcut, so `--greedy` still honours a constraint.
 
 ### 2.2 From logits to a probability distribution: softmax
 
@@ -162,7 +190,7 @@ minfer's default is llama.cpp's: **temp = 0.8** — mildly random. The rest of
 the pipeline (penalties, top-k, top-p) exists to make that randomness
 *tasteful*: fair over plausible candidates, rigged against degenerate ones.
 
-### 2.4 Stage 1 — penalties: teaching the model not to repeat itself
+### 2.4 Penalties: teaching the model not to repeat itself
 
 The first filter looks at the last **64** generated-or-prompted tokens (the
 *window*; llama.cpp calls the setting `repeat_last_n` and 64 is its default)
@@ -222,7 +250,7 @@ window, then one mutation per *distinct* token — at most 64 hash entries and
 64 logit writes per generated token, i.e. microseconds against the
 milliseconds the forward pass costs.
 
-### 2.5 Stage 2 and 3 — top-k and top-p: pruning the long tail
+### 2.5 Top-k and top-p: pruning the long tail
 
 After penalties, the distribution still spans the whole vocabulary. Most of
 those 151,936 candidates are nonsense — misspellings, lone bytes from the
@@ -270,7 +298,7 @@ to −∞ and leaves the winners' raw logits untouched. Why that distinction is
 load-bearing is §3.3's third design question — short version: the final
 softmax has not happened yet, and it still needs the real logits.
 
-### 2.6 Stage 4 — temperature, the final softmax, and the draw
+### 2.6 Temperature, the final softmax, and the draw
 
 Everything so far *selected* candidates. The last stage *weights* them and
 picks one. Three sub-steps, all in `sample_temperature`
@@ -330,11 +358,13 @@ picks one. Three sub-steps, all in `sample_temperature`
 The sampler produces a token; the loop decides whether to keep going. Three
 gates, checked in this order each step (`crates/minfer-cli/src/main.rs:`):
 
-1. **Stop tokens.** `is_stop_token(id, &special)` — true when the sampled id
-   equals the model's **eos** (end of sequence) token or `<|im_end|>` (doc
-   04: both come from GGUF metadata via `ModelDef::special_tokens()`). When
-   the model emits its own "I'm done" marker, the loop breaks and the marker
-   is *not* appended or printed. This is the normal ending of an answer.
+1. **Stop tokens.** `special.is_stop(id)` — true when the sampled id equals the
+   model's **eos** (end of sequence) token, or any declared `im_end` / `eot` /
+   `eom` role (doc 04: all from GGUF metadata via
+   `ModelDef::special_tokens()`). When the model emits its own "I'm done"
+   marker, the loop breaks and the marker is *not* appended or printed. This is
+   the normal ending of an answer; the Llama family's `<|eot_id|>` and
+   `<|eom_id|>` end here too.
 2. **Stop strings.** The user can pass `--stop "some text"` (repeatable).
    Each step appends the new token's decoded bytes to a buffer `full`, and
    `match_stop_suffix(&full, &stop_refs)` asks: does the accumulated stream
@@ -367,13 +397,11 @@ finds every possible match exactly once, in O(len(stop)) time.
 | `params.top_p` | `f32`, default 0.95 | :69 |
 | `params.repeat_penalty` | `f32`, default 1.1 | :70 |
 | `params.frequency_penalty` / `presence_penalty` | `f32`, defaults 0.0 | :71-72 |
-| `prev_tokens` | `&[u32]`, ≤ 64 entries | sliding window: prompt tail (`recent_window(&input_ids, 64)`, :847) + every generated token so far (:903-907) |
-| `rng` | `&mut StdRng`, seeded once at :845 | `seed_from_u64(params.seed)`, default 42 |
+| `prev_tokens` | `&[u32]`, ≤ 64 entries | sliding window: prompt tail (`recent_window(&p.tokens, 64)`, `generate.rs:169`) + every generated token so far (`:215-221`) |
+| `rng` | `&mut StdRng`, seeded once at `generate.rs:167` | `seed_from_u64(p.seed)`, default 42 |
 
-**Out**: a `SampledToken { token_id: u32, logit: f32 }` (`src/sampler.rs:`).
-Only `token_id` drives the loop; `logit` is result metadata (a sampled
-probability after the final softmax, actually — the field name is
-historical).
+**Out**: a `SampledToken { token_id: u32 }` (`src/sampler.rs:11-13`). The
+old `logit` field was removed; only `token_id` drives the loop.
 
 **The buffer contract** is the quiet star of the API: the sampler *mutates
 the caller's logits buffer in place* and returns only the tiny result
@@ -393,8 +421,8 @@ into `full` → stop-string gate → stream newly finished bytes → next forwar
 the stage order, elided only where a stage is long; the order *is* the design:
 
 ```rust
-// src/sampler.rs:1067 — the pipeline; `sample_with_config` (:1181) is the
-// unconstrained wrapper the CLI calls (`crates/minfer-cli/src/main.rs:1759`)
+// src/sampler.rs:1105 — the pipeline; `sample_with_config` (:1202) is the
+// unconstrained wrapper the decode loop calls (`src/engine/generate.rs:206`)
 pub fn sample_with_config_grammar<R: Rng>(
     logits: &mut [f32], cfg: &SamplerConfig, prev_tokens: &[u32],
     mirostat: &mut MirostatState, grammar: &mut Option<GrammarState>,
@@ -687,50 +715,31 @@ fresh `Vec` (§3.1).
 The gates run immediately after sampling, before anything is appended:
 
 ```rust
-// src/main.rs: (condensed to the sampler-adjacent lines)
-    while generated.len() < params.n_predict {
-        let sampled = match sampler::sample_with_config_grammar(
-            &mut logits,
-            &sampler_cfg,
-            &prev_tokens,
-            &mut mirostat,
-            &mut grammar_state,
-            &mut rng,
-        ) {
-            Ok(s) => s,
-            Err(e) => { eprintln!("\n[grammar] {e}"); break; }
-        };
-
-        if is_stop_token(sampled.token_id, &special) {
-            break;                                  // eos / <|im_end|>: silent stop
-        }
-        generated.push(sampled.token_id);
-        prev_tokens.push(sampled.token_id);
-        /* … window drain … */
-
-        // Stop-string detection on the FULL byte stream before emitting.
-        full.extend_from_slice(&tokenizer.decode_bytes(&[sampled.token_id]));
-        if let Some(cut) = sampler::match_stop_suffix(&full, &stop_refs) {
-            full.truncate(cut);                     // drop the stop string itself
-            if cut > emitted {
-                hi.feed(&full[emitted..]);          // flush bytes not yet streamed
-                emitted = full.len();
-            }
-            break;
-        }
-        if emitted < full.len() {
-            hi.feed(&full[emitted..]);              // stream newly finished bytes
-            emitted = full.len();
-        }
-```
-
-`is_stop_token` is the two-line sentinel (`crates/minfer-cli/src/main.rs:1021-1023`):
-
-```rust
-fn is_stop_token(id: u32, special: &models::SpecialTokens) -> bool {
-    id == special.eos || Some(id) == special.im_end
+// src/engine/generate.rs:206-221 (seed-token block; the plain loop repeats it)
+let sampled = sampler::sample_with_config(
+    &mut seed_logits,
+    &sampler_cfg,
+    &prev_tokens,
+    &mut mirostat,
+    &mut rng,
+);
+let mut next_token = sampled.token_id;
+let mut stop = false;
+if special.is_stop(next_token) {
+    stopped_by_eog = true;
+    stop = true;
+} else {
+    generated.push(next_token);
+    prev_tokens.push(next_token);
+    full.extend_from_slice(&decode_bytes(tokenizer, next_token));
+    /* … stop-string check on the full byte stream, then emit … */
 }
 ```
+
+`special.is_stop` is the sentinel (`src/models/mod.rs:350`): it matches `eos`
+plus the optional `im_end` / `eot` / `eom` roles — the llama-family stop set
+is not just two ids. The free `is_stop_token` wrapper survives only in the
+server (`crates/minfer-cli/src/server/chat.rs:44`).
 
 and `match_stop_suffix` is the byte-level tail check (`src/sampler.rs:`):
 
@@ -871,16 +880,23 @@ sorts, and reordering the caller's buffer would scramble the index→token
 mapping (:121-127). Copy-then-select keeps the mutation mask-only at the
 cost of one temp that dies at the end of the function.
 
-**6. Why this stage order — penalties → top-k → top-p → temperature?**
-Because it is llama.cpp's order, and each neighbor-pair has a reason.
-Penalties first, so a taxed token can also be pruned by k/p (and so greedy
-benefits). Top-k before top-p because it is the cheap O(n) pre-filter that
-guarantees top-p's softmax only ever handles ≤40 survivors — the reverse
-order would compute a full-vocab softmax for nothing. Temperature last,
-because it must shape the *final* set (§3 above), and because applying it
-earlier would change the probabilities top-p uses to draw the nucleus.
-The greedy shortcut (:301-303) sits where it does because penalties must
-run even when the stochastic stages are skipped.
+**6. Why this stage order?** The full order is
+`bias → penalties → DRY → grammar → greedy → top-k → typical → top-p → min-p →
+XTC → temperature | mirostat`, and the neighbor-pair reasons are:
+
+- Penalties and DRY first, so a taxed token can still be pruned by the
+  stochastic filters (and greedy benefits from them).
+- The grammar mask before the greedy shortcut, so `--greedy` still cannot
+  emit a token the grammar forbids.
+- Top-k before top-p because it is the cheap O(n) pre-filter that bounds the
+  survivors top-p's softmax ever sees (`--top-k 0` disables it, in which case
+  top-p does the full-vocab sort).
+- Typical and min-p between k and p because both prune on a distribution
+  property, and XTC last before the draw because it needs the final survivor
+  set and a coin.
+- Temperature last, because it shapes the *final* set and applying it earlier
+  would change the probabilities top-p uses. Mirostat replaces the
+  temperature/draw tail entirely and ignores `--temp`.
 
 ### 3.4 Pitfalls & invariants
 
