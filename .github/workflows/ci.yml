@@ -581,6 +581,16 @@ jobs:
         run: python3 scripts/check_doc_code_copies.py
       - name: The code-copy checker's own pass/fail cases
         run: python3 scripts/check_doc_code_copies.py --selftest
+      # #896: a chapter dates itself ("Lines verified at `<rev>`") and nothing checked the date.
+      # The walkthrough drifted three times between #524 and #896 while every locator gate stayed
+      # green: the pin was older than the code the chapter described. This gate requires the pin,
+      # resolves it, and fails when a `src/`/`crates/` file the chapter cites moved after it.
+      # Re-verifying the chapter and moving the pin is the S1-S8 pattern; editing the pin alone is
+      # what the gate cannot detect, which is why the message names the file and the commits.
+      - name: A chapter's verification pin must not predate the sources it cites
+        run: python3 scripts/check_doc_pins.py
+      - name: The doc-pin checker's own pass/fail cases
+        run: python3 scripts/check_doc_pins.py --selftest
       # #643: the reverse index, printed for the author — which live paragraphs cite a
       # file this PR changes. A report, never a gate: "no output" must not read as "no
       # impact", and the enforced half is the PR body's `## Doc impact` section.
