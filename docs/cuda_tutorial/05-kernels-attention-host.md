@@ -871,7 +871,7 @@ silent CPU fallback; backend assignment is decided at build time"
 (`docs/CUDA-TECH-PRIMER.md:312-314` (§7 "Synchronization discipline (GPU Safety, `docs/GP")); the design record states
 the rule (`docs/COMPUTE-GRAPH-DESIGN.md:1081-1083` (§9.2 "Eligibility") ); the assignment walkthrough gives the
 reason — a quiet fallback would mask the bug the guard exists to catch
-(`docs/inference_e2e_walkthrough/06-assign-fusion.md:113-114`).
+(`docs/inference_e2e_walkthrough/06-assign-fusion.md` §2).
 
 ## 4. Performance intuition
 
