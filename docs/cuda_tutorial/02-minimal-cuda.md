@@ -29,7 +29,7 @@ the language and runtime for those to read like prose.
 
 Throughout we anchor on one real model: **Qwen2.5-0.5B, hidden size 896, FFN
 (Feed-Forward Network) intermediate width 4864**. The walkthrough prints these
-shapes from the real graph (`docs/inference_e2e_walkthrough/05-graph-builder-ir.md:184-188` (§2 "The main event: one forward pass, node by node")
+shapes from the real graph (`docs/inference_e2e_walkthrough/05-graph-builder-ir.md` §2 "The main event: one forward pass, node by node"
 — `ffn_gate [896 -> 4864]`, `ffn_down [4864 -> 896]`) and from the GGUF
 (`docs/inference_e2e_walkthrough/02-gguf-load.md` §2 "Quantized sizing: 32 values in 18 bytes" — `token_embd.weight`
 `[896, 151936]`). Both numbers are small enough to do the arithmetic in your
@@ -839,7 +839,7 @@ Numbers, not adjectives. All shapes are Qwen2.5-0.5B decode (one token,
 **What an elementwise kernel costs.** `silu_f32` at `n = 4864` reads
 4864 × 4 B = 19.5 KB and writes 19.5 KB — **~38.9 KB of DRAM traffic per
 layer per step**, ~0.9 MB across the 24 transformer layers (Qwen2.5-0.5B is
-24 layers — `docs/inference_e2e_walkthrough/05-graph-builder-ir.md:161` (§2 "The main event: one forward pass, node by node")).
+24 layers — `docs/inference_e2e_walkthrough/05-graph-builder-ir.md` (§2 "The main event: one forward pass, node by node")).
 Compare the attention output projection (`attn_q`, an `[896, 896]` Q4_0
 weight ≈ 451 KB *per layer* — walkthrough doc 14,
 `docs/inference_e2e_walkthrough/14-metal-backend.md:49` (§2 "Why f32 activations on the GPU when the CPU quan")) and elementwise ops

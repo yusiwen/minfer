@@ -4,11 +4,12 @@
 > build (05). The weights are registered; nothing has run yet. This stage turns
 > the string you typed into the integer token list that every later document
 > operates on — the raw material of the whole rest of the series.
-> **Code**: `src/tokenizer.rs` (`Tokenizer::load` :353, `encode` :619,
-> `decode_bytes` :661), `src/template.rs` (`render_template` :603,
-> `render_messages` :494), `crates/minfer-cli/src/main.rs` (template block :1404-1439,
-> `get_chat_template` :2449, decode loop :1749-1768) — lines verified at commit
-> `15fa45c`.
+> **Code**: `src/tokenizer.rs` (`Tokenizer::load` :1186, `encode` :1873,
+> `decode_bytes` :2755), `src/template.rs` (`render_single_turn` :1330,
+> `render_template` :1303, `render_messages` :956),
+> `crates/minfer-cli/src/main.rs` (template block :1517-1548,
+> `get_chat_template` :2479); the decode loop this chapter used to cite moved to
+> `src/engine/generate.rs` (doc 12). Lines verified at `0f95fb8` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -259,9 +260,9 @@ They get special treatment at both ends of the pipeline:
 |---|---|---|
 | `tokenizer.ggml.tokens` | string array (~151,936 entries for Qwen) | `id_to_token: Vec<String>`, inverted into `vocab: HashMap<String,u32>` |
 | `tokenizer.ggml.scores` | f32 array | `id_to_score` (loaded for llama.cpp parity, unused) |
-| `tokenizer.ggml.token_type` | i32 array (1 normal, 3 control, 4 user-defined) | `id_to_type`, drives the special-token table |
+| `tokenizer.ggml.token_type` | i32 array (1 normal, 2 unknown, 3 control, 4 user-defined) | `id_to_type`, drives the special-token table |
 | `tokenizer.ggml.merges` | string array `"A B"` per merge, in rank order | `merges: HashMap<(String,String), usize>` — pair → rank |
-| `tokenizer.ggml.pre` | string (`qwen2`, `qwen35`, …) | `pre: PreTokenizer` — which rule `split()` applies (F7/#50). An unknown or missing value refuses the whole load |
+| `tokenizer.ggml.pre` | string (`qwen2`, `llama-bpe`, `gemma4`, …) | `pre: PreTokenizer` — which rule `split()` applies (F7/#50). Read only by the byte-level BPE engines (`gpt2` / `hybriddna` / `whitespace`); `gemma4` forces its rule (the file carries no key), and the SentencePiece/WordPiece engines never read it. An unknown value for an engine that reads it refuses the load |
 | `tokenizer.ggml.bos_token_id` / `eos_token_id` | u32 | `bos_token` / `eos_token` |
 | `tokenizer.chat_template` | one long string | passed to minijinja verbatim |
 
@@ -272,7 +273,7 @@ is baked into the weight shape), so the conversion tool writes the matching
 token table alongside it.
 
 The flow is: `&str` prompt + metadata → rendered `String` → `Vec<u32>` →
-`ctx = max(--n-ctx, ids.len())` (`crates/minfer-cli/src/main.rs`), which sizes the persistent
+`ctx = max(--n-ctx, ids.len()).min(max_seq_len)` (`src/engine/generate.rs:116`), which sizes the persistent
 KV regions once for the whole run → `forward(&ids, positions 0..n)` (doc 05+).
 During generation the direction reverses: one sampled id per step →
 `decode_bytes` → raw bytes → stdout/SSE. The template's token cost is real
@@ -287,44 +288,45 @@ The whole template stage in `crates/minfer-cli/src/main.rs` is deliberately smal
 out of metadata, render, encode:
 
 ```rust
-// src/main.rs — the whole CLI template stage (F7/#50)
-// === Chat template (need tokenizer for bos_token text) ===
+// src/main.rs:1517-1548 — the whole CLI template stage
+let bos_text = tokenizer
+    .id_to_token
+    .get(tokenizer.bos_token as usize)
+    .map(|s| s.as_str())
+    .unwrap_or("");
 let processed = if no_template {
     prompt.clone()
-} else if let Some(tmpl) = get_chat_template(&gguf_model.parts[0].data) {
-    let bos_text = tokenizer
-        .id_to_token
-        .get(tokenizer.bos_token as usize)
-        .map(|s| s.as_str())
-        .unwrap_or("");
-    // An unrenderable template refuses the run here, before inference —
-    // `validate` renders a canary conversation through it and a failure
-    // names the construct and the template line.
-    if let Err(e) = template::validate(&tmpl) {
-        eprintln!("Error: {}", e.message());
-        std::process::exit(1);
-    }
-    match template::render_template(&tmpl, &prompt, true, bos_text) {
-        Ok(p) => p,
+} else {
+    match template::render_single_turn(
+        get_chat_template(gguf_model.parts[0].data()).as_deref(),
+        chat_template_override.as_deref(),
+        &prompt,
+        bos_text,
+    ) {
+        Ok(r) => {
+            if r.chatml_notice {
+                eprintln!("{}", template::CHATML_NOTICE);
+            }
+            r.text
+        }
         Err(e) => {
             eprintln!("Error: {}", e.message());
             std::process::exit(1);
         }
     }
-} else {
-    eprintln!(
-        "Notice: this GGUF has no tokenizer.chat_template; using the generic ChatML renderer"
-    );
-    prompt.clone()
 };
-let input_ids = tokenizer.encode(&processed);
+let input_ids = match tokenizer.encode_checked(&processed) {
+    Ok(ids) => ids,
+    Err(e) => refuse(e),
+};
 ```
 Three branches, in priority order: `--no-template` bypasses everything and
 tokenizes the raw prompt (useful for base models and for comparing token
-counts); otherwise `get_chat_template` pulls `tokenizer.chat_template` from
-the GGUF metadata bytes (a tiny re-parse of metadata only —
-`crates/minfer-cli/src/main.rs`); with no template key at all, the raw prompt is used
-as-is. The literal `true` argument to `render_template` is
+counts); otherwise `render_single_turn` picks a `--chat-template <FILE>`
+override, else the GGUF's `tokenizer.chat_template` (a tiny re-parse of
+metadata only), else the **announced ChatML fallback** — `render_messages_opt(None, …)`
+plus `CHATML_NOTICE`, returned together so the notice and the prompt cannot
+disagree ([#596](https://github.com/yusiwen/minfer/issues/596)). The literal `true` argument to `render_template` is
 `add_generation_prompt` — §2.2 explained why it must always be on for a
 one-shot prompt. If the tokenizer produces zero ids, the run aborts: an empty
 token list would leave the graph builder with no tokens to embed.
@@ -401,11 +403,9 @@ Special tokens need one more data structure, and its comment explains the
 invariant:
 
 ```rust
-// src/tokenizer.rs, 172-179 (the <|im_start|>/<|im_end|>/eos
-// fallback inserts between, described in the text below)
-// Merge GGUF special tokens (type 3/4) with hardcoded fallbacks, then
-// group by first char with longest-first ordering inside each group
-// (an earliest-position, longest-match scan needs both).
+// src/tokenizer.rs:685 (`special_index`) — group by first char with
+// longest-first ordering inside each group (an earliest-position,
+// longest-match scan needs both).
 let mut special_by_first: HashMap<char, Vec<(String, u32)>> = HashMap::new();
 for (pat, id) in merged {
     let first = pat.chars().next().unwrap_or('\0');
@@ -416,11 +416,13 @@ for group in special_by_first.values_mut() {
 }
 ```
 
-The skipped middle starts from `special_tokens.clone()` and
-defensively inserts `<|im_start|>`, `<|im_end|>`, and the eos token *only when
-the GGUF did not already provide them* (`contains_key` guards): some converted
-models mark their specials as ordinary type-1 tokens, so minfer hardcodes the
-ChatML markers as fallbacks, and real metadata always wins. The resulting
+`special_tokens` is built from two sources only: every token whose declared
+`tokenizer.ggml.token_type` is 2 (unknown), 3 (control) or 4 (user-defined) —
+llama.cpp's predicate — and every id a declared role names
+(`SPECIAL_ROLE_KEYS`). The old hardcoded `<|im_start|>` / `<|im_end|>` / EOS
+fallbacks are **gone**: they fabricated tokens the vocabulary does not
+contain (on `DeepSeek-R1-Distill-Qwen-1.5B` they mapped two literal strings to
+id 0 and EOS, so text tokenized as tokens the model never had). The resulting
 `special_by_first` index buckets patterns by their first character; the encode
 scan (next) will jump straight to the bucket for the character it is looking
 at instead of testing every pattern against every position.
@@ -429,10 +431,10 @@ at instead of testing every pattern against every position.
 
 The top-level encode is a loop over "segments": text up to the next special
 token goes through BPE, the special token becomes a single id, repeat
-(`src/tokenizer.rs`, doc comment at :273-279):
+(`encode`, `src/tokenizer.rs:1873`):
 
 ```rust
-// src/tokenizer.rs (fn head at :280-283, final `result` at :309-310)
+// src/tokenizer.rs (encode at :1873)
 loop {
     // Find the earliest position where any special token starts.
     let mut earliest: Option<(usize, u32, usize)> = None; // (byte_pos, id, byte_len)
@@ -495,7 +497,7 @@ the merge table says.
 Then the merge loop itself:
 
 ```rust
-// src/tokenizer.rs (whole-piece shortcut at :218-221, lookup tail at :251-254)
+// src/tokenizer.rs (bpe_encode at :1736; the ignore_merges shortcut at :1809)
 loop {
     // Find the best merge (lowest rank)
     let mut best_rank: Option<usize> = None;
@@ -523,12 +525,13 @@ loop {
 ```
 
 Read it as: loop {scan every adjacent pair, keep the lowest-rank one, splice
-it}, until no pair is in the merge table. There is deliberately **no**
-"whole piece is already a vocab entry" shortcut (F7/#50 removed one): a
-vocabulary entry is not necessarily reachable through merges — Qwen3.5 holds a
-Devanagari cluster as one entry with no rank producing it, and every reference
-splits it — so the loop always starts from single characters, exactly like HF
-`tokenizers` and llama.cpp. After it, each surviving piece is looked up in the
+it}, until no pair is in the merge table. `ignore_merges` (set by the `llama-bpe` family and `lfm2`) **is** a
+whole-piece shortcut: a pre-split piece that is itself a vocabulary entry is
+emitted whole before the merge ranks (`llama-vocab.cpp:626-630`). For the
+engines with the flag off, the loop starts from single characters, exactly like
+HF `tokenizers` and llama.cpp: a vocabulary entry is not necessarily reachable
+through merges — Qwen3.5 holds a Devanagari cluster as one entry with no rank
+producing it — so a global shortcut would disagree with every reference. After it, each surviving piece is looked up in the
 vocab, and a piece that is not there falls back **one token per byte**
 (`byte_fallback`), which `Tokenizer::load` guarantees is possible by refusing a
 vocabulary that lacks any of the 256 byte tokens. The old tail mapped such a
@@ -591,12 +594,13 @@ And the consumer end — how the ids the sampler produces meet this decoder in
 the CLI decode loop (doc 13 walks the loop; here, only the tokenizer-relevant
 lines). The sampled id first runs the stop-sentinel check, then is recorded
 for the penalty window (`generated.push` / `prev_tokens.push`,
-`:903-907`):
+`src/engine/generate.rs:215-221`):
 
 ```rust
-// src/main.rs, 909-918
-if is_stop_token(sampled.token_id, &special) {
-    break;
+// src/engine/generate.rs:214-218
+if special.is_stop(next_token) {
+    stopped_by_eog = true;
+    stop = true;
 }
 
 // Stop-string detection on the FULL byte stream before emitting.
@@ -611,17 +615,18 @@ if let Some(cut) = sampler::match_stop_suffix(&full, &stop_refs) {
 }
 ```
 
-`special` came from `model.special_tokens()` (`crates/minfer-cli/src/main.rs`), and
-`is_stop_token` (`crates/minfer-cli/src/main.rs`) is the two-line sentinel check
-`id == special.eos || Some(id) == special.im_end` — the `SpecialTokens` struct
-itself is two fields (`eos`, `im_end: Option<u32>`, `src/models/mod.rs`).
+`special` came from `model.special_tokens()`, and the engine loop calls
+`SpecialTokens::is_stop` (`src/models/mod.rs:350`): `eos` plus the optional
+`im_end` / `eot` / `eom` roles. The struct is four fields, not two; the free
+`is_stop_token` wrapper survives only in the server
+(`crates/minfer-cli/src/server/chat.rs:44`).
 Note the byte-accumulation pattern: decoded bytes go into `full` *before*
-emission (the rest of the loop, `:919-922`, flushes newly completed bytes), so
+emission (the rest of the loop, `src/engine/generate.rs:230-234`, flushes newly completed bytes), so
 a stop string (`--stop "Let me think"`) that straddles two tokens is caught in
 the accumulated stream — the same byte-first philosophy as §2.4. The tokens
 handed to `prev_tokens` also feed the sampler's repeat-penalty window (doc
 12), so prompt *and* generated token ids influence penalties from the very
-first step (`crates/minfer-cli/src/main.rs`).
+first step (`src/engine/generate.rs:215-221`).
 
 ### 3.3 Design choices (why this shape and not another)
 
@@ -722,7 +727,7 @@ otherwise. Invariant: a new special-token source must join
 maps an unknown piece to one token per byte, and `Tokenizer::load` refuses a
 vocabulary that lacks any of the 256 byte tokens (F7/#50). Before that, a
 vocab/merges inconsistency silently yielded the vocabulary's first entry and one
-word of output was consistently garbage. The empty-encode guard in `crates/minfer-cli/src/main.rs`
+word of output was consistently garbage. The empty-encode guard in `crates/minfer-cli/src/main.rs:1548`
 still catches the louder "nothing encoded at all" failure.
 
 **Byte-decode invariant: no lossy conversion in the streaming path.** The
