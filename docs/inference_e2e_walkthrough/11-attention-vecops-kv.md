@@ -1,7 +1,7 @@
 # 11 · Attention, vec ops, and the KV cache
 
 > **Stage**: CPU matmul kernels (doc 10) → **this stage: every non-matmul op of the layer** → the sampler (doc 12).
-> **Code**: `src/vec_ops.rs` (`rms_norm_f32`, `vec_soft_max_f32`, `vec_silu_f32`, `mat_mul_f32`), `src/graph/cpu_backend.rs` (`cpu_rope`:857, the `KvcacheStore`/`KvcacheLoad`/`Attn` arms, `cpu_gqa_attn`:980, `attn_heads`:1101), `src/graph/builder.rs:607` (the `attn` node builder).
+> **Code**: `src/vec_ops/` (`rms_norm`, `softmax`, `silu`, `vec`), `src/graph/cpu_backend.rs` (`cpu_rope`:882, the `KvcacheStore`/`KvcacheLoad`/`Attn` arms at :329/:659/:675, `cpu_gqa_attn_runs`:1044, `attn_heads`:1127), `src/graph/builder.rs:607` (the `attn` node builder). Lines verified at `f728683` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -66,7 +66,7 @@ The matmuls are doc 10's job. This doc is steps 1–4 plus the ops that conditio
 
 Consider decode, step 100 (doc 13): one query token needs scores against the keys of tokens 0..99. The keys and values of tokens 0..98 were *already computed* on earlier steps — recomputing them would mean re-running `W_k`/`W_v` over the entire history every step, making step 100 cost as much as prefill of 100 tokens. Instead, the engine **stores every token's K and V rows as they are produced** and attention reads them back.
 
-That is the `kvcache_store` / `kvcache_load` node pair from doc 05, backed by doc 07's persistent per-layer regions: each layer owns two buffers (K and V) of `n_kv_embd × n_ctx` floats, and the store node writes this step's rows *at the positions the `positions` input carries*. "KV positions are data" — the write offset comes from an input, not from any internal counter — is what lets the same graph serve prefill (write 100 positions), decode (write 1 position), and multi-turn continuation (write positions 100..120 — doc 13's conversation path).
+That is the `kvcache_store` / `kvcache_load` node pair from doc 05, backed by doc 07's persistent per-layer regions: each layer owns two buffers (K and V) of `row_elems × n_ctx` words, and the store node writes this step's rows *at the cells the allocator resolved* (the `cells` input, C6). "KV positions are data" — the write offset comes from an input, not from any internal counter — is what lets the same graph serve prefill (write 100 positions), decode (write 1 position), and multi-turn continuation (write positions 100..120 — doc 13's conversation path).
 
 The cost arithmetic, concretely for Qwen2.5-0.5B (24 layers, `n_kv_embd = 128`): one position costs `128 floats × 4 B × 2 (K and V) × 24 layers = 24 KB` — the number doc 09 quoted. For Qwen3-4B (36 layers, `n_kv_embd = 1024`): `1024 × 4 × 2 × 36 = 288 KB` per position, i.e. **33.6 MB per layer at `n_ctx = 4096`** (doc 07's number). GQA (§2.4) is what keeps that from being much larger.
 
@@ -103,7 +103,7 @@ Docs 14/15 run the *same* formulas with different execution models; three deltas
 - **Shape**: the GPU attention kernels tile the (query, key) matrix and apply the softmax *online* — max and sum accumulate block-by-block instead of one full pass — the "flash attention" trick; the CPU path computes full rows because everything already fits in cache.
 - **Parallelism axis**: CPU splits by head (§3.3); CUDA additionally splits the KV dimension across blocks and reduces (`split-KV`), because a GPU has thousands of threads and only 14–40 heads to give them.
 
-The invariants survive all three deltas: positions are data, windows come from `pos[t]+1`, and store-before-attention still holds.
+The invariants survive all three deltas: rows are data, the window is an explicit input, and store-before-attention still holds.
 
 ## 3. Implementation
 
@@ -113,12 +113,12 @@ The invariants survive all three deltas: positions are data, windows come from `
 |---|---|---|
 | `RmsNorm` | `[nt][d]` f32 + `d` gains | `[nt][d]` f32 (aliases its input — doc 07) |
 | `RoPE` | q or k `[nt][n_head×hd]`, positions `[nt]` (I32-as-f32) | same buffer, rotated in place (aliases — doc 07) |
-| `KvcacheStore` | k `[nt][nkt]`, v `[nt][nkt]`, positions | the layer's persistent K/V regions at those positions |
+| `KvcacheStore` | k `[nt][nkt]`, v `[nt][nkt]`, `cells` | the layer's persistent K/V regions at those cells |
 | `KvcacheLoad` | nothing (a *view* of the K region) | nothing |
-| `Attn` | q `[nt][n_head·hd]`, the K/V regions, positions | `[nt][n_head·hd]` f32 |
+| `Attn` | q `[nt][n_head·hd]`, the K/V regions, positions, span | `[nt][n_head·hd]` f32 |
 | `Softmax` / `SiLU` / `Add` / `Mul` | elementwise f32 | elementwise f32 |
 
-`nkt` is the K/V row width (`n_kv_embd`); positions ride as I32-in-f32 bit patterns (doc 07's `fill_input_i32`), and every arm decodes them with `.to_bits() as usize`.
+`nkt` is the K/V row width (`n_kv_embd`) and `row_elems` its stored width under the engine's `KvFormat`; `cells` and `positions` ride as I32-in-f32 bit patterns (doc 07's `fill_input_i32`), decoded with `.to_bits() as usize`.
 
 ### 3.2 Key code
 
@@ -208,81 +208,120 @@ pub(crate) fn cpu_rope(x: &mut [f32], pos: &[usize], nh: usize, hd: usize,
 
 Worked example: `hd = 4` (`half = 2`), `base = 10⁴` → `freqs = [1.0, 10⁻¹]`. Token at `pos = 2`, pair 0: angle `2×1.0 = 2 rad` → `(x0,x1) ← (x0·cos2 − x1·sin2, x0·sin2 + x1·cos2)`. Pair 1 rotates 10× slower — exactly the "fine vs coarse" structure of §2.3.
 
-#### 3.2.3 The KV store / load pair — `cpu_backend.rs:142` and `:392`
+#### 3.2.3 The KV store / load pair — `cpu_backend.rs:329` and `:659`
 
-The store arm is where "KV positions are data" becomes memory writes:
+The store arm is where "KV rows are data" becomes memory writes:
 
 ```rust
-// src/graph/cpu_backend.rs: (core, abridged)
+// src/graph/cpu_backend.rs:329-391 (abridged)
 if let Op::KvcacheStore { layer } = &node.op {
-    let (k_id, v_id) = kv_pair.ok_or_else(...)?;          // doc 07's persistent regions
-    if k_id != out_buf { return Err("KV store out buffer must be the K region".into()); }
-    let nkt = node.out_shape[0];                           // K/V row width (n_kv_embd)
+    let nkt = match &node.meta { NodeMeta::Kvcache(m) => m.n_embd, ... };
+    let row_elems = self.kv_format.row_elems(nkt);   // packed Q8_0 is narrower
     let n_ctx = node.out_shape[1];
-    let nt = self.buffers[in_bufs[0]].len() / nkt;
-    let pos: Vec<usize> = self.buffers[in_bufs[2]].iter()
-                              .map(|b| b.to_bits() as usize).collect();  // I32-as-f32
-    let (k_dst, v_dst): (&mut [f32], &mut [f32]) = /* split_at_mut over the two regions */;
+    let nt = in_bufs[0].len / nkt;
+    // C6: the row input is the allocator-resolved `cells`, not `positions`
+    let pos: Vec<usize> = self.window(in_bufs[2]).iter()
+        .map(|b| b.to_bits() as usize).collect();
+    ...
     for t in 0..nt {
         let p = pos[t];
         if p >= n_ctx {
             return Err(format!("KV store position {p} >= n_ctx {n_ctx}"));  // ① hard error
         }
-        let ks = p * nkt;                                  // ② THE write offset
-        k_dst[ks..ks + nkt].copy_from_slice(&k_src[t * nkt..(t + 1) * nkt]);
-        v_dst[ks..ks + nkt].copy_from_slice(&v_src[t * nkt..(t + 1) * nkt]);
+        let ks = p * row_elems;                                          // ② THE write offset
+        if packed {
+            pack_q8_0_cell_into(&mut k_dst[ks..ks + row_elems], nkt, ...);
+        } else {
+            k_dst[ks..ks + row_elems].copy_from_slice(&k_src[t * nkt..(t + 1) * nkt]);
+        }
     }
 }
 ```
 
-Two things to internalize:
+Three things to internalize:
 
-- ② is the entire KV cache write: a `memcpy` of one K row and one V row to `position × row_width` inside the layer's persistent regions. No scaling, no math — the K/V rows arriving on `in_bufs[0..1]` were already computed by the `W_k`/`W_v` matmuls and rotated by RoPE.
-- ① is the doc 08 error contract in miniature: a position out of range is a **topology/contract violation**, so it returns `Err` and aborts the run — it never silently clamps and continues, because a clamped write would corrupt a *different* token's cache row and you would see it a thousand tokens later as subtly wrong text.
-- The **load** arm is one line (`cpu_backend.rs:392`): `Op::KvcacheLoad { .. } => Ok(())`. The load node's output buffer *is* the K region (doc 07 mapped it directly), so "loading" is a bookkeeping view — no data moves. The scheduler's build-order guarantee (doc 08) is what makes the view safe: this layer's store always executes before this layer's attention.
+- ② is the entire KV cache write: an f32 `memcpy` of one K row and one V row
+  — or one Q8_0 pack under a packed policy — to `cell × row_elems` inside the
+  layer's persistent regions. No scaling, no math: the rows arriving on
+  `in_bufs[0..1]` were computed by the `W_k`/`W_v` matmuls and rotated by RoPE.
+- The row input is the **`cells`** array the allocator resolved from the cell
+  store (C6), not the raw `positions` node. In the single-sequence identity
+  mapping `cells[t] == positions[t]`, which is why the arithmetic looks the
+  same; with several sequences it is not.
+- ① is the doc 08 error contract in miniature: a row out of range is a
+  contract violation, so it returns `Err` and aborts — never a silent clamp,
+  because a clamped write would corrupt a different token's row.
 
-#### 3.2.4 GQA attention — the `Attn` arm (`cpu_backend.rs:399`) and `attn_heads` (`:583`)
+The **load** arm is one line (`cpu_backend.rs:659`): `Op::KvcacheLoad { .. } => Ok(())`.
+The load node's output buffer *is* the K region (doc 07 mapped it directly),
+so "loading" is a bookkeeping view — no data moves. Build order (doc 08) is
+what makes the view safe: this layer's store always executes before this
+layer's attention.
 
-The node arm resolves the regions and computes one derived quantity — the *current* KV length:
+#### 3.2.4 GQA attention — the `Attn` arm (`cpu_backend.rs:675`) and `attn_heads` (`:1127`)
+
+The node arm resolves the regions and decodes the window:
 
 ```rust
-// src/graph/cpu_backend.rs: (core, abridged)
+// src/graph/cpu_backend.rs:675-757 (abridged)
 Op::Attn { .. } => {
-    let meta = ...;                                        // AttnMeta: n_head, hd, nkt, scale, layer
     let (k_id, v_id) = kv_pair.ok_or_else(...)?;           // this layer's K and V regions
-    let k_slice /*, v_slice */ = /* the two persistent regions, borrowed */;
-    let n_ctx = k_slice.len() / nkt;
-    let nkv = (0..nt).map(|t| ins[2][t].to_bits() as usize + 1).max()   // ① max position + 1
-                     .unwrap_or(0).min(n_ctx);
-    let pos: Vec<usize> = (0..nt).map(|t| ins[2][t].to_bits() as usize).collect();
-    cpu_gqa_attn(ins[0], k_slice, v_slice, &pos, nt, nkv,
-                 meta.n_head, meta.n_head_kv, meta.hd, meta.hd_kv, nkt, out, meta.scale)?;
+    let n_ctx = k_slice.len() / row_elems;
+    // E1/C8b: the allowed cells are an explicit input, not a bound derived
+    // from `positions` — one `[lo, hi)` range, or a list of cell runs.
+    let (runs, off) = decode_window(ins[3], nt, n_ctx)?;
+    if self.kv_format.is_packed() {
+        // Fused Q8_0 read (`cpu_gqa_attn_runs_q8`, :1222); a head narrower than
+        // one block falls back to a dequantized scratch window.
+        return cpu_gqa_attn_runs_q8(ins[0], k_slice, v_slice, &runs, &off, ...);
+    }
+    cpu_gqa_attn_runs(ins[0], k_slice, v_slice, &runs, &off, ...)?;
 }
 ```
 
-① is the causal mask in data form: the attention window is `max(positions) + 1` — during prefill of 100 tokens that is 100; during decode at position 100 it is 101. There is no mask tensor anywhere; the window *is* the mask, derived from the same positions input the store used. (builder.rs: documents the contract: `vl = pos[t]+1`.)
+The window is an **input** (`attn_span`, or a `kv_map` list of cell runs),
+resolved by the allocator from the cell store and validated by
+`decode_window`. There is no mask tensor: the window *is* the mask. For one
+sequence starting at 0 it is exactly `[0, pos[t]+1)` per token — what the old
+`max(positions)+1` derivation produced — and with several sequences or a
+shared prefix it is a list, which positions alone cannot express.
 
-`cpu_gqa_attn` (`:503`) validates the head geometry (`hd < hd_kv` → `Err` — the Qwen3 decoupled-dims guard from §1), then farms head ranges to the same thread pool as the matmuls (`kernel::par_for`, doc 10), each worker with a private scores buffer. Heads never reduce against each other → bit-identical at any thread count, the same invariant as doc 10's row ownership. Single-threaded fallback when `--threads 1` or `n_head < 2`.
+`cpu_gqa_attn_runs` (`:1044`) validates the head geometry (`hd < hd_kv` →
+`Err`, the Qwen3 decoupled-dims guard from §1), then farms head ranges to the
+same thread pool as the matmuls (`kernel::par_for`, doc 10), each worker with
+a private scores buffer. Heads never reduce against each other → bit-identical
+at any thread count. (`cpu_gqa_attn` at `:1006` is the one-range reference
+form and is `#[cfg(test)]`-only.)
 
 The per-head worker does the math of §2.1:
 
 ```rust
-// src/graph/cpu_backend.rs: (core loop, abridged; runs per head range via par_for)
-let gqa = c.nh / c.hk;                                     // e.g. 14/2 = 7
+// src/graph/cpu_backend.rs:1127-1185 (abridged)
 for h in h0..h1 {                                          // this worker's query heads
     let hk = h / gqa;                                      // ① my shared kv head
     for t in 0..c.nt {
-        let vl = (*c.pos.add(t) + 1).min(c.nkv);           // ② causal window for token t
-        for kv in 0..vl {
-            let s = vec_dot_f32(c.hd_kv, &q_row, &k_row(kv)) * c.scale;   // ③ score
-            scrs[kv] = s; if s > mx { mx = s; }            //    (max tracked on the fly)
+        let (o0, o1) = (*c.off.add(t), *c.off.add(t + 1));
+        let vl: usize = (o0..o1).map(|i| (*c.runs.add(i)).1).sum();  // ② this token's window
+        let mut i = 0;
+        for r in o0..o1 {
+            let (cell, len) = *c.runs.add(r);
+            for kv in cell..cell + len {
+                scrs[i] = vec_dot_f32(c.hd_kv, q_row, k_row(kv)) * c.scale;  // ③ score
+                if scrs[i] > mx { mx = scrs[i]; }
+                i += 1;
+            }
         }
-        for kv in vl..c.nkv { scrs[kv] = f32::NEG_INFINITY; }             // ④ mask = −∞
-        let sm = vec_soft_max_inplace_f32(c.nkv, &mut scrs, mx);          // ⑤ softmax
-        vec_scale_f32(c.nkv, &mut scrs, (1.0 / sm) as f32);
+        let sm = vec_soft_max_inplace_f32(vl, &mut scrs, mx);            // ⑤ softmax over vl
+        let is = (1.0 / sm) as f32;
+        vec_scale_f32(vl, &mut scrs, is);
         out_row.fill(0.0);
-        for kv in 0..c.nkv {                                              // ⑥ weighted V sum
-            vec_muladd_f32(c.hd_kv, out_row, &v_row(kv), scrs[kv]);
+        let mut i = 0;
+        for r in o0..o1 {                                                 // ⑥ weighted V sum,
+            let (cell, len) = *c.runs.add(r);                             //    same window
+            for kv in cell..cell + len {
+                vec_muladd_f32(c.hd_kv, out_row, v_row(kv), scrs[i]);
+                i += 1;
+            }
         }
     }
 }
@@ -290,26 +329,41 @@ for h in h0..h1 {                                          // this worker's quer
 
 Walk it against §2.1:
 
-- ①: GQA's only appearance in the code — one integer division mapping query head → kv head (0.5B: heads 0–6 read kv head 0, heads 7–13 read kv head 1).
-- ②③: scores are `q·k × scale` over the causal window `vl = pos[t]+1`.
-- ④: tokens beyond the window get `-INF` scores rather than a shorter loop — see ⑥ for why that is safe *and* cheap.
-- ⑤: softmax with max subtraction (§3.2.5). Weights now sum to 1.
-- ⑥: the output is the weighted sum of V rows. The loop runs over **all** `nkv` rows, including masked ones — their softmax weight is exactly `exp(−∞ − mx) = 0.0`, and `0.0 × v = 0.0` contributes nothing. Unwritten region bytes would be zeros even if read, so there is no uninitialized-memory hazard either.
+- ①: GQA's only appearance in the code — one integer division mapping query
+  head → KV head (0.5B: heads 0–6 read KV head 0, heads 7–13 read KV head 1).
+- ②③: scores are `q·k × scale` over **this token's own window** — one range in
+  the common case, a list of runs for a shared prefix.
+- ④: there is no masked-tail step any more. The softmax and the V
+  accumulation both run over exactly `vl` scores. The old code padded to a
+  batch-wide `nkv` with `-INF` and looped over all of it; the comment in the
+  code records the measurement that killed it — a 6-token and a 13-token
+  batch diverged from layer 3 on, because every reduction's *length* depended
+  on how many tokens the batch held.
+- ⑤: softmax with max subtraction (§3.2.5). Weights sum to 1.
+- ⑥: the V accumulation walks the same runs, so a token's result is a function
+  of its own window and nothing else — incremental prefill and decode
+  reproduce a single-shot prefill bitwise.
 
-Worked example (one query head, `hd_kv = 4`, GQA 1:1 for simplicity). Query at `pos = 1` (the second token); cache holds K rows `k0 = [1,0,0,0]`, `k1 = [0,1,0,0]`, V rows `v0 = [1,2,0,0]`, `v1 = [3,4,0,0]`; `q = [1,1,0,0]`, `scale = 1/√4 = 0.5`; suppose the KV region is sized for 3 (`nkv = 3`) so there is a *masked* third slot:
+Worked example (one query head, `hd_kv = 4`, GQA 1:1 for simplicity). Query at
+`pos = 1` (the second token); the cache holds K rows `k0 = [1,0,0,0]`,
+`k1 = [0,1,0,0]`, V rows `v0 = [1,2,0,0]`, `v1 = [3,4,0,0]`;
+`q = [1,1,0,0]`, `scale = 1/√4 = 0.5`; the region is sized for 3 cells but
+this token's window is 2:
 
 ```text
-vl = pos+1 = 2                          (token 1 may see tokens 0 and 1)
-score0 = q·k0 × 0.5 = 1 × 0.5 = 0.5
-score1 = q·k1 × 0.5 = 1 × 0.5 = 0.5
-score2 = −∞                             (④ masked: beyond the causal window)
-softmax([0.5, 0.5, −∞]) = [0.5, 0.5, 0.0]
-out = 0.5·v0 + 0.5·v1 + 0.0·v2 = [2.0, 3.0, 0.0, 0.0]
+vl = 2                                  (token 1 may see cells 0 and 1)
+score0 = q·k0 × 0.5 = 0.5
+score1 = q·k1 × 0.5 = 0.5
+softmax([0.5, 0.5]) = [0.5, 0.5]
+out = 0.5·v0 + 0.5·v1 = [2.0, 3.0, 0.0, 0.0]
 ```
 
-A query aligned equally with both cached keys blends both values. Change the query to `[1,0,0,0]` and score0 wins (0.5 vs 0.0 after scale → softmax ≈ [0.73, 0.27, 0.0]) and the output tilts toward `v0` — that *tilting* is, mechanically, all "attention" is.
+A query aligned equally with both cached keys blends both values. Change the
+query to `[1,0,0,0]` and score0 wins (0.5 vs 0.0 after scale → softmax ≈
+[0.73, 0.27]) and the output tilts toward `v0` — that *tilting* is,
+mechanically, all "attention" is.
 
-**The same example one step later (decode).** Suppose step 3 now emits token at `pos = 2` with `q2 = [0,1,1,0]`; the store arm appends `k2 = [1,1,0,0]`, `v2 = [5,0,0,0]` at offset `2 × nkt` (② in §3.2.3); the attention arm re-derives `nkv = max(2)+1 = 3`. Nothing about the graph changed — the *positions input* grew by one element, and the window grew with it:
+**The same example one step later (decode).** Suppose step 3 now emits token at `pos = 2` with `q2 = [0,1,1,0]`; the store arm appends `k2 = [1,1,0,0]`, `v2 = [5,0,0,0]` at offset `2 × nkt` (② in §3.2.3); the attention arm's window grows by one cell (one more run element). Nothing about the graph changed — the *window input* grew with the sequence:
 
 ```text
 token 0 sees:  vl = 1  →  [w0]                     (still blind to 1, 2)
@@ -351,7 +405,7 @@ It is the FFN's activation (doc 05's `silu(gate) × up`); doc 06 fused it into `
 
 **Why is attention the op everything else serves?** Every matmul is per-token: token *t*'s matmul output depends only on token *t*'s input row. Attention is the only op whose output depends on **other tokens** — that is where the model's ability to relate words to each other lives, and it is the only reason the engine needs positions, a causal window, and a cross-call cache. Remove attention and the remaining stack is just per-token transforms that a single forward could do in any order.
 
-**Why length-as-mask instead of a mask matrix?** llama.cpp-style engines could build an `[nt, nt]` additive mask; minfer derives the window from positions (`nkv = max(pos)+1`, `vl = pos[t]+1`). That is cheaper (no mask buffer, no per-score mask add), it composes with multi-turn continuation for free (a resumed sequence's positions just continue — doc 13), and it keeps the "positions are data" invariant doing double duty. The −∞ tail (④) is the one concession, and it exists so the softmax normalize step can treat scores as one fixed-length buffer.
+**Why an explicit window instead of a mask matrix?** llama.cpp-style engines could build an `[nt, nt]` additive mask; minfer carries the window as an input (`attn_span`, or a `kv_map` list of cell runs) and softmaxes exactly it. That is cheaper (no mask buffer, no per-score mask add), it composes with multi-turn continuation (a resumed sequence's cells just continue — doc 13), and unlike a single `max(pos)+1` it can express several sequences or a shared prefix. There is no `-INF` tail to normalize over any more.
 
 **Why store K/V at input-carried positions instead of an internal `n_past` counter?** A counter inside the store would make the graph's *behavior* depend on hidden execution state — the second decode step would write somewhere else than the first, with identical topology. With positions as data, the same rebuilt graph is correct for prefill, for decode, and for resuming a saved conversation (doc 13's `conversation.rs` just continues the position sequence); doc 07's reuse invariant stays intact.
 
@@ -365,12 +419,12 @@ It is the FFN's activation (doc 05's `silu(gate) × up`); doc 06 fused it into `
 
 ### 3.4 Pitfalls & invariants
 
-- **`positions[i] < n_ctx` is a caller obligation** — the store arm enforces it with `Err` (① in §3.2.3); doc 09 showed the CLI's double clamp making that hold. Silent clamping would be a data-corruption bug.
+- **A resolved cell must be `< n_ctx`** — the store arm enforces it with `Err` (① in §3.2.3), and the allocator's cell store refuses to resolve one that is not. Silent clamping would be a data-corruption bug.
 - **Store must execute before the attention that reads the region** — guaranteed only by build-order execution (doc 08's invariant 5); a "smart" reordering that hoisted attention above store would read stale rows. This is why `kvcache_store`/`kvcache_load` are explicit nodes rather than hidden side effects.
 - **RoPE styles are model-level, not per-call** — mixing `NonInterleaved` and `Interleaved` on one model silently produces wrong scores with plausible magnitudes; it was suspect #1 in the Qwen2.5 bring-up (`docs/DEBUGGING-PLAN.md` H1) precisely because nothing crashes.
-- **The attention window derives from positions, never from a counter** — if you find yourself reaching for `n_past` inside a kernel, you are breaking the reuse invariant (docs 05/07).
+- **The attention window is an input, never a counter** — `attn_span`/`kv_map`, resolved by the allocator. If you find yourself reaching for `n_past` inside a kernel, you are breaking the reuse invariant (docs 05/07).
 - **Softmax needs the max first** — skipping the subtraction works on toy inputs and overflows on real logits (score magnitudes grow with context); the AVX2 path preserves the same subtract-then-exp order.
-- **Masked V rows are multiplied by exactly 0.0** — any change to the −∞ masking that produced NaN (`−∞ × 0` patterns) would poison the output; `exp(−∞)` → `0.0` is the behavior the tail loop relies on.
+- **There is no padded reduction any more** — the softmax and the V accumulation both loop over exactly the token's window, so the old `exp(−∞) = 0.0` argument is no longer load-bearing. If a padded reduction is ever reintroduced, that is the trap: an `−∞` score multiplied by a zero V element can produce NaN depending on order.
 - **`bsums`-style exactness discipline applies here too** — the Q8_K `bsums` lesson of doc 10 (sums computed from the *saturated* integers) has its mirror in attention: `1/sm` normalization happens once, outside the V accumulation, so every worker's output matches the single-threaded order bit for bit.
 
 ## 4. Observe & verify
@@ -388,7 +442,7 @@ It is the FFN's activation (doc 05's `silu(gate) × up`); doc 06 fused it into `
 - [08 — Scheduler](08-scheduler-execute.md) — the build-order guarantee that orders store before attention.
 - [10 — CPU matmul](10-cpu-matmul-kernels.md) — the `W_q/W_k/W_v/W_o` projections around these ops; the shared thread pool; the Q8_K `bsums` exactness lesson.
 - [12 — Sampler](12-sampler.md) — the next stage: what happens to the logits the last layer produces.
-- [13 — Decode loop](13-decode-loop-graph-reuse.md) — the cache in action: one position written per step, `nkv` growing by one.
+- [13 — Decode loop](13-decode-loop-graph-reuse.md) — the cache in action: one row written per step, the window growing by one cell.
 - [14](14-metal-backend.md)/[15](15-cuda-backend.md) — the same attention on GPU (flash/split variants on Metal; split-KV on CUDA).
 - `docs/COMPUTE-GRAPH-DESIGN.md` §17 deviations 4/5 — the KV layout and `pos`-input decisions this doc's mechanics implement.
 

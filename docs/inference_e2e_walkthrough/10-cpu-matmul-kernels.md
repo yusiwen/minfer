@@ -1,7 +1,7 @@
 # 10 · CPU matmul: quantized weights × Q8_0 activations
 
 > **Stage**: prefill invoked (doc 09) → **this stage: inside a CPU `MatMul` node** → attention and vec ops (doc 11).
-> **Code**: `src/kernel.rs` (`cpu_quant_matmul_f32`, `mm_rows`, the thread pool, `embed_tokens`), `src/quants.rs` (`quantize_row_q8_0`, `quantize_row_q8_k_buf`, the `dot_*` kernels), `src/block.rs` (block layouts).
+> **Code**: `src/kernel/` (`dispatch.rs`'s `cpu_quant_matmul_f32`, `pool.rs`'s `mm_rows` and thread pool, `embed.rs`'s `embed_tokens`), `src/quants/` (`quantize_row_q8_0`, `quantize_row_q8_k_buf`, the `dot_*` kernels), `src/block.rs` (block layouts). Lines verified at `f728683` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -145,7 +145,7 @@ pub fn cpu_quant_matmul_f32(w: &Tensor, x: &[f32], out: &mut [f32],
 
 The two activation formats of §2.4 are chosen *here*, once, so no call site can ever pair the wrong kernel with the wrong activation bytes.
 
-**The row kernel: `mm_rows`.** One function handles every weight type; the type only changes the byte arithmetic and which `dot_*` gets called:
+**The row kernel: `mm_rows`.** One function handles every *quantized* weight type; the type only changes the byte arithmetic and which `dot_*` gets called. (f32/f16/bf16 weights never reach it — the backend's `MatMul` arm dispatches those to `mat_mul_f32`/`mat_mul_f16`/`mat_mul_bf16` first.)
 
 ```rust
 // src/kernel/pool.rs: (Q4_0 arm; the other 7 arms are the same shape)
@@ -421,7 +421,7 @@ match job {
 pool.done.fetch_add(1, Ordering::SeqCst);
 ```
 
-The design (kernel.rs comment block, lines ~274–287):
+The design (`src/kernel/pool.rs:3-12`):
 
 - Workers are spawned **once**, lazily, by `get_pool` (`OnceLock`, process lifetime) and spin on an atomic `gen` counter — 8000 spin iterations, then `yield_now`, so idle workers cost nothing but wake in microseconds.
 - The submitting thread publishes a `MmJob` under `job`, bumps `gen`, and waits on `done == n+1` (the main thread participates as the last worker — no wasted idle main).
@@ -469,7 +469,7 @@ This is the `GetRows` node of doc 05 made concrete — "the embedding table is a
 - **Row ownership = bit-identical parallelism.** Never "optimize" the pool into splitting a row's reduction; that trades away the determinism the verification gates rely on (§3.3).
 - **The `gate` lock is load-bearing** (`src/kernel/pool.rs:`): removing it works in single-threaded tests and corrupts memory the first time two threads submit concurrently (the server's multi-slot path).
 - **K-quant weights need Q8_K activations, 32-value weights need Q8_0** — crossing the pairing (e.g. feeding Q8_0 blocks to `dot_q4_k_q8_k`) misindexes the super-block scales. The `cpu_quant_matmul_f32` branch exists to make the pairing unstateable from the call site.
-- **The activation-Q8_K layout is kernel-pair-defined** — 306 bytes as written by `quantize_row_q8_k_buf` (`src/quants/quantize_q8_k.rs:` comment), *not* the `BlockQ8_K` struct layout (`block.rs:197`); doc 02 flagged the same nuance on the on-disk side. When touching either side, re-verify the quantizer→kernel byte contract together.
+- **The activation-Q8_K layout is kernel-pair-defined** — 306 bytes as written by `quantize_row_q8_k_buf` (`src/quants/quantize_q8_k.rs:` comment), *not* the `BlockQ8_K` struct layout (`src/block.rs:209`); doc 02 flagged the same nuance on the on-disk side. When touching either side, re-verify the quantizer→kernel byte contract together.
 - **Scales fold once per block, integers stay exact** — any refactor that converts intermediate integer dots to float mid-block changes the numerics and breaks parity with llama.cpp.
 
 ## 4. Observe & verify
