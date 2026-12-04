@@ -119,7 +119,7 @@ column") re-reads the same weight bytes once per token: `nt` × the whole
 matrix. The fix is **tiling** — process the output in small rectangles so
 every tile of `B` loaded once serves *all* the tokens in the tile of `A`.
 Count it for the 0.5B down-projection `[od=896, id=4864]` at `nt = 512`
-(dims: `docs/inference_e2e_walkthrough/05-graph-builder-ir.md:162` ("§2.5 The main event: one forward pass, node by node")):
+(dims: `docs/inference_e2e_walkthrough/05-graph-builder-ir.md` ("§2.5 The main event: one forward pass, node by node")):
 
 - **without reuse**: each weight byte is read `nt` times → 2.45 MB (Q4_0) ×
   512 ≈ 1.25 GB of traffic for one layer, one forward.
@@ -246,7 +246,7 @@ f32-activation family.
 
 **Bytes moved — the number that decides everything.** Qwen2.5-0.5B has
 `n_embd = 896` and FFN width 4864 (`docs/QWEN2-SUPPORT.md:79` ("§4 Verified models");
-`docs/inference_e2e_walkthrough/05-graph-builder-ir.md:162` ("§2.5 The main event: one forward pass, node by node"). Two layers,
+`docs/inference_e2e_walkthrough/05-graph-builder-ir.md` ("§2.5 The main event: one forward pass, node by node"). Two layers,
 f32 weights, one decode token:
 
 - attention `wo` `[896 out, 896 in]`: weights = 896·896·4 B = **3.21 MB**;

@@ -6,12 +6,12 @@
 > **nothing has been computed yet**. This stage writes the entire transformer
 > forward pass as one pure data structure: a declarative compute graph that
 > later stages assign to hardware, fuse, allocate, and execute.
-> **Code**: `src/graph/mod.rs` (`CNode` :156, `ComputeGraph` :201,
-> `topo_order` :238), `src/graph/ops.rs` (`Op` :47, `NodeMeta` :196),
-> `src/graph/builder.rs` (`GraphBuilder` :16, method family :264–711),
-> `src/models/qwen2/graph.rs` (`Qwen2Graph::build` :39, `forward_cached`
-> :450), `src/graph/params.rs` (`GraphParams` :88), `src/graph/cache.rs`
-> (`try_reuse` :69) — lines verified at commit `15fa45c`.
+> **Code**: `src/graph/mod.rs` (`CNode` :159, `ComputeGraph` :204,
+> `topo_order` :299), `src/graph/ops.rs` (`Op` :47, `NodeMeta` :196),
+> `src/graph/builder.rs` (`GraphBuilder` :16, `build` :714),
+> `src/models/qwen2/graph.rs` (`Qwen2Graph::build` :37, `forward_cached`
+> :469), `src/graph/params.rs` (`GraphParams` :88), `src/graph/cache.rs`
+> (`try_reuse` :69) — lines verified at `0f95fb8` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -123,24 +123,29 @@ frequency base) ride along in a `NodeMeta` enum. Two consequences:
   `RmsNorm { eps: 1e-6 }` and `KvcacheStore { layer: 23 }`, so you can read a
   forward pass off the page.
 
-The full op list is wider than what Qwen2 emits (`Softmax`, `View`,
-`Permute`, `Scale`… exist for ggml parity), but the live graph uses a compact
-set — see the census in §2.5.
+The op vocabulary is wider than what Qwen2 emits: `Softmax`, `Permute` and
+`Scale` are kept for ggml parity (`swiglu`/`softmax` are `#[cfg(test)]`
+constructors), but two "parity" ops are live — `View` exposes the gate/up
+windows in `fused_ffn_composition`, and `GetRows` selects the tail rows. The
+census in §2.5 is the live set.
 
 ### 2.4 The builder: an append-only factory
 
-`GraphBuilder` (`src/graph/builder.rs`, 720 lines) is the only way to construct a graph. Its methods
+`GraphBuilder` (`src/graph/builder.rs`, 726 lines) is the only way to construct a graph. Its methods
 come in two kinds:
 
 - `input(name, shape, dtype)` — declare a leaf node whose data arrives from
   outside each step. It records the id in `graph.inputs` and nothing else.
 - The operation family — `embedding`, `rms_norm`, `qk_norm` (Qwen3),
-  `matmul`, `get_rows`, `rope`, `silu`, `add`, `mul`, `swiglu`, `softmax`,
+  `matmul`, `matmul_by_name`, `get_rows`, `rope`, `silu`, `add`, `mul`,
   `attn`, `kvcache_store`/`kvcache_load`, plus the decode-fusion constructors
-  `fused_qkv` / `qkv_bias_rope_store` / `fused_ffn` / `fused_qkv_norm`. Each
-  one computes the output shape from its inputs' shapes (so shapes propagate
-  through the graph automatically), wraps the parameters into an `Op` +
-  `NodeMeta`, appends the node, and returns its id.
+  `fused_qkv` / `qkv_bias_rope_store` / `fused_ffn` / `fused_qkv_norm` /
+  `fused_ffn_composition`, and the topology setters
+  `set_layer`/`set_explicit_span`/`set_kv_map`/`set_kv_format`. (`swiglu` and
+  `softmax` are test-only constructors; the live graph gets them from the
+  fusion pass.) Each one computes the output shape from its inputs' shapes,
+  wraps the parameters into an `Op` + `NodeMeta`, appends the node, and
+  returns its id.
 
 The crucial property is stated in the module's first lines: *"The builder is
 pure: it only appends nodes to the graph, it never computes."* Building a
@@ -188,9 +193,9 @@ token_ids(0)  positions(1)  tail_ids(2)      <- input leaves (filled per step)
    matmul(20) blk.0.ffn_down      [4864 -> 896]
    add(21) <- n14, n20                               <-- SECOND residual add
   == layers 1..22 identical (18 nodes each) ==================================
-  == layer 23 (the last): as above, plus two GetRows nodes (428, 429) =========
-   rms_norm(438)                                     final norm
-   matmul(439) output (lm_head)   [896 -> 151936] -> OUTPUT logits
+  == layer 23 (the last): as above, plus two GetRows nodes (431, 432) =========
+   rms_norm(441)                                     final norm
+   matmul(442) output (lm_head)   [896 -> 151936] -> OUTPUT logits
 ```
 
 Reading it top to bottom is reading the forward pass. What a beginner should
@@ -219,9 +224,10 @@ block that declares `cells`, `attn_span` and `seq_ids`, because they are per
 sequence and every later layer's store/load/attn node reuses them. Layers 1–23
 repeat the 18-node pattern, layer 23 carrying the two extra `get_rows` of §2.8 at
 431 and 432; 441 is the final norm and 442 the lm_head. The full prefill graph is
-**443 nodes**, and the count does not depend on the prompt length (positions are
-data, not structure — ADR-0002): `--dump-graph-json` on the 0.5B prints 443 for a
-1-token and a 29-token prompt alike. The complete census:
+**443 nodes** for any prompt with `nt > 1` (positions are data, not structure
+— ADR-0002): `--dump-graph-json` on the 0.5B prints 443 for a two-token and a
+29-token prompt alike. A **one-token** prompt takes the decode shape (`n_out ==
+nt`, so there is no tail `GetRows`) and prints **440**. The complete census:
 
 | Op kind | Count | Where |
 |---|---|---|
@@ -304,7 +310,7 @@ execution, and the KV store/load and RoPE nodes read it as data. Positions
 are data, not structure — the one invariant everything else protects
 (`ops.rs:` states it; §3.3 Q5 asks "what breaks without it").
 
-Given that invariant, reuse is a six-field comparison: `GraphCache::try_reuse`
+Given that invariant, reuse is a five-field comparison: `GraphCache::try_reuse`
 compares the new `GraphParams` against the cached one; equal means the graph —
 and the allocator, with its persistent KV regions — are reused as-is, and only
 the input data is refreshed. During a 500-token generation the prefill graph
@@ -322,7 +328,7 @@ further up: after the **last** layer's attention output projection, two
 `GetRows` nodes select the tail `n_out` rows — of the attention output *and*
 of the residual — so the last FFN block, both final residual adds, the final
 norm, and lm_head all run on `n_out` rows instead of `nt`. That is nodes
-428/429 in the dump; with `n_out = 1` the entire output stack is one row.
+431/432 in the dump; with `n_out = 1` the entire output stack is one row.
 The row indices are the `tail_ids` **input node** (node 2) — again data, not
 structure — filled with `[nt-n_out .. nt)` before execution. Measured impact
 on 0.5B prefill: ~3900–4000 tok/s, ~+55% over the full-nt graph (plan §17,
@@ -525,26 +531,28 @@ vocabulary parity.
 And the KV pair (`src/graph/builder.rs:`, store side — trimmed):
 
 ```rust
-    /// Write this step's K/V into the layer's persistent KV region at the
-    /// positions carried by `pos`. `n_ctx` sizes the persistent region.
+    /// Write this forward's K/V into the layer's persistent regions. C6: the
+    /// row input is the allocator-resolved `cells`, not `positions`.
     pub fn kvcache_store(
         &mut self,
         layer: usize,
         k: NodeId,
         v: NodeId,
-        pos: NodeId,
         n_ctx: usize,
     ) -> NodeId {
         let n_embd = self.graph.nodes[k].out_shape[0];
-        // shape mirrors the persistent region so the allocator can size it
+        let nt = self.graph.nodes[k].out_shape[1];
+        let cells = self.cells_input(nt);
+        // shape mirrors the *logical* region; `row_elems` in the meta sizes a packed one
         self.node(&format!("kv_store.{layer}"), Op::KvcacheStore { layer },
-                  &[k, v, pos], [n_embd, n_ctx, 1, 1],
+                  &[k, v, cells], [n_embd, n_ctx, 1, 1],
                   DType::F32, NodeMeta::Kvcache(/* ... */))
     }
 ```
 
 The store node reads three sources — the rotated K, the raw V, and the
-positions input — and its declared output shape `[n_kv_embd, n_ctx]` is the
+allocator-resolved `cells` row — and its declared output shape
+`[n_kv_embd, n_ctx]` is the
 allocator's sizing contract for the persistent region. `kvcache_load` is even
 simpler: **no sources at all** (it is a view of the region, which is why
 `kv_load` nodes have no incoming edges in the DOT dump), carrying
@@ -574,12 +582,14 @@ simpler: **no sources at all** (it is a view of the region, which is why
 
 Then, inside the `for (il, l) in model.layers.iter().enumerate()` loop, after
 `rms_norm`, the Q/K/V projection has **three build-time classes**, selected by
-a gate that reads only `nt`, `GraphParams`, and the layer's own tensors:
+a gate that reads `nt`, the offload plan (`layer_gpu`), the packed-KV
+capability, `GraphParams`, and the layer's own tensors:
 
 ```rust
             let fuse_qkv = nt == 1
-                && params.cparams.gpu
+                && layer_gpu
                 && params.cparams.fuse_qkv
+                && (!b.kv_is_packed() || qkv_epilogue_ok)
                 && l.bq.is_some()
                 && l.bk.is_some()
                 && l.bv.is_some();
@@ -605,7 +615,7 @@ a gate that reads only `nt`, `GraphParams`, and the layer's own tensors:
                 let v = b.matmul(normed, l.wv.as_ref().unwrap(), l.bv.as_ref());
                 let q = b.rope(q, inp_pos, hp.rope_style, RoPEMeta { /* ... */ });
                 let k = b.rope(k, inp_pos, hp.rope_style, RoPEMeta { /* ... */ });
-                b.kvcache_store(il, k, v, inp_pos, n_ctx);
+                b.kvcache_store(il, k, v, n_ctx);
                 let kv = b.kvcache_load(il, nkt, n_ctx, nk);
                 (q, kv)
             };
@@ -674,25 +684,28 @@ exactly reproducible.
 After the loop, two lines finish the pass: `rms_norm(h, output_norm)` then
 `matmul` against `model.output` (lm_head), marked with `b.output(logits)`,
 and `b.build()` hands back the finished `ComputeGraph`. Two details deserve a
-pause: the attention node takes the **positions input as a third source** —
-attention needs it for causal masking (token `t` may attend to positions
-`0..=pos[t]`; builder comment at `builder.rs:`) — and on the last
+pause: the attention node takes **four sources** — `[q, kv, pos, span]`.
+`positions` stays at index 2 (the Metal and CUDA arms still read it there),
+and the span at index 3 is the window E1 makes explicit (one `[lo, hi)` range,
+or a list of cell runs under `kv_map`); builder comment at `builder.rs:`) — and on the last
 layer the *residual* is also narrowed by a second `get_rows`, because both
 sides of the add must shrink or the shapes would disagree.
 
 #### The reuse check (`src/graph/cache.rs:`)
 
 ```rust
-    /// Params-only reuse check. On success the previously stored graph is
-    /// reused without rebuilding (caller then refreshes input data).
-    pub fn try_reuse(&mut self, params: &GraphParams) -> bool {
-        match (&self.prev_params, &self.graph) {
-            (Some(prev), Some(_)) if Self::params_match(prev, params) => {
-                self.prev_params = Some(params.clone());
-                true
-            }
-            _ => false,
-        }
+    /// Params-only reuse check. On success a **cached** graph with these params
+    /// becomes current and the allocator is re-mapped onto it (E4 S3: the whole
+    /// cache is searched, not just the previous graph).
+    pub fn try_reuse(&mut self, params: &GraphParams) -> Result<bool, String> {
+        let Some(pos) = self.graphs.iter()
+            .position(|(p, _)| Self::params_match(p, params)) else {
+            return Ok(false);
+        };
+        let (_, graph) = self.graphs.remove(pos);
+        self.alloc.alloc_graph(&graph)?;   // can fail the budget gate
+        self.graphs.insert(0, (params.clone(), graph));
+        Ok(true)
     }
 
     fn params_match(a: &GraphParams, b: &GraphParams) -> bool {
@@ -704,15 +717,16 @@ sides of the add must shrink or the shapes would disagree.
     }
 ```
 
-No node walk, no comparison of 440 nodes — six field comparisons, because
+No node walk, no comparison of 443 nodes — five field comparisons, because
 §2.7's invariant makes them sufficient. The caller
 (`Qwen2Graph::forward_cached`, `models/qwen2/graph.rs:`) shows the
 whole production loop in one glance: `try_reuse`; if it fails, `build` →
 register weights → `assign_backends` (doc 06) → `FusionPass` (doc 06) →
 `alloc_graph` (doc 07) → store in the cache with a fresh `uid`; then execute
 (doc 08) and refresh input data. Notice that `CParams.fuse_qkv`/`fuse_ffn`
-are read from the environment at params construction (`MINFER_NO_FUSE_QKV=1`
-etc.), so the A/B toggles force rebuilds through the front door — a test
+are resolved once at startup (`EngineConfig::from_env`, `MINFER_NO_FUSE_QKV=1`
+etc.), so an A/B of a fuse toggle is two processes, and each load's params are
+internally consistent — a test
 (`fuse_flags_are_part_of_the_reuse_identity`) guards exactly that.
 
 ### 3.3 Design choices (why this shape and not another)
@@ -746,7 +760,7 @@ deletion full suite 78 pass; CLI default-path output consistent with the old
 implementation"). Nothing regression-tested was lost.
 
 **Q2: Why must building be pure / side-effect-free?**
-Because reuse *requires* determinism: `try_reuse` compares six parameters and
+Because reuse *requires* determinism: `try_reuse` compares five parameters and
 then skips building entirely — safe only if the skipped build would have
 produced the same graph. Purity is what makes "same params ⇒ same graph" even
 meaningful, and the debug structural check enforces it (rebuild and compare,
@@ -848,8 +862,8 @@ comment — and asserted by the unit test `kv_nodes_carry_layer_only`
   colored by assigned backend, inputs/outputs as double circles) and exits;
   the run prints the node count. The §2.5 census came from
   `MINFER_DISABLE_MPS=1 ./target/release/minfer <model> "Hello"
-  --dump-graph /tmp/g.dot` (440 nodes) and the same with `--no-template` and
-  a one-token prompt (437, the decode graph).
+  --dump-graph /tmp/g.dot` (443 nodes) and the same with `--no-template` and
+  a one-token prompt (440, the decode graph).
 - `--dump-graph-json <path>` — the same graph as JSON for `viz/` (web
   visualizer); the JSON also carries the `GraphParams` that produced it.
 - `minfer viz <model>` — live graph page with per-node data over SSE, built
