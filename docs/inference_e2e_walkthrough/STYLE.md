@@ -99,8 +99,8 @@ stages) with one line on what each adds.
 ## Series facts every author can rely on
 
 - Engine: pure-Rust LLM inference engine, llama.cpp-inspired, zero ML
-  framework deps; models Qwen2/Qwen2.5 + Qwen3 (dense); backends CPU
-  (AVX2/NEON) + Metal (macOS) + CUDA (opt-in); GGUF v3 models.
+  framework deps; models Qwen2/Qwen2.5, Qwen3 and Llama 3.1/3.2/3.3 (dense);
+  backends CPU (AVX2/NEON), Metal (macOS) and CUDA (opt-in); GGUF v3 models.
 - One inference run = **prefill** (all prompt tokens in one graph forward)
   then an **autoregressive decode loop** (one token per forward, graph reused).
 - Every forward = **build → assign backends → fuse → allocate → execute**,
@@ -111,5 +111,6 @@ stages) with one line on what each adds.
   Metal → CUDA → CPU); kernel-invariant violations return `Err` — never a
   silent CPU fallback.
 - `docs/ARCHITECTURE.md` was verified current at commit `e7fa0da`; line numbers
-  in these docs are accurate as of the commit each chapter names (the newest is
-  `15fa45c`, 2026-10-08).
+  in these docs are accurate as of the commit each chapter names. Do not write a
+  series-wide newest/oldest base here: the chapters are re-pointed independently,
+  and a hard-coded range goes stale on the next edit.
