@@ -798,7 +798,13 @@ is the one claim a gate cannot verify for truth (§"Counts"). Its ledger
 commit hash must resolve to a commit **HEAD can reach**, or be pinned in `scripts/doc-hashes.toml`
 with a source and a reason, or sit in a block that declares its unresolvable hashes are history —
 both exemptions ratchet, and a tree it cannot judge (no git, a shallow clone) fails rather than
-passing. Resolving is
+passing. `scripts/check_doc_pins.py` (#896) dates the *page* rather than a locator: every chapter of
+`docs/inference_e2e_walkthrough/` must state the revision its lines were verified against, that
+revision must resolve, and no `src/` or `crates/` file the chapter cites may have moved since. It
+exists because the series drifted three times between #524 and #896 while every locator gate stayed
+green — a pin older than the code it describes is the one failure the three locator gates cannot
+see. Re-verifying the chapter and moving the pin is the fix; a shallow clone exits 2, not 0.
+Resolving is
 not pointing, so the same job runs
 `scripts/check_anchor_drift.py` (#344) on `pull_request`: it diffs `HEAD` against the PR's merge base
 (`origin/<base_ref>...HEAD`, the second reason the checkout is `fetch-depth: 0`), maps every anchored
