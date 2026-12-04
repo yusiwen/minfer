@@ -12,9 +12,10 @@ point, and the reasoning behind every design choice.
 > this series is the long version.
 
 > **Version skew.** Each chapter names the commit its line numbers were verified
-> against, and in this set that ranges from `e7fa0da` (2026-09-11) to `15fa45c`
-> (2026-10-08), so treat every line number as dated. Functions move; the file +
-> function name is the stable address, the line number is a convenience.
+> against, so treat every line number as dated: functions move, and a chapter's
+> base is only as new as the last time it was re-pointed. The file + symbol name is
+> the stable address; the line number is a convenience. When a sentence and the
+> code disagree, the code wins — and the chapter is the thing to fix.
 
 ## The run in one paragraph
 
@@ -27,7 +28,7 @@ model name to a GGUF file, memory-maps it, and parses its metadata and
 quantized weight tensors
 ([01](01-cli-args-model-resolution.md)–[02](02-gguf-load.md)). Metadata
 dispatches the file to a model
-implementation (Qwen2/Qwen3) whose weights register into the compute-graph
+implementation (Qwen2/Qwen2.5, Qwen3, or Llama 3.x) whose weights register into the compute-graph
 allocator and, when eligible, into the GPU backend
 ([03](03-model-dispatch-weights.md)). Your prompt is
 rendered through the model's chat template and tokenized into integer ids
@@ -68,13 +69,13 @@ NVIDIA GPUs with int8 MMQ prefill and CUDA Graph replay
 | Assign + fusion | [06](06-assign-fusion.md) | `graph/scheduler.rs::assign_backends`, `graph/fusion.rs::run` | Every node → the best backend whose `supports_op` says yes (Metal → CUDA → CPU); the `Mul∘Silu→SwiGLU` rewrite |
 | Allocate | [07](07-allocator-liveness-kv.md) | `graph/alloc.rs`, `graph/cache.rs` | Liveness-based buffer sharing, in-place aliasing, `fill_input_i32`, two persistent KV regions per layer; `GraphCache` owns it all so KV survives rebuilds |
 | Execute | [08](08-scheduler-execute.md) | `graph/scheduler.rs::split_graph/execute` | Contiguous same-backend splits; cross-backend copies at boundaries; execution in build order; one Metal command buffer per split; CUDA replay hook |
-| Prefill forward | [09](09-prefill-forward-path.md) | `crates/minfer-cli/src/main.rs` (prefill block), `models/mod.rs::forward` → `forward_graph_cached` | All prompt tokens through the graph; positions drive KV writes and causal masking; last-token logits out; timing calibers |
-| CPU matmul kernels | [10](10-cpu-matmul-kernels.md) | `kernel.rs`, `quants.rs`, `block.rs` | Quantized weight × on-the-fly Q8_0 activations; AVX2 / NEON+SDOT dots; persistent thread pool; `repr(C)` block layouts |
-| Attention + vec ops + KV | [11](11-attention-vecops-kv.md) | `vec_ops.rs`, `graph/cpu_backend.rs` | RMSNorm, RoPE (two styles), softmax, SiLU; GQA attention; `kvcache_store/load` — positions are data, not structure |
-| Sampler | [12](12-sampler.md) | `sampler.rs::sample_with_config_grammar` | Penalties (repeat/frequency/presence, last-64 window) → top-k → top-p → temperature → seeded sample; stop-string byte matching |
-| Decode loop + reuse | [13](13-decode-loop-graph-reuse.md) | `crates/minfer-cli/src/main.rs` (decode loop), `graph/cache.rs::try_reuse`, `conversation.rs` | One token per step: only input *data* changes; first decode step rebuilds the graph, KV survives; multi-turn append-only prefill |
+| Prefill forward | [09](09-prefill-forward-path.md) | `src/engine/generate.rs` (prefill stage), `models/mod.rs::forward_graph_cached` → `models/qwen2/graph.rs::forward_batch` | All prompt tokens through the graph; the resolved cell/position inputs drive KV writes and causal masking; last-token logits out; timing calibers |
+| CPU matmul kernels | [10](10-cpu-matmul-kernels.md) | `kernel/`, `quants/`, `block.rs` | Quantized weight × on-the-fly Q8_0 activations; AVX2 / NEON+SDOT dots; persistent thread pool; `repr(C)` block layouts |
+| Attention + vec ops + KV | [11](11-attention-vecops-kv.md) | `vec_ops/`, `graph/cpu_backend.rs` | RMSNorm, RoPE (two styles), softmax, SiLU; GQA attention; `kvcache_store/load` — positions are data, not structure |
+| Sampler | [12](12-sampler.md) | `sampler.rs::sample_with_config_grammar` | Logit bias → penalties (repeat/frequency/presence, last-64 window) → DRY → grammar mask → greedy shortcut → top-k → typical → top-p → min-p → XTC → temperature or mirostat; stop-string byte matching |
+| Decode loop + reuse | [13](13-decode-loop-graph-reuse.md) | `src/engine/generate.rs` (decode loop), `graph/cache.rs::try_reuse`, `conversation.rs` | One token per step (or up to `d+1` on a speculative round): only input *data* changes; the first step builds the graph per `GraphParams`, KV survives; multi-turn append-only prefill |
 | Metal backend | [14](14-metal-backend.md) | `src/metal/` (`MpsState`), `graph/metal_backend.rs`, `src/metal/kernels/` | Same graph on Apple GPU: zero-copy weight buffers, per-op shaders, one command buffer per split, fused decode kernels, flash attention |
-| CUDA backend | [15](15-cuda-backend.md) | `graph/cuda_backend.rs`, `cuda.rs`, `cuda/kernels/*.cu` | Same graph on NVIDIA: resident weights, int8 MMQ prefill / MMVQ decode, split-KV attention, CUDA Graph capture/replay, pinned async staging |
+| CUDA backend | [15](15-cuda-backend.md) | `graph/cuda_backend.rs`, `cuda.rs` + `cuda/methods/`, `cuda/kernels/*.cu` | Same graph on NVIDIA: resident weights, int8 MMQ prefill / MMVQ decode, split-KV attention, CUDA Graph capture/replay, pinned async staging |
 
 ## Reading orders
 
