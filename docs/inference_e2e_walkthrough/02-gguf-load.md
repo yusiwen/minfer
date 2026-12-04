@@ -3,9 +3,9 @@
 > **Stage**: model path resolved ([01](01-cli-args-model-resolution.md)) →
 > **GGUF load: parse header + metadata, mmap the data blob** →
 > model dispatch + weight registration ([03](03-model-dispatch-weights.md)).
-> **Code**: `src/gguf.rs` — `load_gguf_model` (line 1998), `GgufContext::init_from_reader`
-> (line 1021), `MmapFile` (line 1866), `ggml_pad` (line 328); call site
-> `crates/minfer-cli/src/main.rs` line 579. Block layouts: `src/block.rs`.
+> **Code**: `src/gguf.rs` — `load_gguf_model` (line 1767), `GgufContext::init_from_data`
+> (line 965), `MmapFile` (line 1441), `ggml_pad` (line 326); call site
+> `crates/minfer-cli/src/main.rs` line 1213. Block layouts: `src/block.rs`.
 
 ## 1. Background — where this stage sits
 
@@ -25,7 +25,7 @@ First, the vocabulary, because everything else builds on these five words:
   container. One file holds *everything* needed to run the model: the weight
   tensors, the hyperparameters (layer count, head count, …), the tokenizer's
   vocabulary, and the chat template. Version 3 is the current revision; minfer
-  reads exactly that (`GGUF_VERSION = 3`, `gguf.rs` line 10).
+  reads exactly that (`GGUF_VERSION = 3`, `src/gguf.rs:25`).
 - A **tensor** is an n-dimensional array of numbers. A transformer's weights are
   a few hundred of them: embeddings, per-layer projection matrices, norm
   vectors. In this engine a tensor is just *named bytes* — the GGUF file stores
@@ -149,9 +149,11 @@ exactly that offset. Three things go wrong if padding is ignored or miscomputed:
 1. **Wrong slices.** Offsets would drift by the pad bytes; every tensor after
    the first misalignment would be cut from shifted bytes — a garbled model
    that produces fluent nonsense or crashes in a kernel far from the cause.
-   The parser defends itself: it re-derives each tensor's expected offset as a
-   running sum of padded sizes and rejects the file if the stored offset
-   disagrees (lines 1692–1713).
+   Each tensor carries its own offset, and the parse does **not** require the
+   data to be contiguous or in index order: writers pad between tensors and may
+   order the blob differently (unsloth's UD quants do). What the parser proves
+   is that every tensor's range fits (`src/gguf.rs:995-1003`); requiring
+   `offset == accumulated` rejected legal files ([#575](https://github.com/yusiwen/minfer/issues/575)).
 2. **Slow or faulting vector loads.** The CPU kernels read quantized blocks as
    16/32-byte SIMD chunks; a base pointer off by 3 bytes splits every chunk
    across cache lines (x86 tolerates this slowly; some aarch64 NEON loads
@@ -226,7 +228,7 @@ decodes it). That two-level structure is the whole trick of K-quants: fine
 scales capture local variance, the super-scale keeps them honest.
 
 The byte-size formula follows directly from the table: **blocks per tensor ×
-bytes per block**. `ggml_nbytes` (`gguf.rs` lines 828–849) implements it via
+bytes per block**. `ggml_nbytes` (`src/gguf.rs:730-760`) implements it via
 the strides (next section); in its simplest one-dimensional reading it is
 `n_elements / blck_size × type_size`. Real numbers for the 0.5B model's largest
 tensor, `token_embd.weight` (shape `[896, 151936]` = 136,134,656 elements, on
@@ -327,9 +329,10 @@ slices of the *mapping*. The difference is not academic:
 The cost of mmap is honesty about lifetime: the mapping must outlive every
 slice borrowed from it. minfer's answer is **ownership, not a leak** ([#745],
 [ADR-0076](../adr/0076-a-tensor-s-bytes-are-a-mapping-handle-plus-a-range.md)):
-the `GgufPart` holds an `Arc<MmapFile>`, and a weight tensor's bytes are a
-`TensorData::Mapped { map, off, len }` — the handle and the range together, with
-no `'static` slice. The last handle left anywhere — the model, a cloned tensor, a
+the `GgufPart` holds a `PartBytes` (a `MmapFile` handle for a path load, an owned
+buffer for a bytes load), and a weight tensor's bytes are a borrowed range
+(`TensorDataInner::Borrowed { bytes, off, len }`) — the handle and the range
+together, with no `'static` slice. The last handle left anywhere — the model, a cloned tensor, a
 Metal zero-copy part registration — is what unmaps the file and closes its
 descriptor. Dropping a model is therefore a real release, and a process that loads
 models in sequence (the tooling, the test suite, a server at model-swap time) gets
@@ -376,13 +379,13 @@ Who reads what next:
 
 | Metadata key(s) | Consumer | Doc |
 |---|---|---|
-| `general.architecture` | `models/mod.rs::load_model` (line 97) → `"qwen2"` / `"qwen3"` dispatch | 03 |
-| `qwen2.block_count`, `qwen2.embedding_length`, `qwen2.attention.head_count(_kv)`, `qwen2.feed_forward_length`, `qwen2.context_length`, `qwen2.attention.layer_norm_rms_epsilon`, `qwen2.rope.freq_base`, `qwen2.rope.frequency_scale` (+ `llama.*` aliases) | `models/qwen2/loader.rs::hparams_from_gguf` (lines 118–150) → `HParams` | 03 |
+| `general.architecture` | `models/mod.rs::load_model_configured` → `"qwen2"` / `"qwen3"` / `"llama"` dispatch | 03 |
+| `qwen2.block_count`, `qwen2.embedding_length`, `qwen2.attention.head_count(_kv)`, `qwen2.feed_forward_length`, `qwen2.context_length`, `qwen2.attention.layer_norm_rms_epsilon`, `qwen2.rope.freq_base`, `qwen2.rope.frequency_scale` (+ `llama.*` aliases) | `models/qwen2/loader.rs::hparams_from_gguf` → `HParams` | 03 |
 | tensor table (`info`) | loader's merged tensor map → `Tensor`s → GPU registration | 03 |
-| `tokenizer.ggml.tokens/scores/token_type/merges/bos_token_id/eos_token_id` | `tokenizer.rs::Tokenizer::load` (lines 82–149) | 04 |
-| `tokenizer.chat_template` | `main.rs::get_chat_template` (lines 1495–1504) | 04 |
-| `split.no`, `split.count` | `load_gguf_model` itself (lines 2002–2025) | 02 |
-| `general.alignment` | `init_from_reader` (lines 1481–1486) | 02 |
+| `tokenizer.ggml.tokens/scores/token_type/merges/bos_token_id/eos_token_id` | `tokenizer.rs::Tokenizer::load` | 04 |
+| `tokenizer.chat_template` | `main.rs::get_chat_template` | 04 |
+| `split.no`, `split.count` | `load_gguf_model` itself | 02 |
+| `general.alignment` | `init_from_data` (`read_alignment`) | 02 |
 
 (`general.quantization_version` is present in files — value 2 on disk — but
 minfer doesn't consult it; the ggml type tag per tensor is the operative fact.)
@@ -395,7 +398,7 @@ minfer doesn't consult it; the ggml type tag per tensor is the operative fact.)
 00001 of a split. Nothing else: no config, no sidecar files.
 
 **Out:** `Result<GgufModel, GgufLoadError>` — the `Err` carries the path and the parser's own reason, a value from the first stage that refused ([#767](https://github.com/yusiwen/minfer/issues/767)); the CLI prints it once and exits (`crates/minfer-cli/src/main.rs`).
-The two structs (`gguf.rs` lines 602–623, 1945–1954):
+The two structs (`GgufPart`, `GgufModel`):
 
 ```rust
 pub struct GgufTensorInfo {
@@ -417,24 +420,26 @@ pub struct GgufContext {
 
 pub struct GgufPart {
     pub ctx: GgufContext,
-    /// The mapping that owns this part's bytes.
-    pub mmap: std::sync::Arc<MmapFile>,
+    /// The backing that owns this part's bytes: a mapping or an owned buffer.
+    pub bytes: PartBytes,
 }
 
 impl GgufPart {
-    /// The borrow is tied to the part (and therefore to the mapping's handle);
+    /// The borrow is tied to the part (and therefore to the backing's handle);
     /// it is never a `'static` view.
     pub fn data(&self) -> &[u8] {
-        self.mmap.as_slice()
+        self.bytes.as_slice()
     }
 }
 
 pub struct GgufModel {
     pub parts: Vec<GgufPart>,
+    /// Process-local identity for the file(s) (CUDA registry reuse, #745).
+    pub fingerprint: u64,
 }
 ```
 
-A `GgufKv` (line 337) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
+A `GgufKv` (line 335) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
 data_string: Vec<String> }` — scalars live in `data` as little-endian raw
 bytes, strings in `data_string`, so typed getters decode on demand.
 
@@ -446,7 +451,7 @@ mmap's return value).
 
 ### 3.2 Key code
 
-**(a) The format constants** (`gguf.rs` lines 9–19). Everything downstream of
+**(a) The format constants** (`src/gguf.rs:22-34`). Everything downstream of
 this point is these numbers plus the type table:
 
 ```rust
@@ -506,32 +511,29 @@ length + bytes (`read_string`, lines 938–962): the length is checked against
 the 1 GiB cap *and* the remaining file size before any allocation, so a
 corrupt header cannot make the parser malloc itself to death.
 
-**(d) Header + version guards** (`gguf.rs` lines 1071–1096). After the 4-byte
-magic comparison (lines 1033–1065, which prints the four offending characters
-it found), the version is screened:
+**(d) Header + version guards** (`read_header`, `src/gguf.rs:1008-1055`). After the
+4-byte magic comparison — which prints the four offending characters it found —
+the version is screened. Every failure is a `ParseResult` value, not an `ok`
+flag:
 
 ```rust
-if let Some(version) = gr.read_val::<u32>() {
-    ctx.version = version;
-    if ctx.version == 0 {
-        eprintln!("GGUF: bad GGUF version: {}", ctx.version);
-        ok = false;
-    }
-    // endianness check (gguf.cpp lines 490-500)
-    if ok && (ctx.version & 0x0000FFFF) == 0x00000000 {
-        eprintln!("GGUF: failed to load model: this GGUF file version {} is extremely large, is there a mismatch between the host and model endianness?", ctx.version);
-        ok = false;
-    }
-    if ok && ctx.version == 1 {
-        eprintln!(
-            "GGUF: GGUFv1 is no longer supported, please use a more up-to-date version"
-        );
-        ok = false;
-    }
-    if ok && ctx.version > GGUF_VERSION {
-        eprintln!("GGUF: this GGUF file is version {} but this software only supports up to version {}", ctx.version, GGUF_VERSION);
-        ok = false;
-    }
+let version = gr.read_val::<u32>().map_err(|e| header_refusal(&e))?;
+if version == 0 {
+    return Err(format!("GGUF: bad GGUF version: {version}"));
+}
+// A version whose low half is zero came from a host with the opposite byte order.
+if (version & 0x0000FFFF) == 0 {
+    return Err(format!(
+        "GGUF: failed to load model: this GGUF file version {version} is extremely large, is there a mismatch between the host and model endianness?"
+    ));
+}
+if version == 1 {
+    return Err("GGUF: GGUFv1 is no longer supported, please use a more up-to-date version".to_string());
+}
+if version > GGUF_VERSION {
+    return Err(format!(
+        "GGUF: this GGUF file is version {version} but this software only supports up to version {GGUF_VERSION}"
+    ));
 }
 ```
 
@@ -540,127 +542,84 @@ u32 version 3 (`0x00000003` little-endian) would read back as `0x03000000`,
 whose low 16 bits are zero — an "impossible" version number, reported with the
 endianness hint instead of a mystery failure downstream.
 
-**(e) The KV loop's type dispatch** (`gguf.rs` lines 1162–1190). Each pair is
-key-string → type tag → (if array) element type + count → value:
+**(e) The KV loop's type dispatch** (`read_kv_pairs`, `src/gguf.rs:1096-1122`). Each
+pair is key-string → type tag → (if array) element type + count → value, and
+every read propagates its error:
 
 ```rust
-let mut type_: GgufType;
-let mut is_array: bool = false;
-let mut n: u64 = 1;
-
-match gr.read_gguf_type() {
-    Some(t) => type_ = t,
-    None => { ok = false; break; }
+let key = gr.read_string()?;
+for (j, seen) in kv.iter().enumerate() {
+    if seen.key == key {
+        return Err(format!("GGUF: duplicate key '{key}' for tensors {j} and {i}"));
+    }
 }
-
+let mut type_ = gr.read_gguf_type()?;
+let mut is_array = false;
+let mut n: u64 = 1;
 if type_ == GgufType::Array {
     is_array = true;
-    match gr.read_gguf_type() {
-        Some(t) => type_ = t,   // element type of the array
-        None => { ok = false; break; }
-    }
-    match gr.read_val::<u64>() {
-        Some(v) => n = v,       // element count
-        None => { ok = false; break; }
-    }
+    type_ = gr.read_gguf_type()?;
+    n = gr.read_val::<u64>()?;
 }
 ```
 
-The 13 type tags (`GgufType`, lines 25–39) are u8…f64 plus string and array;
-the `match type_` block that follows (lines 1197–1471) reads each, arrays
-element-wise. Duplicate keys are rejected (lines 1151–1157) — llama.cpp relies
-on unique keys and so does every consumer.
+The 13 type tags (`GgufType`) are u8…f64 plus string and array; the `match
+type_` block that follows reads each, arrays element-wise. Duplicate keys are
+rejected as the pair is read, in the same loop — llama.cpp relies on unique
+keys and so does every consumer.
 
-**(f) Per-tensor type checks and stride computation** (`gguf.rs` lines
-1623–1655). This is where §2.3 and §2.4 become code, per tensor:
+**(f) Per-tensor type checks and stride computation** (`src/gguf.rs:1327-1358`).
+This is where §2.3 and §2.4 become code, per tensor:
 
 ```rust
-let type_size = info.type_.type_size();
-let blck_size = info.type_.blck_size();
-
-// check that row size is divisible by block size
-if blck_size == 0 || info.ne[0] % blck_size != 0 {
-    eprintln!("GGUF: tensor '{}' of type {} ({}) has {} elements per row, not a multiple of block size ({})",
-        info.name, type_val, info.type_.type_name(), info.ne[0], blck_size);
-    ok = false;
-    break;
+t.type_ = gr.read_ggml_type()?;
+let type_size = t.type_.type_size();
+let blck_size = t.type_.blck_size();
+if blck_size == 0 || t.ne[0] % blck_size != 0 {
+    return Err(format!(
+        "GGUF: tensor '{}' of type {} ({}) has {} elements per row, not a multiple of block size ({blck_size})",
+        t.name, t.type_ as i32, t.type_.type_name(), t.ne[0]
+    ));
 }
-
-// check that size in bytes is representable
-let nelements = ggml_nelements(&info.ne);
-if ok && (nelements / blck_size) as u64 > (usize::MAX / type_size) as u64 {
-    eprintln!(
+let nelements = ggml_nelements(&t.ne);
+if (nelements / blck_size) as u64 > (usize::MAX / type_size) as u64 {
+    return Err(format!(
         "GGUF: tensor '{}' with shape ({}, {}, {}, {}) has a size in bytes > {}",
-        info.name, info.ne[0], info.ne[1], info.ne[2], info.ne[3], usize::MAX
-    );
-    ok = false;
-    break;
+        t.name, t.ne[0], t.ne[1], t.ne[2], t.ne[3], usize::MAX
+    ));
 }
-
-// calculate byte offsets (gguf.cpp lines 728-732)
-info.nb[0] = type_size;
-info.nb[1] = info.nb[0] * (info.ne[0] / blck_size) as usize;
+t.nb[0] = type_size;
+t.nb[1] = t.nb[0] * (t.ne[0] / blck_size) as usize;
 for j in 2..GGML_MAX_DIMS {
-    info.nb[j] = info.nb[j - 1] * info.ne[j - 1] as usize;
+    t.nb[j] = t.nb[j - 1] * t.ne[j - 1] as usize;
 }
 ```
 
-Before this: the shape itself is validated (`n_dims ≤ 4`, lines 1548–1562;
-negative dims rejected; a product-of-dims overflow check, lines 1585–1598).
-After it: the tensor's data-section-relative offset is read as u64 (lines
-1661–1668) — not computed, *read*, because the writer chose the layout.
+Before this, the shape itself is validated (`n_dims ≤ 4`, negative dims
+rejected, product-of-dims overflow); after it, the tensor's
+data-section-relative offset is read as `u64` — not computed, *read*, because
+the writer chose the layout.
 
-**(g) Alignment, contiguity, total size** (`gguf.rs` lines 1679–1714). The
-parse's final act is to pin down the data section and prove the tensor table
-consistent with it:
+**(g) Alignment and total size** (`read_alignment`, `data_section_size`). The
+parse's final act pins the data section and proves the tensor table fits it:
 
 ```rust
-// align to data section (gguf.cpp lines 751-756)
 if n_tensors > 0 {
     let aligned_offset = ggml_pad(gr.tell() as usize, ctx.alignment);
-    if !gr.seek(aligned_offset as u64) {
-        eprintln!("GGUF: failed to seek to beginning of data section");
-        return None;
-    }
+    gr.seek(aligned_offset as u64)?;
 }
-
-// store data section offset (gguf.cpp line 759)
 ctx.offset = gr.tell() as usize;
-
-// compute total data section size (gguf.cpp lines 762-782)
-{
-    ctx.size = 0;
-    for i in 0..ctx.info.len() {
-        let ti = &ctx.info[i];
-        if ti.offset != ctx.size as u64 {
-            eprintln!(
-                "GGUF: tensor '{}' has offset {}, expected {}",
-                ti.name, ti.offset, ctx.size
-            );
-            eprintln!("GGUF: failed to read tensor data");
-            return None;
-        }
-        let padded_size = ggml_pad(ggml_nbytes(ti), ctx.alignment);
-        if usize::MAX - ctx.size < padded_size {
-            eprintln!(
-                "GGUF: tensor '{}' size overflow, cannot accumulate size {} + {}",
-                ti.name, ctx.size, padded_size
-            );
-            return None;
-        }
-        ctx.size += padded_size;
-    }
-}
+ctx.size = data_section_size(&ctx.info, gr.data.len().saturating_sub(ctx.offset))?;
 ```
 
-The running-sum check is the quiet hero: it recomputes where each tensor
-*must* start (previous end, padded) and compares with the file's claim. Our
-real-file walk shows it passing exactly: `output.weight` (Q8_0) is 151,936 ×
-896 / 32 blocks × 34 bytes = 144,643,072 bytes, sits at offset 0, and indeed
-`token_embd.weight` (Q4_0) follows at offset 144,643,072;
-`blk.0.attn_norm.weight` follows the 73 MiB embedding at
-221,218,816 = 144,643,072 + 76,575,744. No drift, no gaps: quantized
-arithmetic and padding compose perfectly.
+`data_section_size` takes the furthest tensor end and refuses any range that
+runs past the part; it is **not** a running-sum equality check. Writers pad
+between tensors and may order the data section differently from the index, and
+requiring `offset == accumulated` rejected legal files ([#575](https://github.com/yusiwen/minfer/issues/575)). The padded
+sizes still compose exactly for the 0.5B file — `output.weight` (Q8_0) is
+151,936 × 896 / 32 blocks × 34 bytes = 144,643,072 bytes, and
+`token_embd.weight` starts there — but the parser's guarantee is "every range
+fits", not "the ranges are adjacent".
 
 **(h) The mmap** (`gguf.rs`, `MmapFile` and `MmapFile::map`). No `memmap2`
 crate — raw libc, declared once:
@@ -807,9 +766,9 @@ mmap slice; the "one tensor index" is built lazily by doc 03's loader from the
 parts (`tensor_map` over all `part.ctx.info`, loader.rs lines 331–337). The
 parse's job is to make that trivial, not to do it.
 
-**(j) Split filename parsing** (`gguf.rs` lines 1958–1974) — `split_file_info`
+**(j) Split filename parsing** (`split_file_info`, `src/gguf.rs:1709-1728`) — `split_file_info`
 recognizes the `name-0000X-of-0000Y.gguf` pattern (exactly 5 digits, 1 ≤ X ≤
-Y) and `resolve_splits` (lines 1979–1992) rebuilds the full ordered path list
+Y) and `resolve_splits` (`src/gguf.rs:1730-1750`) rebuilds the full ordered path list
 from part 00001, rejecting non-first parts:
 
 ```rust
@@ -833,16 +792,16 @@ pub fn split_file_info(name: &str) -> Option<(String, usize, usize)> {
 }
 ```
 
-Both functions have unit tests right below (lines 2058–2096) covering the
+Both functions have unit tests in `src/gguf/tests.rs` (`split_file_info_parses_pattern` at `:6`, `resolve_splits_builds_all_parts` at `:25`) covering the
 2-part, 3-part, non-split, and invalid-index cases.
 
-**(k) The call site's accounting** (`crates/minfer-cli/src/main.rs` lines 622–635). This is the
+**(k) The call site's accounting** (`crates/minfer-cli/src/main.rs:1255-1262`). This is the
 "File: … bytes … in N part(s)" line you see at startup, and the part-0
 convention made explicit:
 
 ```rust
 let n_parts = gguf_model.parts.len();
-let total_bytes: usize = gguf_model.parts.iter().map(|p| p.data.len()).sum();
+let total_bytes: usize = gguf_model.parts.iter().map(|p| p.data().len()).sum();
 println!(
     "File: {} bytes ({:.1} MB) in {n_parts} part(s)",
     total_bytes,
@@ -976,7 +935,7 @@ visible). [#751] removed the leak by owning the `Arc` but kept the view as a
 `'static` slice plus a public `owner` field; that still left a safe
 use-after-free path for any caller that dropped the handle first.
 [ADR-0076](../adr/0076-a-tensor-s-bytes-are-a-mapping-handle-plus-a-range.md)
-replaced the view with a typed migration: a `TensorData::Mapped { map, off, len }`
+replaced the view with a typed migration: a a `TensorDataInner::Borrowed { bytes, off, len }` over a `PartBytes`
 owns the handle and the range together, `Deref` keeps every read site's syntax,
 and neither `GgufPart` nor `Tensor` can hand out a `'static` slice of a mapping.
 The alternatives — `Tensor<'a>` through every backend, a cached slice beside the
@@ -1010,7 +969,7 @@ metadata element; metadata is 1.39% of the file.
 *not* hold tensor data (the `gguf.cpp`-parity comment says so, lines 621–622:
 "data … handled by the caller"). The parse produces *coordinates*; the mmap is
 the *territory*. That separation is what lets the same `GgufModel` serve the
-CPU path (range → `TensorData::Mapped`), the Metal path (`newBufferWithBytesNoCopy`
+CPU path (range → `TensorData` over a `PartBytes`), the Metal path (`newBufferWithBytesNoCopy`
 on the same pointer), and the CUDA path (device copies made once at
 registration, from the same slices) without the parser knowing any backend
 exists.
@@ -1027,15 +986,17 @@ redundancy is an assertion.
 ### 3.4 Pitfalls & invariants
 
 - **Alignment must be a power of two** — `ggml_pad`'s masking is only correct
-  then, and the parser enforces it (lines 1488–1491) instead of trusting the
+  then, and the parser enforces it (`read_alignment`) instead of trusting the
   file. A `general.alignment` of 48 would otherwise round *down* for some
   offsets and corrupt every subsequent slice.
-- **Tensors are contiguous, and the parse proves it.** Each stored offset must
-  equal the running padded sum (lines 1694–1703). A file with gaps (or with
-  padding computed at a different width) is rejected here — not at first
-  inference.
-- **The mapping must outlive every range.** The `Arc` handles in `GgufPart` and
-  in every `TensorData::Mapped` are load-bearing: unmap while one range is still
+- **Every tensor's range must fit — adjacency is not required.** Each tensor
+  carries its own offset; the parser computes the data-section size from the
+  furthest end and refuses any range past the part (`data_section_size`,
+  `src/gguf.rs:933-952`). A file with gaps, or with padding at a different
+  width, is legal as long as every range fits ([#575](https://github.com/yusiwen/minfer/issues/575)); requiring the offsets
+  to form a running sum rejected legal files.
+- **The mapping must outlive every range.** The `PartBytes` handles in `GgufPart`
+  and in every tensor range are load-bearing: unmap while one range is still
   reachable and the process has a use-after-free. There is no `'static` slice to
   escape with: `GgufPart::data()` borrows from the part, and a tensor's bytes are
   a range plus the handle. Corollary: model loading is no longer one-way — a model
@@ -1043,14 +1004,14 @@ redundancy is an assertion.
   (`src/gguf/tests.rs` asserts the mapping's flag and the fd). The Metal
   registration is model-scoped too (ADR-0077): the model + its `GraphCache` release
   the zero-copy buffers and then the mapping; MPS itself remains process-scoped.
-- **`ne[0]` must be a multiple of the block size** (line 1627). This is why a
+- **`ne[0]` must be a multiple of the block size** (`src/gguf.rs:1330`). This is why a
   model whose vocabulary isn't divisible by 32 cannot be exported as Q8_0
   without padding — `docs/QWEN3-SUPPORT-PLAN.md` records Qwen3's vocab
   151,936 passing exactly this check ("151936 (÷32 ✓ for Q8_0 blocks)").
 - **Version guards are endianness-aware**: `version & 0xFFFF == 0` catches
-  byte-swapped files before any misread scalar can do damage (lines
-  1079–1082); v1 is refused outright, v4+ refused with a "file is newer than
-  software" message (lines 1083–1092).
+  byte-swapped files before any misread scalar can do damage (`read_header`);
+  v1 is refused outright, v4+ refused with a "file is newer than software"
+  message.
 - **The data blob is never parsed, only addressed.** If any future code "just
   reads one tensor" during load by scanning bytes instead of seeking to
   `ctx.offset + ti.offset`, it breaks the lazy-paging model (and on a cold
@@ -1069,15 +1030,15 @@ redundancy is an assertion.
 
 ## 4. Observe & verify
 
-- **`minfer info <model>`** (`crates/minfer-cli/src/main.rs:1028`) runs this exact stage and
+- **`minfer info <model>`** (`crates/minfer-cli/src/main.rs:1035`) runs this exact stage and
   dumps its output instead of continuing: you get the full metadata KV dump
   (`dump_gguf_metadata`, `crates/minfer-cli/src/main.rs:2380` — every key with its type and
   value, arrays itemized) followed by `dump_key_tensors`' name/type/shape
-  table (`crates/minfer-cli/src/main.rs:2428`). On the 0.5B Q4_0 file: `n_kv=26`, `n_tensors=291`,
+  table (`crates/minfer-cli/src/main.rs:2435`). On the 0.5B Q4_0 file: `n_kv=26`, `n_tensors=291`,
   `general.architecture = "qwen2"`, `qwen2.block_count = 24`,
   `output.weight` q8_0 `[896,151936]`, `token_embd.weight` q4_0 `[896,151936]`.
 - **The normal startup lines** are this stage's stdout: `Loading model: …`,
-  `File: N bytes (X MB) in P part(s)` (mmap lengths summed, lines 622–628),
+  `File: N bytes (X MB) in P part(s)` (mmap lengths summed, `main.rs:1255-1259`),
   `GGUF: 26 KV, 291 tensors` (line 634), then `Model loaded.` after doc 03.
   On a split you'll see `in 2 part(s)`; the number printed is the sum of the
   parts.
@@ -1090,8 +1051,8 @@ redundancy is an assertion.
   part ordering, no model file needed.
 - **The failure side is observable too**: point minfer at a non-GGUF file and
   you get `GGUF: invalid magic characters: '…', expected 'GGUF'` then
-  `Error: failed to parse GGUF: …` (main.rs lines 614–619); at a directory you
-  get a candidate list (lines 582–610); at part 2 of a split, the `split.no`
+  `Error: failed to parse GGUF: …` (`main.rs:1247-1250`); at a directory you
+  get a candidate list (`main.rs:1215-1245`); at part 2 of a split, the `split.no`
   error.
 - **What you can't see directly** (by design): the mmap. `top`/Activity
   Monitor show RSS climbing *during* the first prefill as tensor pages fault

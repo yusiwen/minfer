@@ -6,7 +6,7 @@
 > (c) one concrete filesystem path to a GGUF model file — the only thing the
 > next stage needs.
 > **Code**: `crates/minfer-cli/src/main.rs` (`main`, `GenParams`, `print_usage`),
-> `crates/minfer-cli/src/src/download/mod.rs` (`resolve`, `resolve_cached_name`, `download_hf`,
+> `crates/minfer-cli/src/download/mod.rs` (`resolve`, `resolve_cached_name`, `download_hf`,
 > `download_ollama`, `list_local`).
 > **Sizes**: the line counts in this page are measured at `c252e24`.
 
@@ -170,13 +170,12 @@ arrives in two steps:
   of headroom costs 36 × 2 × 1024 × 4 B = **288 KB**, so the default 4096
   reserves ≈ 1.2 GB while the model's maximum (40960 tokens) would reserve
   ≈ 11.8 GB — the "12 GB+" the code comment warns about
-  (`crates/minfer-cli/src/main.rs:732-736`, citing `docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2).
-- **And it is clamped twice, defensively.** In `crates/minfer-cli/src/main.rs` the effective
-  context is `params.n_ctx.max(input_ids.len())` — a long prompt must never
-  overflow the notepad — and the model's forward pass clamps again with
-  `n_ctx.min(max_seq_len)` where `max_seq_len` comes from the GGUF metadata
-  (`src/models/qwen2/graph.rs:433`). The CLI flag *requests*; the model's
-  own context length *caps*.
+  (`src/engine/generate.rs:108-116`, citing `docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2).
+- **And it is clamped once, in the engine.** `src/engine/generate.rs:116`
+  computes `p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`: the `max`
+  keeps a long prompt from overflowing the notepad, the `min` caps the request
+  at the model's own positional limit, and the one result sizes both prefill
+  and decode. The CLI flag only *requests*.
 
 So: at the command line `--n-ctx` is "how much room to reserve"; after doc
 07 it is "the size of the persistent KV regions the allocator carved out
@@ -360,7 +359,10 @@ fallback:
 
 #### Subcommands that stay: `download`, `list`, `info`, `serve`, `viz`
 
-`crates/minfer-cli/src/main.rs:` (condensed; `positional[0]` decides):
+`crates/minfer-cli/src/main.rs:` (condensed; `positional[0]` decides). The F6
+tooling subcommands (`convert`, `quantize`, `split`) are dispatched *before*
+this parser, each with its own flag space (`crates/minfer-cli/src/main.rs:448-455`),
+so they never reach this match:
 
 ```rust
     match positional[0].as_str() {
@@ -589,7 +591,7 @@ those branches (`src/download/tests.rs:`).
     └── qwen2.5:0.5b → model.gguf (symlink into ~/.ollama/models/blobs)
 ```
 
-`list_local` (`crates/minfer-cli/src/src/download/mod.rs:524`) prints this tree with human
+`list_local` (`crates/minfer-cli/src/download/mod.rs:524`) prints this tree with human
 sizes ("412.3 MB"), grouped under `Hugging Face:` and `Ollama:` headers —
 and because resolution reads exactly these files, every name it prints is
 directly usable as the model argument. That is the whole point of source
@@ -599,12 +601,13 @@ directly usable as the model argument. That is the whole point of source
 
 Resolution can reject a path ("File not found") but it cannot detect every
 failure — the decisive check is the first read, which is the GGUF loader.
-`crates/minfer-cli/src/main.rs:` turns that failure into three distinct diagnoses
+`crates/minfer-cli/src/main.rs:1213-1251` turns that failure into three distinct diagnoses
 (condensed):
 
 ```rust
     let gguf_model = match gguf::load_gguf_model(std::path::Path::new(&model_path)) {
-        None => {
+        Ok(m) => m,
+        Err(e) => {
             let p = std::path::Path::new(&model_path);
             if p.is_dir() {
                 // A directory is almost always a cache dir with several .gguf
@@ -617,9 +620,7 @@ failure — the decisive check is the first read, which is the GGUF loader.
                 eprintln!("Error: file not found: {model_path}");
                 eprintln!("       run `minfer list` to see cached models");
             } else {
-                eprintln!(
-                    "Error: failed to parse GGUF: {model_path} (not a valid GGUF or corrupt)"
-                );
+                eprintln!("Error: {e}");
             }
             std::process::exit(1);
         }
@@ -670,27 +671,20 @@ while the server-like modes explicitly take an *empty* prompt — they would
 otherwise hang waiting on a stdin that nobody will write. Conversation mode
 splits the difference: an optional positional becomes the first turn, and
 further turns come from the REPL's own reader (`read_user_input`,
-`crates/minfer-cli/src/main.rs:1173`), never from this one-shot read.
+`crates/minfer-cli/src/main.rs:1968`), never from this one-shot read.
 
 #### `--n-ctx` at the moment it starts to matter
 
-The first consumer of `params.n_ctx` after load (`crates/minfer-cli/src/main.rs:732-745`):
+The first consumer of `params.n_ctx` after load (`src/engine/generate.rs:104-118`):
 
 ```rust
     // n_ctx (--n-ctx, default 4096) sizes the graph KV regions — NOT the
     // model's max_seq_len, which would allocate 12 GB+ and pay a first-submit
     // Metal tax (docs/PERF-QWEN3-4B-VS-LLAMACPP.md §2). It never shrinks below
-    // the prompt length, and the model's forward clamps it to max_seq_len.
-    // Computed ONCE so prefill and decode size the same KV regions.
-    let ctx = params.n_ctx.max(input_ids.len());
-    /* ... */
-    let logits = model.forward(&input_ids, &positions, &mut kv_cache, 1, ctx);
-```
-
-and the second clamp inside the model (`src/models/qwen2/graph.rs:433`):
-
-```rust
-        let n_ctx = n_ctx.min(model.hparams.max_seq_len as usize);
+    // the prompt length, and it is capped at the model's positional limit here —
+    // llama.cpp clamps `n_ctx` the same way. Computed ONCE so prefill and decode
+    // size the same KV regions.
+    let ctx = p.n_ctx.max(p.tokens.len()).min(model.max_seq_len());
 ```
 
 The comment is the invariant in words: one number, computed once, clamped
@@ -757,13 +751,13 @@ because the seed is stable.
 
 ### 3.4 Pitfalls & invariants
 
-- **`n_ctx` is consumed once, consistently.** `ctx` is computed once
-  (`max(n_ctx, prompt_len)`) and passed to both prefill and every decode
-  forward; the model clamps it to `max_seq_len` internally. Letting any
+- **`n_ctx` is consumed once, consistently.** `src/engine/generate.rs:116` computes
+  `ctx = max(n_ctx, prompt_len).min(max_seq_len)` once and uses it for both
+  prefill and every decode forward. Letting any
   call site pass a different value would change KV geometry mid-run — the
   graph-reuse identity (doc 13) treats KV size as a rebuild trigger, so a
   mismatched `n_ctx` would silently reallocate and discard accumulated KV.
-- **`--cnv` rejects `--no-template` up front** (`crates/minfer-cli/src/main.rs:511-517`),
+- **`--cnv` rejects `--no-template` up front** (`crates/minfer-cli/src/main.rs:1123-1129`),
   before resolution: conversation history is rendered through the chat
   template, so a template-less conversation would corrupt the KV with
   un-formatted turns. Failing at parse time (not first-turn time) keeps
@@ -791,7 +785,7 @@ because the seed is stable.
   the loader co-own that convention.
 - **Server-like modes never consume stdin.** `serve`/`viz`/`--cnv` read
   prompts from requests or the REPL; the single-shot stdin read
-  (`crates/minfer-cli/src/main.rs:553-555`) would otherwise block startup on an empty pipe —
+  (`crates/minfer-cli/src/main.rs:1202-1208`) would otherwise block startup on an empty pipe —
   the exact hang the code comment describes for `minfer viz model`.
 
 ## 4. Observe & verify
