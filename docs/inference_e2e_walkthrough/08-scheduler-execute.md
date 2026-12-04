@@ -4,13 +4,13 @@
 > **this stage: the graph finally does work** →
 > the forward produces logits ([09 — Prefill: the first forward](09-prefill-forward-path.md)).
 >
-> **Code**: `src/graph/scheduler.rs` — `BackendScheduler::split_graph` (L73) and
-> `execute` (L123); the `Backend` trait contract in `src/graph/backend.rs`; the
-> split-boundary helpers in `src/graph/alloc.rs` (`sync_backend` L542,
-> `copy_across` L575); the three `execute_node` implementations in
+> **Code**: `src/graph/scheduler.rs` — `BackendScheduler::split_graph` (:87) and
+> `execute` (:137); the `Backend` trait contract in `src/graph/backend.rs`
+> (`execute_node` :80); the split-boundary helpers in `src/graph/alloc.rs`
+> (`retire_backend` :2468, `sync_backend` :2460, `copy_across` :2509,
+> `cross_input_ready` :2760); the three `execute_node` implementations in
 > `src/graph/cpu_backend.rs`, `src/graph/metal_backend.rs`,
-> `src/graph/cuda_backend.rs`. All line numbers verified against commit
-> `e7fa0da` (2026-09-11, the HEAD at the time).
+> `src/graph/cuda_backend.rs`. Lines verified at `bc41e54` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -167,7 +167,7 @@ minfer runs are overwhelmingly single-split: Metal and CUDA are enabled
 weight is registered on it (`Qwen2Graph::weights_on_gpu`; "same all-or-nothing
 rule as Metal", `src/graph/cuda_backend.rs` L1296–1297). Mixed multi-split
 graphs are real but rare — they occur when one backend rejects an op the other
-supports (CUDA accepts only the non-interleaved RoPE style, L1298) — and the
+supports (CUDA has accepted both RoPE pairings since #735) — and the
 code still handles them matter-of-factly (`scheduler.rs` L243–258 analyzes
 "x goes to a Metal silu split and a CPU add split").
 
@@ -176,31 +176,39 @@ code still handles them matter-of-factly (`scheduler.rs` L243–258 analyzes
 `execute` is a loop over splits, and each iteration follows the same four-beat
 protocol:
 
-1. **Sync the previous backend** (`alloc.sync_backend(pb)`). Everything the
-   previous split enqueued is now *finished*: its output buffers hold final
-   values and are safe to read from the host.
-2. **Copy this split's cross-backend inputs** (`alloc.copy_across(inp,
-   split.backend)` for each `inp` in `split.inputs`). Each copy is a **host
-   round trip**: read the producer's buffer to host memory, then write host
-   memory into a **staging buffer** (scratch memory holding a value in
-   transit) in the consumer backend's pool.
+1. **Retire the previous backend** (`alloc.retire_backend(pb)`). This is
+   `sync_backend` minus the blocking guarantee: a backend that can order its
+   boundary work on its own stream (CUDA) closes the split **without blocking
+   the host**; Metal blocks here, and that block *is* its ordering. Nothing is
+   read from the host at this point.
+2. **Enqueue this split's cross-backend inputs** (`alloc.copy_across(graph.uid,
+   inp, split.backend)` for each `inp` in `split.inputs`). Phase A asks the
+   producer's `copy_cross` hook to record the transfer on its own stream
+   (Metal blits into a per-`(graph, node, destination)` staging buffer and
+   signals an `MTLSharedEvent`); the **one** wait happens at the consumer's
+   first read (`cross_input_ready`). The synchronous host round trip survives
+   as `copy_across_blocking` — the pre-F5 path and the `MINFER_SYNC_COPIES=1`
+   A/B reference.
 3. **Run the split's nodes in order** via the backend's `execute_node`. CPU
    computes inline; Metal encodes into the split's command buffer; CUDA
    launches onto its stream.
 4. **Flush** — at the *next* boundary (or the very end), sync this backend
-   and read back any observability captures queued during the split.
+   and read back any observability captures queued during the split. The tail
+   also calls `drain_cross_pending`, so every staged entry owes exactly one
+   wait (`copies == waits`) even when a consumer never read it.
 
-After the loop, the same protocol runs once more with no copies: sync the last
-backend, so that when `execute` returns `Ok(())` *every* buffer in the graph —
-including the logits — holds its final value and is safe to read. That is the
+After the loop the protocol runs once more with no copies: `drain_cross_pending`
+then `sync_backend(last)`, so when `execute` returns `Ok(())` every buffer in
+the graph — including the logits — holds its final value and is safe to read. That is the
 guarantee doc 09's prefill code relies on when it reads the logits right after
 `execute`.
 
 One definition borrowed from GPU_SAFETY explains why beat 1 must precede beat
 2: a **barrier** is an explicit ordering guarantee making writes from one
-piece of GPU work visible to work that follows. Across backends, minfer's
-barrier is the split-boundary synchronize (submit + bounded wait); *inside*
-one Metal encoder, the backend inserts `memoryBarrierWithScope` between
+piece of GPU work visible to work that follows. Across backends the barrier is the retire (order the boundary on the
+producer's stream) plus the one deferred wait at the consumer's first read;
+for Metal the retire is a submit with a bounded wait. *Inside* one Metal
+encoder, the backend inserts `memoryBarrierWithScope` between
 dispatches, because Metal does not promise cross-dispatch write visibility on
 its own (`docs/GPU_SAFETY.md` §3). The scheduler never thinks about the second
 kind; the backend does.
@@ -223,10 +231,10 @@ re-runs the node on the CPU. The reason is numerical, not aesthetic:
   execution-time failures are invariant violations — bugs in the assignment
   or the kernel — and bugs should be loud. `docs/GPU_SAFETY.md` §2.3 and CUDA
   rule 1 (L203) state this as a hard rule. The call site makes "loud" literal:
-  `sched.execute(graph, alloc).unwrap();` (`src/models/qwen2/graph.rs`
-  L549–550) turns an `Err` into a panic, and the server wraps the forward so
-  an unexpected abort becomes a 500 instead of killing the worker thread
-  (`crates/minfer-cli/src/src/server/chat.rs` L234–247).
+  `sched.execute(graph, alloc).unwrap();` (`src/models/qwen2/graph.rs:703`)
+  turns an `Err` into a panic, and the server wraps the forward so an unexpected
+  abort becomes a 500 instead of killing the worker thread
+  (`crates/minfer-cli/src/server/chat.rs:611-635`).
 
 ## 3. Implementation
 
@@ -378,24 +386,15 @@ For each of the node's `src` producers, the scheduler picks the buffer the
 kernel should read:
 
 ```rust
-// src/graph/scheduler.rs L242-258
-let mut in_bufs = Vec::with_capacity(node.src.len());
-for &s in &node.src {
-    // a cross-backend staging copy (split boundary) takes
-    // precedence only when it was made FOR this split's backend:
-    // a node feeding two different backends leaves one stale
-    // cross-buffer (e.g. x goes to a Metal silu split and a CPU
-    // add split — cross_buffer(x) ends up Metal), which must not
-    // be read by the CPU consumer. Otherwise fall back to the
-    // node's canonical buffer (already on the split's backend if
-    // no copy was needed for it).
-    let sbr = alloc
-        .cross_buffer(s)
-        .filter(|cb| cb.backend == split.backend)
-        .or_else(|| alloc.node_buffer(s))
-        .ok_or_else(|| format!("node {s} has no allocated buffer"))?;
-    in_bufs.push(sbr.id);
-}
+// src/graph/scheduler.rs:338-361
+let sbr = alloc
+    // F5/#138: issue a still-pending entry's phase-B wait here, at this
+    // consumer's first use, then hand the buffer over through the checked
+    // `cross_input` (whose refusal of a pending entry is the missing-wait gate).
+    .cross_input_ready(graph.uid, s, split.backend)?
+    .or_else(|| alloc.node_buffer(s))
+    .ok_or_else(|| format!("node {s} has no allocated buffer"))?;
+in_bufs.push(sbr);
 ```
 
 The rule in one sentence: prefer a cross-backend staging copy *if one was made
@@ -429,16 +428,10 @@ let kv_pair = match &node.op {
 };
 // NOTE: execution follows node id order (build order), which is
 // the graph's topological order by construction.
-match split.backend {
-    BackendTag::CPU => alloc
-        .cpu_mut()
-        .execute_node(node, &in_bufs, br.id, kv_pair)?,
-    BackendTag::Metal => {
-        let m = alloc.metal_mut().ok_or("Metal backend not enabled")?;
-        m.execute_node(node, &in_bufs, br.id, kv_pair)?;
-    }
-    /* ... Cuda arm: the same call on alloc.cuda_mut() ... */
-}
+let pool = alloc.pool_mut(split.backend).ok_or_else(|| {
+    format!("{} backend not enabled: {}", split.backend.name(), /* reason */)
+})?;
+pool.execute_node(node, &in_bufs, br, kv_pair)?;
 ```
 
 This is the `Backend` trait contract in use — every backend implements the
@@ -462,51 +455,51 @@ fn execute_node(
 fn synchronize(&mut self);
 ```
 
-`in_bufs[i]` is the pool-local id of the buffer for `node.src[i]`; `out_buf`
-is the pool-local output id; `kv_pair` is `Some((k_id, v_id))` only for the
+`in_bufs[i]` is the `BufRef` of the buffer for `node.src[i]`; `out_buf` is the
+output `BufRef`; `kv_pair` is `Some((k_id, v_id))` only for the
 KV-touching ops listed above (attention uses it to find the V region while
 iterating the K view — doc 11). Note what the contract does **not** contain:
 no shapes-in, values-out signature — buffers are identified, not passed, and
 the data never moves for a normal op.
 
 The tail after the loop is the same boundary protocol one last time, minus the
-copies (`src/graph/scheduler.rs` L346–353): sync the last `prev_backend`,
-flush the staged captures, return `Ok(())`. Everything enqueued by the whole
+copies (`src/graph/scheduler.rs:465-476`): `drain_cross_pending`, sync the last
+`prev_backend`, flush the staged captures, return `Ok(())`. Everything enqueued by the whole
 graph is done; the logits sit on a host-readable buffer; the caller (doc 09)
 can read them immediately.
 
 #### What a copy across backends actually is
 
 ```rust
-// src/graph/alloc.rs L575-582 + L608-611 (doc comment trimmed)
-pub fn copy_across(&mut self, node_id: NodeId, dst_backend: Backend) -> Result<(), String> {
-    let br = self
-        .node_buffer(node_id)
+// src/graph/alloc.rs:2509-2556 (phase A; the blocking path follows)
+pub fn copy_across(&mut self, uid: u64, node_id: NodeId, dst_backend: Backend)
+    -> Result<(), String> {
+    let br = self.node_buffer(node_id)
         .ok_or_else(|| format!("node {node_id} has no buffer"))?;
-    if br.backend == dst_backend {
-        return Ok(());
+    if br.backend == dst_backend { return Ok(()); }
+    // The same (uid, node, destination) while in flight is the same transfer.
+    if self.cross_pending.contains(&(uid, node_id, dst_backend)) { return Ok(()); }
+    let dst = self.cross_staging(uid, node_id, dst_backend)?;
+    self.cross_pending.insert((uid, node_id, dst_backend));
+    if let Some(entry) = br.backend.entry() {
+        if (entry.copy_cross)(self, uid, node_id, dst_backend)? { return Ok(()); }
     }
-    /* one staging buffer per (node, dst) pair is reused when present, then: */
-    let data = self
-        .copy_to_cpu(node_id)
-        .ok_or_else(|| format!("node {node_id} host read failed"))?;
-    let new_id = self.alloc_fresh_in(dst_backend, data.len());
+    // The host round trip: pre-F5, a hook that declined, or MINFER_SYNC_COPIES=1.
+    self.copy_across_blocking(node_id, dst)
+}
 ```
 
-The function's own doc comment (L564–574) names the mechanism: "host round
-trip through read_host/write_host (shared-memory GPU buffers make this a plain
-memcpy both ways)", with the copy landing in the `cross` staging map — the
-node's canonical buffer is left untouched, and consumers resolve it via
-`cross_buffer` (the mechanism the previous excerpt showed). So: device → host
-(a plain host-pointer read for Metal's shared-memory buffers, a staged
-`cudaMemcpy`-style read for CUDA) → host → device (`write_host` into a fresh
-staging buffer). The early `Ok(())` for same-backend pairs is why
-`split.inputs` can be copied without pre-filtering: in the §2.3 example,
-`copy_across(node 0, CPU)` is a no-op even though node 0 appears in split 2's
-inputs. Staging buffers are allocated **fresh** (bypassing the free-list
-recycle) because a recycled buffer could still be referenced by nodes that
-execute later in the same run (`Backend::alloc_fresh` doc, `backend.rs`
-L36–42).
+Phase A is an **enqueue**, not a copy: the producer's `copy_cross` hook records
+the transfer on its own stream and returns `true`; `copy_across_blocking` is
+the fallback (`copy_to_cpu` then `write_host` into a fresh staging buffer). The
+staging buffer is keyed `(graph uid, node, destination backend)` and reused, so
+a node feeding two consumer backends gets one buffer each — the early
+`Ok(())` for same-backend pairs is why `split.inputs` needs no pre-filtering.
+The wait is deferred to `cross_input_ready` at the consumer's first read, and
+`drain_cross_pending` at the tail issues any wait no consumer claimed. Fresh
+across the free list matters for the blocking path: a recycled buffer could
+still be referenced by nodes that execute later in the same run
+(`Backend::alloc_fresh`, `backend.rs:64`).
 #### CPU execution: one representative arm
 
 `CpuBackend::execute_node` (`src/graph/cpu_backend.rs` L133) is a big `match`
@@ -536,6 +529,10 @@ Op::MatMul { .. } => {
     if w.ttype == crate::tensor::TensorType::F32 {
         // plain f32 matmul: out[t*od+o] = dot(w[o], x[t])
         crate::vec_ops::mat_mul_f32(od, nt, id, out, w.data_f32(), ins[0]);
+    } else if w.ttype == crate::tensor::TensorType::F16 {
+        crate::vec_ops::mat_mul_f16(od, nt, id, out, w.data(), ins[0]);
+    } else if w.ttype == crate::tensor::TensorType::BF16 {
+        crate::vec_ops::mat_mul_bf16(od, nt, id, out, w.data(), ins[0]);
     } else {
         // quantized weight × f32 activations (Q8_0-quantized on the fly)
         kernel::cpu_quant_matmul_f32(w, ins[0], out, od, id, nt);
@@ -742,9 +739,11 @@ input/output vectors.
   per-node capture (and therefore replay) whenever trace/viz capture is on
   (L190–193); a readback inside a recorded launch sequence corrupts the
   capture — GPU_SAFETY CUDA rule 2, learned from the 7e② "faster but wrong"
-  incident. (The capture vectors `metal_srcs`/`staged`/`cuda_caps` are
-  declared unconditionally with empty non-macOS/non-CUDA flush stubs,
-  L167–175, L444–456, so no `#[cfg]` maze forks the main loop.)
+  incident. (The capture vectors are not all declared the same way:
+  `cuda_caps`/`staged` are unconditional with empty non-CUDA flush stubs, while
+  `metal_srcs` and its encode block are `#[cfg(all(target_os = "macos",
+  feature = "metal"))]` — the flush stubs keep the call sites compiling, but a
+  `#[cfg]` does fork the Metal capture block, `scheduler.rs:214-222,451-462`.)
 
 ## 4. Observe & verify
 
