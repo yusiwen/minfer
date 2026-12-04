@@ -4,11 +4,12 @@
 > backends + fuse op patterns** → [07 — Memory allocation: liveness and the KV regions](07-allocator-liveness-kv.md)
 > (row 6 of the index master table: the graph leaves its "pure IR" form here and becomes
 > executable, but nothing has been allocated or run yet).
-> **Code**: `src/graph/scheduler.rs::assign_backends` (line 60) · `src/graph/alloc.rs::supports`
-> (line 140) · `src/graph/backend.rs` (the `Backend` trait) ·
+> **Code**: `src/graph/scheduler.rs::assign_backends` (line 74) · `src/graph/alloc.rs::supports`
+> (line 384) · `src/graph/backend.rs` (the `Backend` trait) ·
 > `cpu_backend.rs` / `metal_backend.rs` / `cuda_backend.rs` (`supports_op`, `supports_fused`) ·
-> `src/graph/fusion.rs::run` (line 23) · call site `src/models/qwen2/graph.rs::forward_cached`
-> (line 472, mirrored in `qwen3/graph.rs`) · `src/graph/params.rs` (`CParams`).
+> `src/graph/fusion.rs::run` (line 30) · call site `src/models/qwen2/graph.rs::forward_cached`
+> (line 469, mirrored in `qwen3/graph.rs`) · `src/graph/params.rs` (`CParams`).
+> Lines verified at `ffcf8d8` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -287,21 +288,29 @@ ops its assigned backend claimed.
 
 ### 2.5 The env toggles: fusion as a first-class A/B experiment
 
-Both builder fusions are controlled by environment variables read at graph-build time
-(`models/qwen2/graph.rs:`):
+Both builder fusions are controlled by environment variables that the **application** resolves
+once at startup (`EngineConfig::from_env`, `src/config.rs:304-317`); the builder reads
+`config::get()` and never calls `std::env` itself:
 
 ```
 MINFER_NO_FUSE_QKV=1  →  CParams.fuse_qkv = false  →  builder emits the decomposed QKV chain
 MINFER_NO_FUSE_FFN=1  →  CParams.fuse_ffn = false  →  builder emits matmul + silu + mul + matmul
 ```
 
+A third topology switch exists: `MINFER_FFN_COMPOSITION=1` builds the D2 *composition*
+(`fused_ffn_composition`) instead of `Op::FusedFFN`, on CUDA only (elsewhere it is ignored with
+a warning). It is **not** a `CParams` field, so it sits outside the reuse identity — set it
+before the process starts.
+
 `fuse_qkv`/`fuse_ffn` are fields of `CParams`, which is part of `GraphParams`, which is the
-*entire* input to graph reuse. Flip either env var and three things follow, mechanically:
+*entire* input to graph reuse. Flip either env var and start a new process; three things follow,
+mechanically:
 
 1. The reuse check `try_reuse` fails (params differ) → the graph is **rebuilt** with the new
    topology. Toggling fusion can never leave a stale fused graph in place.
 2. The rebuilt graph has different nodes (fused vs decomposed) — the two graphs are a valid A/B
-   pair, and the experiment is cheap: no process restart, no re-loading of weights.
+   pair, and the experiment is cheap: same binary, same model file, one flag. It does need a new
+   process, because the config is resolved once and `GraphParams` is fixed per load.
 3. The comparison is **bit-identical**, not approximately equal. Fused kernels were written to
    produce exactly the same bits as the decomposed chain; the G4/G5 records measured
    fused-vs-unfused logit differences of **0.000** on 0.5B and 7B
@@ -501,7 +510,7 @@ One *node*, one pass (`vec_ops::vec_swiglu_f32`), no intermediate buffer. The ea
 version computes `silu(gate[i]) * up[i]` in one loop and is bit-identical to that pair (same
 formula, same per-element order — pinned by `vec_ops::tests::swiglu_matches_silu_then_mul`).
 
-**Metal's table, with the decode fusions and the CUDA-only epilogue negative** —
+**Metal's table: the decode fusions and the exact-view gate** —
 `src/graph/metal_backend.rs:`:
 
 ```rust
@@ -517,12 +526,14 @@ fn supports_op(&self, op: &Op, dtype: DType) -> bool {
         Op::GetRows | Op::RoPE { .. } | Op::Attn { .. } => dtype == DType::F32,
         Op::KvcacheStore { .. } | Op::KvcacheLoad { .. } => dtype == DType::F32,
         Op::FusedQKV { .. } | Op::FusedQkvNorm { .. } | Op::FusedFFN => dtype == DType::F32,
-        Op::View { .. } | Op::Reshape { .. } | Op::Permute { .. } => true,
+        // Only an exact view (offset 0): Metal's kernels take a buffer and a
+        // length with no element offset, so an offset window is refused.
+        Op::View { offset, .. } => *offset == 0,
+        Op::Reshape { .. } | Op::Permute { .. } => true,
         Op::Scale(_) | Op::Softmax { .. } | Op::BatchMatMul => false,
-        // Mixed-quant decode QKV epilogue (D3-8 class 2) is CUDA-only; on
-        // Metal the graph builder never emits it (qkv_epilogue_ok = false
-        // without `--features cuda`), so it is never assigned here.
-        Op::QkvBiasRopeStore { .. } => false,
+        // D3-8 class 2 (#844): the mixed-quant decode QKV epilogue, once per
+        // q/k/v section over three separate matmul buffers.
+        Op::QkvBiasRopeStore { .. } => dtype == DType::F32,
     }
 }
 
@@ -534,24 +545,24 @@ fn supports_fused(&self, fused: &FusedOp) -> bool {
 }
 ```
 
-The negative arms are design statements, not gaps: `Op::QkvBiasRopeStore => false` documents that
-the mixed-quant decode epilogue belongs to CUDA only, and `Op::BatchMatMul => false` is a deferred
-vocabulary entry. Metal *does* claim the builder's decode fusions (`FusedQKV`, `FusedQkvNorm` —
-the Qwen3 per-head-norm variant — and `FusedFFN`), which is what makes the builder's `fuse_qkv`
-gate safe.
+The remaining negative arms are design statements, not gaps: `Op::Scale`/`Op::Softmax`/
+`Op::BatchMatMul => false` are deferred or decomposed by other means, and `Op::View` is an
+*exact*-view gate rather than a backend-level no. Metal claims every builder decode fusion
+(`FusedQKV`, `FusedQkvNorm` — the Qwen3 per-head-norm variant — `FusedFFN`) **and** the
+mixed-quant `QkvBiasRopeStore` epilogue in f32 since #844; the model builder asks the registry
+per layer (`qwen2`'s `mixed_quant_epilogue_ok`), which is why a mixed-quant layer no longer
+falls back to the unfused chain.
 
 **CUDA's table differs where its kernels differ** — `src/graph/cuda_backend.rs:supports_op`,
 trimmed to the interesting arms:
 
 ```rust
 /// Capability matrix (docs/CUDA-BACKEND-DESIGN.md §4.3): the full per-layer
-/// chain runs on CUDA, including the embedding/tail gather (7e③) and the
-/// decode fusions FusedQKV/QkvBiasRopeStore/FusedFFN. Scale, Softmax,
-/// BatchMatMul and the Qwen3-only FusedQkvNorm have no kernels and stay on
-/// the CPU backend; weight-quant eligibility is the model-level
-/// all-weights-registered gate. RoPE is gated to the neox
-/// (non-interleaved) layout — the only style the supported architectures
-/// emit.
+/// chain runs on CUDA, including the embedding/tail gather and the decode
+/// fusions FusedQKV/QkvBiasRopeStore/FusedQkvNorm/FusedFFN. Scale, Softmax
+/// and BatchMatMul have no kernels and stay on the CPU backend; weight-quant
+/// eligibility is the model-level all-weights-registered gate. The standalone
+/// RoPE implements both pairings since #735.
 fn supports_op(&self, op: &Op, dtype: DType) -> bool {
     if dtype != DType::F32 {
         return false;
@@ -559,21 +570,22 @@ fn supports_op(&self, op: &Op, dtype: DType) -> bool {
     match op {
         Op::Input | Op::Add | Op::Mul | Op::Silu | Op::SwiGLU | /* … */
         Op::MatMul { .. } | Op::Attn { .. }
-        | Op::KvcacheStore { .. } | Op::KvcacheLoad { .. } | /* … */
+        | Op::KvcacheStore { .. } | Op::KvcacheLoad { .. } | Op::View { .. } | /* … */
         Op::GetRows
         | Op::FusedQKV { .. }
         | Op::QkvBiasRopeStore { .. }
+        | Op::FusedQkvNorm { .. }   // #200: Qwen3's per-head Q/K-norm spine
         | Op::FusedFFN => true,
-        Op::RoPE { style } => matches!(style, RopeStyle::NonInterleaved),
+        Op::RoPE { .. } => true,     // #735: both pairings are implemented
         _ => false,
     }
 }
 ```
 
-The instructive line is `RoPE`: capability
-can be *payload-conditional* — CUDA rotates only the `NonInterleaved` style, so a hypothetical
-interleaved-RoPE node would silently route to CPU instead of producing wrong numbers. This is
-`supports_op` earning its keep as a per-node query rather than a per-backend yes/no.
+The `RoPE` arm is the ledger of a capability that changed: it used to accept only the
+`NonInterleaved` layout, and #735 implemented the interleaved pairing too, so the arm is now
+`Op::RoPE { .. } => true`. The dtype gate above still answers per node (`dtype != F32` refuses),
+which is the property that matters: `supports_op` is a per-node query, not a per-backend yes/no.
 
 **The fusion pass, part 1 — dispatch** — `src/graph/fusion.rs:`:
 
@@ -706,20 +718,29 @@ pub struct CParams {
     /// `MINFER_NO_FUSE_FFN` must force a rebuild). Decoupled from `fuse_qkv`
     /// so A/B-ing one fusion does not flip the other.
     pub fuse_ffn: bool,
+    /// E2: attention must read the explicit span (multi-sequence / non-zero start).
+    pub explicit_span: bool,
+    /// C8b S2: the window is a list of cell runs (`kv_map` input).
+    pub kv_map: bool,
+    /// E5: leading blocks the device holds (`usize::MAX` = all).
+    pub gpu_layers: usize,
+    /// C4: storage format of the persistent KV regions.
+    pub kv_format: KvFormat,
 }
 ```
 
 and the comparison that consumes it — `src/graph/cache.rs:`:
 
 ```rust
-pub fn try_reuse(&mut self, params: &GraphParams) -> bool {
-    match (&self.prev_params, &self.graph) {
-        (Some(prev), Some(_)) if Self::params_match(prev, params) => {
-            self.prev_params = Some(params.clone());
-            true
-        }
-        _ => false,
-    }
+pub fn try_reuse(&mut self, params: &GraphParams) -> Result<bool, String> {
+    let Some(pos) = self.graphs.iter()
+        .position(|(p, _)| Self::params_match(p, params)) else {
+        return Ok(false);
+    };
+    let (_, graph) = self.graphs.remove(pos);
+    self.alloc.alloc_graph(&graph)?;      // re-map; can fail the budget gate
+    self.graphs.insert(0, (params.clone(), graph));
+    Ok(true)
 }
 
 fn params_match(a: &GraphParams, b: &GraphParams) -> bool {
@@ -731,7 +752,7 @@ fn params_match(a: &GraphParams, b: &GraphParams) -> bool {
 }
 ```
 
-`a.cparams == b.cparams` is derived `PartialEq` over *all six fields* — `gpu`, `fuse_qkv`,
+`a.cparams == b.cparams` is derived `PartialEq` over *all nine fields* — `gpu`, `fuse_qkv`,
 `fuse_ffn` included. That one derived impl is why every toggle in this doc is a rebuild instead
 of a silent stale-graph reuse. The dedicated test
 `fuse_flags_are_part_of_the_reuse_identity` (cache/tests.rs:36) flips each flag and asserts

@@ -238,9 +238,11 @@ the allocator maps the rope node's output to the *input's* buffer:
 q_buf ──▶ rope kernel reads and overwrites q_buf in place   [1 buffer]
 ```
 
-(`alloc.rs:`, the in-place alias arm) implements this, guarded by exactly two conditions — the
+(`alloc.rs:729-790`, the in-place alias arm) implements this, guarded by three conditions — the
 input's **sole consumer** is this op (`n_consumers[src] == 1`, from step 4
-above) and the input lives **on the same backend**. Both guards are load
+above), the input lives **on the same backend**, and, for `SwiGLU`, the input
+is a `View` (the FFN composition's SwiGLU writes into its gate window; a
+non-view SwiGLU keeps its own buffer). All three are load
 bearing. If another node also reads the input, overwriting it destroys data
 that reader still needs. If the input is on another backend, "just use the
 input's buffer" would mean running your kernel against memory in *another
@@ -289,11 +291,15 @@ prefix — that is why decode is cheap per token. **KV cache preview** (doc 01's
 phrase) means deciding *how big* that notepad is before anything is written.
 
 minfer's allocator owns it as **persistent regions**: each layer gets two
-buffers, K and V, each sized `n_kv_embd × n_ctx` f32 elements, allocated the
-first time any node of that layer mentions the layer and then **never freed
-and never recycled** `ensure_kv` (`alloc.rs:1003`). `n_kv_embd` is the KV width —
+buffers, K and V, each sized `row_elems × n_ctx` words, allocated the first
+time any node of that layer mentions the layer and then **never freed and
+never recycled** (`ensure_kv`, `src/graph/alloc.rs:1003`). `row_elems` comes
+from the engine's `KvFormat`: equal to `n_kv_embd` for f32/f16, and narrower
+for packed `q8_0` (34 bytes per 32 elements). `n_kv_embd` is the KV width —
 128 for Qwen2.5-0.5B (2 KV heads × head-dim 64), 1024 for Qwen3-4B — and
 `n_ctx` is the context budget from the CLI (`--n-ctx`, default 4096). The
+format is per engine (`MINFER_CACHE_TYPE` → `CParams.kv_format`, C4), so "the
+KV is f32" is the default, not a law. The
 store/load node shapes carry the size `kvcache_store` (`builder.rs:661`) builds the store
 node with shape `[n_embd, n_ctx, 1, 1]`, "shape mirrors the persistent region
 so the allocator can size it").
@@ -336,9 +342,12 @@ no-op — it is a *view* of the K region `execute_node` (`cpu_backend.rs:319`).
 
 ### 2.6 Filling inputs: why f32 buffers, and the I32 bit-pattern ride
 
-The graph declares three inputs for a prefill — `token_ids` (`models/qwen2/graph.rs:`)
-`[nt,1,1,1]`, `positions` `[nt,1,1,1]`, and (when the tail-row
-optimization is active) `tail_ids` — all typed `DType::I32` in the IR. Yet
+The graph declares `token_ids` `[nt,1,1,1]`, `positions` `[nt,1,1,1]`, and
+(when the tail-row optimization is active) `tail_ids`, plus the allocator-
+resolved `cells` (the KV rows) and `attn_span` (E1/E2’s explicit window; a
+`kv_map` list under C8b) — all typed `DType::I32` in the IR. The first three
+are filled by `fill_input_i32`; the window and sequence ids are resolved by
+`fill_batch_inputs` from the cell store. Yet
 every pool buffer is f32 (§2.1). The bridge is `fill_input_i32`
 `fill_input_i32` (`alloc.rs:1935`): each u32 is packaged as `f32::from_bits(v)` — a pure
 bit reinterpretation, *not* a numeric conversion — and written into the input
@@ -383,12 +392,16 @@ each other over a shared buffer before any node had executed (§3.4, bug 2b).
 ### 2.7 Cross-backend staging and alloc_fresh
 
 When doc 06's assignment puts a producer on Metal and its consumer on CPU, the
-scheduler inserts a **split boundary**: sync the previous backend, then copy
-the consumer's inputs across `execute` (`scheduler.rs:`, the phase-A staging enqueue). The copy lands in the
-allocator's `copy_across`, which routes through `copy_to_cpu` (a host round
-trip — Metal/CUDA buffers here are CPU-visible, so this is a plain memcpy)
-and then `write_host` into a buffer on the *destination* pool
-`copy_across` (`alloc.rs:2509`), the staging copy).
+scheduler inserts a **split boundary**: it *retires* the producer
+(`retire_backend` — CUDA closes the split without blocking the host, because
+its staging copies are stream-ordered behind it; Metal blocks, and that block
+is its ordering), then **enqueues** the consumer's inputs across
+(`copy_across`, phase A). A backend's `copy_cross` hook records the transfer
+on its own stream — Metal blits into a per-`(graph, node, destination)`
+staging buffer and signals an `MTLSharedEvent` — and the **one** wait happens
+at the consumer's first read (`cross_input_ready`). The host round trip
+(`copy_across_blocking`) is the pre-F5 path and the `MINFER_SYNC_COPIES=1`
+A/B reference, not the default.
 
 That destination staging buffer must be **fresh** — `alloc_fresh_in` (`alloc.rs:`)
 — never drawn from the recycle free list. The trait
@@ -414,13 +427,13 @@ happened to want that size), and a staging write at P would clobber data that
 execution has not consumed yet. Fresh allocation sidesteps the whole question
 by never consulting the list.
 
-Staging buffers are one-per-(node, destination backend) per graph: the first
+Staging buffers are keyed `(graph uid, node, destination backend)`: the first
 execute allocates, every later execute of the reused graph just rewrites the
-same buffer (`alloc.rs:`, the `cross` field's "no per-step allocation" note). They are freed at
-the next rebuild (`alloc.rs:`, where E4 S3 keeps the staging entries) — the "at graph rebuild" moment the
-trait comment mentions, where returning them to the normal free list *is*
-safe because the next build's monotonic sweep re-establishes the invariant
-from scratch.
+same buffer (no per-step allocation). They **survive a rebuild and a re-map**
+(E4 S3) — only a size change replaces one — so "freed at the next rebuild" is
+not the rule. What the trait comment's "at graph rebuild" moment describes is
+when returning them to the normal free list *would* be safe; the implementation
+now keeps them instead.
 
 ### 2.8 GraphCache: the allocator outlives the graph
 
@@ -494,11 +507,13 @@ pub struct GraphAllocator {
     /// would break the next execute of a reused graph, whose producing split
     /// would find its buffer on another backend). The same staging buffer is
     /// rewritten on every execute (no per-step allocation).
-    cross: HashMap<NodeId, BufRef>,
+    /// Enqueued transfers, keyed by (graph uid, node, destination backend).
+    cross: HashMap<(u64, NodeId, Backend), BufRef>,
+    cross_pending: HashSet<(u64, NodeId, Backend)>,
     /// (backend, pool id) → last exec index it stays alive until
     buf_alive: HashMap<(Backend, usize), usize>,
-    /// per-layer KV persistent regions: [k, v]
-    kv: HashMap<usize, [BufRef; 2]>,
+    /// Per-layer KV cell store: regions + per-cell ownership/resolution.
+    kv: super::kvcache::KvCache,
     /// All persistent regions (never freed).
     pub persistent: Vec<PersistentBuf>,
 }
@@ -628,34 +643,47 @@ optimization with strict preconditions, never an assumption.
 ```rust
 /// Per-layer KV persistent regions (K and V), created on first use on the
 /// layer's assigned backend.
-fn ensure_kv(&mut self, layer: usize, backend: Backend, size: usize) -> [BufRef; 2] {
-    if let Some(&pair) = self.kv.get(&layer) {
-        return pair;
+fn ensure_kv(
+    &mut self,
+    layer: usize,
+    backend: Backend,
+    n_embd: usize,      // logical KV width
+    row_elems: usize,   // words per cell in the engine's KvFormat
+    n_ctx: usize,
+) -> Result<[BufRef; 2], String> {
+    let elems = row_elems * n_ctx;
+    if let Some(region) = self.kv.get(layer) {
+        // Three loud refusals: element count, backend, packed-vs-unpacked.
+        if region.elems != elems { return Err(/* a live cache keeps its regions */); }
+        if region.k.backend != backend { return Err(/* the plan moved */); }
+        if region.packed != (row_elems != n_embd) { return Err(/* the format changed */); }
+        return Ok([region.k, region.v]);
     }
-    let k = self.alloc_persistent(&format!("kv.{layer}.k"), backend, size);
-    let v = self.alloc_persistent(&format!("kv.{layer}.v"), backend, size);
-    self.kv.insert(layer, [k, v]);
-    [k, v]
+    let k = self.alloc_persistent(&format!("kv.{layer}.k"), backend, elems);
+    let v = self.alloc_persistent(&format!("kv.{layer}.v"), backend, elems);
+    self.kv.insert(layer, k, v, n_embd, row_elems, n_ctx, packed);
+    Ok([k, v])
 }
 
 /// Allocate a persistent (never-freed) region on a backend.
 pub fn alloc_persistent(&mut self, name: &str, backend: Backend, size: usize) -> BufRef {
-    let id = self.alloc_in_pool(backend, size);
+    let id = self.alloc_exact_in_pool(backend, size);
     self.persistent.push(PersistentBuf {
         name: name.to_string(),
         backend,
         id,
     });
-    BufRef { backend, id }
+    BufRef::own(backend, id, size)
 }
 ```
 
 Two quiet details: the pair is created *once per layer per process* — the
 `if let Some` early-return is what makes rebuilds zero-copy (§2.5) — and
 `alloc_persistent` never touches `buf_alive`, so no sweep can ever free it.
-The region is also sized on **first use only**: if a later graph asked for a
-different size, it would silently get the old buffer — one reason `n_ctx`
-must stay consistent across a run (§3.3, question 3).
+The region is sized on **first use only**, and a later graph that asks for a
+different element count, backend or packed/unpacked layout gets a loud `Err`,
+not the old buffer — one reason `n_ctx` (and the KV format) must stay
+consistent across a live `GraphCache` (§3.3, question 3).
 
 **Excerpt 6 — I32 input filling** `fill_input_i32` (`alloc.rs:1935`) plus the routing tail
 of `fill_input_impl`, `alloc.rs:2137`).
