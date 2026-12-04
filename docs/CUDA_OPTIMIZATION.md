@@ -464,6 +464,7 @@ Appendix B points at the cross-cutting methodology.
 | C4 MMQ async A | 132: **4-byte `cp.async` for the A staging — correct, no gain, reverted** — bit-exact (parity) but the wall is flat (async 10 642.3/10 530.7/10 504.6 vs sync 10 591.1/10 560.1/10 590.8 vs reverted 10 635.6, ±0.9%). 4-byte copies have no wide-load advantage, pad40 (40 B) forbids 16 B, and the stall is weight-side → the transport change needs a 16-B-aligned layout first | 🔴 |
 | C4 MMQ int2 A | 133: **8-byte A-fragment read (int2 pairs) — correct, no gain, reverted** — bit-exact, 5-round A/B 10 677.7 → 10 655.5 = 0.9979×; shared-load instructions −20% with the wall flat ⇒ the 31.6% MIO stall is **bandwidth, not issue**; only moving fewer bytes (`ldmatrix`/no-smem A staging) is a lever | 🔴 |
 | C4 prefill census | 134: **where the time goes and what the +26.4% was** — by tile shape: gate/up (od 3 072) **46.8%**, attn_q (od 2 048) **31.1%**, the rest (incl. `ffn_down`) 22.1%; decomposition ≈13% fewer bytes (chunk-major planes) + ≈12% occupancy (1→4 blocks). Remaining lever is **B-panel redundancy along od** → probe BI=128, then cluster multicast | 🟢 |
+| C4 MMQ BI=128 | 135: **a 128-token block — correct, 39% slower, reverted** — bit-exact but 0.61× (10 806.8 → 6 642.4). Not occupancy (66.67% unchanged), not spilling (62 regs): the A panel per block doubles with the tile and dominates the long-K shapes, so the profiled launch's sectors went 3×. Halving `bx` cannot pay; only *sharing* (cluster multicast) could, with a bounded ceiling | 🔴 |
 
 ### Methodology
 
