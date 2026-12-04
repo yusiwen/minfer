@@ -31,7 +31,7 @@ Throughout we anchor on one real model: **Qwen2.5-0.5B, hidden size 896, FFN
 (Feed-Forward Network) intermediate width 4864**. The walkthrough prints these
 shapes from the real graph (`docs/inference_e2e_walkthrough/05-graph-builder-ir.md:184-188` (§2 "The main event: one forward pass, node by node")
 — `ffn_gate [896 -> 4864]`, `ffn_down [4864 -> 896]`) and from the GGUF
-(`docs/inference_e2e_walkthrough/02-gguf-load.md:232` (§2 "Quantized sizing: 32 values in 18 bytes") — `token_embd.weight`
+(`docs/inference_e2e_walkthrough/02-gguf-load.md` §2 "Quantized sizing: 32 values in 18 bytes" — `token_embd.weight`
 `[896, 151936]`). Both numbers are small enough to do the arithmetic in your
 head, and they are the exact shapes the elementwise kernels in
 `src/cuda/kernels/*.cu` process on every decode step.
