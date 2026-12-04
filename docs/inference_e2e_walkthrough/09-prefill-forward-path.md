@@ -6,13 +6,15 @@
 > ([10 — CPU matmul kernels](10-cpu-matmul-kernels.md),
 > [11 — Attention + vec ops + KV](11-attention-vecops-kv.md)) and the first
 > sample ([12 — Sampler](12-sampler.md)).
-> **Code**: the prefill stage of `src/engine/generate.rs` (L75–126: `generate`
-> through `on_prefill`; the decode loop follows at L284–351), the call chain
-> `src/models/mod.rs::forward` (L224) → `src/models/qwen2/mod.rs::forward` (L68) →
-> `src/models/qwen2/graph.rs::forward` (L442) → `forward_cached` (L460, a wrapper)
-> → `forward_batch` (L484), `src/graph/params.rs` (`GraphParams` L88),
-> `src/trace.rs::begin_phase` (L70); the CLI's half is the call and the
-> presentation, `crates/minfer-cli/src/main.rs` (L1547–1754). Lines verified at commit `2204738`.
+> **Code**: the prefill stage of `src/engine/generate.rs` (:90 `generate`; the
+> prefill block is :103–138 and the decode loop :322–394), the call chain
+> `src/models/mod.rs::forward_graph_cached` (:265) →
+> `src/models/qwen2/mod.rs::forward_graph_cached` (:111) →
+> `src/models/qwen2/graph.rs::forward_cached` (:469, a wrapper) →
+> `forward_batch` (:493), `src/graph/params.rs` (`GraphParams` :88),
+> `src/trace.rs::begin_phase` (:71); the CLI's half is the call and the
+> presentation, `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified
+> at `bc41e54` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -243,8 +245,9 @@ and passes that single number to *every* forward of the run — prefill at
 (`:90-98`) records the three facts that make this the right shape:
 
 1. `n_ctx` **sizes the graph's KV regions** — the allocator carves each
-   layer's K and V regions as `n_kv_embd × n_ctx` f32 elements, once (doc 07
-   §2.5). It is *not* the model's `max_seq_len`: using that unconditionally
+   layer's K and V regions as `row_elems × n_ctx` words (the engine's
+   `KvFormat`: `n_kv_embd` for f32/f16, narrower for packed Q8_0), once
+   (doc 07 §2.5). It is *not* the model's `max_seq_len`: using that unconditionally
    was the 12 GB lesson of `docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2 (a 10-token
    prompt reserving 12.1 GB of KV and paying a 3× first-token Metal submit
    tax).
@@ -253,11 +256,13 @@ and passes that single number to *every* forward of the run — prefill at
    `current_pos = p.tokens.len()` (`src/engine/generate.rs:162`) — if `ctx <
    prompt len`,
    the very first decode position would overflow the regions.
-3. The model **clamps again** to `max_seq_len` (`n_ctx.min(max_seq_len)`,
-   `graph.rs:392`): a prompt longer than the model was trained for is capped
-   at the model's own limit, the same way llama.cpp clamps. The two clamps
-   chain: CLI requests → `max(prompt)` floors it → `min(max_seq_len)` caps
-   it. One number survives.
+3. The **engine** caps it at `max_seq_len`
+   (`p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`,
+   `src/engine/generate.rs:116`): a prompt longer than the model was trained
+   for is capped at the model's own limit, the same way llama.cpp clamps.
+   There is no second clamp inside the model — that wrapper was deleted with
+   #799. The chain is: CLI requests → `max(prompt)` floors it → `min(max_seq_len)`
+   caps it. One number survives.
 
 The byte arithmetic for that number (per token of context headroom; the
 regions are f32):
@@ -366,8 +371,9 @@ from the decode side.
 - `positions: Vec<usize>` — `0..nt` (§2.2); becomes the `positions` input
   node, same shape.
 - `n_out = 1` — the tail-row count (§2.4).
-- `ctx = max(p.n_ctx, nt)` — the KV region width for the whole run
-  (§2.5); the CLI's `params.n_ctx` defaults to 4096 (`crates/minfer-cli/src/main.rs:114`).
+- `ctx = max(p.n_ctx, nt).min(max_seq_len)` — the KV region width for the
+  whole run (§2.5); the CLI's `params.n_ctx` defaults to 4096
+  (`crates/minfer-cli/src/main.rs:121`).
 - `kv_cache` — **gone (#252)**. Until [#252] the call passed a legacy
   `KVCache` the CLI created at load; the graph path always **ignored** it (the
   callee bound it as `_kv`) and the graph owns KV in its persistent regions.
@@ -402,27 +408,28 @@ pub fn generate(
     tokenizer: &Tokenizer,
     mut spec: Option<&mut SpecEngine>,
     p: &GenerateParams<'_>,
+    cache: &mut GraphCache,          // caller-owned; not a process global (#799)
     emit: &mut dyn FnMut(&[u8]),
     on_prefill: &mut dyn FnMut(&[f32], f64),
 ) -> GenerateOutcome {
-    let mut target_cache = GraphCache::new();
     /* … outcome flags, prefill stopwatch … */
     let infer_start = std::time::Instant::now();
     let positions: Vec<usize> = (0..p.tokens.len()).collect();
-    // forward() computes logits for only the LAST n_out tokens (n_out=1 here: ...)
     // n_ctx (--n-ctx, default 4096) sizes the graph KV regions — NOT the model's
-    // max_seq_len … It never shrinks below the prompt length …
-    // Computed ONCE so prefill and decode size the same KV regions.
-    let ctx = p.n_ctx.max(p.tokens.len());
+    // max_seq_len … It never shrinks below the prompt length, and it is capped
+    // at the model's positional limit here. Computed ONCE so prefill and decode
+    // size the same KV regions.
+    let ctx = p.n_ctx.max(p.tokens.len()).min(model.max_seq_len());
     let trace_on = crate::trace::enabled();
     if trace_on {
         crate::trace::begin_phase("prefill");
     }
-    let logits = if spec.is_some() {
-        /* forward_graph_cached + draft.prefill (spec mode) */
-    } else {
-        model.forward(&p.tokens, &positions, 1, ctx)
-    };
+    // The target's KV lives in the caller's cache, so the speculative verify
+    // rounds and the decode step below reuse the same regions.
+    let logits = model.forward_graph_cached(&p.tokens, &positions, 1, ctx, cache);
+    if let Some(sp) = spec.as_mut() {
+        sp.prefill(&p.tokens, ctx);
+    }
     let last_logits: Vec<f32> = logits;
     if trace_on {
         crate::trace::attach_step(&last_logits);
@@ -464,32 +471,25 @@ caller decides what to print.
 adds exactly one concern:
 
 ```
-generate.rs:128  model.forward_graph_cached(&p.tokens, &positions, 1, ctx, cache)
-  │           trait method (models/mod.rs:265): the architecture-agnostic
-  ▼           signature; callers must guarantee positions[i] < n_ctx
-qwen2/mod.rs:   impl ModelDef for Qwen2Model
-  │           one line: graph::Qwen2Graph::forward(self, tokens, positions, n_out, n_ctx)
-  ▼           (qwen3/mod.rs mirrors this identically for Qwen3)
-qwen2/graph.rs:   Qwen2Graph::forward
-  │           n_ctx = n_ctx.min(model.hparams.max_seq_len)  ← 2nd clamp
-  │           locks the process-global GraphCache (graph_cache())
-  ▼           delegates to forward_cached; server code calls that directly
-              with a slot-scoped cache
-qwen2/graph.rs:   forward_cached — a 17-line wrapper: one sequence *is* a
-  │           one-sequence batch, so it builds `Batch::single(tokens, positions)`
-  ▼           and delegates
-qwen2/graph.rs:   forward_batch — the real work (below), 286 lines
+generate.rs:127  model.forward_graph_cached(&p.tokens, &positions, 1, ctx, cache)
+  │            trait method (models/mod.rs:265): the architecture-agnostic
+  ▼            signature; the caller owns `cache` and guarantees positions[i] < n_ctx
+qwen2/mod.rs:111   impl ModelDef for Qwen2Model
+  │            one line: graph::Qwen2Graph::forward_cached(self, tokens, positions, ...)
+  ▼
+qwen2/graph.rs:469  forward_cached — a short wrapper: one sequence *is* a
+  │            one-sequence batch, so it builds `Batch::single(tokens, positions)`
+  ▼            and delegates
+qwen2/graph.rs:493  forward_batch — the real work (below): build → fill → execute → read
 ```
 
-The two trait-level aliases on the way are worth one glance
-(`models/mod.rs:`): `forward_graph` and `forward_graph_cached` expose
-the same two implementations at trait level — `forward_graph_cached` is the
-server/multi-slot entry point (it takes an explicit `&mut GraphCache`
-instead of using the process-global one). The CLI goes through plain
-`forward` and lands in the same `forward_batch`; there is one forward-pass
-implementation, not one per caller. (Before E2 this was `forward_cached`
-alone; the wrapper is what is left when the batch path took over, and the
-chapters of 05–08 that name `forward_cached` mean this pipeline.)
+The trait exposes two forwards (`models/mod.rs:265,283`):
+`forward_graph_cached` takes an explicit `&mut GraphCache`, and `forward_batch`
+takes a `Batch` for several sequences. There is no `forward` or
+`forward_graph` any more; both were removed when the batch path and the
+caller-owned cache took over (#799). The CLI calls `forward_graph_cached` and
+lands in the same `forward_batch` — one forward-pass implementation, not one
+per caller.
 
 #### `forward_batch`: the build → fill → execute → read pipeline
 (`src/models/qwen2/graph.rs:` — the condensation below keeps the
@@ -826,16 +826,16 @@ slice?** §2.6 gave the mechanics; the ownership-shaped summary:
   (10/14/15) own the optimization story.
 - **`MINFER_TRACE=/tmp/t.json`** — the trace records a `prefill` phase
   (opened by `begin_phase`, §3.2) with one step per execute; the step carries
-  per-node buffer stats for all 440 nodes and the prefill logits' top-5
+  per-node buffer stats for all 443 nodes and the prefill logits' top-5
   (`attach_step`). Load at `viz/index.html` or `minfer viz`.
-- **`MINFER_GRAPH_DUMP=/tmp/d`** — writes `logits_prefill.f32`
+- **`MINFER_GRAPH_DUMP=/tmp/d`** — writes `logits_prefill_<NNNNN>.f32` (a process-wide dump counter)
   (`n_out × n_vocab` lef32 values — the exact `Vec` this doc is about) plus
   per-node and per-layer KV dumps (`graph.rs:`), so CPU-vs-GPU logits
   comparisons start from this stage's output.
 - **`--dump-graph / --dump-graph-json`** — rebuilds and exports the prefill
   graph (the same `GraphParams` the runtime used, doc 05 §4): the `n_out`
   tail rows are visible as the two `get_rows` nodes before the last FFN, and
-  the node count differs from the decode graph's (440 vs 437 on 0.5B).
+  the node count differs from the decode graph's (443 vs 440 on 0.5B).
 - **`minfer bench`** — the measurement-grade version of the calibers:
   `pp<P>` (prefill-only) and `tg<T>` (prefill untimed + decode timed) rows
   with llama-bench-style mean/stdev over reps (`bench.rs:`, greedy
@@ -853,8 +853,7 @@ slice?** §2.6 gave the mechanics; the ownership-shaped summary:
 - [01 — CLI args and model resolution](01-cli-args-model-resolution.md)
   §2.4 — the `--n-ctx` side of the double clamp and the 288 KB/token
   Qwen3-4B arithmetic quoted in §2.5.
-- [03 — Model dispatch and weights](03-model-dispatch-weights.md) — why the
-  legacy `KVCache` object still exists and how weights got registered under
+- [03 — Model dispatch and weights](03-model-dispatch-weights.md) — how weights got registered under
   the names the graph references.
 - [04 — Tokenizer and chat template](04-tokenizer-template.md) — produces
   the `input_ids` this stage feeds in.
