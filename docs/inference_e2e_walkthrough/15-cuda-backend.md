@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` (`CudaState` singleton, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `7985053` (2026-12-04).
 
 ## 1. Background — where this stage sits
 
@@ -27,15 +27,16 @@ builds.
 Three source files cooperate, and keeping their roles separate makes the rest
 of the document easy to follow:
 
-- **`src/cuda.rs`** plus the 18 `src/cuda/methods/*.rs` family files — the
-  *device layer*. A
+- **`src/cuda.rs`** plus the 18 `src/cuda/methods/*.rs` family files, the
+  hand-written FFI in `src/cuda/ffi_runtime.rs` and the staging-depth selector
+  in `src/cuda/mmq_config.rs` — the *device layer*. A
   process-wide singleton, `CudaState`, owns the CUDA context pieces: the
   device, one command stream, the weight registry (name → device pointer),
   the KV-cache regions, pinned-host staging pools, and one host-side wrapper
-  function per kernel. It talks to the CUDA runtime through hand-written
-  `extern "C"` declarations (there is no `-lcuda` crate and no bindgen — the
-  FFI surface is explicit and auditable).
-- **`src/graph/cuda_backend.rs`** (the device suite lives in 11 `tests/<topic>.rs` files under a
+  function per kernel. It talks to the CUDA runtime through the hand-written
+  `extern "C"` declarations in `ffi_runtime.rs` (there is no `-lcuda` crate and
+  no bindgen — the FFI surface is explicit and auditable).
+- **`src/graph/cuda_backend.rs`** (the device suite lives in 12 `tests/<topic>.rs` files under a
   module parent) — the *graph
   backend*. It implements the same `Backend` trait as the CPU and Metal
   backends (doc 08): `supports_op`, a device buffer pool, `execute_node`,
@@ -220,7 +221,16 @@ int8 MMQ measured 441 tok/s of 7B prefill; the promoted default path measures
 | r34 (step 37) | quantize+**transpose** activations in the prepass (llama's `quantize_mmq_q8_1` design) so the GEMM's A-staging is a bulk copy | +9.72% whole prefill |
 | r41 (step ~22 of r-series) | q6_K "B-expand" plane widened to `uint4` group loads — 32 per-byte loads per thread-k had become the stall | q6_K kernel −61.5% time |
 | r52 | RMSNorm/SwiGLU producers *fuse* the activation quantize (mode 2 skips the f32 output write entirely) | +5.45% |
-| r59/r60 | q4_K scale-pair plane + **promotion: the verified gate set flips default-on** | +11.1%; final 1.080× vs llama.cpp |
+| r59/r60 | q4_K scale-pair plane + **promotion: the verified gate set flips default-on** | +11.1%; 1.080× vs llama.cpp at that point |
+
+The table stops at r60 because the campaign continued past it: records
+123–136 (in `docs/cuda_optimization_steps/`) added the chunk-major Q8_0
+weight planes (default-on, record 128), the runtime `MMQ_KD` selector
+(131), two instruction-cutting probes that were reverted for not moving the
+wall (132/133), and record 136, which **restates the bar** on sectors per
+launch + instructions per launch + the `pp2048` wall rather than a single
+speed-up number. There is no r60-era "final" ratio to quote; the latest
+7B `pp3314` measurement is in those records, not here.
 
 Two details of that table deserve a beginner's pause. First, the **planes**
 (W_exp, W_dsc): for q4_K/q6_K the kernels can either decode the packed
@@ -347,9 +357,11 @@ One thing *does* change on the GPU: the KV cache element type. The device KV
 regions may be **f16** — halving attention's read bandwidth — auto-selected
 for models where KV streaming dominates decode (`n_layers × n_kv_embd ≥
 8192`, so 7B and up; `MINFER_CACHE_TYPE` overrides), mirroring the Metal
-policy (doc 14). Store and attention come in matching f32/f16 kernel pairs;
-doc 11's invariants (positions are data, windows are `pos[t]+1`,
-store-before-attention) are untouched.
+policy (doc 14). A packed **q8_0** cache is also read and stored
+(`READS_PACKED_KV = true`, `store_kv_q8_0`, a q8_0 instantiation of the
+split-attention kernel): store and attention come in matching
+f32/f16/q8_0 kernels. Doc 11's invariants (rows are data, the window is an
+explicit input, store-before-attention) are untouched.
 
 ## 3. Implementation
 
@@ -366,7 +378,7 @@ rejoin the free list.
 | Weights | raw quantized bytes exactly as the GGUF has them (`[out][in]` row-major, block layouts of doc 02); Q6_K repacked to 224-byte block slots; f32 norms/biases as-is | `CudaState.weights: HashMap<String, (CudaPtr, usize)>` — registered once at load |
 | MMQ activation scratch | `[nt][id/32]` × 40 B padded int8 blocks (+ transposed variant for the raw kernels) | `CudaState` grow-on-demand scratch buffers (`buf_q8_prefill`, `buf_q8_decode`) |
 | MMQ precomputed planes | q6_K expanded-B / scale planes, q4_K f32 scale-pair planes (~3 GB total on 7B) | keyed by weight device pointer in `CudaState` maps |
-| KV regions | per layer, `[n_ctx][nkt]` f32 **or f16** (auto-selected, §2.6) | the pool's persistent regions (`kv_pair(layer)`, doc 07) |
+| KV regions | per layer, `[n_ctx][row_elems]` f32, f16 or packed q8_0 (auto-selected, §2.6) | the pool's persistent regions (`kv_pair(layer)`, doc 07) |
 | Positions | `[nt]` I32 — arriving as `f32::from_bits` bit patterns (doc 07), decoded *on device* to raw int32 by a tiny kernel | `pos_scratch`, memoized per execution window |
 | Host→device input fills | Rust `&[f32]` → pinned staging slot → `cudaMemcpyAsync` H2D | 8 × 2 MiB `cudaHostAlloc` ring (`staging`) |
 | Device→host readback | logits (and viz/trace node dumps) D2H through a pinned readback buffer | `readback` / `CaptureStaging` (128 MB ceiling) |
@@ -544,10 +556,11 @@ fn supports_op(&self, op: &Op, dtype: DType) -> bool {
         | Op::GetRows                     // 7e③: embed + tail gather on device
         | Op::FusedQKV { .. }             // D3-8: decode QKV fusion (G4 port)
         | Op::QkvBiasRopeStore { .. }     // D3-8: mixed-quant QKV epilogue
+        | Op::FusedQkvNorm { .. }         // #200: Qwen3 per-head Q/K-norm spine
         | Op::FusedFFN => true,           // 7e⑤: decode FFN fusion
-        // MatMul ttype gating happens at the model level (weights must all
-        // be registered on CUDA — same all-or-nothing rule as Metal).
-        Op::RoPE { style } => matches!(style, RopeStyle::NonInterleaved),
+        // MatMul ttype gating happens at the model level; #735 implemented
+        // both rope pairings, so the layout is no longer a capability limit.
+        Op::RoPE { .. } => true,
         _ => false,
     }
 }
@@ -561,15 +574,14 @@ CUDA split, no host round trips at all).
 
 But per-op support is not sufficient: a graph with *one* weight missing from
 the device registry would interleave CPU and CUDA execution against
-persistent KV regions. So the model wiring applies an **all-or-nothing
-gate** before the graph is even built:
+persistent KV regions. So the model wiring gates participation on the weights
+the **offload plan** puts on the device (E5), before the graph is even built:
 
 ```rust
 // src/models/qwen2/graph.rs:785 (`device`) (abridged)
-// CUDA participation (Phase 7): requires a usable device AND every
-// matmul weight registered on the CUDA registry in a kernel-supported
-// type (all-or-nothing; 7e③ moved the embedding gather on device, so
-// tok_embd is gated like every other weight).
+// CUDA participation (Phase 7): a usable device AND every weight the
+// offload plan places on it registered in a kernel-supported type.
+// Blocks the --gpu-layers prefix leaves on the CPU are not required.
 #[cfg(feature = "cuda")]
 let cuda_on = crate::cuda::CudaState::get().is_some() && Self::weights_on_cuda(model);
 ...
@@ -581,9 +593,11 @@ cparams: CParams {
 },
 ```
 
-`weights_on_cuda` (`qwen2/graph.rs:892`) walks every weight the graph reads
-— embedding, output head, every layer's norms/biases/matmul weights — and
-requires each to be (a) registered and (b) a type with a matching kernel.
+`weights_on_cuda` (`qwen2/graph.rs:892`) walks every weight the plan places on
+the device — embedding, output head, and each on-device layer's
+norms/biases/matmul weights — and requires each to be (a) registered and (b) a
+type with a matching kernel. Blocks the `--gpu-layers N` prefix leaves on the
+CPU are not required, which is what makes partial offload supported.
 The type check is per *role*: matmul weights admit all eight quant types
 plus f32, while the embedding gather lacks a Q4_1 kernel, so a Q4_1
 `tok_embd` keeps the whole model on CPU. When the gate fails it names the
@@ -752,6 +766,15 @@ if type_id == 5 && Self::mmq_gate_on("MINFER_MMQ_RAW") && (id / 32) % 8 == 0 {
     ...
 }
 ```
+
+The `kd` argument is the **MMQ staging depth** (how many 32-element K chunks
+each shared-memory buffer holds). It used to be one compile-time constant
+tuned on one box; `src/cuda/mmq_config.rs` (#884) now derives it from the
+device: the shared-memory cap is queried at init, and the rule maximizes
+resident blocks (up to four) before depth, so a GB10 picks `KD=2` with four
+blocks/SM (record 131). `MINFER_MMQ_KD=2|4|8` overrides the choice, and
+`warn_if_mismatched` names the gap on a device whose compiled value is not
+the preferred one.
 
 The vocabulary, translated: **A** is the activation matrix, **B** the
 quantized weight matrix; "raw NB-BT" is the fastest kernel family (raw weight
@@ -1132,8 +1155,8 @@ rms_norm silently runs weightless if the gains are not registered on the
 backend — a debuggable-but-wrong result. CUDA's `norm_weight` returns
 `Err("cuda: weight '...' not registered")` instead
 (`cuda_backend.rs:`, comment citing `docs/GPU_SAFETY.md`). The
-difference is deliberate: the all-or-nothing participation gate makes a
-missing CUDA weight *unreachable* through normal wiring, so reaching that
+difference is deliberate: the device-weight gate makes a missing CUDA
+weight *unreachable* through normal wiring, so reaching that
 error means an invariant is already broken — and broken invariants abort.
 
 **Why is the backend feature-gated at all, when Metal is unconditional?**
@@ -1213,9 +1236,14 @@ story of §3.2.1.
   kernels), `MINFER_NO_DECODE_A_FUSE=1` (standalone decode quantize),
   `MINFER_NO_W16CACHE=1` (per-call f16 scratch),
   `MINFER_MMQ_Q6K_EXP=0`/`MINFER_MMQ_Q4K_DSC=0` (drop the precomputed
-  planes), `MINFER_NO_FUSE_QKV=1`/`MINFER_NO_FUSE_FFN=1` (decode fusions),
+  planes), `MINFER_MMQ_KD=2|4|8` (force the staging depth the device would
+  otherwise pick), `MINFER_MMQ_Q80_KMAJOR=0` (chunk-major Q8_0 planes),
+  `MINFER_Q6K_DPL=0` (dense split plane), `MINFER_MMQ_A_FUSE=0`,
+  `MINFER_MMQ_Q6K_NB=0`, `MINFER_NO_Q80_P32=1` (drop the 32-byte Q8_0 pad),
+  `MINFER_CUDA_CAPTURE_MODE=thread-local|global`,
+  `MINFER_NO_FUSE_QKV=1`/`MINFER_NO_FUSE_FFN=1` (decode fusions),
   `MINFER_CACHE_TYPE=f32|f16|q8_0` (KV element type; `q8_0` is the packed cache the CPU, CUDA and
-  Metal kernels read, C4 — it is now 1.04× f16's time on a packed `hd = 128` prefill post-#144),
+  Metal kernels read, C4 — record 114 re-measured it at 1.08× f16's time on a packed `hd = 128` prefill),
   `MINFER_NO_PINNED_READBACK=1` (pageable readback).
 - **CUDA Graph state** — `MINFER_NO_CUDA_GRAPH=1` forces direct launches
   (the A/B lever for replay); `MINFER_NO_PREFILL_CAPTURE=1` disables
