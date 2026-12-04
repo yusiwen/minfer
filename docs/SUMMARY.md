@@ -294,6 +294,7 @@
         - [133 — #882 phase 2b: an 8-byte A-fragment read (`int2` pairs) — correct, no gain (REVERTED)](./cuda_optimization_steps/133-mmq-int2-a-negative.md)
         - [134 — #882: the prefill GEMM census, and the attribution of the +26.4%](./cuda_optimization_steps/134-prefill-geMM-attribution.md)
         - [135 — #882 phase 2c: a 128-token block (`BI=128`) — correct, 39% slower (REVERTED)](./cuda_optimization_steps/135-mmq-bi128-negative.md)
+        - [136 — #871/#894: the counter baseline, and why instructions are not an independent lever](./cuda_optimization_steps/136-prefill-gemm-counter-baseline.md)
 
 # Sampling and Chat Templates
 
