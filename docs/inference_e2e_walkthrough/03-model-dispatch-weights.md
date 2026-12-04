@@ -2,12 +2,14 @@
 
 > **Stage**: GGUF parsed (02) → **this stage: the file becomes a runnable
 > model, with weights wired into every backend** → tokenizer + template (04).
-> **Code**: `models/mod.rs::load_model` (dispatch), `models/qwen2/loader.rs::load`
-> and `models/qwen3/loader.rs::load` (the two implementations), `main.rs:`
-> (GPU init + legacy KV cache), `tensor.rs` (`TensorData` weight bytes),
-> `graph/alloc.rs::register_weight`, `src/metal/::register_weight` /
-> `cuda.rs::register_weight` (per-backend registries),
-> `models/qwen2/graph.rs::weights_on_gpu` (the GPU participation gate).
+> **Code**: `models/mod.rs::load_model_configured` (dispatch; `load_model` is the
+> thin facade), `models/qwen2/loader.rs::load` and `models/qwen3/loader.rs::load`
+> (the two architecture modules; `llama` reuses the Qwen2 one), `main.rs:1103-1105`
+> (GPU init — the legacy `KVCache` is gone since [#252]), `tensor.rs`
+> (`TensorData` weight bytes), `graph/alloc.rs::register_weight`,
+> `src/metal/runtime.rs::register_weight` / `cuda/methods/weights.rs::register_weight`
+> (per-backend registries), `models/qwen2/graph.rs::weights_on_gpu` (the GPU
+> participation gate).
 
 ---
 
@@ -118,6 +120,11 @@ reads it once and matches it against the implementations it ships:
   `qwen2`; Qwen2.5 differs from Qwen2 only in training, not in tensor layout).
 - `"qwen3"` → Qwen3 dense (same overall wiring plus two twists we cover in
   §3.2: a decoupled head dimension and per-head Q/K norms).
+- `"llama"` → Llama 3.1/3.2/3.3 dense. It shares the Qwen2 loader and graph by
+  construction (it reads `llama.*` metadata, ties `output.weight` to
+  `token_embd` when the file has no lm_head, and tolerates a missing attention
+  bias). What is Llama-specific is the stop set (`<|eot_id|>` / `<|eom_id|>`),
+  resolved from the file.
 
 The alternative — "try each loader until one succeeds" — is strictly worse,
 and the reasons are worth spelling out because they shape the whole design.
@@ -130,8 +137,9 @@ try-loop is a recipe for loading a Qwen3 file as "some kind of qwen2" — a
 parse success that is semantically wrong and would corrupt attention shapes.
 
 **One clear error.** When the string does not match anything, the user gets
-`Unsupported architecture: 'llama'` — the actual offending string — and the
-run stops before any GPU work happens. A try-loop's failure mode is instead
+`unsupported architecture (supported: qwen2, qwen3, llama)` with the offending
+string in `ModelLoadError::arch`, and the run stops before any GPU work
+happens. A try-loop's failure mode is instead
 "N loaders each printed a different complaint", or worse, a quiet success.
 
 **Load is side-effectful.** This is the mechanical clincher. Loading
@@ -356,42 +364,45 @@ in the excerpt allocated the legacy KV cache, whose only remaining job (after
 argument and the type rather than keep a dead allocation alive for the API
 shape.
 
-Excerpt 2 — the dispatch itself. (`src/models/mod.rs:`)
+Excerpt 2 — the dispatch itself. (`src/models/mod.rs:`, abridged: each arm
+maps the loader's `String` into `ModelLoadError`)
 
 ```rust
-pub fn load_model(model: &GgufModel) -> Option<Box<dyn ModelDef>> {
-    let ctx = &model.parts[0].ctx;
-    let arch = ctx.get_key_val_str("general.architecture")?;
-    match arch.as_str() {
-        "qwen2" => {
-            let m = qwen2::loader::load(model)?;
-            Some(Box::new(m))
-        }
-        "qwen3" => {
-            let m = qwen3::loader::load(model)?;
-            Some(Box::new(m))
-        }
-        other => {
-            eprintln!("Unsupported architecture: '{}'", other);
-            None
-        }
-    }
+pub fn load_model_configured(
+    model: &GgufModel, ns: &str, offload: OffloadRequest, cache_type: Option<&str>,
+) -> Result<Box<dyn ModelDef>, ModelLoadError> {
+    let arch = ctx.get_key_val_str("general.architecture")
+        .ok_or_else(|| ModelLoadError {
+            arch: String::new(),
+            reason: "GGUF metadata has no `general.architecture`".to_string(),
+        })?;
+    let loaded: Box<dyn ModelDef> = match arch.as_str() {
+        "qwen2" => Box::new(qwen2::loader::load(model, ns, offload).map_err(...)?),
+        "qwen3" => Box::new(qwen3::loader::load(model, ns, offload).map_err(...)?),
+        "llama" => Box::new(qwen2::loader::load(model, ns, offload).map_err(...)?),
+        other => return Err(ModelLoadError {
+            arch: other.to_string(),
+            reason: "unsupported architecture (supported: qwen2, qwen3, llama)".to_string(),
+        }),
+    };
+    // … resolve the KV format once the device is known, stamp it on the engine
+    Ok(loaded)
 }
 ```
 
 Annotations: part 0 is authoritative for metadata even in a multi-part split
 (doc 02 merged the tensor index across parts; metadata comes from the first).
-`?` on the string lookup means a file *without* the key is "no model", not a
-panic — the caller reports it. The error branch prints the offending string,
-which is what makes a mistyped or future architecture diagnosable in one
-glance.
+`ok_or_else` on the string lookup means a file *without* the key is a named
+`ModelLoadError`, not a panic. The error branch returns the offending string in
+`arch` alongside the supported set, which is what makes a mistyped or future
+architecture diagnosable in one glance.
 
 Excerpt 3 — the interface everything downstream codes against.
-(`src/models/mod.rs:`, `:77-85` — abridged)
+(`src/models/mod.rs:220-290` — abridged)
 
 ```rust
 pub trait ModelDef: Send + Sync {
-    /// Downcast helper for the graph path's weight registration.
+    /// Downcast helper for **test** code; no production path downcasts.
     fn as_any(&self) -> &dyn std::any::Any;
     /// Build the declarative compute graph for one forward step (Phase 5).
     /// Topology is a deterministic function of `params` (reuse invariant).
@@ -420,14 +431,17 @@ not know which architecture it is talking to.
 | Method | Who consumes it, and for what |
 |---|---|
 | `forward_graph_cached` | the CLI loop (doc 09) and the server's per-slot path — both just "run a forward", each passing the cache it owns |
+| `forward_batch` | the batched/server path: one forward over several sequences, one logits row per sequence |
+| `kv_format` / `set_kv_format` | the per-engine KV storage format: stamped by the loader, read by the builder and allocator |
+| `device` | which backend participates (CPU/Metal/CUDA), the single authority the builder and the batch default share |
 | `max_seq_len` | the clamp a convenience caller applies to `n_ctx` (it used to live in the deleted `Qwen2Graph::forward`) |
 | `build_graph` | doc 05: the pure-IR graph builder; topology is a function of `GraphParams` only |
 | `n_layer` | loader-loop sizing here, the graph builder's per-layer loop (doc 05), the legacy KV cache above |
 | `n_head_kv`, `n_embd_head`, `n_kv_embd` | GQA (grouped-query attention: fewer K/V heads than query heads) head mapping and strides (doc 11), and the KV region width `n_kv_embd × n_ctx` (doc 07) |
 | `n_vocab` | logits width — the sampler's input size (doc 12) |
-| `special_tokens` | the sampler's stop condition: `crates/minfer-cli/src/main.rs` fetches `eos`/`im_end` ids once and checks every sampled token against them (`crates/minfer-cli/src/main.rs:840,900,1020`) |
+| `special_tokens` | the sampler's stop condition: the engine loop calls `SpecialTokens::is_stop` on every sampled token (`src/engine/generate.rs:349`) |
 | `rope_style` | doc 11: RoPE (rotary positional encoding) has two layout styles — Qwen's non-interleaved vs Llama's interleaved — and the vec-op must be told which |
-| `as_any` | lets graph code downcast to the concrete model when it needs specifics |
+| `as_any` | **test-only**: no `src/` production path downcasts; registration is name-keyed |
 | `Send + Sync` | the HTTP server shares the model across threads (`Arc<dyn ModelDef>`) |
 
 Excerpt 4 — hyperparameter parsing with the dual metadata prefix.
@@ -771,30 +785,34 @@ names list abridged)
 And where the verdict lands (`src/models/qwen2/graph.rs:,462-470`):
 
 ```rust
-        #[cfg(target_os = "macos")]
-        let metal_on =
-            crate::graph::metal_backend::metal_available() && Self::weights_on_gpu(model);
-        ...
-        #[cfg(feature = "cuda")]
-        let cuda_on = crate::cuda::CudaState::get().is_some() && Self::weights_on_cuda(model);
+        let device = Self::device(model);
+        let metal_on = device == Device::Metal;
+        let cuda_on = device == Device::Cuda;
         ...
         let params = GraphParams {
             n_tokens: nt, n_out,
             gtype: if nt == 1 { GraphType::Decode } else { GraphType::Prefill },
             cparams: CParams {
                 n_ctx, flash_attn: false,
-                gpu: metal_on || cuda_on,          // ← participation recorded
-                fuse_qkv: nt == 1 && (metal_on || cuda_on) && !env("MINFER_NO_FUSE_QKV"),
-                fuse_ffn: nt == 1 && (metal_on || cuda_on) && !env("MINFER_NO_FUSE_FFN"),
+                explicit_span, kv_map,                 // E1/E2 + C8b: window shape
+                gpu: metal_on || cuda_on,              // ← participation recorded
+                gpu_layers: if metal_on || cuda_on {   // E5: blocks the device holds
+                    model.offload.plan.gpu_layers
+                } else { 0 },
+                fuse_qkv: nt == 1 && (metal_on || cuda_on) && config::get().fuse_qkv,
+                fuse_ffn: nt == 1 && (metal_on || cuda_on) && config::get().fuse_ffn,
+                kv_format: model.kv_format,            // C4: per-engine KV width
             },
             weights_version: 1,
         };
-        if !cache.try_reuse(&params) { /* build → register → assign → fuse → alloc */ }
+        if !cache.try_reuse(&params)? { /* build → register → assign → fuse → alloc */ }
 ```
 
-Annotations: `gpu` is a single flag in the reuse identity, so toggling the
-environment forces a rebuild (doc 13). The CUDA gate (`weights_on_cuda`,
-:689-750) is stricter than Metal's: each matmul weight must be registered
+Annotations: `gpu` is a single flag in the reuse identity, so a different
+device decision builds a different graph (doc 13). The environment is resolved
+once at startup (`EngineConfig::from_env`), so an A/B of a fusion toggle is two
+processes, not two forwards. The CUDA gate (`weights_on_cuda`,
+`src/models/qwen2/graph.rs:892`) is stricter than Metal's: each matmul weight must be registered
 *and* match a kernel type (`has_weight_of_size` compares the byte length so
 padded Q6_K registrations still match by raw size), and the embedding is
 checked separately because its gather kernel supports one fewer type
@@ -810,7 +828,8 @@ with the fact that loading mutates GPU state.
 
 **A wide trait instead of a narrow one.** The tempting alternative is a
 minimal trait (`forward` + a getter or two) with the rest downcast via
-`as_any`. That pushes every consumer into arch-specific code. The chosen
+`as_any` — which is now test-only, so the alternative is not even available.
+A narrow trait would push every consumer into arch-specific code. The chosen
 shape inverts it: the trait declares everything the *pipeline* needs
 (dims for graph shapes, `build_graph` for doc 05, `special_tokens` for doc
 12, `rope_style` for doc 11, `n_vocab` for the sampler width), each
