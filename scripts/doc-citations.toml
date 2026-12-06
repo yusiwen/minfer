@@ -1,0 +1,16 @@
+# Deferred documents for `scripts/check_doc_citations.py` (#906).
+#
+# The walkthrough cites code with `LNNN` / `line NNN` / spaced-path locators that the anchor
+# grammar cannot see. This ledger lets a document be migrated in a later PR without leaving the
+# checker unwired: a deferred document is still counted, but its locators are not judged, and the
+# recorded count must equal what the checker counts. That makes the entry self-revoking — when the
+# migration lands the count no longer matches (or the document has no locators at all) and the
+# checker fails until the entry is removed. Same ratchet as `doc-transcriptions.toml` (ADR-0023).
+#
+# **An entry is a promise, not an exemption.** It may not be raised to admit a new locator; the
+# only edit is down, with the migration that lowers it.
+
+[[defer]]
+path = "docs/inference_e2e_walkthrough/08-scheduler-execute.md"
+count = 40
+reason = "C2 converts the 40 LNNN/line locators to path:NNN anchors and removes this entry (#906)"

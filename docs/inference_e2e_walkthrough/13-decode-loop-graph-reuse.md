@@ -479,7 +479,7 @@ KV lives in the allocator's persistent regions (doc 07), and the call now reads
 
 ### 3.2 Key code
 
-#### The loop's setup (`src/engine/generate.rs:` L128–164, the decode-loop locals)
+#### The loop's setup (`src/engine/generate.rs:160-190`, the decode-loop locals)
 
 Before the loop starts, a handful of locals are established — each one is a
 hand the loop plays with on every iteration:
@@ -528,8 +528,7 @@ many of those bytes have already gone through the caller's `emit`. The pair
 exists because a stop string may straddle token boundaries: earlier tokens were
 already printed before anyone could know a stop string was forming.
 
-#### The decode loop, first half — sample and stop (`src/engine/generate.rs:`
-L284–333, through the stop-string check)
+#### The decode loop, first half — sample and stop (`src/engine/generate.rs:322-362`, through the stop-string check)
 
 ```rust
         while generated.len() < p.n_predict {
@@ -611,8 +610,7 @@ Only when all three gates pass does the iteration continue to the forward —
 the loop never runs the transformer for a token it has already decided to
 discard.
 
-#### The decode loop, second half — forward and advance (`src/engine/generate.rs:`
-L334–351, the forward call and cursor advance)
+#### The decode loop, second half — forward and advance (`src/engine/generate.rs:384-390`, the forward call and cursor advance)
 
 ```rust
             // forward() returns n_out*nv logits (n_out=1 for single-token decode,

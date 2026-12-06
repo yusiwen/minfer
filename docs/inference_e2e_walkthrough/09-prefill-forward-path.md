@@ -558,14 +558,14 @@ pipeline order and elides the batch bookkeeping with `/* … */`)
 This is the whole "call side of the graph machinery" in one function, and it
 is worth reading as five beats:
 
-1. **Pre-flight: the batch, then the window** (L489–539): `batch.check()`
+1. **Pre-flight: the batch, then the window** (src/models/qwen2/graph.rs:493-535): `batch.check()`
    refuses an inconsistent composition, `explicit_span` and `kv_map` are read
    from the KV reservations rather than guessed from the params, and every
-   position must be `< n_ctx` (L515–521) — the loud version of the KV-overflow
+   position must be `< n_ctx` (src/models/qwen2/graph.rs:530-535) — the loud version of the KV-overflow
    check that the store kernel also enforces (doc 07 §3.2, excerpt 8). The
    sequence count is *data*: a second sequence changes no topology, which is
    what lets one graph serve a single prompt and a batch (A7/E2).
-2. **GraphParams construction** (L541–597): every field derived from the
+2. **GraphParams construction** (src/models/qwen2/graph.rs:554-611): every field derived from the
    call's arguments plus device availability. This is the prefill graph's
    birth certificate — for a 512-token CPU prompt: `n_tokens = 512`,
    `n_out = 1`, `gtype = Prefill`, `cparams = { n_ctx: 4096,
@@ -579,13 +579,13 @@ is worth reading as five beats:
    not (`cuda_on || !explicit_span`, C6/S3): the fused epilogue stores K/V at
    the allocator-resolved cell, which Metal's single-host-`pos` store cannot
    do yet.
-3. **Reuse-or-build** (L600–655): `try_reuse` compares the params against the
+3. **Reuse-or-build** (src/models/qwen2/graph.rs:616-662): `try_reuse` compares the params against the
    cached graph (doc 05 §2.7); on mismatch — which for a single-shot run happens
    exactly twice, at the prefill call and at the first decode call — `Self::build`
    runs the full build → assign → fuse → allocate pipeline, and
    `replace_graph` swaps the graph in *keeping the allocator* (hence the KV
    regions).
-4. **Fill inputs, execute** (L657–692): the input buffers are overwritten with
+4. **Fill inputs, execute** (src/models/qwen2/graph.rs:664-703): the input buffers are overwritten with
    this step's data (by *name* — node ids shift between rebuilds, names do
    not), `fill_batch_inputs` writes the per-sequence ids and resolves each
    query's attention window in the same call — and refuses a store position inside a
@@ -593,7 +593,7 @@ is worth reading as five beats:
    rows, and then the scheduler walks the nodes (doc 08). `execute` returning
    `Ok(())` is the guarantee that every buffer — logits included — holds its
    final value (doc 08 §2.4).
-5. **Read the output** (L757–758): one `copy_to_cpu` of the output buffer,
+5. **Read the output** (src/models/qwen2/graph.rs:768): one `copy_to_cpu` of the output buffer,
    returned as an owned `Vec` (§2.6). For a batch it holds one row per
    sequence, in batch order (`Batch::out_rows`, `src/graph/batch.rs:`).
 

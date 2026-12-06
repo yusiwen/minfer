@@ -591,6 +591,16 @@ jobs:
         run: python3 scripts/check_doc_pins.py
       - name: The doc-pin checker's own pass/fail cases
         run: python3 scripts/check_doc_pins.py --selftest
+      # #906: the anchor grammar only sees an adjacent `path:NNN`. The walkthrough also cites
+      # `` `path` LNNN ``, `line NNN` and the spaced `` `path` `:NNN` `` — 79 locators when this
+      # landed, 40 of them in chapter 08. This checker attaches each to the nearest repository
+      # path (line -> paragraph -> section), range-checks it, and requires an immediately
+      # preceding symbol to be inside the range. A document mid-migration defers its exact count
+      # in `scripts/doc-citations.toml`; the entry self-revokes when the count changes.
+      - name: A prose line locator must name a repository path and a real range
+        run: python3 scripts/check_doc_citations.py
+      - name: The citation checker's own pass/fail cases
+        run: python3 scripts/check_doc_citations.py --selftest
       # #643: the reverse index, printed for the author — which live paragraphs cite a
       # file this PR changes. A report, never a gate: "no output" must not read as "no
       # impact", and the enforced half is the PR body's `## Doc impact` section.
