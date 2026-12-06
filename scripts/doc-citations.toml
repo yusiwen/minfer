@@ -10,7 +10,5 @@
 # **An entry is a promise, not an exemption.** It may not be raised to admit a new locator; the
 # only edit is down, with the migration that lowers it.
 
-[[defer]]
-path = "docs/inference_e2e_walkthrough/08-scheduler-execute.md"
-count = 40
-reason = "C2 converts the 40 LNNN/line locators to path:NNN anchors and removes this entry (#906)"
+# Empty since C2 converted chapter 08's locators to `path:NNN` anchors. A missing file is read as
+# no deferrals; every entry here must be a live migration with an exact count.
