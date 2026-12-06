@@ -310,17 +310,12 @@ recording of *every kernel launch of this split*, replayable as a single
 launch) can replace the entire node walk:
 
 ```rust
-// src/graph/scheduler.rs:292-310 (cfg attributes abridged)
-let replayed = if capture {
+// src/graph/scheduler.rs:294-308 (cfg attributes abridged)
+let replayed = if capture || split.backend != BackendTag::CUDA {
     false
 } else {
-    match split.backend {
-        BackendTag::Cuda => {
-            let c = alloc.cuda_mut().ok_or("CUDA backend not enabled")?;
-            c.graph_replay(graph.uid, split.node_range, graph.capture_nt_hint())
-        }
-        _ => false,
-    }
+    let c = alloc.cuda_mut().ok_or("CUDA backend not enabled")?;
+    c.graph_replay(graph.uid, split.node_range, graph.capture_nt_hint())
 };
 if replayed {
     // the captured launch covers every node of this split (the
@@ -473,20 +468,37 @@ can read them immediately.
 #### What a copy across backends actually is
 
 ```rust
-// src/graph/alloc.rs:2509-2556 (phase A; the blocking path follows)
-pub fn copy_across(&mut self, uid: u64, node_id: NodeId, dst_backend: Backend)
-    -> Result<(), String> {
-    let br = self.node_buffer(node_id)
+// src/graph/alloc.rs:2509-2552 (phase A; the blocking path follows)
+pub fn copy_across(
+    &mut self,
+    uid: u64,
+    node_id: NodeId,
+    dst_backend: Backend,
+) -> Result<(), String> {
+    let br = self
+        .node_buffer(node_id)
         .ok_or_else(|| format!("node {node_id} has no buffer"))?;
-    if br.backend == dst_backend { return Ok(()); }
+    if br.backend == dst_backend {
+        return Ok(());
+    }
     // The same (uid, node, destination) while in flight is the same transfer.
-    if self.cross_pending.contains(&(uid, node_id, dst_backend)) { return Ok(()); }
+    if self.cross_pending.contains(&(uid, node_id, dst_backend)) {
+        return Ok(());
+    }
     let dst = self.cross_staging(uid, node_id, dst_backend)?;
     self.cross_pending.insert((uid, node_id, dst_backend));
-    if let Some(entry) = br.backend.entry() {
-        if (entry.copy_cross)(self, uid, node_id, dst_backend)? { return Ok(()); }
+    if copystats::async_copies_enabled() {
+        let entry = br.backend.entry().ok_or_else(|| {
+            format!(
+                "copy_across: {} is not compiled into this build",
+                br.backend.name()
+            )
+        })?;
+        if (entry.copy_cross)(self, uid, node_id, dst_backend)? {
+            return Ok(());
+        }
     }
-    // The host round trip: pre-F5, a hook that declined, or MINFER_SYNC_COPIES=1.
+    // The host round trip: the pre-F5 path, or MINFER_SYNC_COPIES=1.
     self.copy_across_blocking(node_id, dst)
 }
 ```

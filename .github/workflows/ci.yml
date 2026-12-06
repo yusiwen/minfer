@@ -577,6 +577,9 @@ jobs:
       # #647: a hand-copied source listing is the artefact that drifts. A fenced block
       # claiming a repo source path must become `{{#rustdoc_include}}`; the ledger is a
       # migration list that can only shrink (a conversion lowers its count here).
+      # #906: a claim that names a line is also compared with the file — tokenized, comments
+      # removed, and required to occur in order — so a listing that stopped being true fails.
+      # `...` splits the comparison; `(illustrative)` opts a diagram/paraphrase out explicitly.
       - name: A hand-copied source listing must become an include
         run: python3 scripts/check_doc_code_copies.py
       - name: The code-copy checker's own pass/fail cases
