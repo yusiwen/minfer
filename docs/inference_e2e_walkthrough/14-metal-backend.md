@@ -128,6 +128,7 @@ pub struct MetalBackend {
     /// Only allocated while a trace/live capture is armed.
     staging: Vec<crate::metal::MetalBuffer>,
     free_staging: Vec<usize>,
+    ...
     /// Pending command buffer for the current split. Stored as a leaked box
     /// pointer (null = none) because MpsCommandBuffer is !Send/!Sync; all
     /// access happens sequentially through &self/&mut self methods on the
@@ -288,7 +289,7 @@ The kernel side, `quant_matmul_f32_on_gpu_buf` (`src/metal/ops.rs`), is the thre
         }
         match ttype {
             TensorType::Q8_0 => {
-                if nt >= 2 && (od >= 2048 || nt >= 9) && Self::gemm_enabled() {
+                if !force_matvec && Self::use_gemm(nt, od, BandArm::MultiOnly) {
                     self.gemm_dispatch(
                         &self.state.pl_q8_0_mm_f32,
                         wb,
@@ -347,6 +348,14 @@ The decode-fusion arms show why the graph's fused nodes exist. `Op::FusedQKV` (`
 ```rust
 // src/graph/metal_backend.rs (`FusedQKV`) (head of the arm)
             Op::FusedQKV { layer } => {
+                // #39: decode-only shape guard first — see the FusedFFN arm.
+                let nt = node.out_shape[1];
+                if nt != 1 {
+                    return Err(format!(
+                        "metal: {}: FusedQKV is decode (nt==1) only, got nt={nt}",
+                        node.name
+                    ));
+                }
                 let meta = match &node.meta {
                     NodeMeta::FusedQkv(m) => m,
                     other => return Err(format!("fused_qkv node missing FusedQkvMeta: {other:?}")),
@@ -355,21 +364,20 @@ The decode-fusion arms show why the graph's fused nodes exist. `Op::FusedQKV` (`
                     .state
                     .weight_buf(&meta.qkv_weight)
                     .ok_or_else(|| format!("qkv weight '{}' not on GPU", meta.qkv_weight))?;
-                let nt = node.out_shape[1];
-                debug_assert!(nt == 1, "FusedQKV is decode (nt==1) only, got nt={nt}");
                 let od_total = meta.nqt + 2 * meta.nkt;
                 // 1) concat matmul: x × [wq|wk|wv] → q|k|v concat buffer
                 cb.quant_matmul_f32_on_gpu_buf(
                     &wb,
                     w_off,
                     meta.weight_ttype,
-                    self.buf(in_bufs[0]),
+                    self.buf(in_bufs[0].id),
                     0,
-                    self.buf(out_buf),
+                    self.buf(out_buf.id),
                     od_total,
                     meta.in_dim,
                     nt,
-                );
+                )
+                .map_err(|e| format!("metal: {}: {e}", node.name))?;
 ```
 
 The weight `blk.{i}.attn_qkv` was built at load time by `concat_rows` (`src/metal/`) — a byte-level row-major concatenation of the Q4_0-or-whatever blocks of `wq|wk|wv`, possible only when all three share a type and input dim. One matmul over the concat produces the `q|k|v` packed buffer; then step 2 (not shown) encodes `attn_bias_rope_store` — one kernel that adds the three biases, applies RoPE to q and k, and scatters k and v into the layer's KV regions at the current position. `FusedFFN` (`:738-787`) mirrors it for gate/up + an *in-place* swiglu (the shader reads gate rows `0..nf` and up rows `nf..2*nf` of the same buffer and writes back into the gate rows — the aliasing the `Backend` contract warned about). `FusedQkvNorm` (`:863-985`, Qwen3) inserts two in-place per-head RMSNorms between the concat matmul and a no-bias rope+store, reusing the `rms_norm_256` kernel with byte offsets into the concat buffer. Each fused arm ends the same way as the unfused ones: encode, `Ok(())`, no waiting — the win is fewer dispatches per decode step (10 → 2), which `METAL_OPTIMIZATIONS.md` §0.1 credits for part of the 0.5B decode gain.
@@ -381,17 +389,18 @@ The weight `blk.{i}.attn_qkv` was built at load time by `concat_rows` (`src/meta
 ```rust
 // src/metal/runtime.rs
     pub fn try_new() -> Option<Self> {
-        if std::env::var("MINFER_DISABLE_MPS").is_ok() {
+        if crate::config::get().disable_mps {
             eprintln!("MPS: disabled by MINFER_DISABLE_MPS");
             return None;
         }
         // dummy for non-macOS — never called due to cfg
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", feature = "metal")))]
         return None;
 
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "metal"))]
         {
-            let device = MTLCreateSystemDefaultDevice()?;
+            let device = match MTLCreateSystemDefaultDevice() {
+                ...
 ```
 
 `MINFER_DISABLE_MPS=1` returns `None` before anything GPU-ish happens — this is the documented force-CPU switch (`AGENTS.md` build table). Then: grab the default Metal device; optionally start an Xcode GPU capture (`MINFER_METAL_CAPTURE=1`, `src/metal/runtime.rs:`); load the shader library — the build precompiles `src/metal/kernels/` into a `metallib` at build time (llama.cpp-style, `src/metal/runtime.rs:`), falling back to a ~0.3-1 s *runtime* source compile when the toolchain was missing, with `MINFER_METALLIB_FILE` as a runtime override for A/B-ing compiler flags. Then comes the part that looks like boilerplate and is actually the capability table made real: 118 `get_pl("kernel_...")` calls (one `MetalComputePipelineState` per shader entry point — 3 matmul tiers × 8 quant types + f16/f32/bf16, 30 few-row MMA pipelines, 12 `get_rows` variants, 2 rms_norms, elementwise ops, 8 attention families (f32/f16, window/map included), store_kv × 3 (f32/f16/q8_0), the fused store kernels, warmup) — and any *missing kernel name* makes `try_new` return `None` here, so a shader typo degrades to CPU at startup, loudly printed ("`MPS: no function '...'`"), rather than faulting later. The regression test `metal_pipelines_compile` (`metal/tests.rs:293`) exists because of exactly that failure mode: *"a duplicate/missing kernel or a Metal compile error makes `MpsState::init` fall back to CPU silently, which looks like a 'GPU throttling' slowdown"* — the Q5_0 incident of 2026-08-06.
@@ -453,30 +462,36 @@ Registration happens *per tensor at parse time*, before any graph exists — whi
 
 ```rust
 // src/metal/runtime.rs (register_part core; warmup dispatch follows)
-    pub fn register_part(&self, data: &'static [u8]) {
-        #[cfg(not(target_os = "macos"))]
+    pub fn register_part(&self, data: &[u8], owner: crate::gguf::PartBytes) {
+        #[cfg(not(all(target_os = "macos", feature = "metal")))]
         {
-            let _ = data;
+            let _ = (data, owner);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             if data.is_empty() {
                 return;
             }
-            let page = 16384; // macOS page size on Apple Silicon
             let base = data.as_ptr() as usize;
-            debug_assert!(base % page == 0, "mmap'd GGUF part not page-aligned");
+            let mapped = owner.mapping().is_some();
+            ...
             let buf = unsafe {
-                self.inner
-                    .device
-                    .newBufferWithBytesNoCopy_length_options_deallocator(
-                        NonNull::new(data.as_ptr() as *const std::ffi::c_void as *mut c_void)
-                            .unwrap(),
-                        (data.len() as u64) as usize,
-                        MTLResourceOptions::StorageModeShared,
-                        None,
-                    )
-                    .unwrap()
+                if mapped {
+                    let page = 16384; // macOS page size on Apple Silicon
+                    debug_assert!(base % page == 0, "mmap'd GGUF part not page-aligned");
+                    self.inner
+                        .device
+                        .newBufferWithBytesNoCopy_length_options_deallocator(
+                            NonNull::new(data.as_ptr() as *const std::ffi::c_void as *mut c_void)
+                                .unwrap(),
+                            (data.len() as u64) as usize,
+                            MTLResourceOptions::StorageModeShared,
+                            None,
+                        )
+                        .unwrap()
+                } else {
+                    ...
+                }
             };
 ```
 

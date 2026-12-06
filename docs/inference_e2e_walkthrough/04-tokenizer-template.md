@@ -342,12 +342,14 @@ CPython semantics (`split`, `lstrip`/`rstrip`/`strip` with a *character set*,
 
 ```rust
 // src/template.rs — the environment every render goes through
-fn environment() -> Environment<'static> {
+fn environment_with(clock: impl Fn() -> CivilTime + Send + Sync + 'static) -> Environment<'static> {
     let mut env = Environment::new();
     env.set_unknown_method_callback(unknown_method);
+    env.add_filter("tojson", py_tojson);
     env.add_function("raise_exception", |msg: String| -> Result<Value, Error> {
         Err(Error::new(ErrorKind::InvalidOperation, msg))
     });
+    ...
     env
 }
 ```

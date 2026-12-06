@@ -75,7 +75,7 @@ minfer uses **no CUDA Rust ecosystem crates** (no bindgen, no cuda-rust, no
 cudarc). The stack is four layers, each thin:
 
 ```
-src/graph/scheduler.rs          Rust: picks the backend per node, splits the graph
+src/graph/scheduler.rs          Rust: picks the backend per node, splits the graph (illustrative)
 src/graph/cuda_backend.rs       Rust: buffer pools, dispatch, capture/replay, sync
         │  extern "C" — hand-declared symbols (cuda.rs + backend.rs)
         ▼

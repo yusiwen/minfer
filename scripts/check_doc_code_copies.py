@@ -20,8 +20,8 @@ The ledger is `scripts/doc-transcriptions.toml`, beside this checker (ADR-0023),
 per page with its current count and a reason. It is a migration list, not a permission: every entry
 should disappear as its page is converted.
 
-**A claim that names a line is also compared with the file** (`src/x.rs:1127-1185`, the strong form
-of the promise; a bare `src/x.rs` only promises provenance). The block and the source are reduced to
+**Every claim is compared with the file it names**, whether it cites a bare path (`src/x.rs`) or a
+range (`src/x.rs:1127-1185`). The block and the source are reduced to
 tokens — identifiers, numbers, string literals and punctuation, with `//` and `/* */` comments
 removed — and the block's tokens must occur **in order** in the source. That tolerates what a
 teaching excerpt legitimately does (re-wrap a line, re-indent, reword a comment) and fails on what
@@ -90,17 +90,15 @@ class Claim:
         return f"{self.doc}:{self.line}"
 
     def checked_for_content(self) -> bool:
-        """Whether this block promises a *line range* (the strong form of the claim).
+        """Whether this block is compared with the file it names.
 
-        A bare `// src/x.rs` says "this is from x.rs"; a `// src/x.rs:1127-1185` says "this is
-        there". Only the second is compared token by token for now: the bare form is still
-        counted, and widening the comparison to it is a follow-up (the population is measured in
-        the PR). `(illustrative)` / `(paraphrased)` on the claim line opts a block out explicitly.
+        Every claim is: a bare `// src/x.rs` says "this is from x.rs" and a
+        `// src/x.rs:1127-1185` adds "there". Both promise the code is still the source's, so both
+        are compared token by token. `(illustrative)` / `(paraphrased)` on the claim line opts a
+        diagram or a deliberate paraphrase out explicitly.
         """
         lowered = self.header.lower()
-        if "illustrative" in lowered or "paraphrased" in lowered:
-            return False
-        return re.search(r":\d+", self.header) is not None
+        return "illustrative" not in lowered and "paraphrased" not in lowered
 
 
 @dataclass
@@ -467,8 +465,8 @@ def selftest() -> int:
     )
     cases.append(
         (
-            "a bare-path claim is counted but not content-checked",
-            run({"docs/a.md": "```rust\n// src/x.rs\nfn y() {}\n```\n"}, LEDGER_OK) == 0,
+            "a bare-path claim is content-checked too",
+            run({"docs/a.md": "```rust\n// src/x.rs\nfn y() {}\n```\n"}, LEDGER_OK) == 1,
         )
     )
     failures = [name for name, ok in cases if not ok]
