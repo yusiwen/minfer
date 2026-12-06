@@ -61,8 +61,8 @@ of the graph (a **DAG** — directed acyclic graph, a dependency network with no
 cycles — is the data structure here).
 
 minfer keeps the formal sort only as a checker: `execute` opens with
-`debug_assert!(graph.topo_order().is_ok(), ...)` (`scheduler.rs` L124–125; a
-Kahn sort, `src/graph/mod.rs` L154). In release builds nothing is re-sorted —
+`debug_assert!(graph.topo_order().is_ok(), ...)` (`src/graph/scheduler.rs:154-155`; a
+Kahn sort, `src/graph/mod.rs:299`). In release builds nothing is re-sorted —
 the walk *is* the order. §3.3 returns to this "one order everywhere" decision
 with the bug that proved it.
 
@@ -146,8 +146,7 @@ boundary 1→2: sync METAL (submit+wait) · copy silu-out Metal→CPU · (x alre
 end:          sync CPU (no-op)
 ```
 
-(That is the `split_on_backend_change` unit test, `src/graph/scheduler.rs`
-L487–503: it asserts `splits[1].inputs == vec![0]`,
+(That is the `split_on_backend_change` unit test, `src/graph/scheduler/tests.rs:53`: it asserts `splits[1].inputs == vec![0]`,
 `splits[2].inputs == vec![1, 0]`.)
 
 Why **contiguous** runs, rather than "all nodes of backend X, wherever they
@@ -165,10 +164,10 @@ never differs), and an **all-Metal graph is likewise one split**. In practice
 minfer runs are overwhelmingly single-split: Metal and CUDA are enabled
 **all-or-nothing** per model — a GPU backend runs only when *every* graph
 weight is registered on it (`Qwen2Graph::weights_on_gpu`; "same all-or-nothing
-rule as Metal", `src/graph/cuda_backend.rs` L1296–1297). Mixed multi-split
+rule as Metal", `src/graph/cuda_backend.rs:2272-2274`). Mixed multi-split
 graphs are real but rare — they occur when one backend rejects an op the other
 supports (CUDA has accepted both RoPE pairings since #735) — and the
-code still handles them matter-of-factly (`scheduler.rs` L243–258 analyzes
+code still handles them matter-of-factly (`src/graph/scheduler.rs:339-361` analyzes
 "x goes to a Metal silu split and a CPU add split").
 
 ### 2.4 The split protocol
@@ -230,7 +229,7 @@ re-runs the node on the CPU. The reason is numerical, not aesthetic:
 - Backend placement is a **build-time decision** (doc 06, via `supports_op`);
   execution-time failures are invariant violations — bugs in the assignment
   or the kernel — and bugs should be loud. `docs/GPU_SAFETY.md` §2.3 and CUDA
-  rule 1 (L203) state this as a hard rule. The call site makes "loud" literal:
+  rule 1 state this as a hard rule. The call site makes "loud" literal:
   `sched.execute(graph, alloc).unwrap();` (`src/models/qwen2/graph.rs:703`)
   turns an `Err` into a panic, and the server wraps the forward so an unexpected
   abort becomes a 500 instead of killing the worker thread
@@ -276,28 +275,31 @@ The heart of `execute` is one loop over the splits, with the boundary protocol
 in its first lines:
 
 ```rust
-// src/graph/scheduler.rs L176-189
+// src/graph/scheduler.rs:260-289 (cfg attributes abridged)
 for split in &splits {
     if let Some(pb) = prev_backend {
         if pb != split.backend {
-            // 1. flush the previous backend's async work
-            alloc.sync_backend(pb);
+            // 1. retire the previous backend (CUDA: no host block; Metal: its submit)
+            alloc.retire_backend(pb);
             // 1b. staged Metal/CUDA captures are valid now — read back
             flush_metal_captures(graph, alloc, &mut staged, trace_on, live_on);
             flush_cuda_captures(graph, alloc, &mut cuda_caps, trace_on, live_on);
-            // 2. copy this split's inputs across backends
+            // 2. F5 phase A — enqueue the cross-backend staging copies
             for &inp in &split.inputs {
-                alloc.copy_across(inp, split.backend)?;
+                alloc.copy_across(graph.uid, inp, split.backend)?;
             }
+            // 3. #138 phase B is deferred to the consumer's first read
+            //    (`cross_input_ready`); nothing here blocks the host.
         }
     }
 ```
 
-Beat by beat: `sync_backend` dispatches on the backend tag (CPU is a no-op —
-`src/graph/alloc.rs` L542–562; Metal submits the pending command buffer; CUDA
-closes any capture window and stream-syncs). Only after that may the captures
-be read (their staging writes just landed) and `copy_across` run (it reads the
-producer's buffer host-side — guaranteed final now). If the previous split was
+Beat by beat: `retire_backend` asks the backend to order its boundary work
+without necessarily blocking (CUDA: stream-ordered; Metal: the submit itself is
+the ordering). Only after that may the captures be read (their staging writes
+just landed) and phase A enqueue each copy on the producer's stream — the one
+wait is deferred to `cross_input_ready` at the consumer's first read. If the
+previous split was
 on the same backend, none of this runs: same-pool buffers need no copies and
 no sync.
 
@@ -308,7 +310,7 @@ recording of *every kernel launch of this split*, replayable as a single
 launch) can replace the entire node walk:
 
 ```rust
-// src/graph/scheduler.rs L194-213 (cfg attributes abridged)
+// src/graph/scheduler.rs:292-310 (cfg attributes abridged)
 let replayed = if capture {
     false
 } else {
@@ -332,20 +334,20 @@ if replayed {
 split's nodes, and the replayed work — stream-ordered like any other launch —
 is drained by the *next* boundary's sync. The replay is keyed on
 `(graph.uid, split.node_range)`: `uid` is the graph's identity for reuse
-(`src/graph/mod.rs` L111–115), so step 50 replays the recording made at step 3.
+(`src/graph/mod.rs:211`), so step 50 replays the recording made at step 3.
 And `capture` (trace/viz per-node readback) forces `replayed = false`: a
 readback inside a recorded capture would be recorded *into* the graph and
 corrupt it — the same rule as GPU_SAFETY CUDA rule 2. The capture mechanics
-live in `graph_replay_step` (`src/graph/cuda_backend.rs` L184–244):
+live in `graph_replay_step` (`src/graph/cuda_backend.rs:572`):
 executions 1–2 of a split run direct (warmup), the 3rd records, later ones
-replay; the `nt_hint` gate (`capture_nt_hint`, `src/graph/mod.rs` L126–132)
+replay; the `nt_hint` gate (`capture_nt_hint`, `src/graph/mod.rs:224`)
 restricts capture to decode-shaped graphs. Docs 14/15 cover the rest; this
 hook is all the scheduler sees.
 
 #### The node loop — three skip rules, then dispatch
 
 ```rust
-// src/graph/scheduler.rs L225-241 (input capture under trace omitted)
+// src/graph/scheduler.rs:318-327 (input capture under trace omitted)
 if node.is_input() {
     continue; // data pre-filled by the allocator
 }
@@ -412,7 +414,7 @@ resolves them *before* borrowing the backend mutably, because the backend —
 not the scheduler — knows which sibling buffer an op writes:
 
 ```rust
-// src/graph/scheduler.rs L259-292 (cfg attributes abridged)
+// src/graph/scheduler.rs:364-374 (cfg attributes abridged)
 // resolve the layer's KV region pair BEFORE the mutable backend
 // borrow (the backend needs it for KV store / attention)
 let kv_pair = match &node.op {
@@ -502,17 +504,17 @@ still be referenced by nodes that execute later in the same run
 (`Backend::alloc_fresh`, `backend.rs:64`).
 #### CPU execution: one representative arm
 
-`CpuBackend::execute_node` (`src/graph/cpu_backend.rs` L133) is a big `match`
+`CpuBackend::execute_node` (`src/graph/cpu_backend.rs:319`) is a big `match`
 on the node's op, dispatching to the handwritten kernels of `kernel.rs` /
 `vec_ops.rs`. Before the match, two pieces of plumbing make every arm safe:
 the KV store is handled first (it needs mutable access to *two* regions at
-once, L143–177), and aliased in-place inputs (liveness reuse may map `out_buf`
+once, `src/graph/cpu_backend.rs:329-391`), and aliased in-place inputs (liveness reuse may map `out_buf`
 onto an input — doc 07) are snapshotted so the output can be carved out of the
-pool with `split_at_mut` (L179–201). Then the arms; the one that matters most
+pool with `split_at_mut` (`src/graph/cpu_backend.rs:397-412`). Then the arms; the one that matters most
 for the rest of this series is MatMul:
 
 ```rust
-// src/graph/cpu_backend.rs L265-299 (bias loop abridged)
+// src/graph/cpu_backend.rs:486-514 (bias loop abridged)
 Op::MatMul { .. } => {
     let meta = match &node.meta {
         NodeMeta::MatMul(m) => m,
@@ -550,7 +552,8 @@ subject — quantized weight rows × on-the-fly Q8_0 activation blocks) takes
 over. The elementwise and normalization ops are the same shape but simpler —
 `Op::RmsNorm { eps }` loops rows and calls
 `crate::vec_ops::rms_norm_fused_f32(d, dst, row, w.data_f32(), *eps)`
-(L223–241); `Op::Silu` is one `vec_silu_f32` call. The two `Err` arms right
+(`src/graph/cpu_backend.rs:444-456`). Separately, `Op::Silu` is one
+`vec_silu_f32` call. The two `Err` arms right
 here show the error contract on CPU too: a missing `MatMulMeta` or an
 unregistered weight aborts rather than improvising. (The KV store arm — the
 code that *writes* the KV regions using `kv_pair` and the `positions` input —
@@ -562,7 +565,7 @@ The Metal `execute_node` is structurally identical — same match, same arms —
 but every arm ends in a *command-buffer encode*, not a computation:
 
 ```rust
-// src/graph/metal_backend.rs L323-341 (abridged)
+// src/graph/metal_backend.rs:957 (abridged)
 let cb = self.cb();          // the split's one command buffer
 /* ... */
 match &node.op {
@@ -578,14 +581,14 @@ match &node.op {
     /* ...add, mul, rms_norm, matmul, attn, ... all encode into cb... */
 ```
 
-`self.cb()` (L146–157) lazily creates the split's single `MpsCommandBuffer`
+`self.cb()` (`src/graph/metal_backend.rs:438`) lazily creates the split's single `MpsCommandBuffer`
 on the first op and hands it to every subsequent op — that is the "one command
 buffer per split" rule from AGENTS.md (rule 8) living in code. Each `cb.*`
 call appends a kernel dispatch; nothing runs on the GPU yet. The actual
-submission happens in `synchronize` (L1023–1024), which just calls
-`submit_pending` (L159–186): take the box, `cb.submit()`, clear the pointer.
+submission happens in `synchronize` (`src/graph/metal_backend.rs:2377`), which just calls
+`submit_pending` (`src/graph/metal_backend.rs:449`): take the box, `cb.submit()`, clear the pointer.
 
-`submit()` (`src/metal/` L1935–1978) is where the GPU_SAFETY rules get
+`submit()` (`src/metal/encode.rs:148-191`) is where the GPU_SAFETY rules get
 enforced. It commits the command buffer, then waits on a dispatch semaphore
 with a **10-second timeout** and checks the final `MTLCommandBufferStatus`:
 `Completed` → `Ok(())`; any other status → `Err` with the recent dispatch
@@ -669,20 +672,20 @@ visible in the code:
 
 1. *The backend mutates its own state to do the work.* The CPU backend writes
    results into its buffer pool (`split_at_mut` over `self.buffers`,
-   `src/graph/cpu_backend.rs` L191–201) and mutates the pool in the KV-store
-   arm (L160–166). The backend trait doc says this outright (`backend.rs`
+   `src/graph/cpu_backend.rs:397-412`) and mutates the pool in the KV-store
+   arm (`src/graph/cpu_backend.rs:329-391`). The backend trait doc says this outright (`backend.rs`
    L3–5: "`execute_node` takes `&mut self` (the CPU backend mutates its own
    pool)").
 2. *Asynchronous backends mutate encoding state per call.* Metal appends to
-   the split's command buffer and lazily creates it (`self.cb()` mutates
-   `cb_ptr`, `metal_backend.rs` L146–157); CUDA tracks capture windows and
+   the split's command buffer and lazily creates it (`self.cb()` at
+   `src/graph/metal_backend.rs:438`, which mutates `cb_ptr`); CUDA tracks capture windows and
    launch bookkeeping. "Encode one op" is a stateful operation on the
    backend, not a pure function on the node.
 
 The `&mut self` is also a *safety* choice: it is a compile error to execute a
 node while something else borrows the backend's pool — which is why the
 scheduler resolves `kv_pair` from the allocator *before* borrowing the backend
-mutably (`scheduler.rs` L259–261).
+mutably (`src/graph/scheduler.rs:364-374`).
 
 **Why are splits *contiguous runs* rather than per-backend op groups?**
 Because the boundary costs (sync + copies) scale with the number of
@@ -696,7 +699,7 @@ annotating them at assignment time?** Because assignment (doc 06) and the
 fusion rewrites happen *before* this stage and both can change which nodes
 feed which; deriving from the final `src` lists at split time keeps the
 boundary set consistent with the graph actually being executed — which is what
-lets the `split_on_backend_change` test (L487–503) assert the exact
+lets the `split_on_backend_change` test (`src/graph/scheduler/tests.rs:53`) assert the exact
 input/output vectors.
 
 ### 3.4 Pitfalls & invariants
@@ -715,7 +718,7 @@ input/output vectors.
   #4). The trace/viz capture code is arranged around the same trap: CPU
   outputs are read immediately (already final), Metal outputs are blitted to
   staging and read *after* the split's submit, CUDA outputs queue a
-  stream-ordered async D2H drained at the boundary (`scheduler.rs` L293–330).
+  stream-ordered async D2H drained at the boundary (`src/graph/scheduler.rs:430-462`).
 - **Dead fusion orphans are skipped, not executed.** A node without a buffer
   would crash a naive `pool[buf_id]` — the `let Some(br) =
   alloc.node_buffer(id) else { continue }` is a correctness requirement, not a
@@ -723,7 +726,7 @@ input/output vectors.
 - **Stale cross-buffers.** One staging buffer per (node, dst backend) means a
   producer feeding two backends leaves an entry that is *wrong* for the other
   backend; the `.filter(|cb| cb.backend == split.backend)` at input resolution
-  (L252–256) is the guard. Removing it reads valid-looking but wrong-split
+  (`src/graph/scheduler.rs:349-361`) is the guard. Removing it reads valid-looking but wrong-split
   data — the kind of bug that survives small graphs and fails at multi-backend
   ones.
 - **Kernel-invariant violations abort (invariant 6's enforcement).** Silent
@@ -737,7 +740,7 @@ input/output vectors.
   timeout in the path beneath it.
 - **No host readbacks inside a CUDA capture window.** The scheduler disables
   per-node capture (and therefore replay) whenever trace/viz capture is on
-  (L190–193); a readback inside a recorded launch sequence corrupts the
+  (`src/graph/scheduler.rs:198`); a readback inside a recorded launch sequence corrupts the
   capture — GPU_SAFETY CUDA rule 2, learned from the 7e② "faster but wrong"
   incident. (The capture vectors are not all declared the same way:
   `cuda_caps`/`staged` are unconditional with empty non-CUDA flush stubs, while
@@ -748,13 +751,13 @@ input/output vectors.
 ## 4. Observe & verify
 
 - **`MINFER_GRAPH_TRACE`** (any value) — at the top of `execute`
-  (`scheduler.rs` L127–145) prints one line per split (`[graph] split 0:
+  (`src/graph/scheduler.rs:164-182`) prints one line per split (`[graph] split 0:
   Metal nodes 0-412`) plus a per-op/per-backend node-count table: how many
   splits your model produced and which ops went where.
 - **`MINFER_TRACE=<path>`** — per-node real-data trace for the web
   visualizer: after each node executes, its output buffer is analyzed
   (min/max/mean/abs-mean stats + downsampled values) and recorded per step
-  (`src/trace.rs`; the hook is `record_node_data`, `scheduler.rs` L369–389).
+  (`src/trace.rs`; the hook is `record_node_data`, `src/graph/scheduler.rs:505-526`).
   KV-region nodes are skipped (up to `n_embd × n_ctx` per layer — huge). Load
   the file at `viz/index.html` to watch the graph compute, node by node;
   details in `viz/README.md` (no doc 17 exists; that README is the reference).
@@ -764,18 +767,18 @@ input/output vectors.
   each split executes. Again: `viz/README.md`.
 - **`MINFER_OP_PROFILE`** — Metal-side: per-op host *encode* times plus
   per-submit GPU wait times (first submit prints a full table;
-  `metal_backend.rs` L224–242). Shows the encode/execute split of §2.2 in
+  `src/graph/metal_backend.rs:638`). Shows the encode/execute split of §2.2 in
   real microseconds.
-- **Tests** — `src/graph/scheduler.rs` L458–519 covers this stage end to end:
+- **Tests** — `src/graph/scheduler/tests.rs:53` covers this stage end to end:
   `assign_all_cpu_and_single_split` (all-CPU ⇒ exactly one split, no cross
   edges), `split_on_backend_change` (CPU→Metal→CPU ⇒ three splits with the
   derived inputs/outputs of §2.3), and `execute_single_backend_graph`
   (computes `silu(x) + x` through the full allocate→fill→execute path). The
   backend suites pin cross-backend copies (`copy_across_cpu_to_cuda_and_back`,
-  `cuda_backend.rs` L1477) and replay parity (`cuda_backend.rs` L6159).
+  `src/graph/cuda_backend/tests/staging.rs:26`) and replay parity (`src/graph/cuda_backend/tests/capture.rs:824`).
 - **`MINFER_GRAPH_DUMP=<dir>`** — dumps the logits and layer-0 KV after
   execute, for CPU-vs-GPU comparison of what this stage produced
-  (`src/models/qwen2/graph.rs` L552).
+  (`src/models/qwen2/graph.rs:707`).
 
 ## 5. Cross-references
 
@@ -786,8 +789,7 @@ input/output vectors.
   enforces: bounded submit + status check (§2.1), `Err`-not-fallback (§2.3),
   no sync inside a capture window (CUDA rule 2), stream order as the async
   contract (CUDA rule 5).
-- [`docs/COMPUTE-GRAPH-DESIGN.md`](../COMPUTE-GRAPH-DESIGN.md) §16/§22/§23
-  (L948–955) — the G3 tail-row optimization and the two liveness-vs-order bugs
+- [`docs/COMPUTE-GRAPH-DESIGN.md`](../COMPUTE-GRAPH-DESIGN.md) §16/§22/§23 — the G3 tail-row optimization and the two liveness-vs-order bugs
   (21.79 logit drift; input-buffer clobber) that made build order the one
   order.
 - [05 — Graph build](05-graph-builder-ir.md): why the node list is topological
