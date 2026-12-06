@@ -804,6 +804,14 @@ revision must resolve, and no `src/` or `crates/` file the chapter cites may hav
 exists because the series drifted three times between #524 and #896 while every locator gate stayed
 green — a pin older than the code it describes is the one failure the three locator gates cannot
 see. Re-verifying the chapter and moving the pin is the fix; a shallow clone exits 2, not 0.
+`scripts/check_doc_citations.py` (#906) owns the prose locators the anchor grammar cannot parse —
+`` `path` LNNN ``, a prose `line NNN`, and the spaced `` `path` `:NNN` ``. Each is attached to the
+nearest repository path on its own line, else in its paragraph, else in its section; a locator with
+no path in scope fails unless its document is deferred in `scripts/doc-citations.toml` with an exact
+count, which self-revokes when the migration lands. A locator whose adjacent symbol is outside its
+cited range fails (`symbol-out-of-range` / `symbol-moved`). The two checkers are disjoint by
+construction: the anchor grammar owns adjacency, this one owns the prose forms, and a `path:NNN` is
+never reported here (its selftest asserts it), so no token is judged twice.
 Resolving is
 not pointing, so the same job runs
 `scripts/check_anchor_drift.py` (#344) on `pull_request`: it diffs `HEAD` against the PR's merge base

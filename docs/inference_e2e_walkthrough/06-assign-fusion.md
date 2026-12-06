@@ -265,7 +265,7 @@ fused ops? Because they are not produced by this pass at all. The division of la
   nodes *directly* (`models/qwen2/graph.rs:` and `236-262`). When they are off it emits
   the decomposed chain — **and the FFN branch deliberately builds `silu` + `mul` rather than a
   `swiglu` node**, with the in-code comment "built as silu+mul so the fusion pass folds it"
-  (line 228). One builder, two shapes, one downstream pass.
+  (`src/models/qwen2/graph.rs:292`). One builder, two shapes, one downstream pass.
 - **The FusionPass** decides *local rewrites* on whatever graph it is handed — model-built or
   test-built — using only pattern + capability.
 
@@ -883,7 +883,7 @@ decisions ⇒ identical topology ⇒ reuse is sound *and* toggles are observable
 - **The fusion pass must run — on every path, including the "unfused" one.** The deviation-26
   lesson (§2.5): a graph that skips FusionPass is not a valid reference for bit-identity
   experiments, because two-kernel silu+mul differs from one-kernel swiglu by ~1e-6 float noise.
-  That is why the JSON export path (`json.rs::build_runtime_graph`, lines 50-99) re-runs
+  That is why the JSON export path (`src/graph/json.rs:92`, `build_runtime_graph`) re-runs
   assign + FusionPass — so a dumped graph matches what actually executed — and why the test
   helper in `fused_qkv_matches_unfused_decode` runs the pass on both sides.
 - **Double-fusion is impossible by construction** (§2.4): patterns match only decomposed ops,

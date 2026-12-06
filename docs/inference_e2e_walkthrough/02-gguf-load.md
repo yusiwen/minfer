@@ -440,7 +440,7 @@ pub struct GgufModel {
 }
 ```
 
-A `GgufKv` (line 335) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
+A `GgufKv` (`src/gguf.rs:335`) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
 data_string: Vec<String> }` — scalars live in `data` as little-endian raw
 bytes, strings in `data_string`, so typed getters decode on demand.
 
@@ -494,7 +494,7 @@ GgmlType::Q6_K => 210,
 GgmlType::Q8_K => 290,
 ```
 
-The sibling method `blck_size()` (lines 250–283) returns values-per-block (32
+The sibling method `blck_size()` (`src/gguf.rs:248-282`) returns values-per-block (32
 for the first family, 256 for the K family, 1 for F32/F16). `type_size` and
 `blck_size` together are the complete sizing algebra — everything in §2.3/§2.4
 derives from them. (The full enum spans all 42 ggml type discriminants, lines
@@ -508,7 +508,7 @@ because the *cursor* has no alignment guarantee (strings of odd length precede
 most scalars). GGUF is little-endian; x86-64 and aarch64 are little-endian
 hosts, so the byte copy *is* the decode, and the version field's own check
 (below) is the early tripwire for byte-swapped files. Strings are `u64`
-length + bytes (`read_string`, lines 938–962): the length is checked against
+length + bytes (`read_string`, `src/gguf.rs:852-890`): the length is checked against
 the 1 GiB cap *and* the remaining file size before any allocation, so a
 corrupt header cannot make the parser malloc itself to death.
 
@@ -884,7 +884,7 @@ no `unsafe`. A `clone()` of a weight bumps the same `Arc`; there is no separate
 `owner` field that could be dropped on its own.
 
 And the final link in the zero-copy chain, doc 14's anchor
-(`src/metal/` lines 2330–2344):
+(`src/metal/runtime.rs`, the `newBufferWithBytesNoCopy` registration):
 
 ```rust
 let page = 16384; // macOS page size on Apple Silicon
@@ -967,7 +967,7 @@ hex-editor session into a one-line diagnosis. The cost is a few branches per
 metadata element; metadata is 1.39% of the file.
 
 **Parse-then-borrow, not parse-and-copy.** `GgufContext` deliberately does
-*not* hold tensor data (the `gguf.cpp`-parity comment says so, lines 621–622:
+*not* hold tensor data (the `gguf.cpp`-parity comment says so, `src/gguf.rs:630`:
 "data … handled by the caller"). The parse produces *coordinates*; the mmap is
 the *territory*. That separation is what lets the same `GgufModel` serve the
 CPU path (range → `TensorData` over a `PartBytes`), the Metal path (`newBufferWithBytesNoCopy`
@@ -1019,9 +1019,9 @@ redundancy is an assertion.
   cache, load time). The invariant: the parser reads bytes [0, data_start) and
   nothing beyond.
 - **Part 0 is the entry, always.** Loading `…-00002-of-00002.gguf` fails by
-  design (`resolve_splits` rejects non-first parts, line 1982; `split.no`
-  re-checked per part, lines 2041–2048), and the filename pattern must agree
-  with `split.count` (lines 2028–2034). Doc 01's resolver can hand over any
+  design (`resolve_splits` rejects non-first parts, `src/gguf.rs:1733-1735`; `split.no`
+  re-checked per part, `1881-1885`), and the filename pattern must agree with
+  `split.count` (`1869-1872`). Doc 01's resolver can hand over any
   part of a split from a cache listing — this stage is where the wrong one is
   caught.
 - **Name and key uniqueness**: duplicate metadata keys (lines 1151–1157) and
