@@ -52,11 +52,6 @@ count = 10
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
-path = "docs/inference_e2e_walkthrough/09-prefill-forward-path.md"
-count = 1
-reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
-
-[[doc]]
 path = "docs/inference_e2e_walkthrough/10-cpu-matmul-kernels.md"
 count = 16
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"

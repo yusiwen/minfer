@@ -167,8 +167,8 @@ The command buffer is created lazily on the first op of a split:
 #### 3.2.2 Capability table: `supports_op` and `supports_fused`
 
 ```rust
-// src/graph/metal_backend.rs:673 (`supports_op`) (abridged to the shape; full match in tree)
-    fn supports_op(&self, op: &Op, dtype: DType) -> bool {
+// src/graph/metal_backend.rs:673 (`supports_op`) (comments abridged)
+    pub fn supports_op(op: &Op, dtype: DType) -> bool {
         match op {
             Op::Input => true,
             Op::Add | Op::Mul | Op::Silu | Op::RmsNorm { .. } | Op::QkNorm { .. } | Op::SwiGLU => {
@@ -191,7 +191,7 @@ The command buffer is created lazily on the first op of a split:
         }
     }
 
-    fn supports_fused(&self, fused: &FusedOp) -> bool {
+    pub fn supports_fused(fused: &FusedOp) -> bool {
         // swiglu_f32 is the only fusion-pass kernel. The bias+rope+store
         // capability is a build-time fused node (FusedQKV/FusedQkvNorm), not a
         // FusionPass target, so it is not advertised here.
@@ -421,23 +421,30 @@ The registration chain starts in the loader (doc 03). `load_tensor` (`models/qwe
 
 ```rust
 // src/models/qwen2/loader.rs:212 (`load_tensor`)
-    // Register weight tensors with GPU backends.
-    #[cfg(target_os = "macos")]
-    if let Some(mps) = crate::metal::MpsState::get() {
-        if matches!(
-            ttype,
-            TensorType::Q4_0
-                | TensorType::Q4_1
-                | TensorType::Q4_K
-                | TensorType::Q5_0
-                | TensorType::Q5_1
-                | TensorType::Q5_K
-                | TensorType::Q6_K
-                | TensorType::Q8_0
-        ) {
-            mps.register_weight(&ti.name, tensor.data());
-        } else if ttype == TensorType::F32 {
-            mps.register_weight(&ti.name, tensor.data());
+    // Register weight tensors with GPU backends — only when the E5 offload plan puts this
+    // tensor's block on the device.
+    #[cfg(any(all(target_os = "macos", feature = "metal"), feature = "cuda"))]
+    let on_device = plan.allows_weight(&reg_name);
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    if on_device {
+        if let Some(mps) = crate::metal::MpsState::get() {
+            if matches!(
+                ttype,
+                TensorType::Q4_0
+                    | TensorType::Q4_1
+                    | TensorType::Q4_K
+                    | TensorType::Q5_0
+                    | TensorType::Q5_1
+                    | TensorType::Q5_K
+                    | TensorType::Q6_K
+                    | TensorType::Q8_0
+            ) {
+                mps.register_weight(&reg_name, tensor.data());
+                device_bytes.set(device_bytes.get() + tensor.data().len());
+            } else if matches!(ttype, TensorType::F32 | TensorType::F16 | TensorType::BF16) {
+                mps.register_weight(&reg_name, tensor.data());
+                device_bytes.set(device_bytes.get() + tensor.data().len());
+            }
         }
     }
 ```
@@ -545,14 +552,14 @@ Now assemble §2.4's rhythm from both sides. The scheduler's `execute` (`schedul
         for split in &splits {
             if let Some(pb) = prev_backend {
                 if pb != split.backend {
-                    // 1. flush the previous backend's async work
-                    alloc.sync_backend(pb);
+                    // 1. retire the previous backend's async work
+                    alloc.retire_backend(pb);
                     // 1b. staged Metal/CUDA captures are valid now — read back
                     flush_metal_captures(graph, alloc, &mut staged, trace_on, live_on);
                     flush_cuda_captures(graph, alloc, &mut cuda_caps, trace_on, live_on);
-                    // 2. copy this split's inputs across backends
+                    // 2. enqueue this split's input copies across backends (phase A)
                     for &inp in &split.inputs {
-                        alloc.copy_across(inp, split.backend)?;
+                        alloc.copy_across(graph.uid, inp, split.backend)?;
                     }
                 }
             }

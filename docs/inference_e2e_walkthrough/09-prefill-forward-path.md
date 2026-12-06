@@ -471,7 +471,7 @@ caller decides what to print.
 adds exactly one concern:
 
 ```
-generate.rs:127  model.forward_graph_cached(&p.tokens, &positions, 1, ctx, cache)
+call chain — generate.rs:127  model.forward_graph_cached(&p.tokens, &positions, 1, ctx, cache)
   │            trait method (models/mod.rs:265): the architecture-agnostic
   ▼            signature; the caller owns `cache` and guarantees positions[i] < n_ctx
 qwen2/mod.rs:111   impl ModelDef for Qwen2Model

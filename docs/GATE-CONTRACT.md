@@ -633,9 +633,15 @@ no `[ERROR]` in the log.
 `scripts/check_doc_code_copies.py` (#647) enforces the direction of travel: a claim in a document
 with no ledger entry fails, more claims than `scripts/doc-transcriptions.toml` records fails, and
 **fewer** claims fails too, so a conversion must lower the count in the same commit. The ledger
-ships with the 94 claims the tree carried when the checker landed, in 13 documents; it is a
-migration list, not a permission, and each entry goes when its page is converted. The checker
-cannot make a *wrong* listing right — it makes the copy impossible to keep by accident.
+ships with the 93 claims the tree carries, in 12 documents; it is a migration list, not a
+permission, and each entry goes when its page is converted. Since #906 a claim that names a line
+(`x.rs:1127-1185`) is also **compared with the file**: the block and the source are tokenized
+(comments and whitespace removed) and the block's tokens must occur in order in the source, which
+tolerates re-wrapping and reworded comments but not a renamed identifier or a changed literal. A
+`...` / `/* … */` line splits the block into independently-checked pieces; a diagram or deliberate
+paraphrase opts out with `(illustrative)` on its claim line. The bare-path form is still counted but
+not yet compared — widening it is the follow-up. The checker cannot make a *wrong* listing right —
+it makes the copy impossible to keep by accident.
 
 ## Citations: a hash that does not resolve is history, and the document says so
 

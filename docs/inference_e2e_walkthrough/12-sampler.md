@@ -422,20 +422,19 @@ the stage order, elided only where a stage is long; the order *is* the design:
 
 ```rust
 // src/sampler.rs:1105 — the pipeline; `sample_with_config` (:1202) is the
-// unconstrained wrapper the decode loop calls (`src/engine/generate.rs:206`)
+// unconstrained wrapper the decode loop calls (`src/engine/generate.rs:206`);
+// `apply_deterministic_filters` (:1052) is the bias → penalties → DRY prefix.
 pub fn sample_with_config_grammar<R: Rng>(
     logits: &mut [f32], cfg: &SamplerConfig, prev_tokens: &[u32],
     mirostat: &mut MirostatState, grammar: &mut Option<GrammarState>,
+    rng: &mut R,
 ) -> Result<SampledToken, SampleError> {
-    apply_logit_bias(logits, &cfg.logit_bias);
-    apply_penalties(logits, prev_tokens, cfg.repeat_penalty, cfg.frequency_penalty,
-                    cfg.presence_penalty);
-    if cfg.dry_multiplier > 0.0 {
-        apply_dry(logits, prev_tokens, ...);
-    }
+    apply_deterministic_filters(logits, cfg, prev_tokens);
     let constrained = match (cfg.grammar.as_ref(), grammar.as_mut()) {
-        (Some(g), Some(st)) => { apply_token_mask(logits, &mask); ... }   // F2
-        _ => false,
+        (Some(g), Some(st)) => {
+            /* … */
+        }   // F2: mask, then accept the sampled token below
+        (None, _) => false,
     };
     let sampled = if cfg.temp < 1e-6 {
         sample_greedy(logits)                       // the greedy shortcut
@@ -445,7 +444,7 @@ pub fn sample_with_config_grammar<R: Rng>(
         apply_top_p(logits, cfg.top_p);
         apply_min_p(logits, cfg.min_p);
         apply_xtc(logits, cfg.xtc_probability, cfg.xtc_threshold, rng);
-        match cfg.mirostat { ... }                  // else sample_temperature(logits, cfg.temp, rng)
+        match cfg.mirostat { /* … */ }              // else sample_temperature(logits, cfg.temp, rng)
     };
     ...
     Ok(sampled)

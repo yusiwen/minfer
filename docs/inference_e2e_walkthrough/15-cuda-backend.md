@@ -403,31 +403,35 @@ missing toolkit is a hard error rather than a silent CPU-only binary, because
 archive can satisfy.
 
 ```rust
-// build.rs:196 (`main`) (abridged)
+// build.rs:453 (`main`, the CUDA section) (abridged)
 let nvcc = match find_nvcc() {
     Some(n) => n,
-    None => panic!(
-        "CUDA feature requested but nvcc was not found — install the CUDA \
-         toolkit or point CUDA_HOME at its root (e.g. /usr/local/cuda)"
-    ),
+    None => panic!(/* … */),
 };
-...
-// nvcc inherits the first cc/g++ on PATH as its host compiler and
-// hard-fails when that is newer than the toolkit supports. Keep nvcc's
-// own default whenever it works ...; only pin -ccbin when the default is
-// rejected.
+
+let cuda_home = find_cuda_home(&nvcc);
+let out_dir = std::env::var("OUT_DIR").unwrap();
+let include_flag = format!("-I{cuda_home}/include");
+
+// Keep nvcc's own default host compiler whenever it works; only pin
+// -ccbin when the default is rejected.
 let (ccbin, ccbin_label) = match std::env::var("MINFER_CUDA_CCBIN") {
-    Ok(v) if !v.is_empty() => (Some(v), format!("MINFER_CUDA_CCBIN={v}")),
+    Ok(v) if !v.is_empty() => {
+        let label = format!("MINFER_CUDA_CCBIN={v}");
+        (Some(v), label)
+    }
     _ => match detect_host_compiler(&nvcc, &out_dir, &include_flag) {
         Some(HostCompiler::Default) => (None, "nvcc default".to_string()),
         Some(HostCompiler::Pinned(c)) => {
-            println!("cargo:warning=CUDA: nvcc default host compiler rejected, \
-                      pinning -ccbin {c}");
+            println!(
+                "cargo:warning=CUDA: nvcc default host compiler rejected, pinning -ccbin {c}"
+            );
             (Some(c.clone()), format!("-ccbin {c}"))
         }
-        None => panic!(...),
+        None => panic!(/* … */),
     },
 };
+
 let archs = detect_archs(&nvcc, &out_dir, &include_flag, ccbin.as_deref());
 ...
 let cudart_static = std::env::var_os("CARGO_FEATURE_CUDA_STATIC").is_some();
@@ -578,19 +582,21 @@ persistent KV regions. So the model wiring gates participation on the weights
 the **offload plan** puts on the device (E5), before the graph is even built:
 
 ```rust
-// src/models/qwen2/graph.rs:785 (`device`) (abridged)
-// CUDA participation (Phase 7): a usable device AND every weight the
-// offload plan places on it registered in a kernel-supported type.
-// Blocks the --gpu-layers prefix leaves on the CPU are not required.
-#[cfg(feature = "cuda")]
-let cuda_on = crate::cuda::CudaState::get().is_some() && Self::weights_on_cuda(model);
-...
-cparams: CParams {
-    n_ctx,
-    flash_attn: false,
-    gpu: metal_on || cuda_on,
+// src/models/qwen2/graph.rs:787 (`device`) (abridged)
+pub fn device(model: &Qwen2Model) -> crate::models::Device {
+    let filter = crate::graph::registry::active_filter();
+    // CUDA participation (Phase 7): a usable device AND every matmul weight
+    // registered in a kernel-supported type (all-or-nothing).
+    #[cfg(feature = "cuda")]
+    if filter.allows(crate::graph::Backend::CUDA)
+        && crate::cuda::CudaState::get().is_some()
+        && Self::weights_on_cuda(model)
+    {
+        return crate::models::Device::Cuda;
+    }
     ...
-},
+    crate::models::Device::Cpu
+}
 ```
 
 `weights_on_cuda` (`qwen2/graph.rs:892`) walks every weight the plan places on
@@ -616,16 +622,21 @@ kernel's structural invariants, and launches. The wrapper adds one
 capture-window duty:
 
 ```rust
-// src/graph/cuda_backend.rs:2522 (`execute_node`)
+// src/graph/cuda_backend.rs:2522 (`execute_node`) (abridged)
 fn execute_node(
     &mut self,
     node: &CNode,
-    in_bufs: &[usize],
-    out_buf: usize,
+    in_bufs: &[BufRef],
+    out_buf: BufRef,
     kv_pair: Option<(usize, usize)>,
 ) -> Result<(), String> {
-    match self.execute_node_inner(node, in_bufs, out_buf, kv_pair) {
-        Ok(()) => Ok(()),
+    let _bound = self.bind();
+    let result = self.execute_node_inner(node, in_bufs, out_buf, kv_pair);
+    let launch = self.state.take_launch_failure();
+    match result {
+        Ok(()) => match launch {
+            ...
+        },
         Err(e) => {
             // A node error during an open capture window dooms the window:
             // the scheduler propagates before the boundary sync, so nothing
@@ -832,20 +843,26 @@ dispatch rejects `hd > 128` or `hd % 4 != 0` before launch). The core loop
 is the online softmax of §2.4:
 
 ```rust
-// src/cuda/kernels/attention_decode.cu:185 (attn_split_1w_body core loop)
+// src/cuda/kernels/attention_decode.cu:238 (attn_split_1w_body core loop)
 for (int base = lo; base < hi; base += 4) {
     int nr = min(4, hi - base); // warp-uniform
+    // C8b S4: resolve the batch's four cells once; a run boundary inside the
+    // batch falls back to the per-row walk.
+    int cell[4];
+    ...
     // D2: stage BOTH K and V for the whole 4-row window before the first
     // softmax step. All 8 row loads then issue back-to-back and their
     // latency overlaps the serial chain; ...
     float4 k4[4], v4[4];
     #pragma unroll
     for (int j = 0; j < 4; j++) {
-        k4[j] = (live && j < nr)
-            ? kv_ld4<KV>(k + (size_t)(base + j) * stride_kv + hk * hd + d0)
+        const bool use = live && j < nr;
+        ...
+        k4[j] = use
+            ? kv4<LAYOUT, Q8WIDE>(kv_row(k, cell[j], row_bytes), hk * hd + d0)
             : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        v4[j] = (live && j < nr)
-            ? kv_ld4<KV>(v + (size_t)(base + j) * stride_kv + hk * hd + d0)
+        v4[j] = use
+            ? kv4<LAYOUT, Q8WIDE>(kv_row(v, cell[j], row_bytes), hk * hd + d0)
             : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
     #pragma unroll
@@ -853,8 +870,10 @@ for (int base = lo; base < hi; base += 4) {
         if (j >= nr) break; // warp-uniform: all lanes exit together
         // Full-row dot: this lane's 4-dim partial, then a warp reduction
         // so every lane holds the row's complete dot (uniform softmax).
-        float d = q4.x * k4[j].x + q4.y * k4[j].y
-                + q4.z * k4[j].z + q4.w * k4[j].w;
+        float d;
+        ...
+        d = q4.x * k4[j].x + q4.y * k4[j].y
+          + q4.z * k4[j].z + q4.w * k4[j].w;
         #pragma unroll
         for (int off = 16; off > 0; off >>= 1)
             d += __shfl_xor_sync(0xFFFFFFFF, d, off);

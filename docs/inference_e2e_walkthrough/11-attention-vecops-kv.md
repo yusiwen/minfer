@@ -213,9 +213,12 @@ Worked example: `hd = 4` (`half = 2`), `base = 10⁴` → `freqs = [1.0, 10⁻¹
 The store arm is where "KV rows are data" becomes memory writes:
 
 ```rust
-// src/graph/cpu_backend.rs:329-391 (abridged)
+// src/graph/cpu_backend.rs:329-392 (abridged)
 if let Op::KvcacheStore { layer } = &node.op {
-    let nkt = match &node.meta { NodeMeta::Kvcache(m) => m.n_embd, ... };
+    let nkt = match &node.meta {
+        NodeMeta::Kvcache(m) => m.n_embd,
+        /* … */
+    };
     let row_elems = self.kv_format.row_elems(nkt);   // packed Q8_0 is narrower
     let n_ctx = node.out_shape[1];
     let nt = in_bufs[0].len / nkt;
@@ -229,10 +232,14 @@ if let Op::KvcacheStore { layer } = &node.op {
             return Err(format!("KV store position {p} >= n_ctx {n_ctx}"));  // ① hard error
         }
         let ks = p * row_elems;                                          // ② THE write offset
+        let src = t * nkt;
         if packed {
-            pack_q8_0_cell_into(&mut k_dst[ks..ks + row_elems], nkt, ...);
+            kvformat::pack_q8_0_cell_into(
+                &mut k_dst[ks..ks + row_elems], nkt, /* … */
+            );
         } else {
-            k_dst[ks..ks + row_elems].copy_from_slice(&k_src[t * nkt..(t + 1) * nkt]);
+            k_dst[ks..ks + row_elems].copy_from_slice(&k_src[src..src + nkt]);
+            ...
         }
     }
 }
@@ -296,30 +303,46 @@ form and is `#[cfg(test)]`-only.)
 The per-head worker does the math of §2.1:
 
 ```rust
-// src/graph/cpu_backend.rs:1127-1185 (abridged)
+// src/graph/cpu_backend.rs:1132-1186 (abridged)
 for h in h0..h1 {                                          // this worker's query heads
     let hk = h / gqa;                                      // ① my shared kv head
     for t in 0..c.nt {
+        let qs = t * ne_q + h * c.hd;
         let (o0, o1) = (*c.off.add(t), *c.off.add(t + 1));
         let vl: usize = (o0..o1).map(|i| (*c.runs.add(i)).1).sum();  // ② this token's window
-        let mut i = 0;
+        let mut mx = f32::NEG_INFINITY;
+        let mut i = 0usize;
         for r in o0..o1 {
             let (cell, len) = *c.runs.add(r);
             for kv in cell..cell + len {
-                scrs[i] = vec_dot_f32(c.hd_kv, q_row, k_row(kv)) * c.scale;  // ③ score
-                if scrs[i] > mx { mx = scrs[i]; }
+                let ks = kv * c.nkt + hk * c.hd_kv;
+                let s = crate::vec_ops::vec_dot_f32(                 // ③ score
+                    c.hd_kv,
+                    /* … */
+                ) * c.scale;
+                scrs[i] = s;
                 i += 1;
+                if s > mx {
+                    mx = s;
+                }
             }
         }
-        let sm = vec_soft_max_inplace_f32(vl, &mut scrs, mx);            // ⑤ softmax over vl
+        let sm = crate::vec_ops::vec_soft_max_inplace_f32(vl, &mut scrs, mx); // ⑤ softmax over vl
         let is = (1.0 / sm) as f32;
-        vec_scale_f32(vl, &mut scrs, is);
-        out_row.fill(0.0);
-        let mut i = 0;
+        crate::vec_ops::vec_scale_f32(vl, &mut scrs, is);
+        let os = t * ne_q + h * c.hd;
+        let out_slice = std::slice::from_raw_parts_mut(c.out.add(os), c.hd);
+        out_slice.fill(0.0);
+        let vs_base = hk * c.hd_kv;
+        let mut i = 0usize;
         for r in o0..o1 {                                                 // ⑥ weighted V sum,
             let (cell, len) = *c.runs.add(r);                             //    same window
             for kv in cell..cell + len {
-                vec_muladd_f32(c.hd_kv, out_row, v_row(kv), scrs[i]);
+                crate::vec_ops::vec_muladd_f32(
+                    c.hd_kv,
+                    /* … */
+                    scrs[i],
+                );
                 i += 1;
             }
         }

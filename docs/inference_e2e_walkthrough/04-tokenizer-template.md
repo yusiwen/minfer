@@ -406,13 +406,16 @@ invariant:
 // src/tokenizer.rs:685 (`special_index`) — group by first char with
 // longest-first ordering inside each group (an earliest-position,
 // longest-match scan needs both).
-let mut special_by_first: HashMap<char, Vec<(String, u32)>> = HashMap::new();
-for (pat, id) in merged {
-    let first = pat.chars().next().unwrap_or('\0');
-    special_by_first.entry(first).or_default().push((pat, id));
-}
-for group in special_by_first.values_mut() {
-    group.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+fn special_index(special_tokens: &HashMap<String, u32>) -> HashMap<char, Vec<(String, u32)>> {
+    let mut index: HashMap<char, Vec<(String, u32)>> = HashMap::new();
+    for (pat, id) in special_tokens.iter() {
+        let first = pat.chars().next().unwrap_or('\0');
+        index.entry(first).or_default().push((pat.clone(), *id));
+    }
+    for group in index.values_mut() {
+        group.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    }
+    index
 }
 ```
 
@@ -435,31 +438,26 @@ token goes through BPE, the special token becomes a single id, repeat
 
 ```rust
 // src/tokenizer.rs (encode at :1873)
+let mut prev_special = true;
 loop {
     // Find the earliest position where any special token starts.
     let mut earliest: Option<(usize, u32, usize)> = None; // (byte_pos, id, byte_len)
     'scan: for (ci, ch) in remaining.char_indices() {
-        if let Some(group) = self.special_by_first.get(&ch) {
-            let rest = &remaining[ci..];
-            for (pat, id) in group {
-                if rest.starts_with(pat.as_str()) {
-                    earliest = Some((ci, *id, pat.len()));
-                    break 'scan; // group is longest-first; earliest char wins
-                }
-            }
-        }
+        // longest-first bucket lookup: the first `starts_with` hit breaks the scan
+        ...
     }
 
     if let Some((pos, id, len)) = earliest {
         // Encode text before the special token
         if pos > 0 {
-            result.extend(self.encode_bpe(&remaining[..pos]));
+            result.extend(self.encode_text(&remaining[..pos], prev_special));
         }
         result.push(id);
         remaining = &remaining[pos + len..];
+        prev_special = true;
     } else {
         // No more special tokens, encode the rest
-        result.extend(self.encode_bpe(remaining));
+        result.extend(self.encode_text(remaining, prev_special));
         break;
     }
 }
@@ -597,20 +595,23 @@ for the penalty window (`generated.push` / `prev_tokens.push`,
 `src/engine/generate.rs:215-221`):
 
 ```rust
-// src/engine/generate.rs:214-218
-if special.is_stop(next_token) {
+// src/engine/generate.rs:349-370
+if special.is_stop(sampled.token_id) {
     stopped_by_eog = true;
-    stop = true;
+    break;
 }
+generated.push(sampled.token_id);
+prev_tokens.push(sampled.token_id);
 
 // Stop-string detection on the FULL byte stream before emitting.
-full.extend_from_slice(&tokenizer.decode_bytes(&[sampled.token_id]));
+full.extend_from_slice(&decode_bytes(tokenizer, sampled.token_id));
 if let Some(cut) = sampler::match_stop_suffix(&full, &stop_refs) {
     full.truncate(cut);
     if cut > emitted {
-        hi.feed(&full[emitted..]);
+        emit(&full[emitted..]);
         emitted = full.len();
     }
+    stopped_by_string = true;
     break;
 }
 ```
