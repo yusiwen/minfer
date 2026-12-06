@@ -440,8 +440,8 @@ straight out of `execute` (§2.5). The trait itself:
 fn execute_node(
     &mut self,
     node: &CNode,
-    in_bufs: &[usize],
-    out_buf: usize,
+    in_bufs: &[BufRef],
+    out_buf: BufRef,
     kv_pair: Option<(usize, usize)>,
 ) -> Result<(), String>;
 /* ... read_host / write_host ... */

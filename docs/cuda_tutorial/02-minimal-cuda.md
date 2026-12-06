@@ -742,7 +742,7 @@ decode step of Qwen2.5-0.5B (`n = 4864`, one token). This is the path every
 CUDA node takes; the layered picture first (the one diagram of this chapter):
 
 ```text
- scheduler.rs  : execute_node(node, backend)          (pure Rust, safe)
+ scheduler.rs  : execute_node(node, backend)          (pure Rust, safe) (illustrative)
      │
      ▼
  `Op::Silu` (cuda_backend.rs:1143)   Op::Silu arm               (guards → Err or launch)

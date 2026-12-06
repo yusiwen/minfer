@@ -196,10 +196,13 @@ The AVX2 kernel processes one 32-value block per iteration with two 256-bit regi
 ```rust
 // src/quants/dot_q4_0.rs: (core loop, comments mine)
 unsafe fn dot_q4_0_q8_0_avx2(x: &[u8], y: &[u8], nb: usize) -> f32 {
+    use core::arch::x86_64::*;
+    let xb = x.as_ptr();
+    let yb = y.as_ptr();
     let mut acc = _mm256_setzero_ps();
     for ib in 0..nb {
-        let xp = x.as_ptr().add(ib * Q4B);   // weight block: 2 B scale + 16 B nibbles
-        let yp = y.as_ptr().add(ib * Q8B);   // activation block: 2 B scale + 32 × i8
+        let xp = xb.add(ib * Q4B);   // weight block: 2 B scale + 16 B nibbles
+        let yp = yb.add(ib * Q8B);   // activation block: 2 B scale + 32 × i8
         let xd = f16_to_f32_bits(*xp.cast::<u16>());  // weight block scale
         let yd = f16_to_f32_bits(*yp.cast::<u16>());  // activation block scale
         let d = _mm256_set1_ps(xd * yd);     // scales fold in ONCE per block
@@ -265,13 +268,18 @@ This is also the honest worked example. Take `dx = dy = 1.0` for clarity and a w
 ```rust
 // src/quants/dot_q8_0.rs: (core, abridged)
 unsafe fn dot_q8_0_q8_0_avx2(x: &[u8], y: &[u8], nb: usize) -> f32 {
+    use core::arch::x86_64::*;
+    let xb = x.as_ptr();
+    let yb = y.as_ptr();
     let mut acc = _mm256_setzero_ps();
     for ib in 0..nb {
-        let xd = f16_to_f32_bits(*x.as_ptr().add(ib * Q8B).cast::<u16>());
-        let yd = f16_to_f32_bits(*y.as_ptr().add(ib * Q8B).cast::<u16>());
+        let xp = xb.add(ib * Q8B);
+        let yp = yb.add(ib * Q8B);
+        let xd = f16_to_f32_bits(*xp.cast::<u16>());
+        let yd = f16_to_f32_bits(*yp.cast::<u16>());
         let d = _mm256_set1_ps(xd * yd);            // the two block scales
-        let qx = _mm256_loadu_si256(x.as_ptr().add(ib * Q8B + 2).cast::<__m256i>());
-        let qy = _mm256_loadu_si256(y.as_ptr().add(ib * Q8B + 2).cast::<__m256i>());
+        let qx = _mm256_loadu_si256(xp.add(2) as *const __m256i);
+        let qy = _mm256_loadu_si256(yp.add(2) as *const __m256i);
         let ax = _mm256_sign_epi8(qx, qx);          // |qx|, signs moved onto qy
         let sy = _mm256_sign_epi8(qy, qx);
         let dot = _mm256_maddubs_epi16(ax, sy);     // 16 u8×i8 → 8 × i16 dots
@@ -320,7 +328,7 @@ pub fn quantize_row_q8_0(x: &[f32]) -> Vec<u8> {
 Per 32-value block: find `amax = max|x|`, store `d = amax / 127` as `f16` (2 bytes), store each `x[i]/d` rounded to nearest `i8` (32 bytes) → 34 bytes. The AVX2 variant (`quantize_avx2`, `src/quants/avx2.rs:7`) is worth reading because it shows the max-reduce and the rounding in registers:
 
 ```rust
-// src/quants/avx2.rs: (core, abridged)
+// src/quants/avx2.rs: (core, abridged) (illustrative)
 unsafe fn quantize_avx2(x: &[f32], y: &mut [u8], k: usize) {
     for i in 0..nb {
         let v0..v3 = /* four 8-float loads: the 32-value block */;
@@ -342,7 +350,7 @@ Two details to notice: the **absolute value is free** (`_mm256_andnot_ps` with `
 The K-quant activations quantizer (`quantize_row_q8_k_buf`, `src/quants/quantize_q8_k.rs:25`) fills the 306-byte Q8_K blocks of §2.4. Its NEON worker (`:75`) shows every field:
 
 ```rust
-// src/quants/quantize_q8_k.rs: (core, abridged)
+// src/quants/quantize_q8_k.rs: (core, abridged) (illustrative)
 unsafe fn quantize_row_q8_k_buf_neon(row: &[f32], out: &mut [u8]) {
     for s in 0..n_super {
         let blk = &row[s * 256..(s + 1) * 256];
@@ -367,7 +375,7 @@ Three details carry weight: ② uses **saturating** narrowing (clamping to [−1
 **The payoff: a K-quant dot kernel, walked.** All of §2.4's structure (super-scales, 6-bit sub-scales, mins, `bsums`) exists to serve this loop — `dot_q4_k_q8_k_scalar` (`src/quants/kquant.rs:`), the reference every K-quant fast path must match:
 
 ```rust
-// src/quants/kquant.rs: (scalar, abridged but complete in structure)
+// src/quants/kquant.rs: (scalar, abridged but complete in structure) (illustrative)
 fn dot_q4_k_q8_k_scalar(q4: &[u8], q8k: &[u8]) -> f32 {
     for i in 0..n_super {
         let d    = w_scale(i) * a_scale(i);          // super-scale × activation scale

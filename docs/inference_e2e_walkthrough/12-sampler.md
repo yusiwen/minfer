@@ -516,29 +516,32 @@ test `test_freq_presence_then_repeat_penalty` pins with the comment
 #### The window, and how the loop keeps it sliding
 
 `src/sampler.rs:` is trivial — the interesting part is the call-site
-choreography in `crates/minfer-cli/src/main.rs`:
+choreography in `src/engine/generate.rs`:
 
 ```rust
-// src/sampler.rs:
+// src/sampler.rs:108
 pub fn recent_window(tokens: &[u32], last_n: usize) -> Vec<u32> {
     let start = tokens.len().saturating_sub(last_n);
     tokens[start..].to_vec()
 }
-
-// src/main.rs:1703-1708 — seeded once, window seeded from the PROMPT tail
-    let mut rng = rand::rngs::StdRng::seed_from_u64(params.seed);
-    const REPEAT_LAST_N: usize = 64;
-    let mut prev_tokens = sampler::recent_window(&input_ids, REPEAT_LAST_N);
-
-// src/main.rs:1976-1979 — every sampled token enters the window
-        generated.push(sampled.token_id);
-        prev_tokens.push(sampled.token_id);
-        if prev_tokens.len() > REPEAT_LAST_N {
-            prev_tokens.drain(0..prev_tokens.len() - REPEAT_LAST_N);
-        }
 ```
 
-The comment at :842-844 carries the design point: the window is initialized
+```rust
+// the decode loop's sliding window
+    // seeded once; the window starts from the PROMPT tail
+    let mut rng = rand::rngs::StdRng::seed_from_u64(p.seed);
+    const REPEAT_LAST_N: usize = 64;
+    let mut prev_tokens = sampler::recent_window(&p.tokens, REPEAT_LAST_N);
+    ...
+    // every sampled token enters the window, then the front drains to 64
+    generated.push(sampled.token_id);
+    prev_tokens.push(sampled.token_id);
+    if prev_tokens.len() > REPEAT_LAST_N {
+        prev_tokens.drain(0..prev_tokens.len() - REPEAT_LAST_N);
+    }
+```
+
+The comment at `src/engine/generate.rs:164-166` carries the design point: the window is initialized
 from the *prompt's* last 64 tokens "so the first generated tokens are
 penalized too". Without that, step 1 of the generation would have an empty
 window and a prompt that says "translate: the the the" could immediately
@@ -695,10 +698,12 @@ draw one uniform `f32` via `rng.gen()`, and walk the buffer accumulating:
         }
         cumulative += v;
         if r <= cumulative {
-            return SampledToken { token_id: i as u32, logit: v };
+            return SampledToken { token_id: i as u32 };
         }
     }
-    SampledToken { token_id: (logits.len() - 1) as u32, logit: logits[logits.len() - 1] }
+    SampledToken {
+        token_id: (logits.len() - 1) as u32,
+    }
 ```
 
 The `v <= 0.0` skip is why the walk is cheap after pruning (≤ 40 real

@@ -577,7 +577,7 @@ pub trait Engine {
 用 `std::process::Command` 启动编译产物，stdin 走管道写入**脚本化会话**，stdout/stderr 读至 EOF：
 
 ```rust
-// tests/conversation_cli.rs
+// tests/conversation_cli.rs (illustrative)
 let mut child = Command::new(env!("CARGO_BIN_EXE_minfer"))
     .args(["--cnv", "--greedy", "--seed", "42", "--color", "off",
            "--n-ctx", "512", MODEL])

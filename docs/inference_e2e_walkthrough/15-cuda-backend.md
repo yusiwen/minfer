@@ -148,7 +148,8 @@ is why `matmul_f32_ptr_layout` — the single dispatch every CUDA matmul flows
 through — opens with a token-count gate:
 
 ```rust
-// src/cuda/methods/weights.rs: (dispatch gate; abridged comment)
+// src/cuda/methods/dispatch.rs:189 (dispatch gate; abridged comment)
+let small_m_gemm = crate::config::get().small_m_gemm && nt >= 2;
 if (nt >= 9 || small_m_gemm)
     && id % 32 == 0
     && !Self::no_prefill_gemm()
@@ -159,6 +160,8 @@ if (nt >= 9 || small_m_gemm)
     if self.mmq_active() {
         // doc 92 resolution: auto-ksplit is the DEFAULT for every route
         // into the BT GEMM (ksplit_req = -1 lets prefill_mmq decide).
+        let ksplit_req = -1;
+        let _ = small_m_gemm;
         return self.prefill_mmq(wptr, ttype, x, out, od, id, nt, padded_q6k, ksplit_req);
     }
     return self.prefill_gemm_f16(wptr, ttype, x, out, od, id, nt, padded_q6k);
@@ -546,7 +549,7 @@ and RoPE in a layout it does not implement:
 
 ```rust
 // src/graph/cuda_backend.rs (`supports_op`) (abridged to the decision arms)
-fn supports_op(&self, op: &Op, dtype: DType) -> bool {
+pub fn supports_op(op: &Op, dtype: DType) -> bool {
     if dtype != DType::F32 {
         return false;
     }
@@ -750,11 +753,11 @@ picks the Q6_K block stride (224 padded vs 210 raw), and then walks a
 first and each failure falls through cleanly:
 
 ```rust
-// src/cuda/methods/dispatch.rs: (the q4_K raw-byte branch, abridged)
+// src/cuda/methods/prefill_mmq.rs:293 (the q4_K raw-byte branch, abridged)
 // P6: raw-byte staging variant (q4_K, whole super-blocks only).
 // Same quantized activations; the GEMM stages RAW weight bytes via
 // cp.async and dequants in registers (docs/CUDA_OPTIMIZATION.md).
-if type_id == 5 && Self::mmq_gate_on("MINFER_MMQ_RAW") && (id / 32) % 8 == 0 {
+if type_id == 5 && crate::config::get().mmq_raw && (id / 32) % 8 == 0 {
     ...
     // P6 r34: relocate the A-side layout transform out of the mma
     // kernel into a quantize-transpose prepass (llama.cpp's design).
@@ -1092,15 +1095,16 @@ i32 conversion), because at a boundary the pool reuses buffer ids for
 The sync itself is bounded and checked, per GPU_SAFETY:
 
 ```rust
-// src/cuda/methods/weights.rs:
+// src/cuda/methods/events.rs:143:
 pub fn sync(&self) {
     let err = unsafe { cudaGetLastError() };
     if err != 0 {
-        eprintln!("CUDA kernel launch error: {}", err);
+        LATCHED_API_ERRORS.fetch_add(1, Ordering::Relaxed);
+        eprintln!("{}", latched_api_error_message(err));
     }
     let err = unsafe { cudaStreamSynchronize(self.stream()) };
     if err != 0 {
-        eprintln!("CUDA stream sync error: {}", err);
+        eprintln!("CUDA stream sync error: {} ({err})", cuda_error_name(err));
     }
 }
 ```

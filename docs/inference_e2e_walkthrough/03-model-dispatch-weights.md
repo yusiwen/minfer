@@ -548,8 +548,15 @@ after the loader returns — `src/models/mod.rs:`)
     // on the engine; there is no process-wide KV type to race with (#153).
     let (n_layers, n_kv_embd) = (loaded.n_layer(), loaded.n_kv_embd());
     match crate::graph::kvformat::resolve(loaded.device(), cache_type, n_layers, n_kv_embd) {
-        Ok(format) => loaded.set_kv_format(format),
-        Err(e) => { eprintln!("minfer: {e}"); ... } // a typo, or a layout this device cannot read
+        Ok(format) => {
+            loaded.set_kv_format(format);
+        }
+        Err(reason) => {
+            return Err(ModelLoadError {
+                arch: arch.clone(),
+                reason,
+            })
+        }
     }
 ```
 
