@@ -158,13 +158,37 @@ a separate concept. And a space before a digit attaches to nothing (the word
 rule only glues a leading space to *letters*), so it becomes a bare `Ġ` —
 token 220.
 
-Now the greedy merge loop itself. minfer splits the piece into characters and
-repeatedly merges the adjacent pair with the *lowest* rank. A toy illustration (invented ranks): if the piece
-is `[m][i][n][f][e][r]` and `("i","n")` has rank 88 while every other adjacent
-pair ranks higher, `[i][n]` fuses first; the scan then repeats on the shorter
-list until no adjacent pair is in the merge table, and each surviving piece is
-looked up in the vocab. The real ranks live in the GGUF; the real loop is
-excerpted in §3.2.3.
+Now the greedy merge loop itself. A merge rule is keyed by a **pair of
+strings**, and applying it rewrites that pair into its concatenation — so the
+loop is a pure string rewrite, and the rank is the only priority it consults: a
+rule learned earlier (a lower number) always beats one learned later, wherever
+the two pairs sit in the piece.
+
+minfer splits the piece into single characters and then repeats one step: scan
+every adjacent pair, keep the one whose merge rule has the lowest rank, replace
+those two cells with a single cell holding the concatenation, and scan again.
+Two properties of that step are worth stating because they are easy to get
+wrong:
+
+- **A merge always shortens the list by one**, which is why the loop terminates:
+  it stops on the pass where no adjacent pair has a rule at all.
+- **A tie goes to the leftmost occurrence.** The scan keeps the first index whose
+  rank is *strictly* lower than the best so far, so two pairs sharing a rank
+  merge left to right over successive passes, never in one pass.
+
+A toy piece (invented ranks): `[m][i][n][f][e][r]`, where `("i","n")` has rank 88
+and every other adjacent pair ranks higher. `[i][n]` fuses first into `[in]`,
+leaving `[m][in][f][e][r]`; the scan then repeats on the five-cell list, and the
+first pass with no rule left ends it. Each surviving cell is then looked up in
+the vocabulary — `vocab.get(piece)` — and a piece with no entry is emitted **one
+token per byte** (`byte_fallback`), which is safe because `Tokenizer::load`
+refuses a vocabulary that lacks any of the 256 byte tokens, so no byte can be
+dropped silently. The real ranks live in the GGUF; the real loop is excerpted in
+§3.2.3.
+
+<figure class="book-figure">{{#include ../figures/18-bpe-merge-loop.svg}}</figure>
+
+*Figure 18.2 - the merge loop on one piece: the lowest-ranked adjacent pair fuses, the list gets one cell shorter, the scan repeats until no pair has a rule, and each surviving piece is then looked up, a miss falling back to one token per byte.*
 
 Why lowest rank first, and why does that give good tokenizations? Because rank
 order *is* frequency order from training. The first merges ever learned were
