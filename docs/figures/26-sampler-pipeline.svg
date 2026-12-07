@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 606" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="Eleven gates between raw logits and stdout: logit bias, penalties, DRY, the grammar mask, the greedy shortcut, the top-k family, temperature or mirostat, the sampled token, the stop gates and decoding; every stage except the last is optional, and the greedy shortcut skips all of them.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig26-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">THE SAMPLER: FROM RAW LOGITS TO STDOUT</text>
+  <rect class="fig-alt" x="265" y="40" width="280" height="30"/>
+  <text class="fig-t" x="405" y="60" text-anchor="middle">raw logits</text>
+  <text class="fig-s" x="575" y="60">one f32 per vocab token (151,936)</text>
+  <path class="fig-edge" d="M405 70 V 88" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="90" width="280" height="30"/>
+  <text class="fig-t" x="405" y="110" text-anchor="middle">(opt) logit bias</text>
+  <text class="fig-s" x="575" y="110">per-token additive bias</text>
+  <path class="fig-edge" d="M405 120 V 138" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="140" width="280" height="30"/>
+  <text class="fig-t" x="405" y="160" text-anchor="middle">penalties</text>
+  <text class="fig-s" x="575" y="160">repeat, freq, presence; last 64 tokens</text>
+  <path class="fig-edge" d="M405 170 V 188" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="190" width="280" height="30"/>
+  <text class="fig-t" x="405" y="210" text-anchor="middle">(opt) DRY</text>
+  <text class="fig-s" x="575" y="210">n-gram repeat penalty</text>
+  <path class="fig-edge" d="M405 220 V 238" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="240" width="280" height="30"/>
+  <text class="fig-t" x="405" y="260" text-anchor="middle">(opt) grammar mask</text>
+  <text class="fig-s" x="575" y="260">F2 automaton: one mask per state</text>
+  <path class="fig-edge" d="M405 270 V 288" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="290" width="280" height="30"/>
+  <text class="fig-t" x="405" y="310" text-anchor="middle">greedy shortcut</text>
+  <text class="fig-s" x="575" y="310">temp == 0: argmax, skip the rest</text>
+  <path class="fig-edge" d="M405 320 V 338" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="340" width="280" height="30"/>
+  <text class="fig-t" x="405" y="360" text-anchor="middle">top-k / typical / top-p / min-p / XTC</text>
+  <text class="fig-s" x="575" y="360">each optional; top-k defaults to 40</text>
+  <path class="fig-edge" d="M405 370 V 388" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="390" width="280" height="30"/>
+  <text class="fig-t" x="405" y="410" text-anchor="middle">temperature / mirostat</text>
+  <text class="fig-s" x="575" y="410">one or the other, never both</text>
+  <path class="fig-edge" d="M405 420 V 438" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-alt" x="265" y="440" width="280" height="30"/>
+  <text class="fig-t" x="405" y="460" text-anchor="middle">SampledToken</text>
+  <text class="fig-s" x="575" y="460">one u32 for this step</text>
+  <path class="fig-edge" d="M405 470 V 488" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-card" x="265" y="490" width="280" height="30"/>
+  <text class="fig-t" x="405" y="510" text-anchor="middle">stop gates</text>
+  <text class="fig-s" x="575" y="510">EOS, stop string, n_predict</text>
+  <path class="fig-edge" d="M405 520 V 538" marker-end="url(#fig26-arrow)"/>
+  <rect class="fig-alt" x="265" y="540" width="280" height="30"/>
+  <text class="fig-t" x="405" y="560" text-anchor="middle">decode bytes -&gt; stdout</text>
+  <text class="fig-s" x="575" y="560">doc 13 feeds the id back</text>
+  <text class="fig-s" x="40" y="590">Every stage takes the same logits buffer and modifies it in place; a stage that is off changes nothing.</text>
+</svg>

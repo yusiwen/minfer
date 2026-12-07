@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 300" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One decoder layer in two rows: the token vector is normalized, projected to queries keys and values, rotated by position and stored in the cache; then attention reads the cached prefix, the output projection and residual follow, and the FFN closes the layer. The wrap between rows is a page-layout break, not a second pass.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig25-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ONE DECODER LAYER: WHERE THIS CHAPTER'S OPS SIT</text>
+  <rect class="fig-alt" x="40" y="64" width="108" height="34"/>
+  <text class="fig-t" x="94" y="86" text-anchor="middle">h</text>
+  <rect class="fig-card" x="160" y="64" width="108" height="34"/>
+  <text class="fig-t" x="214" y="86" text-anchor="middle">RMSNorm</text>
+  <rect class="fig-card" x="280" y="64" width="108" height="34"/>
+  <text class="fig-t" x="334" y="86" text-anchor="middle">W_q W_k W_v</text>
+  <rect class="fig-card" x="400" y="64" width="108" height="34"/>
+  <text class="fig-t" x="454" y="86" text-anchor="middle">RoPE(q, k)</text>
+  <rect class="fig-alt" x="520" y="64" width="108" height="34"/>
+  <text class="fig-t" x="574" y="86" text-anchor="middle">store K, V</text>
+  <path class="fig-edge" d="M148 81 H 158" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M268 81 H 278" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M388 81 H 398" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M508 81 H 518" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M628 81 H 660 V 160 H 96 V 182" marker-end="url(#fig25-arrow)"/>
+  <text class="fig-s" x="646" y="152" text-anchor="end">same token, next row</text>
+  <rect class="fig-card" x="40" y="184" width="108" height="34"/>
+  <text class="fig-t" x="94" y="206" text-anchor="middle">attention</text>
+  <rect class="fig-card" x="160" y="184" width="108" height="34"/>
+  <text class="fig-t" x="214" y="206" text-anchor="middle">W_o</text>
+  <rect class="fig-alt" x="280" y="184" width="108" height="34"/>
+  <text class="fig-t" x="334" y="206" text-anchor="middle">+ residual</text>
+  <rect class="fig-card" x="400" y="184" width="108" height="34"/>
+  <text class="fig-t" x="454" y="206" text-anchor="middle">RMSNorm</text>
+  <rect class="fig-card" x="520" y="184" width="108" height="34"/>
+  <text class="fig-t" x="574" y="206" text-anchor="middle">FFN</text>
+  <rect class="fig-alt" x="640" y="184" width="108" height="34"/>
+  <text class="fig-t" x="694" y="206" text-anchor="middle">+ residual</text>
+  <path class="fig-edge" d="M148 201 H 158" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M268 201 H 278" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M388 201 H 398" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M508 201 H 518" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M628 201 H 638" marker-end="url(#fig25-arrow)"/>
+  <path class="fig-edge" d="M748 201 H 764" marker-end="url(#fig25-arrow)"/>
+  <text class="fig-t" x="768" y="206">h'</text>
+  <text class="fig-s" x="40" y="252">attention reads the cached K/V of positions 0 ..= pos, which is why the store above has to happen first.</text>
+  <text class="fig-s" x="40" y="270">This document owns RMSNorm, RoPE, the K/V store pair and attention; the matmuls belong to doc 10.</text>
+  <text class="fig-s" x="40" y="288">The wrap from the end of the first row to the start of the second is a page-layout break, not a second pass.</text>
+</svg>

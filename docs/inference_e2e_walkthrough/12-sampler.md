@@ -73,41 +73,9 @@ The sampler is a short chain of filters followed by one random draw. Each
 stage takes the logits buffer, modifies it in place, and hands the *same*
 buffer to the next stage:
 
-```
- raw logits   Vec<f32>, one entry per vocab token (151,936 for Qwen)
-              ← the output of the last forward (docs 09–11)
-     │
-     ▼
- apply_logit_bias     (optional) per-token additive bias
-     │
-     ▼
- apply_penalties      repeat ×/÷ + frequency −count·f + presence −p
-                      over the last-64 token window
-     │
-     ▼
- apply_dry            (optional) DRY n-gram penalty
-     │
-     ▼
- grammar mask         (optional) F2 pushdown-automaton token mask
-     │
-     ▼
- greedy shortcut      temp == 0 → argmax, skip every stage below
-     │
-     ▼
- top_k → typical → top_p → min_p → XTC
-     │                (each optional; top_k defaults to 40, the rest are no-ops)
-     ▼
- temperature ×1/temp → softmax → multinomial draw
-     │                or mirostat (mutually exclusive; temperature is ignored)
-     ▼
- SampledToken { token_id: u32 }
-     │
-     ▼
- stop gates           special.is_stop(eos/<|im_end|>/<|eot_id|>/<|eom_id|>)?
-     │                match_stop_suffix()?  generated.len() < n_predict?
-     ▼
- decode_bytes → stdout  ·  doc 13 feeds token_id back into the graph
-```
+<figure class="book-figure">{{#include ../figures/26-sampler-pipeline.svg}}</figure>
+
+*Figure 26.1 - the sampler: the stages between raw logits and one token, the optional ones marked, and the greedy shortcut that skips the rest of the chain.*
 
 Everything before the last box is deterministic arithmetic on the logits.
 The single random element is one uniform number per generated token (XTC's

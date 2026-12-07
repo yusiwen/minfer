@@ -48,18 +48,9 @@ The accuracy story: activations are quantized per 32 values with their own exact
 
 For a matmul node with weight type `T`, output `od` rows, input dim `id`, `nt` tokens:
 
-```text
-x: [nt][id] f32 (token-major, from the allocator's f32 pool — doc 07)
-        │
-        ▼  quantize_row_q8_0_buf   (K-quant weights → quantize_row_q8_k_buf instead)
-x_q: [nt][id] int8 blocks + f16 scales (34 B per 32 values, or 306 B per 256)
-        │
-        ▼  cpu_quant_matmul → thread pool → mm_rows (one row per worker)
-w row o: [id] quantized blocks (18/22/24/34/144/176/210 B per 32/256 values)
-        │
-        ▼  dot_<T>_q8_0(wrow, xrow)   ← the inner loop, per (output, token)
-out: [nt][od] f32
-```
+<figure class="book-figure">{{#include ../figures/24-q8-dispatch.svg}}</figure>
+
+*Figure 24.1 - one matmul node: f32 activations are quantized once to Q8_0, the thread pool takes one output row per worker, and the inner loop is an int8 dot product of a weight row against a quantized activation row.*
 
 The block sizes come from `block.rs` and are the contract between the GGUF file (doc 02), the loader (doc 03), and the kernels:
 

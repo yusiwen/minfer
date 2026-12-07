@@ -134,39 +134,9 @@ has to defuse (§3.4).
 Here is one run of `minfer model.gguf "Hello"` with `-n 4`, annotated with
 which graph the engine used at each moment:
 
-```text
- prompt "Hello" ──tokenize──▶ [ids: nt tokens]
+<figure class="book-figure">{{#include ../figures/27-decode-loop.svg}}</figure>
 
- ┌────────────────────────────────────────────────────────────────────┐
- │ PREFILL (one call, doc 09)                                         │
- │   graph: built for n_tokens = nt        (GraphType::Prefill)       │
- │   inputs: token_ids = ids, positions = [0, 1, .., nt-1]            │
- │   KV regions after: nt slots filled per layer                      │
- │   output: logits for the LAST token          ← 607 KB of f32      │
- └────────────────────────────────────────────────────────────────────┘
-                    │ sample → t₁                     (doc 12)
-                    ▼
- ┌────────────────────────────────────────────────────────────────────┐
- │ DECODE step 1                                                      │
- │   REBUILD here (n_tokens nt→1, gtype Prefill→Decode) — exactly     │
- │   once per run; KV regions + buffer pools survive the rebuild      │
- │   inputs: token_ids = [t₁], positions = [nt]                       │
- │   KV: layer ℓ writes t₁'s K/V at slot nt, attention reads slots    │
- │        0..=nt (nkv = nt+1 — the window grows by one)               │
- │   output: logits for t₂'s sampling                                 │
- └────────────────────────────────────────────────────────────────────┘
-                    │ sample → t₂
-                    ▼
- ┌────────────────────────────────────────────────────────────────────┐
- │ DECODE step 2, 3, …   SAME graph, zero rebuilds                    │
- │   try_reuse(params) → true every step                              │
- │   inputs refreshed: token_ids = [tᵢ], positions = [nt+i-1]         │
- │   one scheduler walk per step (one split walk per token)           │
- └────────────────────────────────────────────────────────────────────┘
-                    │ sample → t₄
-                    ▼
-        stop gate: EOS? stop string? generated == n_predict?
-```
+*Figure 27.1 - one run: prefill builds the graph, the first decode step rebuilds it once, and every later step reuses it with only the input data refreshed.*
 
 Two structural things to notice before any code:
 
