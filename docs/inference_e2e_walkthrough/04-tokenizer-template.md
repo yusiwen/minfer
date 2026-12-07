@@ -119,6 +119,14 @@ the token strings (`tokenizer.ggml.tokens`), the merge list in rank order
 (`tokenizer.ggml.merges`), and the special-token types. Encoding is simply
 *replaying* those merges on your text.
 
+**The order of that token array is the id space.** `tokenizer.ggml.tokens[i]` is
+the string for token `i`, so a piece's id is nothing more than the position of
+its byte-encoded string in the array — the array *is* the vocabulary, and the
+`vocab` map §3.2.2 builds is only that array inverted, so the final lookup is a
+hash probe instead of a scan. That is also why the ids in the examples below are
+not arbitrary: 151644 is the position at which the training run happened to put
+the `<｜User｜>` string.
+
 A first example — byte-exact, because it comes straight from minfer's test
 suite, whose expected ids were cross-checked against llama.cpp
 (`src/tokenizer.rs`):
@@ -438,7 +446,7 @@ goes to `bpe_encode`. These piece boundaries are sacred — merges never cross
 them — which is why `" is"` and `"2"` never fuse into one token no matter what
 the merge table says.
 
-Then the merge loop itself:
+Then the merge loop, and the lookup that turns each surviving piece into an id:
 
 <!-- source: src/tokenizer.rs -->
 ```rust
@@ -449,10 +457,13 @@ Then the merge loop itself:
 {{#include ../../src/tokenizer.rs:1755:1757}}
 ...
 {{#include ../../src/tokenizer.rs:1759:1763}}
+...
+{{#include ../../src/tokenizer.rs:1765:1775}}
 ```
 
 Read it as: loop {scan every adjacent pair, keep the lowest-rank one, splice
-it}, until no pair is in the merge table. `ignore_merges` (set by the `llama-bpe` family and `lfm2`) **is** a
+it}, until no pair is in the merge table. The last range is the step the id comes
+out of: `vocab.get(piece)` is the id, and a miss takes the `byte_fallback` arm. `ignore_merges` (set by the `llama-bpe` family and `lfm2`) **is** a
 whole-piece shortcut: a pre-split piece that is itself a vocabulary entry is
 emitted whole before the merge ranks (`llama-vocab.cpp:626-630`). For the
 engines with the flag off, the loop starts from single characters, exactly like
