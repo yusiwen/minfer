@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 292" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="Decode fusion: before, three matmuls, three bias adds, two rope nodes and two KV stores fan into one KV cache store, ten dispatches per layer; after, one FusedQKV node feeding one attn_bias_rope_store kernel does the same work in two dispatches.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig20b-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">DECODE FUSION: TEN DISPATCHES BECOME TWO</text>
+  <text class="fig-cap" x="40" y="44">BEFORE - BUILT FROM PRIMITIVE NODES</text>
+  <rect class="fig-card" x="40" y="58" width="110" height="30"/>
+  <text class="fig-s" x="52" y="78">MatMul(wq)</text>
+  <rect class="fig-card" x="166" y="58" width="90" height="30"/>
+  <text class="fig-s" x="178" y="78">Add(bq)</text>
+  <rect class="fig-card" x="272" y="58" width="70" height="30"/>
+  <text class="fig-s" x="284" y="78">RoPE</text>
+  <rect class="fig-card" x="40" y="94" width="110" height="30"/>
+  <text class="fig-s" x="52" y="114">MatMul(wk)</text>
+  <rect class="fig-card" x="166" y="94" width="90" height="30"/>
+  <text class="fig-s" x="178" y="114">Add(bk)</text>
+  <rect class="fig-card" x="272" y="94" width="70" height="30"/>
+  <text class="fig-s" x="284" y="114">RoPE</text>
+  <rect class="fig-card" x="40" y="130" width="110" height="30"/>
+  <text class="fig-s" x="52" y="150">MatMul(wv)</text>
+  <rect class="fig-card" x="166" y="130" width="90" height="30"/>
+  <text class="fig-s" x="178" y="150">Add(bv)</text>
+  <path class="fig-edge" d="M150 73 H 164" marker-end="url(#fig20b-arrow)"/>
+  <path class="fig-edge" d="M256 73 H 270" marker-end="url(#fig20b-arrow)"/>
+  <path class="fig-edge" d="M150 109 H 164" marker-end="url(#fig20b-arrow)"/>
+  <path class="fig-edge" d="M256 109 H 270" marker-end="url(#fig20b-arrow)"/>
+  <path class="fig-edge" d="M150 145 H 164" marker-end="url(#fig20b-arrow)"/>
+  <path class="fig-edge" d="M342 73 H 360"/>
+  <path class="fig-edge" d="M342 109 H 360"/>
+  <path class="fig-edge" d="M256 145 H 360"/>
+  <path class="fig-edge" d="M360 73 V 145"/>
+  <path class="fig-edge" d="M360 109 H 378" marker-end="url(#fig20b-arrow)"/>
+  <rect class="fig-alt" x="380" y="94" width="140" height="30"/>
+  <text class="fig-s" x="392" y="114">KvcacheStore</text>
+  <text class="fig-t" x="540" y="104">10 dispatches / layer</text>
+  <text class="fig-s" x="540" y="120">3 matmul, 3 bias, 2 rope, 2 store</text>
+  <text class="fig-cap" x="40" y="200">AFTER - ONE BUILT NODE, FUSEDQKV</text>
+  <rect class="fig-card" x="40" y="212" width="260" height="44"/>
+  <text class="fig-t" x="56" y="232">FusedQKV</text>
+  <text class="fig-s" x="56" y="248">one concat matmul of W_qkv</text>
+  <path class="fig-edge" d="M300 234 H 328" marker-end="url(#fig20b-arrow)"/>
+  <rect class="fig-alt" x="330" y="212" width="230" height="44"/>
+  <text class="fig-t" x="346" y="232">attn_bias_rope_store</text>
+  <text class="fig-s" x="346" y="248">bias + rope + KV store, one kernel</text>
+  <text class="fig-t" x="580" y="232">2 dispatches / layer</text>
+  <text class="fig-s" x="580" y="248">on GPU, nt == 1</text>
+  <text class="fig-s" x="40" y="278">The builder emits this shape; FusionPass never does, because the kernel needs an unusual weight layout.</text>
+</svg>

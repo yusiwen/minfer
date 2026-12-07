@@ -128,15 +128,9 @@ assigned backend changes. Each piece is a `Split`:
 
 A small ASCII example — three nodes assigned CPU → Metal → CPU:
 
-```
-nodes:     0(input x, CPU)   1(silu, Metal)   2(add s+x, CPU)
-split 0:   [0..1) CPU          outputs: [0]  (x is read by the Metal split)
-split 1:   [1..2) Metal        inputs:  [0]  outputs: [1]
-split 2:   [2..3) CPU          inputs:  [1, 0]
-boundary 0→1: sync CPU (no-op) · copy x  CPU→Metal
-boundary 1→2: sync METAL (submit+wait) · copy silu-out Metal→CPU · (x already CPU: no copy)
-end:          sync CPU (no-op)
-```
+<figure class="book-figure">{{#include ../figures/22-splits-and-copies.svg}}</figure>
+
+*Figure 22.1 - three nodes on two devices: every backend change is a split boundary, and each boundary pays one sync plus a copy of exactly what the next split reads.*
 
 (That is the `split_on_backend_change` unit test, `src/graph/scheduler/tests.rs:53`: it asserts `splits[1].inputs == vec![0]`,
 `splits[2].inputs == vec![1, 0]`.)
