@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 366" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One decode step of one layer entirely on the device: RMS norm, a concatenated QKV matmul, one fused bias-rope-store kernel that writes K and V at the row the graph resolved, two persistent KV regions, and attention reading rows zero to pos before the output projection.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig42-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ONE DECODE STEP, ONE LAYER, NO HOST COPIES</text>
+  <rect class="fig-card" x="40" y="44" width="230" height="40"/>
+  <text class="fig-t" x="56" y="69">rms_norm</text>
+  <rect class="fig-card" x="300" y="44" width="260" height="40"/>
+  <text class="fig-t" x="316" y="69">concat matmul</text>
+  <rect class="fig-alt" x="590" y="44" width="180" height="40"/>
+  <text class="fig-t" x="606" y="69">[q | k | v]</text>
+  <path class="fig-edge" d="M270 64 H 298" marker-end="url(#fig42-arrow)"/>
+  <path class="fig-edge" d="M560 64 H 588" marker-end="url(#fig42-arrow)"/>
+  <path class="fig-edge" d="M680 84 V 108" marker-end="url(#fig42-arrow)"/>
+  <rect class="fig-alt" x="300" y="110" width="470" height="54"/>
+  <text class="fig-t" x="316" y="132">attn_bias_rope_store_f32</text>
+  <text class="fig-s" x="316" y="150">bias + rope on q and k; K, V scattered at the resolved row</text>
+  <path class="fig-edge" d="M535 164 V 190"/>
+  <path class="fig-edge" d="M225 190 H 595"/>
+  <path class="fig-edge" d="M225 190 V 206" marker-end="url(#fig42-arrow)"/>
+  <path class="fig-edge" d="M595 190 V 206" marker-end="url(#fig42-arrow)"/>
+  <rect class="fig-card" x="60" y="208" width="330" height="60"/>
+  <text class="fig-t" x="76" y="232">kv.{layer}.k region</text>
+  <text class="fig-s" x="76" y="250">[n_ctx][nkt] f16, persistent, never freed</text>
+  <rect class="fig-card" x="430" y="208" width="330" height="60"/>
+  <text class="fig-t" x="446" y="232">kv.{layer}.v region</text>
+  <text class="fig-s" x="446" y="250">[n_ctx][nkt] f16, persistent, never freed</text>
+  <path class="fig-edge" d="M225 268 V 286 H 405 V 300" marker-end="url(#fig42-arrow)"/>
+  <path class="fig-edge" d="M595 268 V 286 H 405"/>
+  <rect class="fig-card" x="40" y="302" width="730" height="40"/>
+  <text class="fig-t" x="56" y="327">gqa_attn_split reads rows 0 ..= pos, then the wo matmul, then the next layer</text>
+  <text class="fig-s" x="40" y="356">No host round trip in this path: the regions are pool offsets and pos is data the graph carries, not structure.</text>
+</svg>

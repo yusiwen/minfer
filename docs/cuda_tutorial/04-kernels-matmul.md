@@ -147,16 +147,9 @@ because chapter 06's technique catalog assumes you can:
    register layout, defined in chapter 05 §3.1). Registers are the only
    place an accumulator can live without paying memory traffic.
 
-```text
-C[nt][od]                       one BLOCK TILE = 64 tokens × TM outputs
- ┌────────────┬────────────┐    ┌──────────────────────────┐
- │ blk (0,0)  │ blk (0,1)  │    │  shared memory:          │
- ├────────────┼────────────┤    │   As = A-tile  64×KS f16 │  ← staged once,
- │ blk (1,0)  │ blk (1,1)  │    │   Bs = B-tile  TM×KS f16 │     reused by all
- └────────────┴────────────┘    │  registers:              │  64·TM threads
-   blockIdx.x  blockIdx.y       │   fc[j][oc] fragments    │  ← accumulated
-                                └──────────────────────────┘     per thread
-```
+<figure class="book-figure">{{#include ../figures/41-gemm-tiling.svg}}</figure>
+
+*Figure 41.1 - one GEMM at three scales: the output tile, the two shared-memory stages that feed it, and the per-thread accumulator.*
 
 The k-dimension (`id`) is *not* tiled in the grid — it is walked in chunks
 of `KS` inside the block, double-buffered (stage the next chunk while the

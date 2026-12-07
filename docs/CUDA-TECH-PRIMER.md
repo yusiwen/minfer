@@ -74,20 +74,9 @@ CPU backend) and a Blackwell-class GPU share one coherent memory pool
 minfer uses **no CUDA Rust ecosystem crates** (no bindgen, no cuda-rust, no
 cudarc). The stack is four layers, each thin:
 
-```
-src/graph/scheduler.rs          Rust: picks the backend per node, splits the graph (illustrative)
-src/graph/cuda_backend.rs       Rust: buffer pools, dispatch, capture/replay, sync
-        │  extern "C" — hand-declared symbols (cuda.rs + backend.rs)
-        ▼
-libcuda_kernels.a               nvcc-compiled from src/cuda/kernels/*.cu:
-  launch_q6_k_q8_mmvq(...)        every kernel + a C `launch_*` shim per kernel
-        │                         (the shim contains the <<<grid,block>>> syntax,
-        ▼                          which is CUDA-C++ only)
-libcudart.so / libcudart_static.a   the CUDA runtime API (cudaMalloc, cudaGraph…)
-        ▼
-libcuda.so.1                    the kernel-mode driver (preloaded via dlopen,
-                                 see §2.1)
-```
+<figure class="book-figure">{{#include figures/40-rust-to-driver.svg}}</figure>
+
+*Figure 40.1 - five layers from Rust to the driver, and only the extern "C" block and the C launch shim are hand-written.*
 
 **Why a C shim for launches**: Rust has no `<<<>>>` launch syntax; rather than
 generate it, each kernel gets a ~20-line C wrapper (`launch_<name>(...)`) that

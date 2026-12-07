@@ -875,25 +875,9 @@ behavioural defects found while executing the plan, already fixed.
 
 The dependency structure is more informative than the priority table alone:
 
-```
-                       ┌──────────────────────────────────────────┐
-                       │ 1. KV cell store (seq-addressable)       │
-                       └───────────────┬──────────────────────────┘
-                                       │
-        ┌──────────────────────────────┼───────────────────────────────┐
-        ▼                              ▼                               ▼
- 2. IR seq_id + mask         4. persistent server context    21. quantized KV
-        │                              │
-        ▼                              │
- 3. continuous batching  ◄──────────────┘   (4 alone already removes
-        │                                    per-request realloc/re-warm)
-        │
-        ├──► 10. chunked prefill
-        └──► 9. layer offload ◄── 8. allocator reserve + accounting
+<figure class="book-figure">{{#include figures/39-roadmap-dag.svg}}</figure>
 
-  7. IR views/multi-output ──► 17. MoE, 11. CPU SIMD (independent)
-  12. backend registry      ──► 14. async copy ──► multi-device execution
-```
+*Figure 39.1 - the roadmap's blocking structure: an arrow means the target cannot land first, and the independent chains are listed beside it.*
 
 Items 5, 6, 13, 26–28 are independent, small, and can land at any time — they
 are the ones worth doing first simply because they are cheap and they remove

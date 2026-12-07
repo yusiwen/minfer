@@ -14,11 +14,9 @@ Ticket record: `docs/ARCHITECTURE-EXECUTION-PLAN.md` (Phase F, F2). Gaps:
 
 One module, `src/grammar.rs`, with two front ends and one engine:
 
-```text
-GBNF text ─────────────┐
-                       ├─► rule programs (bytecode) ─► pushdown automaton ─► token mask
-JSON Schema (JSON) ────┘        (compiled once per request)                  + state advance
-```
+<figure class="book-figure">{{#include figures/38-grammar-frontends.svg}}</figure>
+
+*Figure 38.1 - both front ends compile to the same rule programs, so one automaton serves GBNF text and JSON Schema alike.*
 
 * **GBNF parser** for the subset in §2.
 * **JSON-Schema front end** that *emits GBNF text* and feeds it through the same
