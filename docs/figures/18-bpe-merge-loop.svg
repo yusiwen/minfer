@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 332" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="The greedy merge loop on one piece: with the pairs ranked, the lowest-ranked adjacent pair fuses into one cell, the list becomes one cell shorter, the scan repeats until no adjacent pair has a rule, and then each surviving piece is looked up in the vocabulary or emitted one token per byte.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-mark { fill: none; stroke: #8f7ad1; stroke-width: 2; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig18b-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">THE GREEDY MERGE LOOP ON ONE PIECE (INVENTED RANKS)</text>
+  <text class="fig-cap" x="40" y="46">PASS 1 - SCAN</text>
+  <rect class="fig-card" x="40" y="54" width="44" height="44"/>
+  <text class="fig-t" x="62" y="82" text-anchor="middle">m</text>
+  <rect class="fig-card" x="92" y="54" width="44" height="44"/>
+  <text class="fig-t" x="114" y="82" text-anchor="middle">i</text>
+  <rect class="fig-card" x="144" y="54" width="44" height="44"/>
+  <text class="fig-t" x="166" y="82" text-anchor="middle">n</text>
+  <rect class="fig-card" x="196" y="54" width="44" height="44"/>
+  <text class="fig-t" x="218" y="82" text-anchor="middle">f</text>
+  <rect class="fig-card" x="248" y="54" width="44" height="44"/>
+  <text class="fig-t" x="270" y="82" text-anchor="middle">e</text>
+  <rect class="fig-card" x="300" y="54" width="44" height="44"/>
+  <text class="fig-t" x="322" y="82" text-anchor="middle">r</text>
+  <rect class="fig-a-mark" x="90" y="52" width="100" height="48" rx="4"/>
+  <text class="fig-s" x="390" y="74">five adjacent pairs; rank 88 on (i, n) is the lowest,</text>
+  <text class="fig-s" x="390" y="90">so that pair wins the pass</text>
+  <path class="fig-edge" d="M192 98 V 120" marker-end="url(#fig18b-arrow)"/>
+  <text class="fig-cap" x="40" y="140">PASS 2 - SPLICE</text>
+  <rect class="fig-card" x="40" y="148" width="44" height="44"/>
+  <text class="fig-t" x="62" y="176" text-anchor="middle">m</text>
+  <rect class="fig-alt" x="92" y="148" width="44" height="44"/>
+  <text class="fig-t" x="114" y="176" text-anchor="middle">in</text>
+  <rect class="fig-card" x="144" y="148" width="44" height="44"/>
+  <text class="fig-t" x="166" y="176" text-anchor="middle">f</text>
+  <rect class="fig-card" x="196" y="148" width="44" height="44"/>
+  <text class="fig-t" x="218" y="176" text-anchor="middle">e</text>
+  <rect class="fig-card" x="248" y="148" width="44" height="44"/>
+  <text class="fig-t" x="270" y="176" text-anchor="middle">r</text>
+  <text class="fig-s" x="390" y="168">the two cells become one holding "in";</text>
+  <text class="fig-s" x="390" y="184">every later cell shifts left, one cell fewer</text>
+  <path class="fig-edge" d="M192 192 V 214" marker-end="url(#fig18b-arrow)"/>
+  <text class="fig-cap" x="40" y="234">PASS 3 - REPEAT UNTIL NO PAIR HAS A RULE</text>
+  <rect class="fig-card" x="40" y="242" width="44" height="44"/>
+  <text class="fig-t" x="62" y="270" text-anchor="middle">m</text>
+  <rect class="fig-alt" x="92" y="242" width="44" height="44"/>
+  <text class="fig-t" x="114" y="270" text-anchor="middle">in</text>
+  <rect class="fig-card" x="144" y="242" width="44" height="44"/>
+  <text class="fig-t" x="166" y="270" text-anchor="middle">f</text>
+  <rect class="fig-card" x="196" y="242" width="44" height="44"/>
+  <text class="fig-t" x="218" y="270" text-anchor="middle">e</text>
+  <rect class="fig-card" x="248" y="242" width="44" height="44"/>
+  <text class="fig-t" x="270" y="270" text-anchor="middle">r</text>
+  <text class="fig-s" x="390" y="262">no adjacent pair of this list is in the merge table</text>
+  <text class="fig-s" x="390" y="278">- the loop stops and these five cells are the output pieces</text>
+  <rect class="fig-card" x="40" y="300" width="730" height="26"/>
+  <text class="fig-s" x="56" y="318">then per piece: vocab.get(piece) -> one id; a miss -> byte_fallback, one token per byte</text>
+</svg>
