@@ -915,7 +915,7 @@ each row is 256 B → **512 B per token per layer, 12 KB/token** model-wide.
 Decode attention at context length `p` reads `2 · p` such rows per layer, so
 the halving directly halves the attention kernel's KV traffic; at Qwen3-4B
 scale (`n_kv_embd = 1024`, 36 layers — 288 KB per position in f32,
-`docs/inference_e2e_walkthrough/11-attention-vecops-kv.md:71` (§2 "Why the KV cache exists")  that is ~144 KB
+`docs/inference_e2e_walkthrough/11-attention-vecops-kv.md:66` (§2 "Why the KV cache exists")  that is ~144 KB
 per position *touched*, though the regions stay f32-sized in allocation
 (§3.3). The flip side is precision: K/V are rounded to f16 on store and every
 downstream kernel reads the rounded values — which is why the parity tests
