@@ -485,7 +485,7 @@ and they compound:
 1. **Launch overhead.** Every kernel launch has a fixed CPU-side cost, and the
    decode step is a chain of hundreds of small kernels (§4 does the arithmetic);
    TECH-PRIMER §6.4 puts decode chains in the "launch-overhead-bound" regime
-   ("2 µs/graph-gap scale", `docs/CUDA-TECH-PRIMER.md:300-302` (§6 "Element-wise and fused epilogue kernels") ). Three launches
+   ("2 µs/graph-gap scale", `docs/CUDA-TECH-PRIMER.md:289-291` (§6 "Element-wise and fused epilogue kernels") ). Three launches
    replaced by one saves two gaps *per layer per token*, plus the L2
    (layer-2 cache on the GPU) round-trips of writing q/k/v out and reading them
    back.
@@ -499,7 +499,7 @@ and they compound:
 The graph-level counterpart of this kernel is `Op::FusedQKV` — AGENTS rule 7:
 "Decode fusions: `Op::FusedQKV` (concat matmul + bias/rope/store)…"
 (`AGENTS.md:128` ("Compute Graph — core rules", rule 7)), with the mechanics in TECH-PRIMER §6.4
-(`docs/CUDA-TECH-PRIMER.md:294-298` (§6 "Element-wise and fused epilogue kernels") ). Section 3.4 shows the Rust arm that
+(`docs/CUDA-TECH-PRIMER.md:283-287` (§6 "Element-wise and fused epilogue kernels") ). Section 3.4 shows the Rust arm that
 launches it.
 
 **Two ways to call the same kernel.** The `q/k/v` parameters are *pointer-form
@@ -756,7 +756,7 @@ closes here, and the actual wait is `CudaState::sync` (`src/cuda/methods/events.
 `cudaGetLastError` checked, then `cudaStreamSynchronize`, and its error code
 checked. That is the CUDA expression of the GPU-safety rule "synchronize() is
 the one choke point: stream-ordered work is waited with a bounded loop and the
-status is checked" (TECH-PRIMER §7, `docs/CUDA-TECH-PRIMER.md:317-318` (§7 "Synchronization discipline (GPU Safety, `docs/GP"); the
+status is checked" (TECH-PRIMER §7, `docs/CUDA-TECH-PRIMER.md:306-307` (§7 "Synchronization discipline (GPU Safety, `docs/GP"); the
 rules themselves are `docs/GPU_SAFETY.md`). At a split boundary the scheduler
 calls `alloc.retire_backend`, whose CUDA arm is the deferred-wait form — §3.5 picks up.
 
@@ -765,7 +765,7 @@ calls `alloc.retire_backend`, whose CUDA arm is the deferred-wait form — §3.5
 **The problem.** A decode step is a few hundred small kernel launches (§4
 counts them), each paying a CPU-side cost — TECH-PRIMER §8's one-liner:
 "per-launch CPU overhead (~2–7 µs) is pure tax"
-(`docs/CUDA-TECH-PRIMER.md:322-323` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). **CUDA Graphs** (record a sequence of
+(`docs/CUDA-TECH-PRIMER.md:311-312` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). **CUDA Graphs** (record a sequence of
 launches once, then submit them all with a single replay call) remove most of
 that tax without changing the kernels. The scheduler asks the CUDA backend,
 before executing a split, whether it wants to replay a capture
@@ -788,7 +788,7 @@ between steps. Two invariants hold it up. First, **positions are data**
 (§3.3): kernel arguments (pointers, dims) are identical every step; only
 buffer *contents* change, and those are rewritten before replay — TECH-PRIMER
 §8's "why replay is safe in minfer's design"
-(`docs/CUDA-TECH-PRIMER.md:338-343` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
+(`docs/CUDA-TECH-PRIMER.md:327-332` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
 buffer (re)allocation bumps `pool_gen`, and a replay whose captured `pool_gen`
 differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:572`).
 
@@ -799,7 +799,7 @@ runs the plain per-node launch path. It is also the *recovery* switch: any
 capture/replay failure disables graphs for the rest of the session with a loud
 message saying exactly that (`cuda_backend.rs:612` and `:658`, the two "graphs disabled for this session" messages). TECH-PRIMER
 §8 calls it "the A/B control used by every graph-adjacent step doc"
-(`docs/CUDA-TECH-PRIMER.md:336-337` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
+(`docs/CUDA-TECH-PRIMER.md:325-326` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
 capture window may sync — a debug readback corrupts the capture, the 7e②
 "faster but wrong" incident (`docs/GPU_SAFETY.md:230` ("CUDA (Phase 7, aarch64 GB10)", rule 2, the 7e② incident)) — which is why
 trace/viz capture disables replay in the scheduler (`BackendScheduler::execute` (`src/graph/scheduler.rs:137`)).
@@ -857,7 +857,7 @@ actual values `execute_node_inner` (`cuda_backend.rs:1033`). AGENTS states the c
 "kernel-invariant violations return `Err` from `execute_node` — never a
 silent CPU fallback; backend assignment is decided at build time"
 (`AGENTS.md:116` ("GPU Safety", the Err-never-fallback contract)); TECH-PRIMER §7 repeats it
-(`docs/CUDA-TECH-PRIMER.md:312-314` (§7 "Synchronization discipline (GPU Safety, `docs/GP")); the design record states
+(`docs/CUDA-TECH-PRIMER.md:301-303` (§7 "Synchronization discipline (GPU Safety, `docs/GP")); the design record states
 the rule (`docs/COMPUTE-GRAPH-DESIGN.md:1081-1083` (§9.2 "Eligibility") ); the assignment walkthrough gives the
 reason — a quiet fallback would mask the bug the guard exists to catch
 (`docs/inference_e2e_walkthrough/06-assign-fusion.md` §2).
@@ -884,7 +884,7 @@ conversion, final norm, and lm_head ≈ **292 launches per token** — counted
 from the dispatch table, not measured; `nsys stats` (§5) shows the real
 number for your quant and gate combination. Price it: TECH-PRIMER §8's
 measured band for per-launch CPU overhead is ~2–7 µs
-(`docs/CUDA-TECH-PRIMER.md:322-323` (§8 "CUDA Graphs — capture once, replay many (Phase 7")), so the eager path spends roughly
+(`docs/CUDA-TECH-PRIMER.md:311-312` (§8 "CUDA Graphs — capture once, replay many (Phase 7")), so the eager path spends roughly
 **0.6–2.0 ms per token just launching kernels** — before the GPU has done any
 work. A captured step replays all of it with one launch call. The repo has a
 measured anchor for this class of win: the positions-conversion memo (§3.4)
@@ -892,7 +892,7 @@ eliminated re-conversions that cost "240 launches/step … ~0.28 ms of pure
 launch overhead" at a 14B decode (`cuda_backend.rs:`, the positions-memo comment) — about 1.2 µs per
 launch, right in TECH-PRIMER's band. §3.2's fusion is the same arithmetic at
 graph level — the 7-launch QKV tail becomes 1 ("−310 launches/step" across a
-whole model, `docs/CUDA-TECH-PRIMER.md:294-298` (§6 "Element-wise and fused epilogue kernels")  — and the dispatch notes
+whole model, `docs/CUDA-TECH-PRIMER.md:283-287` (§6 "Element-wise and fused epilogue kernels")  — and the dispatch notes
 price even one wasted launch at "~1-2 us/layer" (`attention_decode.cu:1136`, the split-K dispatch note).
 
 **f16 KV bytes per token per layer.** With `nkt = n_head_kv · hd`, each region
