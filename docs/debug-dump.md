@@ -98,10 +98,11 @@ The `debug_dump` feature writes raw f32 binary files of hidden states and logits
 
 ### Feature flag
 
+<!-- source: Cargo.toml -->
 ```toml
-# Cargo.toml
-[features]
-debug_dump = []
+{{#include ../Cargo.toml:92:92}}
+...
+{{#include ../Cargo.toml:135:135}}
 ```
 
 ### Core module: `src/dump.rs`

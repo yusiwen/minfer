@@ -86,9 +86,9 @@ The entry-point branch (`src/kernel/dispatch.rs:`, below) is not cosmetic — ea
 
 The Q8_K pairing exists because the K-quant kernels unpack one 256-value weight super-block — with its 8 sub-block scales and mins — and want the matching 256-value activation super-block with its own group sums (`bsums`, used by the K-quant dot's correction term) adjacent. The layout comment is pinned in the source:
 
+<!-- source: src/quants/quantize_q8_k.rs -->
 ```text
-// src/quants/quantize_q8_k.rs: — activation q8_K block: d(f16) + qs[256 i8] +
-// bsums[16 i16] = 306 bytes (crate::block::Q8KB).
+{{#include ../../src/quants/quantize_q8_k.rs:17:17}}
 ```
 
 (Note a subtlety doc 02 flagged: `block.rs`'s `BlockQ8_K` *struct* — a `f32 d` ggml-style layout, `block.rs:` — is not the same 306-byte arrangement the activation quantizer writes. The activation-side format is defined by the quantizer + dot kernel pair, and that is the only contract the matmul path relies on.)
@@ -313,16 +313,9 @@ Each `sdot` takes two 16-byte int8 vectors and adds **sixteen** multiply-accumul
 
 **The activation quantizers.** The Q8_0 one, entry first:
 
+<!-- source: src/quants/quantize_q8_0.rs -->
 ```rust
-// src/quants/quantize_q8_0.rs: (entry; _buf variant at :95 writes into a caller buffer)
-pub fn quantize_row_q8_0(x: &[f32]) -> Vec<u8> {
-    let k = x.len();
-    debug_assert!(k % 32 == 0);
-    let nb = k / 32;
-    let mut y = vec![0u8; nb * Q8B];
-    quantize_row_q8_0_to(x, &mut y);
-    y
-}
+{{#include ../../src/quants/quantize_q8_0.rs:85:92}}
 ```
 
 Per 32-value block: find `amax = max|x|`, store `d = amax / 127` as `f16` (2 bytes), store each `x[i]/d` rounded to nearest `i8` (32 bytes) → 34 bytes. The AVX2 variant (`quantize_avx2`, `src/quants/avx2.rs:7`) is worth reading because it shows the max-reduce and the rounding in registers:

@@ -467,15 +467,9 @@ identical result.
 `src/sampler.rs:` (its doc comment `:46-70` spells out the semantics). First
 the counting — note the early-out when every penalty is at its "off" value:
 
+<!-- source: src/sampler.rs -->
 ```rust
-// src/sampler.rs:
-    if (repeat - 1.0).abs() < 1e-6 && frequency.abs() < 1e-6 && presence.abs() < 1e-6 {
-        return;
-    }
-    let mut counts: HashMap<u32, u32> = HashMap::new();
-    for &t in prev_tokens {
-        *counts.entry(t).or_insert(0) += 1;
-    }
+{{#include ../../src/sampler.rs:78:84}}
 ```
 
 The `HashMap` gives two things at once: distinct tokens (iterate the map,
@@ -518,12 +512,9 @@ test `test_freq_presence_then_repeat_penalty` pins with the comment
 `src/sampler.rs:` is trivial — the interesting part is the call-site
 choreography in `src/engine/generate.rs`:
 
+<!-- source: src/sampler.rs -->
 ```rust
-// src/sampler.rs:108
-pub fn recent_window(tokens: &[u32], last_n: usize) -> Vec<u32> {
-    let start = tokens.len().saturating_sub(last_n);
-    tokens[start..].to_vec()
-}
+{{#include ../../src/sampler.rs:108:111}}
 ```
 
 ```rust
@@ -554,21 +545,9 @@ text.
 
 `src/sampler.rs:`:
 
+<!-- source: src/sampler.rs -->
 ```rust
-// src/sampler.rs:
-pub fn apply_top_k(logits: &mut [f32], k: usize) {
-    if k == 0 || k >= logits.len() {
-        return;
-    }
-    let mut sorted = logits.to_vec();
-    sorted.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
-    let threshold = sorted[k - 1];
-    for v in logits.iter_mut() {
-        if *v < threshold {
-            *v = f32::NEG_INFINITY;
-        }
-    }
-}
+{{#include ../../src/sampler.rs:141:153}}
 ```
 
 The trick is `select_nth_unstable_by`: Rust's partial-selection primitive
@@ -592,21 +571,9 @@ full-array path, below).
 design record. First the fast path — after top-k, at most k entries are
 finite:
 
+<!-- source: src/sampler.rs -->
 ```rust
-// src/sampler.rs:
-    let survivors: Vec<(usize, f32)> = logits
-        .iter()
-        .enumerate()
-        .filter(|(_, &v)| v > f32::NEG_INFINITY)
-        .map(|(i, &v)| (i, v))
-        .collect();
-    if survivors.is_empty() {
-        return;
-    }
-    if survivors.len() > 1024 {
-        apply_top_p_full(logits, p);
-        return;
-    }
+{{#include ../../src/sampler.rs:169:181}}
 ```
 
 Then the nucleus decision, computed on the survivors alone:

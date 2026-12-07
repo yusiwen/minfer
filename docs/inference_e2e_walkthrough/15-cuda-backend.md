@@ -624,35 +624,13 @@ resolves device pointers (failing loudly if any is missing), checks the
 kernel's structural invariants, and launches. The wrapper adds one
 capture-window duty:
 
+<!-- source: src/graph/cuda_backend.rs -->
 ```rust
-// src/graph/cuda_backend.rs:2522 (`execute_node`) (abridged)
-fn execute_node(
-    &mut self,
-    node: &CNode,
-    in_bufs: &[BufRef],
-    out_buf: BufRef,
-    kv_pair: Option<(usize, usize)>,
-) -> Result<(), String> {
-    let _bound = self.bind();
-    let result = self.execute_node_inner(node, in_bufs, out_buf, kv_pair);
-    let launch = self.state.take_launch_failure();
-    match result {
-        Ok(()) => match launch {
-            ...
-        },
-        Err(e) => {
-            // A node error during an open capture window dooms the window:
-            // the scheduler propagates before the boundary sync, so nothing
-            // would close it — later input fills would be RECORDED into the
-            // window and the eventual close would cache a multi-step graph
-            // (double KV commit on every replay). Abort the window loudly.
-            if self.capturing.is_some() {
-                self.abort_capture(&e);
-            }
-            Err(e)
-        }
-    }
-}
+{{#include ../../src/graph/cuda_backend.rs:2522:2530}}
+...
+{{#include ../../src/graph/cuda_backend.rs:2538:2540}}
+...
+{{#include ../../src/graph/cuda_backend.rs:2553:2566}}
 ```
 
 A tour of the arms, in execution order per layer, tells you what actually
@@ -695,25 +673,9 @@ padded_q6k)`. Its opening gate you saw in §2.2 (`nt >= 9` → MMQ or f16
 GEMM). What falls through is the decode-side dispatch, and reading one arm
 teaches you the shape of all of them:
 
+<!-- source: src/cuda/methods/dispatch.rs -->
 ```rust
-// src/cuda/methods/dispatch.rs:322 (Q4_K arm; abridged comment)
-TensorType::Q4_K => {
-    // 8e-reversal: decode (nt == 1) runs the MMVQ structure
-    // (dp4a over q8 activations, one row per 256-thread block) —
-    // +74–77% at 7B shapes (bench8e2); id >= 2048 gate (below
-    // that it is launch-latency noise), id % 32 == 0 for the
-    // sub-block tail granularity. Prefill keeps the f32 kernel.
-    if nt == 1 && id >= 2048 && id % 32 == 0 {
-        self.q4_k_decode_mmvq(wptr, x, out, od, id, nt);
-        Ok(())
-    } else if nt >= 2 && nt <= 8 && id % 32 == 0 {
-        // Step 82: multi-token MMVQ (in-block token loop).
-        self.q4_k_decode_mmvq_multi(wptr, x, out, od, id, nt);
-        Ok(())
-    } else {
-        launch!(launch_q4_k_f32_matmul)
-    }
-}
+{{#include ../../src/cuda/methods/dispatch.rs:322:338}}
 ```
 
 Three things to take from this arm:
@@ -911,28 +873,9 @@ weights to zero.
 
 The combine kernel is 20 lines and re-derives the whole answer:
 
+<!-- source: src/cuda/kernels/attention_decode.cu -->
 ```rust
-// src/cuda/kernels/attention_decode.cu:566
-__global__ void gqa_attn_split_combine(
-    const float* __restrict__ partial,
-    float* __restrict__ o,
-    int nh, int hd, int pstr
-) {
-    int h = blockIdx.y;
-    int i = threadIdx.x; // hd threads
-    if (i >= hd) return;
-    float gmx = -INFINITY;
-    for (int sp = 0; sp < ATTN_SPLITS; sp++)
-        gmx = fmaxf(gmx, partial[((size_t)sp * nh + h) * pstr]);
-    float S = 0.0f, acc = 0.0f;
-    for (int sp = 0; sp < ATTN_SPLITS; sp++) {
-        const float* p = partial + ((size_t)sp * nh + h) * pstr;
-        float w = expf(p[0] - gmx);
-        S += p[1] * w;
-        acc += p[4 + i] * w;
-    }
-    o[h * hd + i] = (S > 0.0f) ? acc / S : 0.0f;
-}
+{{#include ../../src/cuda/kernels/attention_decode.cu:566:585}}
 ```
 
 One thread per output dim; 32 reads of the partials slab; the §2.4 merge
@@ -1094,19 +1037,11 @@ i32 conversion), because at a boundary the pool reuses buffer ids for
 *different* data and a stale memo would alias old content onto a new node.
 The sync itself is bounded and checked, per GPU_SAFETY:
 
+<!-- source: src/cuda/methods/events.rs -->
 ```rust
-// src/cuda/methods/events.rs:143:
-pub fn sync(&self) {
-    let err = unsafe { cudaGetLastError() };
-    if err != 0 {
-        LATCHED_API_ERRORS.fetch_add(1, Ordering::Relaxed);
-        eprintln!("{}", latched_api_error_message(err));
-    }
-    let err = unsafe { cudaStreamSynchronize(self.stream()) };
-    if err != 0 {
-        eprintln!("CUDA stream sync error: {} ({err})", cuda_error_name(err));
-    }
-}
+{{#include ../../src/cuda/methods/events.rs:143:143}}
+...
+{{#include ../../src/cuda/methods/events.rs:148:157}}
 ```
 
 Launch errors are checked here, at sync points, rather than after every

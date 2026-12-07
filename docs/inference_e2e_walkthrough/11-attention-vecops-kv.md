@@ -86,11 +86,9 @@ Attention runs in parallel **heads**: `n_head` independent query/attention chann
 
 The attention scale is defined per model next to the head geometry it depends on:
 
+<!-- source: src/models/qwen2/loader.rs -->
 ```rust
-// src/models/qwen2/loader.rs: (Qwen3 has its own at loader.rs:48)
-pub fn attention_scale(&self) -> f32 {
-    1.0 / (self.n_embd_head() as f32).sqrt()
-}
+{{#include ../../src/models/qwen2/loader.rs:42:44}}
 ```
 
 and flows into the graph as `attn_scale` (`models/qwen2/graph.rs:105`), landing in every `AttnMeta` (`graph.rs:`). Doc 05 covered the meta's plumbing; here it is the `c.scale` of §3.2.4.
