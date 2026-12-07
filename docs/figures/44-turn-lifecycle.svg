@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 548" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="The turn lifecycle: init renders system plus the first user message, tokenizes and prefills it, then each turn reads input, inserts an EOT if the previous turn did not end with EOG, formats the delta, checks overflow, prefills only the delta and decodes, branches on why generation ended, and prints the prompt again.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig44-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">THE TURN LIFECYCLE</text>
+  <rect class="fig-alt" x="40" y="36" width="730" height="80"/>
+  <text class="fig-t" x="56" y="60">INIT (-cnv)</text>
+  <text class="fig-s" x="56" y="80">system (--system or the template default) + first user message -&gt; render_messages</text>
+  <text class="fig-s" x="56" y="96">-&gt; tokenize -&gt; prefill positions 0 .. n -&gt; current_pos = n</text>
+  <text class="fig-s" x="56" y="112">no first prompt: go straight to waiting for input</text>
+  <path class="fig-edge" d="M405 116 V 134" marker-end="url(#fig44-arrow)"/>
+  <rect class="fig-card" x="40" y="136" width="730" height="316"/>
+  <text class="fig-t" x="56" y="160">ONE TURN</text>
+  <text class="fig-s" x="56" y="188">1. read input (readline; blank lines skipped; /cmd dispatch)</text>
+  <text class="fig-s" x="56" y="214">2. if need_insert_eot: forward([eot], [current_pos]); current_pos += 1</text>
+  <text class="fig-s" x="56" y="240">3. delta = format_single(tmpl, messages, ("user", input), add_gen_prompt = true, bos)</text>
+  <text class="fig-s" x="56" y="266">4. overflow check: current_pos + len(tokenize(delta)) &gt; n_ctx -&gt; truncate and reload</text>
+  <text class="fig-s" x="56" y="292">5. prev_tokens = recent_window(stream_tokens, 64); turn_pos = current_pos</text>
+  <text class="fig-s" x="56" y="318">6. prefill the delta only, at positions [current_pos ..]</text>
+  <text class="fig-s" x="56" y="344">7. decode loop: penalties, top-k, top-p, temperature; stop strings; UTF-8 safe; EOG</text>
+  <text class="fig-s" x="56" y="370">8. branch on why generation ended:</text>
+  <text class="fig-s" x="80" y="392">a) EOG hit -&gt; push the assistant message, need_insert_eot = false</text>
+  <text class="fig-s" x="80" y="412">b) stop string, n_predict, Ctrl+C -&gt; push it, need_insert_eot = true</text>
+  <text class="fig-s" x="56" y="438">9. print "\n&gt; " and go back to 1</text>
+  <path class="fig-edge" d="M770 428 C 800 400 800 200 772 168" marker-end="url(#fig44-arrow)"/>
+  <text class="fig-s" x="40" y="482">Step 2 keeps the invariant of section 5.4: a turn that did not end with EOG leaves the assistant message</text>
+  <text class="fig-s" x="40" y="500">without its closing marker in the KV, so the next turn writes the EOT before its own delta.</text>
+  <text class="fig-s" x="40" y="526">Steps 1-6 are the only place history grows; the decode loop in step 7 is the existing main.rs loop with</text>
+  <text class="fig-s" x="40" y="542">positions starting at current_pos instead of 0.</text>
+</svg>
