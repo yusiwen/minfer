@@ -648,18 +648,21 @@ one. The mutation that proves it: append `\{{#include ../../src/does-not-exist.r
 the script exits 1 and quotes mdBook's line, and removing the line makes the same command exit 0 with
 no `[ERROR]` in the log.
 
-`scripts/check_doc_code_copies.py` (#647) enforces the direction of travel: a claim in a document
-with no ledger entry fails, more claims than `scripts/doc-transcriptions.toml` records fails, and
-**fewer** claims fails too, so a conversion must lower the count in the same commit. The ledger
-ships with the 93 claims the tree carries, in 12 documents; it is a migration list, not a
-permission, and each entry goes when its page is converted. Since #906 **every claim is compared
-with the file**: the block and the source are tokenized
-(comments and whitespace removed) and the block's tokens must occur in order in the source, which
-tolerates re-wrapping and reworded comments but not a renamed identifier or a changed literal. A
+`scripts/check_doc_code_copies.py` (#647; content comparison #906; ledger retired in #911) verifies
+**every** transcription claim: the block and the file it names are tokenized (comments and
+whitespace removed) and the block's tokens must occur in order in the source, which tolerates
+re-wrapping and reworded comments but not a renamed identifier or a changed literal. A
 `...` / `/* … */` line splits the block into independently-checked pieces; a diagram or deliberate
-paraphrase opts out with `(illustrative)` on its claim line. The checker cannot make a *wrong*
-listing right —
-it makes the copy impossible to keep by accident.
+paraphrase opts out with `(illustrative)` on its claim line, and the opt-out is visible in review.
+
+There is deliberately no migration ledger any more. #647's count-based ledger tracked the hand
+copies as they were converted; once #906 made every claim content-checked, the ledger had no
+unverified subject left, and #911 found that the remaining 61 blocks are curated excerpts —
+teaching annotations and multi-file composites — that a `{{#include}}` cannot reproduce without
+moving lines or losing the annotations. Keeping them verified is the safer end state. A literal copy
+should still become an include with `:anchor` (an `// ANCHOR:` pair) or a `:start:end` span;
+the checker cannot
+make a *wrong* listing right, but it makes the copy impossible to keep by accident.
 
 ## Citations: a hash that does not resolve is history, and the document says so
 

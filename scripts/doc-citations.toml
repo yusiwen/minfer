@@ -5,7 +5,7 @@
 # checker unwired: a deferred document is still counted, but its locators are not judged, and the
 # recorded count must equal what the checker counts. That makes the entry self-revoking — when the
 # migration lands the count no longer matches (or the document has no locators at all) and the
-# checker fails until the entry is removed. Same ratchet as `doc-transcriptions.toml` (ADR-0023).
+# checker fails until the entry is removed. Same ratchet as `doc-hashes.toml` (ADR-0023).
 #
 # **An entry is a promise, not an exemption.** It may not be raised to admit a new locator; the
 # only edit is down, with the migration that lowers it.
