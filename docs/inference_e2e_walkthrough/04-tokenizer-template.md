@@ -46,33 +46,9 @@ answering it. The markers are not decoration; they are the protocol.
 
 ### 2.1 The stage in one picture
 
-```
- prompt: "What is 2+2?"
-     │
-     ▼
- get_chat_template()          reads GGUF metadata key "tokenizer.chat_template"
-     │                        (missing, or --no-template → use the raw prompt)
-     ▼
- template::render_template()  minijinja (+ a Python-`str`-method hook) renders
-     │                        with add_generation_prompt=true; a template it cannot
-     │                        render is a LOUD error naming the construct (F7/#50)
-     ▼
- "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n
-  <|im_start|>user\nWhat is 2+2?<|im_end|>\n
-  <|im_start|>assistant\n"
-     │
-     ▼
- Tokenizer::encode()
-     ├─ 1. special-token scan   whole strings like <|im_end|> become one id
-     ├─ 2. pre-tokenize          the `tokenizer.ggml.pre` rule (qwen2 / qwen35)
-     │                          splits into word / number / punctuation pieces
-     ├─ 3. byte-encode          map every raw byte to a printable unicode char
-     └─ 4. greedy BPE merges    merge the adjacent pair with the lowest rank
-     ▼
- Vec<u32>  [151644, 3838, 374, 220, 17, 10, 17, 30, 151645, 151648, 198]
-     │
-     └──► doc 05: graph build consumes these ids (positions 0,1,2,…)
-```
+<figure class="book-figure">{{#include ../figures/18-template-and-encode.svg}}</figure>
+
+*Figure 18.1 - the prompt becomes a rendered chat string, then integer token ids; the four encode steps are the second half of the ladder.*
 
 ### 2.2 Why does the model need a template at all?
 

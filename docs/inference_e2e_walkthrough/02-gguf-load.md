@@ -74,27 +74,9 @@ here, with a message, instead of producing garbage logits at step 200.
 
 A GGUF v3 file is a strictly ordered sequence of regions:
 
-```text
-byte 0 ┌──────────────────────────────┐
-       │ magic "GGUF" (4 B)           │  ┐
-       │ version  u32 (4 B)           │  │
-       │ n_tensors i64 (8 B)          │  ├─ header: 24 bytes, always
-       │ n_kv      i64 (8 B)          │  ┘
-       ├──────────────────────────────┤
-       │ metadata KV pairs (n_kv of)  │   key string, type tag, value
-       │  · scalars: u32/i32/f32/…    │   arrays: elem type + count + data
-       │  · strings: u64 len + bytes  │   (the tokenizer vocab lives here:
-       │  · arrays of the above       │    151,936 strings ≈ megabytes)
-       ├──────────────────────────────┤
-       │ tensor info table (n_tensors)│   name, n_dims, shape[nd], ggml
-       │                              │   type, offset (from data start)
-       ├──────────────────────────────┤
-       │ (padding to `general.alignment`, default 32 B)
-       ├──────────────────────────────┤
-       │ tensor data blob             │   quantized blocks, back to back,
-       │  tensor 0 | tensor 1 | …     │   each padded to the alignment
-       └──────────────────────────────┘   (offsets are absolute within it)
-```
+<figure class="book-figure">{{#include ../figures/16-gguf-file-regions.svg}}</figure>
+
+*Figure 16.1 - a GGUF file: a 24-byte header, then the metadata key/value pairs, the tensor table, and the data blob, which is mapped rather than parsed.*
 
 The parser consumes the first three regions with a cursor (`GgufReader`) and
 *stops*. The fourth region — 99% of the file — is never read by the parser at
@@ -193,7 +175,7 @@ The canonical example is Q4_0. Its 32 values are stored in 18 bytes — an `f16`
 
 <figure class="book-figure">{{#include ../figures/16-q4-0-block.svg}}</figure>
 
-*Figure 16.1 - one Q4_0 block: a 2-byte f16 scale then 16 bytes of 4-bit quants, two per byte, so 32 weights in 18 bytes or 4.5 bits per weight.*
+*Figure 16.2 - one Q4_0 block: a 2-byte f16 scale then 16 bytes of 4-bit quants, two per byte, so 32 weights in 18 bytes or 4.5 bits per weight.*
 
 The layouts are `repr(C)` structs in `block.rs` mirroring llama.cpp's
 `ggml-common.h` — `BlockQ4_0 { d: Fp16, qs: [u8; 16] }` (lines 51–56) — with
