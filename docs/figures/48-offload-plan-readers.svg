@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 344" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One offload plan read three times: the loader registers a tensor on the device only for a block inside the plan, the builder stamps each node with its layer and gates the device-only fused forms, and the assignment pass never offers the device past the plan; the plan is a prefix, so a CPU block never sits between two device blocks.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-void  { fill: none; stroke: var(--quote-border, #274357); stroke-width: 1; stroke-dasharray: 4 3; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig48-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ONE PLAN, THREE READERS, ONE NUMBER</text>
+  <rect class="fig-alt" x="250" y="40" width="310" height="40"/>
+  <text class="fig-t" x="266" y="65">OffloadPlan { gpu_layers, n_layers }</text>
+  <path class="fig-edge" d="M405 80 V 100 H 150 V 116" marker-end="url(#fig48-arrow)"/>
+  <path class="fig-edge" d="M405 80 V 116" marker-end="url(#fig48-arrow)"/>
+  <path class="fig-edge" d="M405 80 V 100 H 660 V 116" marker-end="url(#fig48-arrow)"/>
+  <rect class="fig-card" x="40" y="118" width="220" height="72"/>
+  <text class="fig-t" x="56" y="142">loader</text>
+  <text class="fig-s" x="56" y="160">registers a tensor on the device</text>
+  <text class="fig-s" x="56" y="176">only when allows_weight says so</text>
+  <rect class="fig-card" x="290" y="118" width="220" height="72"/>
+  <text class="fig-t" x="306" y="142">builder</text>
+  <text class="fig-s" x="306" y="160">stamps CNode.layer, gates the</text>
+  <text class="fig-s" x="306" y="176">device-only fused forms on it</text>
+  <rect class="fig-card" x="540" y="118" width="220" height="72"/>
+  <text class="fig-t" x="556" y="142">assignment pass</text>
+  <text class="fig-s" x="556" y="160">never offers the device for a</text>
+  <text class="fig-s" x="556" y="176">block past the plan</text>
+  <text class="fig-s" x="40" y="220">the plan is a prefix: blocks 0 .. gpu_layers-1 on the device, the rest on the CPU</text>
+  <rect class="fig-card" x="40" y="232" width="90" height="34"/>
+  <text class="fig-s" x="56" y="254">blk 0</text>
+  <rect class="fig-card" x="130" y="232" width="90" height="34"/>
+  <text class="fig-s" x="146" y="254">blk 1</text>
+  <rect class="fig-card" x="220" y="232" width="90" height="34"/>
+  <text class="fig-s" x="236" y="254">blk 2</text>
+  <rect class="fig-alt" x="310" y="232" width="90" height="34"/>
+  <text class="fig-s" x="326" y="254">blk 3</text>
+  <rect class="fig-alt" x="400" y="232" width="90" height="34"/>
+  <text class="fig-s" x="416" y="254">blk 4</text>
+  <rect class="fig-alt" x="490" y="232" width="90" height="34"/>
+  <text class="fig-s" x="506" y="254">blk 5</text>
+  <text class="fig-s" x="600" y="254">device prefix, CPU tail</text>
+  <rect class="fig-card" x="40" y="286" width="90" height="26"/>
+  <text class="fig-s" x="56" y="304">device</text>
+  <rect class="fig-void" x="130" y="286" width="90" height="26"/>
+  <text class="fig-s" x="146" y="304">a gap</text>
+  <rect class="fig-card" x="220" y="286" width="90" height="26"/>
+  <text class="fig-s" x="236" y="304">device</text>
+  <text class="fig-s" x="330" y="304">would put a CPU block between two device blocks</text>
+  <text class="fig-s" x="40" y="330">The number reaches the reuse identity too, because assignment is topology: CParams.gpu_layers is part of it.</text>
+</svg>

@@ -712,6 +712,10 @@ compilation) does the whole pipeline:
    The result is the portable fat binary: every probed arch as native SASS,
    plus PTX from Volta up that any future GPU can JIT.
 
+<figure class="book-figure">{{#include ../figures/45-fat-binary.svg}}</figure>
+
+*Figure 45.1 - one nvcc invocation, one archive: native SASS per probed arch, backward PTX so an older card can JIT forward, and PTX for the highest arch so a newer GPU can JIT.*
+
 6. **Archive and link into the Rust binary.** The object is packed into
    `libcuda_kernels.a` with `ar rcs` (`build.rs:`), and two cargo
    directives hand it to the linker (`build.rs:`):

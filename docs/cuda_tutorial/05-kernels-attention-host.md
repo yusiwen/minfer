@@ -584,6 +584,10 @@ allocation does not shrink, the bytes written per store and read per attention c
 (§4 does the arithmetic). The correctness story for the f16 round trip is test
 `cuda_kv_f16_roundtrip_attn` (`cuda_backend/tests/kv.rs:1318`).
 
+<figure class="book-figure">{{#include ../figures/47-f16-kv-view.svg}}</figure>
+
+*Figure 47.1 - an f16 KV region keeps its f32-sized allocation and writes the first half of every row, so allocating never shrinks while the bytes moved halve.*
+
 **Why attention can read the regions directly.** A `KvcacheLoad` node is not a
 copy — its output buffer *is* the K region (`GraphAllocator::node_buffer` (`src/graph/alloc.rs:1101`) maps the node to
 `pair[0]`; the CUDA arm comments "out_buf IS the region — no kernel" at
