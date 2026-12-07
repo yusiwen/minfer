@@ -94,23 +94,9 @@ the doc is just their handshakes.
    pointer, size) map). "Registry" here just means a hash map from a weight's
    GGUF name to whatever the backend needs in order to use it.
 
-```
- GgufModel ──"general.architecture"──► load_model ──► qwen2::loader::load
-                                                          │
-                           ┌──────────────────────────────┴───────────────┐
-                           ▼                                              ▼
-                HParams (dims, token ids)               Tensor per weight (bytes
-                           │                            borrowed from the mmap)
-                           ▼                                              │
-                 Qwen2Model : ModelDef ────t.clone()────► GraphAllocator  │
-                           │                     (CPU: name → Tensor)    │
-                           │                                              │
-       GPU init happens BEFORE load:                                      │
-         MpsState::init() → name → (MTLBuffer, offset) ───────────────────┤
-         CudaState::init   → name → (device ptr, size) ───────────────────┘
-                                          (graph nodes reference weights
-                                           by name only, not by pointer)
-```
+<figure class="book-figure">{{#include ../figures/17-weight-load-path.svg}}</figure>
+
+*Figure 17.1 - the architecture string picks the loader; hparams become the model struct, and the weight tensors register by name into the allocator and the GPU.*
 
 ### 2.2 Dispatch on a metadata string
 

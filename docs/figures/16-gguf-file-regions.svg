@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 366" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="A GGUF file is four regions in a fixed order: a 24-byte header of magic, version and two counts, then the metadata key/value pairs, the tensor info table, and the tensor data blob, with padding to the file alignment between the table and the data.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-grid  { stroke: var(--quote-border, #274357); stroke-width: .75; opacity: .65; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <text class="fig-cap" x="40" y="20">ONE FILE, FOUR REGIONS, READ IN THIS ORDER</text>
+  <text class="fig-t" x="40" y="48">header - 24 bytes, always</text>
+  <rect class="fig-card" x="40" y="58" width="120" height="40"/>
+  <rect class="fig-alt" x="160" y="58" width="120" height="40"/>
+  <rect class="fig-card" x="280" y="58" width="240" height="40"/>
+  <rect class="fig-alt" x="520" y="58" width="240" height="40"/>
+  <line class="fig-grid" x1="70" y1="58" x2="70" y2="98"/>
+  <line class="fig-grid" x1="100" y1="58" x2="100" y2="98"/>
+  <line class="fig-grid" x1="130" y1="58" x2="130" y2="98"/>
+  <line class="fig-grid" x1="190" y1="58" x2="190" y2="98"/>
+  <line class="fig-grid" x1="220" y1="58" x2="220" y2="98"/>
+  <line class="fig-grid" x1="250" y1="58" x2="250" y2="98"/>
+  <line class="fig-grid" x1="310" y1="58" x2="310" y2="98"/>
+  <line class="fig-grid" x1="340" y1="58" x2="340" y2="98"/>
+  <line class="fig-grid" x1="370" y1="58" x2="370" y2="98"/>
+  <line class="fig-grid" x1="400" y1="58" x2="400" y2="98"/>
+  <line class="fig-grid" x1="430" y1="58" x2="430" y2="98"/>
+  <line class="fig-grid" x1="460" y1="58" x2="460" y2="98"/>
+  <line class="fig-grid" x1="490" y1="58" x2="490" y2="98"/>
+  <line class="fig-grid" x1="550" y1="58" x2="550" y2="98"/>
+  <line class="fig-grid" x1="580" y1="58" x2="580" y2="98"/>
+  <line class="fig-grid" x1="610" y1="58" x2="610" y2="98"/>
+  <line class="fig-grid" x1="640" y1="58" x2="640" y2="98"/>
+  <line class="fig-grid" x1="670" y1="58" x2="670" y2="98"/>
+  <line class="fig-grid" x1="700" y1="58" x2="700" y2="98"/>
+  <line class="fig-grid" x1="730" y1="58" x2="730" y2="98"/>
+  <text class="fig-t" x="100" y="76" text-anchor="middle">magic</text>
+  <text class="fig-s" x="100" y="91" text-anchor="middle">"GGUF", 4 B</text>
+  <text class="fig-t" x="220" y="76" text-anchor="middle">version</text>
+  <text class="fig-s" x="220" y="91" text-anchor="middle">u32, 4 B</text>
+  <text class="fig-t" x="400" y="76" text-anchor="middle">n_tensors</text>
+  <text class="fig-s" x="400" y="91" text-anchor="middle">i64, 8 B</text>
+  <text class="fig-t" x="640" y="76" text-anchor="middle">n_kv</text>
+  <text class="fig-s" x="640" y="91" text-anchor="middle">i64, 8 B</text>
+  <text class="fig-s" x="40" y="116" text-anchor="start">byte 0</text>
+  <text class="fig-s" x="160" y="116" text-anchor="middle">4</text>
+  <text class="fig-s" x="280" y="116" text-anchor="middle">8</text>
+  <text class="fig-s" x="520" y="116" text-anchor="middle">16</text>
+  <text class="fig-s" x="760" y="116" text-anchor="end">24</text>
+  <rect class="fig-card" x="40" y="136" width="720" height="54"/>
+  <text class="fig-t" x="56" y="160">metadata KV pairs</text>
+  <text class="fig-s" x="56" y="178">starts at byte 24 - n_kv key/value pairs; the tokenizer vocabulary is the big one</text>
+  <rect class="fig-card" x="40" y="200" width="720" height="54"/>
+  <text class="fig-t" x="56" y="224">tensor info table</text>
+  <text class="fig-s" x="56" y="242">n_tensors entries - name, n_dims, shape[nd], ggml type, offset from the data start</text>
+  <line class="fig-grid" x1="40" y1="272" x2="760" y2="272"/>
+  <text class="fig-s" x="400" y="268" text-anchor="middle">padding to general.alignment (32 B default)</text>
+  <rect class="fig-card" x="40" y="282" width="720" height="54"/>
+  <text class="fig-t" x="56" y="306">tensor data blob</text>
+  <text class="fig-s" x="56" y="324">the quantized weight blocks, back to back, each padded to the alignment</text>
+  <text class="fig-s" x="40" y="356">Parsing walks the first three regions in order; the data blob is memory-mapped, each tensor read on demand.</text>
+</svg>

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 700" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="The prompt becomes a rendered chat string through the model's template, then integer token ids through four encode steps: special-token scan, pre-tokenize, byte-encode and greedy BPE merges, and those ids are what the graph build consumes.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig18-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">PROMPT -&gt; CHAT STRING -&gt; TOKEN IDS, ONE LADDER</text>
+  <rect class="fig-alt" x="40" y="40" width="730" height="44"/>
+  <text class="fig-cap" x="56" y="58">PROMPT YOU TYPED</text>
+  <text class="fig-s" x="56" y="76">"What is 2+2?"</text>
+  <path class="fig-edge" d="M405 84 V 102" marker-end="url(#fig18-arrow)"/>
+  <rect class="fig-card" x="40" y="104" width="730" height="52"/>
+  <text class="fig-t" x="56" y="126">get_chat_template()</text>
+  <text class="fig-s" x="56" y="144">reads tokenizer.chat_template from the GGUF metadata; missing, or --no-template, keeps the raw prompt</text>
+  <path class="fig-edge" d="M405 156 V 174" marker-end="url(#fig18-arrow)"/>
+  <rect class="fig-card" x="40" y="176" width="730" height="52"/>
+  <text class="fig-t" x="56" y="198">template::render_template()</text>
+  <text class="fig-s" x="56" y="216">minijinja + a Python-str method hook, rendered with add_generation_prompt = true</text>
+  <path class="fig-edge" d="M405 228 V 246" marker-end="url(#fig18-arrow)"/>
+  <rect class="fig-alt" x="40" y="248" width="730" height="144"/>
+  <text class="fig-cap" x="56" y="266">RENDERED CHAT STRING - THE MARKERS ARE THE PROTOCOL</text>
+  <text class="fig-s" x="56" y="288">&lt;|im_start|&gt;system</text>
+  <text class="fig-s" x="56" y="312">You are a helpful assistant.&lt;|im_end|&gt;</text>
+  <text class="fig-s" x="56" y="336">&lt;|im_start|&gt;user</text>
+  <text class="fig-s" x="56" y="360">What is 2+2?&lt;|im_end|&gt;</text>
+  <text class="fig-s" x="56" y="384">&lt;|im_start|&gt;assistant</text>
+  <path class="fig-edge" d="M405 392 V 410" marker-end="url(#fig18-arrow)"/>
+  <rect class="fig-card" x="40" y="412" width="730" height="140"/>
+  <text class="fig-t" x="56" y="434">Tokenizer::encode()</text>
+  <text class="fig-t" x="56" y="460">1. special-token scan</text>
+  <text class="fig-s" x="300" y="460">whole strings like &lt;|im_end|&gt; become one id</text>
+  <text class="fig-t" x="56" y="486">2. pre-tokenize</text>
+  <text class="fig-s" x="300" y="486">the tokenizer.ggml.pre rule splits word / number / punctuation</text>
+  <text class="fig-t" x="56" y="512">3. byte-encode</text>
+  <text class="fig-s" x="300" y="512">every raw byte becomes a printable unicode character</text>
+  <text class="fig-t" x="56" y="538">4. greedy BPE merges</text>
+  <text class="fig-s" x="300" y="538">merge the adjacent pair with the lowest rank, until none left</text>
+  <path class="fig-edge" d="M405 552 V 570" marker-end="url(#fig18-arrow)"/>
+  <rect class="fig-alt" x="40" y="572" width="730" height="64"/>
+  <text class="fig-cap" x="56" y="590">TOKEN IDS</text>
+  <text class="fig-s" x="56" y="608">151644  3838  374  220  17  10  17  30  151645  151648  198</text>
+  <text class="fig-s" x="56" y="626">one id per piece; 151644 and 151645 are the special markers recognized whole</text>
+  <text class="fig-s" x="40" y="676">doc 05: the graph build consumes these ids, positions 0, 1, 2, ...</text>
+</svg>

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 434" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="The architecture string in the GGUF metadata picks the loader; the loader emits hparams, which become the model implementing ModelDef, and one tensor per weight, which are registered by name into the CPU allocator and the GPU registries.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig17-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ONE STRING PICKS A LOADER; TWO THINGS COME OUT OF IT</text>
+  <rect class="fig-card" x="40" y="56" width="240" height="44"/>
+  <text class="fig-t" x="56" y="76">GgufModel</text>
+  <text class="fig-s" x="56" y="92">metadata + tensor index + mmap</text>
+  <text class="fig-s" x="350" y="44" text-anchor="middle">general.architecture</text>
+  <path class="fig-edge" d="M280 78 H 418" marker-end="url(#fig17-arrow)"/>
+  <rect class="fig-card" x="420" y="56" width="280" height="44"/>
+  <text class="fig-t" x="436" y="76">load_model</text>
+  <text class="fig-s" x="436" y="92">matches qwen2 / qwen3 / llama</text>
+  <path class="fig-edge" d="M560 100 V 122" marker-end="url(#fig17-arrow)"/>
+  <rect class="fig-card" x="280" y="124" width="420" height="62"/>
+  <text class="fig-t" x="296" y="146">qwen2::loader::load</text>
+  <text class="fig-s" x="296" y="163">parses hparams, gathers tensors by name,</text>
+  <text class="fig-s" x="296" y="180">registers them, assembles the model struct</text>
+  <path class="fig-edge" d="M490 186 V 206 H 170"/>
+  <path class="fig-edge" d="M490 206 H 560 V 222" marker-end="url(#fig17-arrow)"/>
+  <path class="fig-edge" d="M170 206 V 222" marker-end="url(#fig17-arrow)"/>
+  <rect class="fig-alt" x="40" y="224" width="260" height="60"/>
+  <text class="fig-t" x="56" y="248">HParams</text>
+  <text class="fig-s" x="56" y="266">dims, token ids, rope theta</text>
+  <rect class="fig-alt" x="420" y="224" width="280" height="60"/>
+  <text class="fig-t" x="436" y="248">Tensor per weight</text>
+  <text class="fig-s" x="436" y="266">bytes borrowed from the mmap</text>
+  <path class="fig-edge" d="M170 284 V 318" marker-end="url(#fig17-arrow)"/>
+  <path class="fig-edge" d="M560 284 V 302 H 415"/>
+  <path class="fig-edge" d="M560 302 H 655 V 318" marker-end="url(#fig17-arrow)"/>
+  <path class="fig-edge" d="M415 302 V 318" marker-end="url(#fig17-arrow)"/>
+  <rect class="fig-card" x="40" y="320" width="260" height="60"/>
+  <text class="fig-t" x="56" y="344">Qwen2Model</text>
+  <text class="fig-s" x="56" y="362">: ModelDef - what the engine sees</text>
+  <rect class="fig-card" x="330" y="320" width="170" height="60"/>
+  <text class="fig-t" x="346" y="344">GraphAllocator</text>
+  <text class="fig-s" x="346" y="362">CPU: name -&gt; Tensor</text>
+  <rect class="fig-card" x="540" y="320" width="230" height="60"/>
+  <text class="fig-t" x="556" y="344">MpsState / CudaState</text>
+  <text class="fig-s" x="556" y="362">name -&gt; buffer / ptr</text>
+  <text class="fig-s" x="40" y="404">The graph references a weight by name only, never by pointer, so the same node runs on any backend that registered that name.</text>
+  <text class="fig-s" x="40" y="422">The GPU registries exist before the load: registering a name is what makes the load side-effectful.</text>
+</svg>
