@@ -124,8 +124,7 @@
 #                       whose first line names a repository source file is a
 #                       transcription claim — "this is src/…, as it was when I copied
 #                       it". #219 and #645 both found that rot. The page must include
-#                       the source instead (`{{#rustdoc_include path:anchor}}`, the
-#                       plain `{{#include}}` being reserved by the figure checker), and
+#                       the source instead (`{{#include path:anchor}}` with ANCHOR markers), and
 #                       the ledger beside it is a migration list that can only shrink:
 #                       a new claim fails, a conversion must lower its count in the
 #                       same commit, and an entry that covers nothing fails too.
@@ -575,7 +574,7 @@ jobs:
       - name: The hash-citation checker's own pass/fail cases
         run: python3 scripts/check_doc_hashes.py --selftest
       # #647: a hand-copied source listing is the artefact that drifts. A fenced block
-      # claiming a repo source path must become `{{#rustdoc_include}}`; the ledger is a
+      # claiming a repo source path must become `{{#include}}:anchor`; the ledger is a
       # migration list that can only shrink (a conversion lowers its count here).
       # #906: every claim is also compared with the file — tokenized, comments removed, and
       # required to occur in order — so a listing that stopped being true fails.
@@ -584,6 +583,13 @@ jobs:
         run: python3 scripts/check_doc_code_copies.py
       - name: The code-copy checker's own pass/fail cases
         run: python3 scripts/check_doc_code_copies.py --selftest
+      # #911: mdBook renders a missing include anchor (or an out-of-range span) as nothing and
+      # the build stays green. Every `{{#include}}` must resolve to a file and to an ANCHOR pair
+      # or an in-bounds line span; the escaped `\{{#include}}` is documentation.
+      - name: "Every {{#include}} must resolve"
+        run: python3 scripts/check_doc_includes.py
+      - name: The include checker's own pass/fail cases
+        run: python3 scripts/check_doc_includes.py --selftest
       # #896: a chapter dates itself ("Lines verified at `<rev>`") and nothing checked the date.
       # The walkthrough drifted three times between #524 and #896 while every locator gate stayed
       # green: the pin was older than the code the chapter described. This gate requires the pin,

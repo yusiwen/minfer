@@ -18,7 +18,7 @@ missing:
   E104 literal colour                    low-contrast text on the other theme
   E105 LaTeX left in the text            an SVG cannot see MathJax: the reader sees the backslash
   E106 non-ASCII outside the allowlist   the repo's character gate fails the build
-  E201 include without <figure>          the wrapper is what makes the SVG one HTML block
+  E201 SVG include without <figure>      the wrapper is what makes the SVG one HTML block
   E202 include whose file is missing     a hole in the page, and the build does not care
   E203 caption missing or malformed      the figure has no stated takeaway
   E204 caption numbering out of order    Figure 3.2 above Figure 3.1 in the same chapter
@@ -469,8 +469,12 @@ def check_pages(pages: list[Path], figures: list[Path], rep: Report) -> None:
                 resolved = (page.parent / target).resolve()
                 if not resolved.exists():
                     rep.add("error", "E202", page, n, f"include target does not exist: {target}")
-                else:
-                    included.add(str(resolved))
+                    continue
+                # Only an SVG is a figure. A source include (`{{#include src/x.rs:anchor}}`) is a
+                # code listing: check that the file exists, but E201/E203/W305 do not apply to it.
+                if resolved.suffix.lower() != ".svg":
+                    continue
+                included.add(str(resolved))
                 start, end = _block_bounds(lines, n - 1)
                 if not any(FIGURE_OPEN.search(lines[j]) for j in range(start, end + 1)):
                     rep.add("error", "E201", page, n,

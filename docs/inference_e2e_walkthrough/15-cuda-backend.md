@@ -495,7 +495,7 @@ participates in the legacy default stream's implicit global synchronization —
 exactly the call that invalidated the capture before #188.
 
 ```rust
-{{#rustdoc_include ../../src/cuda/methods/weights.rs:register_weight}}
+{{#include ../../src/cuda/methods/weights.rs:register_weight}}
 ```
 
 The pre-#188 blocking form survives only as the test-only
@@ -526,7 +526,7 @@ capped 7B decode near ~38 GB/s, so the registration rule routes it to
 `uint4` loads:
 
 ```rust
-{{#rustdoc_include ../../src/cuda/methods/weights.rs:q6k_padded_repack}}
+{{#include ../../src/cuda/methods/weights.rs:q6k_padded_repack}}
 ```
 
 That one repack was a 3.1× decode win (8.4 → 26.4 tok/s on 7B — the 7e②

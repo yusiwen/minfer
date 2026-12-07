@@ -6,9 +6,10 @@ claim**: the page says "this is `src/…`, as it was when I copied it". #219 and
 same rot — a copy that had stopped being true — and the doc gates cannot read a code block the way
 they read a `path:NNN` anchor.
 
-The fix for a claim is to stop copying: `{{#rustdoc_include path:anchor}}` renders the source itself
-(mdBook 0.4.37; `{{#rustdoc_include}}` rather than `{{#include}}` because `check_figures.py` claims
-every plain include for figures). This checker enforces the direction of travel:
+The fix for a claim is to stop copying: `{{#include path:anchor}}` renders the source itself
+(mdBook 0.4.37; `{{#include}}` with `// ANCHOR: name` markers, see GATE-CONTRACT — `rustdoc_include`
+ignores the anchor and renders the whole file in this version). This checker enforces the direction
+of travel:
 
 - a claim in a document with no ledger entry fails — a new copy;
 - more claims than the entry records fails — a new copy in a migrated page;
@@ -407,7 +408,7 @@ def selftest() -> int:
         (
             "an include is not a claim",
             run(
-                {"docs/a.md": "```rust\n{{#rustdoc_include ../src/x.rs:x}}\n```\n"},
+                {"docs/a.md": "```rust\n{{#include ../src/x.rs:x}}\n```\n"},
                 "",
             )
             == 0,
@@ -517,7 +518,7 @@ def main(argv: list[str]) -> int:
     print_report(report)
     if code == 1:
         print(
-            "check_doc_code_copies: bind the listing with {{#rustdoc_include}} (an ANCHOR block in "
+            "check_doc_code_copies: bind the listing with {{#include}} (an ANCHOR block in "
             "the source), lower the ledger count for a conversion (docs/GATE-CONTRACT.md §Counts), "
             "or mark an intentionally abridged/paraphrased block `(illustrative)`",
             file=sys.stderr,
