@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 250" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="Two front ends, GBNF text and JSON Schema, compile to the same rule programs, which run on one pushdown automaton that produces the token mask and advances its state.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig38-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">TWO FRONT ENDS, ONE ENGINE</text>
+  <rect class="fig-card" x="40" y="52" width="240" height="40"/>
+  <text class="fig-t" x="56" y="77">GBNF text</text>
+  <rect class="fig-card" x="40" y="112" width="240" height="40"/>
+  <text class="fig-t" x="56" y="137">JSON Schema (JSON)</text>
+  <path class="fig-edge" d="M280 72 H 310"/>
+  <path class="fig-edge" d="M280 132 H 310"/>
+  <path class="fig-edge" d="M310 72 V 132"/>
+  <path class="fig-edge" d="M310 102 H 348" marker-end="url(#fig38-arrow)"/>
+  <rect class="fig-alt" x="350" y="80" width="250" height="44"/>
+  <text class="fig-t" x="366" y="100">rule programs (bytecode)</text>
+  <text class="fig-s" x="366" y="116">the only shape the engine sees</text>
+  <text class="fig-s" x="350" y="146">compiled once per request</text>
+  <path class="fig-edge" d="M600 102 H 638" marker-end="url(#fig38-arrow)"/>
+  <rect class="fig-alt" x="640" y="80" width="150" height="44"/>
+  <text class="fig-t" x="656" y="100">pushdown</text>
+  <text class="fig-t" x="656" y="116">automaton</text>
+  <path class="fig-edge" d="M715 124 V 158" marker-end="url(#fig38-arrow)"/>
+  <rect class="fig-card" x="560" y="160" width="230" height="44"/>
+  <text class="fig-t" x="576" y="180">token mask + state advance</text>
+  <text class="fig-s" x="576" y="196">one mask per automaton state</text>
+  <text class="fig-s" x="40" y="230">The mask path never learns which front end asked: both compile to the same bytecode, so one engine serves both.</text>
+</svg>

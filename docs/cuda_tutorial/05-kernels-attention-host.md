@@ -567,20 +567,9 @@ at `fa_prefill_kv` (`attention_prefill.cu:141`). Two payoffs we have already met
 decode graph can be allocated once and replayed (§3.5), and attention never
 needs a host round trip to learn where the history ends.
 
-```
-  decode step, one layer (all CUDA, no host copies)
-  rms_norm ──concat matmul──▶ [q | k | v] (pool buf)
-                                 │ attn_bias_rope_store_f32:
-                                 │  bias+RoPE q,k; K,V scattered at the resolved row
-                                 ▼
-  ┌─────────────────────┐  ┌─────────────────────┐
-  │ kv.{layer}.k region │  │ kv.{layer}.v region │  persistent (never freed)
-  │ [n_ctx][nkt] f16    │  │ [n_ctx][nkt] f16    │
-  └─────────┬───────────┘  └──────────┬──────────┘
-            │ gqa_attn_split reads rows 0..pos
-            ▼
-      attention output ──▶ wo matmul ──▶ next layer
-```
+<figure class="book-figure">{{#include ../figures/42-decode-no-host-copy.svg}}</figure>
+
+*Figure 42.1 - one decode step of one layer stays on the device: the fused kernel writes K and V at the resolved row, and attention reads the prefix.*
 
 **f16 KV: half the bytes, same addresses.** The per-engine `kv_layout` tag
 (`cuda_backend.rs:68`, the `KV_LAYOUT_*` code) is fixed when the backend is built from the

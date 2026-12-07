@@ -48,11 +48,9 @@ loop kt:  stage(kt+1 → buf^1)   ── concurrent with the line below ──�
 
 Drawn as a timeline (each cell is one critical-path segment; the two rows are concurrent activities on the same SM):
 
-```
-r38 single-buffer:  ─[stage 0]─🚧─[compute 0]─🚧─[stage 1]─🚧─[compute 1]─🚧─
-r39 double-buffer:  ─[stage 0]─🚧─[compute 0]─🚧─[compute 1]─🚧─[compute 2]─🚧─
-                          [stage 1 ]─[stage 2 ]─[stage 3 ]      ← riding on the compute segments
-```
+<figure class="book-figure">{{#include ../figures/43-double-buffer.svg}}</figure>
+
+*Figure 43.1 - the same stages single- and double-buffered: the second row takes the stage segments out from between the computes.*
 
 In r38's timeline, stage and compute alternate in exclusive possession; in r39 the compute segments stretch out (covering the stages), and total time ≈ stage(prologue) + Σ compute, not Σ(stage + compute).
 
