@@ -32,46 +32,41 @@ count = 2
 reason = "tutorial page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
-path = "docs/debug-dump.md"
-count = 1
-reason = "a legacy listing copied from the source; bind it when the file is next edited"
-
-[[doc]]
 path = "docs/inference_e2e_walkthrough/03-model-dispatch-weights.md"
 count = 2
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/04-tokenizer-template.md"
-count = 7
+count = 2
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/08-scheduler-execute.md"
-count = 10
+count = 7
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/10-cpu-matmul-kernels.md"
-count = 16
+count = 14
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/11-attention-vecops-kv.md"
-count = 8
+count = 7
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/12-sampler.md"
-count = 11
+count = 7
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/14-metal-backend.md"
-count = 21
+count = 9
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"
 
 [[doc]]
 path = "docs/inference_e2e_walkthrough/15-cuda-backend.md"
-count = 13
+count = 9
 reason = "walkthrough page: the listing is teaching material copied from the source; bind it when the page is next edited"

@@ -287,38 +287,11 @@ feeds `ctx` — a template that bloats the prompt bloats the KV allocation.
 The whole template stage in `crates/minfer-cli/src/main.rs` is deliberately small — read the template
 out of metadata, render, encode:
 
+<!-- source: crates/minfer-cli/src/main.rs -->
 ```rust
-// src/main.rs:1517-1548 — the whole CLI template stage
-let bos_text = tokenizer
-    .id_to_token
-    .get(tokenizer.bos_token as usize)
-    .map(|s| s.as_str())
-    .unwrap_or("");
-let processed = if no_template {
-    prompt.clone()
-} else {
-    match template::render_single_turn(
-        get_chat_template(gguf_model.parts[0].data()).as_deref(),
-        chat_template_override.as_deref(),
-        &prompt,
-        bos_text,
-    ) {
-        Ok(r) => {
-            if r.chatml_notice {
-                eprintln!("{}", template::CHATML_NOTICE);
-            }
-            r.text
-        }
-        Err(e) => {
-            eprintln!("Error: {}", e.message());
-            std::process::exit(1);
-        }
-    }
-};
-let input_ids = match tokenizer.encode_checked(&processed) {
-    Ok(ids) => ids,
-    Err(e) => refuse(e),
-};
+{{#include ../../crates/minfer-cli/src/main.rs:1516:1541}}
+...
+{{#include ../../crates/minfer-cli/src/main.rs:1544:1547}}
 ```
 Three branches, in priority order: `--no-template` bypasses everything and
 tokenizes the raw prompt (useful for base models and for comparing token
@@ -340,18 +313,13 @@ no methods, so the engine registers
 CPython semantics (`split`, `lstrip`/`rstrip`/`strip` with a *character set*,
 `replace`, `startswith`/`endswith`, `join`, `find`, …):
 
+<!-- source: src/template.rs -->
 ```rust
-// src/template.rs — the environment every render goes through
-fn environment_with(clock: impl Fn() -> CivilTime + Send + Sync + 'static) -> Environment<'static> {
-    let mut env = Environment::new();
-    env.set_unknown_method_callback(unknown_method);
-    env.add_filter("tojson", py_tojson);
-    env.add_function("raise_exception", |msg: String| -> Result<Value, Error> {
-        Err(Error::new(ErrorKind::InvalidOperation, msg))
-    });
-    ...
-    env
-}
+{{#include ../../src/template.rs:824:828}}
+...
+{{#include ../../src/template.rs:830:831}}
+...
+{{#include ../../src/template.rs:838:839}}
 ```
 
 The context exposes exactly what real chat templates expect: `messages`,
@@ -496,32 +464,15 @@ the merge table says.
 
 Then the merge loop itself:
 
+<!-- source: src/tokenizer.rs -->
 ```rust
-// src/tokenizer.rs (bpe_encode at :1736; the ignore_merges shortcut at :1809)
-loop {
-    // Find the best merge (lowest rank)
-    let mut best_rank: Option<usize> = None;
-    let mut best_idx: Option<usize> = None;
-
-    for i in 0..word.len().saturating_sub(1) {
-        let pair = (word[i].clone(), word[i + 1].clone());
-        if let Some(&rank) = self.merges.get(&pair) {
-            if best_rank.is_none() || rank < best_rank.unwrap() {
-                best_rank = Some(rank);
-                best_idx = Some(i);
-            }
-        }
-    }
-
-    if best_idx.is_none() {
-        break;
-    }
-
-    // Merge at best_idx
-    let idx = best_idx.unwrap();
-    let merged = format!("{}{}", word[idx], word[idx + 1]);
-    word.splice(idx..=idx + 1, std::iter::once(merged));
-}
+{{#include ../../src/tokenizer.rs:1740:1743}}
+...
+{{#include ../../src/tokenizer.rs:1745:1753}}
+...
+{{#include ../../src/tokenizer.rs:1755:1757}}
+...
+{{#include ../../src/tokenizer.rs:1759:1763}}
 ```
 
 Read it as: loop {scan every adjacent pair, keep the lowest-rank one, splice
@@ -541,32 +492,15 @@ it is not a hot path.
 
 #### 3.2.4 Decode: ids → bytes → streamed text
 
+<!-- source: src/tokenizer.rs -->
 ```rust
-// src/tokenizer.rs
-pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
-    let mut encoded = String::new();
-    for &id in ids {
-        if (id as usize) < self.id_to_token.len() {
-            let token = &self.id_to_token[id as usize];
-            encoded.push_str(token);
-        }
-    }
-
-    // Reverse byte-level encoding
-    let mut result = Vec::new();
-    for c in encoded.chars() {
-        if let Some(&b) = self.unicode_to_byte.get(&c) {
-            result.push(b);
-        } else {
-            // Fallback: encode the char as UTF-8
-            let mut buf = [0u8; 4];
-            let s = c.encode_utf8(&mut buf);
-            result.extend_from_slice(s.as_bytes());
-        }
-    }
-
-    result
-}
+{{#include ../../src/tokenizer.rs:2755:2755}}
+...
+{{#include ../../src/tokenizer.rs:2821:2827}}
+...
+{{#include ../../src/tokenizer.rs:2829:2840}}
+...
+{{#include ../../src/tokenizer.rs:2842:2843}}
 ```
 
 Two quiet robustness choices: out-of-range ids are skipped — a corrupted
@@ -596,26 +530,13 @@ lines). The sampled id first runs the stop-sentinel check, then is recorded
 for the penalty window (`generated.push` / `prev_tokens.push`,
 `src/engine/generate.rs:215-221`):
 
+<!-- source: src/engine/generate.rs -->
 ```rust
-// src/engine/generate.rs:349-370
-if special.is_stop(sampled.token_id) {
-    stopped_by_eog = true;
-    break;
-}
-generated.push(sampled.token_id);
-prev_tokens.push(sampled.token_id);
-
-// Stop-string detection on the FULL byte stream before emitting.
-full.extend_from_slice(&decode_bytes(tokenizer, sampled.token_id));
-if let Some(cut) = sampler::match_stop_suffix(&full, &stop_refs) {
-    full.truncate(cut);
-    if cut > emitted {
-        emit(&full[emitted..]);
-        emitted = full.len();
-    }
-    stopped_by_string = true;
-    break;
-}
+{{#include ../../src/engine/generate.rs:349:353}}
+...
+{{#include ../../src/engine/generate.rs:355:355}}
+...
+{{#include ../../src/engine/generate.rs:360:370}}
 ```
 
 `special` came from `model.special_tokens()`, and the engine loop calls

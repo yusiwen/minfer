@@ -121,17 +121,9 @@ placed *after* a synchronize.
 `split_graph` scans the node list in build order and cuts it every time the
 assigned backend changes. Each piece is a `Split`:
 
+<!-- source: src/graph/scheduler.rs -->
 ```rust
-// src/graph/scheduler.rs L22-32
-pub struct Split {
-    pub backend: BackendTag,
-    /// Node id range [start, end) in graph.nodes.
-    pub node_range: (usize, usize),
-    /// Nodes whose source values live on another backend (copied in).
-    pub inputs: Vec<NodeId>,
-    /// Nodes consumed by a later split on another backend (copied out).
-    pub outputs: Vec<NodeId>,
-}
+{{#include ../../src/graph/scheduler.rs:26:34}}
 ```
 
 A small ASCII example — three nodes assigned CPU → Metal → CPU:
@@ -309,20 +301,11 @@ Before the node loop, one backend-specific fast path: a captured CUDA Graph (a
 recording of *every kernel launch of this split*, replayable as a single
 launch) can replace the entire node walk:
 
+<!-- source: src/graph/scheduler.rs -->
 ```rust
-// src/graph/scheduler.rs:294-308 (cfg attributes abridged)
-let replayed = if capture || split.backend != BackendTag::CUDA {
-    false
-} else {
-    let c = alloc.cuda_mut().ok_or("CUDA backend not enabled")?;
-    c.graph_replay(graph.uid, split.node_range, graph.capture_nt_hint())
-};
-if replayed {
-    // the captured launch covers every node of this split (the
-    // boundary sync of the NEXT split still closes it out)
-    prev_backend = Some(split.backend);
-    continue;
-}
+{{#include ../../src/graph/scheduler.rs:295:300}}
+...
+{{#include ../../src/graph/scheduler.rs:303:308}}
 ```
 
 `true` = "I handled this split": the scheduler `continue`s past all of the
@@ -341,25 +324,9 @@ hook is all the scheduler sees.
 
 #### The node loop — three skip rules, then dispatch
 
+<!-- source: src/graph/scheduler.rs -->
 ```rust
-// src/graph/scheduler.rs:318-327 (input capture under trace omitted)
-if node.is_input() {
-    continue; // data pre-filled by the allocator
-}
-// dead nodes (no consumers, not outputs) get no buffer — the
-// fusion pass can orphan them (e.g. silu folded into SwiGLU);
-// they are skipped, not executed
-let Some(br) = alloc.node_buffer(id) else {
-    continue;
-};
-if br.backend != split.backend {
-    let op_full = format!("{:?}", node.op);
-    let op = op_full.split(['(', '{']).next().unwrap_or("?");
-    return Err(format!(
-        "node {id} ({op}) buffer on {:?} but executing split is {:?} (assignment/alloc mismatch)",
-        br.backend, split.backend
-    ));
-}
+{{#include ../../src/graph/scheduler.rs:322:338}}
 ```
 
 Three ways a node can be *not executed*, in order. First, **it is an input** —

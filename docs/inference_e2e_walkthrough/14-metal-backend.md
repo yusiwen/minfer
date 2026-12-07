@@ -117,50 +117,24 @@ And one negative entry, because it is the headline difference from doc 10: **the
 
 `MetalBackend` (`metal_backend.rs:104`) is a thin shell over the device singleton plus its own pool:
 
+<!-- source: src/graph/metal_backend.rs -->
 ```rust
-// src/graph/metal_backend.rs:
-pub struct MetalBackend {
-    state: &'static MpsState,
-    /// f32-element pool: id → shared MTLBuffer (size * 4 bytes)
-    pool: Vec<crate::metal::MetalBuffer>,
-    free: Vec<usize>,
-    /// P2/P3 capture staging: host-readable buffers written by per-split blits.
-    /// Only allocated while a trace/live capture is armed.
-    staging: Vec<crate::metal::MetalBuffer>,
-    free_staging: Vec<usize>,
-    ...
-    /// Pending command buffer for the current split. Stored as a leaked box
-    /// pointer (null = none) because MpsCommandBuffer is !Send/!Sync; all
-    /// access happens sequentially through &self/&mut self methods on the
-    /// scheduler thread, so the raw pointer is contained.
-    cb_ptr: *mut crate::metal::MpsCommandBuffer<'static>,
-}
-
-// Safety: every field is either owned (pool/free), a 'static reference
-// (MpsState is a Sync singleton), or the command-buffer pointer which is only
-// dereferenced inside &self/&mut self methods (sequential, single-threaded).
-unsafe impl Send for MetalBackend {}
-unsafe impl Sync for MetalBackend {}
+{{#include ../../src/graph/metal_backend.rs:104:112}}
+...
+{{#include ../../src/graph/metal_backend.rs:113:117}}
+...
+{{#include ../../src/graph/metal_backend.rs:142:142}}
+...
+{{#include ../../src/graph/metal_backend.rs:162:166}}
 ```
 
 Three fields carry the design. `state` is a `&'static MpsState` — the device layer is a process-wide singleton (`static MPS: OnceLock<Option<MpsState>>`, `src/metal/`), created once by `MpsState::init()` from `crates/minfer-cli/src/main.rs:627` before the model loads; every backend instance just borrows it. `pool`/`free` implement the `Backend` buffer-pool contract: `pool[id]` is a shared `MTLBuffer`, and `free` is the recycle list the allocator's liveness analysis drives (doc 07). `cb_ptr` is the oddest: the in-flight command buffer is stored as a raw pointer to a leaked `Box`, because the objc2 command-buffer type is `!Send`/`!Sync` and Rust's borrow checker would otherwise forbid the pattern *create the buffer on first op → keep appending on later ops → submit at the split end* while also letting `cb()` hand out a `&'static mut` that does not borrow `self` (so encode methods can still touch the pool). The comment block is the safety argument: all access is sequential through `&mut self` on the single scheduler thread. This is also why `unsafe impl Send/Sync` appears — Metal objects are thread-safe in reality, but objc2 cannot prove it, so the type asserts it with the reasoning written out (`src/metal/` says the same for `MpsState`).
 
 The command buffer is created lazily on the first op of a split:
 
+<!-- source: src/graph/metal_backend.rs -->
 ```rust
-// src/graph/metal_backend.rs:438 (`cb`)
-    /// The current split's command buffer (created on first op of a split).
-    /// The box is leaked, so the returned reference is 'static and does not
-    /// borrow `self` — callers can freely touch the pool afterwards.
-    fn cb(&mut self) -> &'static mut crate::metal::MpsCommandBuffer<'static> {
-        if self.cb_ptr.is_null() {
-            let cb = Box::new(self.state.cmd_buffer());
-            self.cb_ptr = Box::into_raw(cb);
-        }
-        // SAFETY: cb_ptr is null or points to a live box created here; all
-        // callers hold &mut self, so no concurrent mutation.
-        unsafe { &mut *self.cb_ptr }
-    }
+{{#include ../../src/graph/metal_backend.rs:435:446}}
 ```
 
 `MpsState::cmd_buffer()` (`src/metal/runtime.rs`) asks the device's command queue for a fresh `MTLCommandBuffer` and immediately opens a compute command encoder on it — so from the first `execute_node` of the split, every dispatch lands in one encoder. The `Drop` impl (`metal_backend.rs:`) flushes any never-submitted buffer so a dropped backend cannot leak an open encoder.
@@ -204,31 +178,13 @@ Two things to notice. The `dtype` checks are almost tautological — the graph's
 
 #### 3.2.3 The buffer pool: recycle vs fresh
 
+<!-- source: src/graph/metal_backend.rs -->
 ```rust
-// src/graph/metal_backend.rs:951 (`alloc_fresh`)
-    fn alloc_buffer(&mut self, size: usize) -> usize {
-        if let Some(idx) = self
-            .free
-            .iter()
-            .position(|&id| self.pool[id].length() as usize == size * 4)
-        {
-            return self.free.swap_remove(idx);
-        }
-        self.pool.push(self.state.new_f32_buffer(size));
-        self.pool.len() - 1
-    }
-
-    fn free_buffer(&mut self, id: usize) {
-        if !self.free.contains(&id) {
-            self.free.push(id);
-        }
-    }
-
-    fn alloc_fresh(&mut self, size: usize) -> usize {
-        // never recycled from the free list (see Backend::alloc_fresh)
-        self.pool.push(self.state.new_f32_buffer(size));
-        self.pool.len() - 1
-    }
+{{#include ../../src/graph/metal_backend.rs:929:939}}
+...
+{{#include ../../src/graph/metal_backend.rs:941:945}}
+...
+{{#include ../../src/graph/metal_backend.rs:951:955}}
 ```
 
 The recycle logic is an exact-size free-list search: reuse any dead buffer whose byte length matches `size × 4`, else allocate a new shared buffer. Since E4 S2 the allocator passes the node's size *class* as `size` (so buffers of one class are interchangeable), and a host write may address a window of a longer buffer (`write_host_window`); `write_host` keeps the exact-length contract for the persistent KV regions and staging. The reason `alloc_fresh` exists is written in the trait (§2.1): split-boundary staging buffers must not be recycled mid-execute, because the free list at that moment holds ids whose contents are still in flight (encoded kernels will write them later this same execute). Fresh buffers join the normal free list only when the whole graph is freed at rebuild. Note what is *not* here: no reference counting, no GPU-side allocator — the allocator of doc 07 does the liveness math and calls these methods; the backend just owns the bytes. Underneath, `new_f32_buffer` (`src/metal/runtime.rs`) is one call: `device.newBufferWithLength_options(size * 4, StorageModeShared)` — the unified-memory allocation that makes `read_host`/`write_host` plain views.
@@ -276,39 +232,11 @@ Every line here teaches the backend's shape. The weight arrives as `(buffer, byt
 
 The kernel side, `quant_matmul_f32_on_gpu_buf` (`src/metal/ops.rs`), is the three-tier dispatch of §2.5. Its head shows the tier decision and a GPU-safety guard:
 
+<!-- source: src/metal/ops.rs -->
 ```rust
-// src/metal/ops.rs (Q8_0 arm of the dispatch; guard + GEMM tier selection)
-        if matches!(
-            ttype,
-            TensorType::Q4_K | TensorType::Q5_K | TensorType::Q6_K
-        ) && id % 256 != 0
-        {
-            gpu_abort(&format!(
-                "matmul input dim id={id} is not 256-aligned for {ttype:?} (K-quant kernels use K/256 super-block floor)"
-            ));
-        }
-        match ttype {
-            TensorType::Q8_0 => {
-                if !force_matvec && Self::use_gemm(nt, od, BandArm::MultiOnly) {
-                    self.gemm_dispatch(
-                        &self.state.pl_q8_0_mm_f32,
-                        wb,
-                        w_off,
-                        x,
-                        x_off,
-                        out,
-                        od,
-                        id,
-                        nt,
-                    );
-                } else {
-                    self.enc.setComputePipelineState(
-                        &**(if nt > 1 {
-                            &self.state.pl_q8_0_f32_multi
-                        } else {
-                            &self.state.pl_q8_0_f32
-                        }),
-                    );
+{{#include ../../src/metal/ops.rs:273:281}}
+...
+{{#include ../../src/metal/ops.rs:290:311}}
 ```
 
 The guard is audit finding **M1** from `GPU_SAFETY.md` §3: the K-quant shaders compute super-block counts as `K/256` (integer floor), so a non-256-aligned `id` would *silently drop the tail elements* — wrong numbers, no fault. Rather than risk it, `gpu_abort` (`src/metal/`) prints the actual misaligned value plus the hint `"(force CPU with MINFER_DISABLE_MPS=1)"` and exits. The tier rule is `policy::gemm_preferred(nt, od, arm)` — `od >= 2048` and `nt` at or above the family's row floor (`nt >= 4`, or `nt >= 6` for Q4_K/Q6_K, whose matvec arm has the single-grid kernel) — which sends prefill-shaped work to the simdgroup GEMM (a 64×32 output tile per threadgroup amortizes the weight load across 2048 MACs); the band below it (`nt <= 8`) runs the single-token kernel with `grid.y = nt` for Q4_K/Q6_K since 2026-10-23 (`METAL_OPTIMIZATIONS.md` §0.6-§0.7), and `nt > 8` keeps `_multi`. Each per-type arm repeats this skeleton — buffer 0 = weights (with offset), buffer 1 = activations, buffer 2 = output, bytes 3 = `[od, id, nt]` params — with per-kernel threadgroup shapes tuned in the optimization campaign (#27's q4_K port is the headline: `METAL_OPTIMIZATIONS.md` records 7B `attn_q` going 70 → 265 GB/s effective).
@@ -345,39 +273,9 @@ These are audit findings **H1** (`GPU_SAFETY.md` §3): the attention kernels str
 
 The decode-fusion arms show why the graph's fused nodes exist. `Op::FusedQKV` (`metal_backend.rs:`) is two encodes for what unfused would be ten:
 
+<!-- source: src/graph/metal_backend.rs -->
 ```rust
-// src/graph/metal_backend.rs (`FusedQKV`) (head of the arm)
-            Op::FusedQKV { layer } => {
-                // #39: decode-only shape guard first — see the FusedFFN arm.
-                let nt = node.out_shape[1];
-                if nt != 1 {
-                    return Err(format!(
-                        "metal: {}: FusedQKV is decode (nt==1) only, got nt={nt}",
-                        node.name
-                    ));
-                }
-                let meta = match &node.meta {
-                    NodeMeta::FusedQkv(m) => m,
-                    other => return Err(format!("fused_qkv node missing FusedQkvMeta: {other:?}")),
-                };
-                let (wb, w_off) = self
-                    .state
-                    .weight_buf(&meta.qkv_weight)
-                    .ok_or_else(|| format!("qkv weight '{}' not on GPU", meta.qkv_weight))?;
-                let od_total = meta.nqt + 2 * meta.nkt;
-                // 1) concat matmul: x × [wq|wk|wv] → q|k|v concat buffer
-                cb.quant_matmul_f32_on_gpu_buf(
-                    &wb,
-                    w_off,
-                    meta.weight_ttype,
-                    self.buf(in_bufs[0].id),
-                    0,
-                    self.buf(out_buf.id),
-                    od_total,
-                    meta.in_dim,
-                    nt,
-                )
-                .map_err(|e| format!("metal: {}: {e}", node.name))?;
+{{#include ../../src/graph/metal_backend.rs:1758:1788}}
 ```
 
 The weight `blk.{i}.attn_qkv` was built at load time by `concat_rows` (`src/metal/`) — a byte-level row-major concatenation of the Q4_0-or-whatever blocks of `wq|wk|wv`, possible only when all three share a type and input dim. One matmul over the concat produces the `q|k|v` packed buffer; then step 2 (not shown) encodes `attn_bias_rope_store` — one kernel that adds the three biases, applies RoPE to q and k, and scatters k and v into the layer's KV regions at the current position. `FusedFFN` (`:738-787`) mirrors it for gate/up + an *in-place* swiglu (the shader reads gate rows `0..nf` and up rows `nf..2*nf` of the same buffer and writes back into the gate rows — the aliasing the `Backend` contract warned about). `FusedQkvNorm` (`:863-985`, Qwen3) inserts two in-place per-head RMSNorms between the concat matmul and a no-bias rope+store, reusing the `rms_norm_256` kernel with byte offsets into the concat buffer. Each fused arm ends the same way as the unfused ones: encode, `Ok(())`, no waiting — the win is fewer dispatches per decode step (10 → 2), which `METAL_OPTIMIZATIONS.md` §0.1 credits for part of the 0.5B decode gain.
@@ -386,40 +284,20 @@ The weight `blk.{i}.attn_qkv` was built at load time by `concat_rows` (`src/meta
 
 `MpsState::try_new` (`src/metal/runtime.rs`) is where the GPU is actually acquired, and its opening decides *participation*:
 
+<!-- source: src/metal/runtime.rs -->
 ```rust
-// src/metal/runtime.rs
-    pub fn try_new() -> Option<Self> {
-        if crate::config::get().disable_mps {
-            eprintln!("MPS: disabled by MINFER_DISABLE_MPS");
-            return None;
-        }
-        // dummy for non-macOS — never called due to cfg
-        #[cfg(not(all(target_os = "macos", feature = "metal")))]
-        return None;
-
-        #[cfg(all(target_os = "macos", feature = "metal"))]
-        {
-            let device = match MTLCreateSystemDefaultDevice() {
-                ...
+{{#include ../../src/metal/runtime.rs:103:110}}
+...
+{{#include ../../src/metal/runtime.rs:112:114}}
 ```
 
 `MINFER_DISABLE_MPS=1` returns `None` before anything GPU-ish happens — this is the documented force-CPU switch (`AGENTS.md` build table). Then: grab the default Metal device; optionally start an Xcode GPU capture (`MINFER_METAL_CAPTURE=1`, `src/metal/runtime.rs:`); load the shader library — the build precompiles `src/metal/kernels/` into a `metallib` at build time (llama.cpp-style, `src/metal/runtime.rs:`), falling back to a ~0.3-1 s *runtime* source compile when the toolchain was missing, with `MINFER_METALLIB_FILE` as a runtime override for A/B-ing compiler flags. Then comes the part that looks like boilerplate and is actually the capability table made real: 118 `get_pl("kernel_...")` calls (one `MetalComputePipelineState` per shader entry point — 3 matmul tiers × 8 quant types + f16/f32/bf16, 30 few-row MMA pipelines, 12 `get_rows` variants, 2 rms_norms, elementwise ops, 8 attention families (f32/f16, window/map included), store_kv × 3 (f32/f16/q8_0), the fused store kernels, warmup) — and any *missing kernel name* makes `try_new` return `None` here, so a shader typo degrades to CPU at startup, loudly printed ("`MPS: no function '...'`"), rather than faulting later. The regression test `metal_pipelines_compile` (`metal/tests.rs:293`) exists because of exactly that failure mode: *"a duplicate/missing kernel or a Metal compile error makes `MpsState::init` fall back to CPU silently, which looks like a 'GPU throttling' slowdown"* — the Q5_0 incident of 2026-08-06.
 
 Finally the state is built with the device, the **runtime-queried limits**, and the single command queue:
 
+<!-- source: src/metal/runtime.rs -->
 ```rust
-// src/metal/runtime.rs (fields that matter; the full struct init spans :2166-2240)
-            let dummy_buf = device
-                .newBufferWithLength_options((1) as usize, MTLResourceOptions::StorageModeShared)
-                .unwrap();
-            let m = MpsStateInner {
-                device: device.clone(),
-                max_threadgroup_memory: device.maxThreadgroupMemoryLength() as u64,
-                queue: device.newCommandQueue().unwrap(),
-                pl_q4_0_f32,
-                pl_q4_0_f32_multi,
-                pl_q4_0_mm_f32,
-                ...
+{{#include ../../src/metal/runtime.rs:324:333}}
 ```
 
 `max_threadgroup_memory` is the `GPU_SAFETY.md` §4 rule in code: *"device-specific thresholds … MUST be queried at runtime — never hardcoded."* Every dispatch that uses threadgroup scratch compares its need against this cached value first (the GEMM's 8 KB check at `src/metal/` is the worked example — §3.3). One `queue` serializes all of the engine's GPU work; `try_new` ends by printing the line every minfer-on-Mac user knows: `MPS: using Metal on Apple M4 Pro (unified: yes)` (`:2241-2249`).
@@ -460,39 +338,13 @@ The registration chain starts in the loader (doc 03). `load_tensor` (`models/qwe
 
 Registration happens *per tensor at parse time*, before any graph exists — which is what makes the §3.2.8 gate meaningful later. Before the tensors, though, the loader registers the **parts** — the mmap'd GGUF blobs themselves (`loader.rs:`, one `mps.register_part(part.data)` per file part, multi-part included):
 
+<!-- source: src/metal/runtime.rs -->
 ```rust
-// src/metal/runtime.rs (register_part core; warmup dispatch follows)
-    pub fn register_part(&self, data: &[u8], owner: crate::gguf::PartBytes) {
-        #[cfg(not(all(target_os = "macos", feature = "metal")))]
-        {
-            let _ = (data, owner);
-        }
-        #[cfg(all(target_os = "macos", feature = "metal"))]
-        {
-            if data.is_empty() {
-                return;
-            }
-            let base = data.as_ptr() as usize;
-            let mapped = owner.mapping().is_some();
-            ...
-            let buf = unsafe {
-                if mapped {
-                    let page = 16384; // macOS page size on Apple Silicon
-                    debug_assert!(base % page == 0, "mmap'd GGUF part not page-aligned");
-                    self.inner
-                        .device
-                        .newBufferWithBytesNoCopy_length_options_deallocator(
-                            NonNull::new(data.as_ptr() as *const std::ffi::c_void as *mut c_void)
-                                .unwrap(),
-                            (data.len() as u64) as usize,
-                            MTLResourceOptions::StorageModeShared,
-                            None,
-                        )
-                        .unwrap()
-                } else {
-                    ...
-                }
-            };
+{{#include ../../src/metal/runtime.rs:606:617}}
+...
+{{#include ../../src/metal/runtime.rs:626:640}}
+...
+{{#include ../../src/metal/runtime.rs:655:656}}
 ```
 
 `newBufferWithBytesNoCopy` is the whole zero-copy story in one call: Metal wraps an *existing* virtual-address range (the mmap of doc 02) as a GPU-visible buffer, with no copy — the hardware requirement is a **page-aligned base** (16 KB on Apple Silicon), which `mmap` guarantees and the `debug_assert` pins. The part is stored as `(base_ptr, len, buffer)`; then `register_weight` (`src/metal/runtime.rs`) resolves each weight by **pointer-range containment**: find the part whose range contains the weight's `data.as_ptr()`, and record `(part_buffer, ptr - base)` as the weight's `(buffer, offset)` — the offset that `execute_node` passes to `setBuffer_offset_atIndex` (§3.2.4). The fallback path (`MINFER_WEIGHT_COPY=1`, or a weight that somehow falls outside every part) copies into a fresh per-weight buffer at offset 0, so correctness never depends on the zero-copy path landing.
@@ -588,47 +440,15 @@ The submit itself (`metal_backend.rs:`) takes the leaked box back, calls `cb.sub
 
 `MpsCommandBuffer::submit` (`src/metal/ops.rs`) is the GPU-safety centerpiece — the fix for the incident that motivated `docs/GPU_SAFETY.md`:
 
+<!-- source: src/metal/encode.rs -->
 ```rust
-// src/metal/encode.rs (core; encoder-end at :1936-1938)
-        // dispatch_semaphore_t is already a reference-counted opaque pointer.
-        let sem = unsafe { dispatch_semaphore_create(0) };
-        let sem_val = sem as usize;
-
-        let blk = RcBlock::new(
-            move |_cb: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| unsafe {
-                dispatch_semaphore_signal(sem_val as *mut c_void);
-            },
-        );
-        unsafe {
-            self.cmd_buf.addCompletedHandler(RcBlock::into_raw(blk));
-        }
-        self.cmd_buf.commit();
-
-        // Bounded wait (10 s). If the GPU hangs (hardware fault), the completion
-        // handler never fires and we bail out instead of blocking forever.
-        let timeout = unsafe { dispatch_time(0, 10_000_000_000i64) }; // 10 s from now
-        let rc = unsafe { dispatch_semaphore_wait(sem, timeout) };
-        unsafe {
-            dispatch_release(sem);
-        }
-
-        if rc == 0 {
-            // Command buffer finished (possibly with an error status).
-            match self.cmd_buf.status() {
-                MTLCommandBufferStatus::Completed => Ok(()),
-                st => Err(format!(
-                    "Metal command buffer status={st:?}. recent dispatches: {}",
-                    self.recent_trace()
-                )),
-            }
-        } else {
-            // Timed out: the GPU did not complete the work.
-            Err(format!(
-                "Metal command buffer timed out after 10s (GPU hang). recent dispatches: {}",
-                self.recent_trace()
-            ))
-        }
-    }
+{{#include ../../src/metal/encode.rs:153:155}}
+...
+{{#include ../../src/metal/encode.rs:157:165}}
+...
+{{#include ../../src/metal/encode.rs:167:173}}
+...
+{{#include ../../src/metal/encode.rs:175:191}}
 ```
 
 Walk it as three defenses. **(1) A completion handler on a semaphore**: `addCompletedHandler` registers an Objective-C block that fires when the GPU finishes (or fails) the command buffer; the host sleeps on a `dispatch_semaphore` with a **10-second deadline** — `dispatch_semaphore_wait` returns non-zero on timeout instead of blocking forever. Before this hardening (`GPU_SAFETY.md` §2.1) the code waited `DISPATCH_TIME_FOREVER` and never checked status, so *"a single GPU fault would block minfer forever (and, since Metal clients share the GPU, could stall WindowServer → whole-machine freeze)"*. **(2) A status check**: even when the semaphore fires, the buffer's `MTLCommandBufferStatus` is verified — `Completed` means success; `Error` means a kernel faulted. **(3) A diagnosis trail**: both failure paths append `recent_trace()` — the ring of the last 16 dispatch labels recorded by `trace_op` when `MINFER_TRACE=1` (`src/metal/`) — so the error message names the kernel family that was last encoded. All three exist because the alternative (an unkillable hang, or an error with no clue) is disproportionately expensive on shared-GPU macOS. Note the return type: `Result<(), String>`, which `submit_pending` turns into `.expect(...)` — a submit failure *panics the run* rather than pretending it succeeded, the same fail-loud rule as `execute_node`'s `Err`s.
@@ -671,48 +491,17 @@ There is one more readback path, used only by the trace/viz tooling (`MINFER_TRA
 
 Every graph node ends in something like this — a Metal Shading Language function in `src/metal/kernels/`. RMSNorm (doc 11 §3.2.1) is the best first shader: short, and it shows every GPU-programming concept this backend uses:
 
+<!-- source: src/metal/kernels/norm_elementwise.metal -->
 ```metal
-// src/metal/kernels/norm_elementwise.metal — one threadgroup per row
-kernel void kernel_rms_norm_f32(
-    device const float * x       [[buffer(0)]],
-    device const float * w       [[buffer(1)]],
-    device       float * y       [[buffer(2)]],
-    constant    int    & d       [[buffer(3)]],
-    constant    float  & eps     [[buffer(4)]],
-    uint3 tgpig [[threadgroup_position_in_grid]],
-    uint3 tpitg [[thread_position_in_threadgroup]],
-    uint3 ntg   [[threads_per_threadgroup]]
-) {
-    int row = tgpig.x;
-    int d4 = d / 4;
-
-    device const float4 * x4 = (device const float4 *)(x + row * d);
-
-    float ss = 0.0f;
-    for (int i = tpitg.x; i < d4; i += 32) {
-        ss += dot(x4[i], x4[i]);
-    }
-    int rem = d - d4 * 4;
-    if (tpitg.x == 0) {
-        device const float * x_tail = x + row * d + d4 * 4;
-        for (int i = 0; i < rem; i++) ss += x_tail[i] * x_tail[i];
-    }
-    ss = simd_sum(ss);
-
-    float scale = 1.0f / sqrt(ss / (float)d + eps);
-
-    device float4 * y4 = (device float4 *)(y + row * d);
-    device const float4 * w4 = (device const float4 *)w;
-    for (int i = tpitg.x; i < d4; i += 32) {
-        y4[i] = x4[i] * scale * w4[i];
-    }
-    if (tpitg.x == 0) {
-        device const float * x_tail = x + row * d + d4 * 4;
-        device       float * y_tail = y + row * d + d4 * 4;
-        device const float * w_tail = w + d4 * 4;
-        for (int i = 0; i < rem; i++) y_tail[i] = x_tail[i] * scale * w_tail[i];
-    }
-}
+{{#include ../../src/metal/kernels/norm_elementwise.metal:5:16}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:18:18}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:20:29}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:31:31}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:33:44}}
 ```
 
 Beginner's decoder ring, line by line:
@@ -726,18 +515,15 @@ Beginner's decoder ring, line by line:
 
 The 256-thread sibling `kernel_rms_norm_f32_256` (`src/metal/kernels/norm_elementwise.metal`, dispatched by default — `rms_norm_256_enabled()`, ~2× faster per `METAL_OPTIMIZATIONS.md` #16) shows the *other* reduction tool, and the repo's most important GPU-safety rule in its natural habitat:
 
+<!-- source: src/metal/kernels/norm_elementwise.metal -->
 ```metal
-// src/metal/kernels/norm_elementwise.metal — two-barrier handshake across 8 simdgroups
-    ss = simd_sum(ss);
-
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tiisg == 0) {
-        shmem[sgitg] = ss;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    ss = shmem[tiisg];
-    ss = simd_sum(ss);
+{{#include ../../src/metal/kernels/norm_elementwise.metal:29:29}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:70:70}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:88:91}}
+...
+{{#include ../../src/metal/kernels/norm_elementwise.metal:93:94}}
 ```
 
 With 256 threads (8 simdgroups), one `simd_sum` is no longer enough: each simdgroup reduces its own 32 lanes, then lane 0 of each simdgroup publishes its subtotal into **threadgroup shared memory** (`shmem`, declared `[[threadgroup(0)]]`, 8 floats). The two `threadgroup_barrier`s are the handshake: the first guarantees `shmem` is zeroed/ready, the second guarantees *every* simdgroup's store landed before anyone reads. A `threadgroup_barrier` is a lane-count-wide rendezvous — **every** thread must arrive; if any lane took an early `return`, the rest would wait forever and the GPU would deadlock (the machine-freeze class from `GPU_SAFETY.md` §2.2). That is why the rule is "no early return past a `threadgroup_barrier`": guards must be expressed as *predication* (lanes run the code with harmless values, then skip their stores) rather than exits — exactly how this kernel and the attention kernels do it.
@@ -769,21 +555,9 @@ no f16 KV kernel).
 
 - **Never host-copy a GPU-pending buffer.** Shared memory makes every pool byte look readable at all times — but between `execute_node` and the split's submit, a buffer's *future* contents are still in flight. The Phase-3 KV-corruption bug (recorded in AGENTS.md core rule 5) came from exactly this: an in-place op's input was host-copied while the GPU had pending writes to it. The invariants that make the current code safe: inputs are host-written before their split encodes; outputs are read only after `synchronize`; and in-place GPU ops snapshot their input inside the backend when aliasing is not already guaranteed:
 
+<!-- source: src/graph/metal_backend.rs -->
 ```rust
-// src/graph/metal_backend.rs:618 (`copy_in`)
-    fn copy_in(&self, dst: usize, src: usize) {
-        // in-place-ish ops (silu/rope) may alias; snapshot to dst first
-        let src_buf = self.buf(src);
-        let dst_buf = self.buf(dst);
-        let n = (src_buf.length().min(dst_buf.length()) / 4) as usize;
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                src_buf.contents().as_ptr() as *const f32,
-                dst_buf.contents().as_ptr() as *mut f32,
-                n,
-            );
-        }
-    }
+{{#include ../../src/graph/metal_backend.rs:618:630}}
 ```
 
   The `Silu` and `RoPE` arms call this when `in_bufs[0] != out_buf` (e.g. `metal_backend.rs:`) — the allocator promised the alias is safe *for the same backend* (doc 07's sole-consumer rule), and this memcpy makes it byte-identical to executing in place, host-side or GPU-side.
