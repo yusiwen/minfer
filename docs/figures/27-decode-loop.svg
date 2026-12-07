@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 530" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One run: prefill builds the graph for all prompt tokens, the first decode step rebuilds it once for a single token, and every later step reuses the same graph with only the input data refreshed, until a stop gate ends the loop.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig27-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ONE RUN: ONE BUILD, ONE REBUILD, THEN REUSE</text>
+  <rect class="fig-alt" x="40" y="36" width="720" height="42"/>
+  <text class="fig-t" x="56" y="58">prompt "Hello" -&gt; tokenize -&gt; [ids: nt tokens]</text>
+  <text class="fig-s" x="56" y="74">the same ids serve as positions 0 .. nt-1</text>
+  <path class="fig-edge" d="M405 78 V 94" marker-end="url(#fig27-arrow)"/>
+  <rect class="fig-card" x="40" y="96" width="720" height="90"/>
+  <text class="fig-t" x="56" y="120">PREFILL - one call (doc 09)</text>
+  <text class="fig-s" x="56" y="140">graph built for n_tokens = nt (GraphType::Prefill)</text>
+  <text class="fig-s" x="56" y="158">inputs: token_ids = ids, positions = 0 .. nt-1</text>
+  <text class="fig-s" x="56" y="176">KV: nt slots filled per layer; output: logits for the LAST token</text>
+  <path class="fig-edge" d="M405 186 V 204" marker-end="url(#fig27-arrow)"/>
+  <text class="fig-s" x="418" y="200">sample -&gt; t1</text>
+  <rect class="fig-card" x="40" y="208" width="720" height="110"/>
+  <text class="fig-t" x="56" y="232">DECODE step 1 - THE REBUILD HAPPENS HERE, exactly once</text>
+  <text class="fig-s" x="56" y="252">n_tokens nt -&gt; 1, GraphType Prefill -&gt; Decode</text>
+  <text class="fig-s" x="56" y="270">the KV regions and the buffer pools survive the rebuild</text>
+  <text class="fig-s" x="56" y="288">inputs: token_ids = [t1], positions = [nt]</text>
+  <text class="fig-s" x="56" y="306">KV: t1 written at slot nt, attention reads 0 ..= nt; output: logits for t2</text>
+  <path class="fig-edge" d="M405 318 V 336" marker-end="url(#fig27-arrow)"/>
+  <text class="fig-s" x="418" y="332">sample -&gt; t2</text>
+  <rect class="fig-card" x="40" y="340" width="720" height="110"/>
+  <text class="fig-t" x="56" y="364">DECODE step 2, 3, ... - THE SAME GRAPH, zero rebuilds</text>
+  <text class="fig-s" x="56" y="384">try_reuse(params) answers true on every step</text>
+  <text class="fig-s" x="56" y="402">inputs refreshed: token_ids = [ti], positions = [nt+i-1]</text>
+  <text class="fig-s" x="56" y="420">one scheduler walk per step, one split walk per token</text>
+  <text class="fig-s" x="56" y="438">the cache grows by one slot per layer per step</text>
+  <path class="fig-edge" d="M760 364 C 796 380 796 424 762 440" marker-end="url(#fig27-arrow)"/>
+  <path class="fig-edge" d="M405 450 V 468" marker-end="url(#fig27-arrow)"/>
+  <text class="fig-s" x="418" y="464">until a stop gate fires</text>
+  <rect class="fig-card" x="40" y="472" width="720" height="42"/>
+  <text class="fig-t" x="56" y="498">stop gate: EOS, stop string, or generated == n_predict</text>
+</svg>

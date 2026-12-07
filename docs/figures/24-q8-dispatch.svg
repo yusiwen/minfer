@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 430" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One quantized matmul node: f32 activations are quantized once to Q8_0 blocks, the thread pool takes one output row per worker, and the inner loop is an int8 by int8 dot product of a weight row against a quantized activation row.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig24-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ONE MATMUL NODE, FROM F32 ACTIVATION TO F32 OUTPUT</text>
+  <rect class="fig-alt" x="40" y="56" width="520" height="42"/>
+  <text class="fig-t" x="56" y="76">x: [nt][id] f32</text>
+  <text class="fig-s" x="56" y="92">token-major, from the allocator's f32 pool (doc 07)</text>
+  <path class="fig-edge" d="M300 98 V 112" marker-end="url(#fig24-arrow)"/>
+  <rect class="fig-card" x="40" y="114" width="520" height="30"/>
+  <text class="fig-t" x="56" y="134">quantize_row_q8_0_buf</text>
+  <text class="fig-s" x="580" y="134">K-quant weights use q8_k here</text>
+  <path class="fig-edge" d="M300 144 V 158" marker-end="url(#fig24-arrow)"/>
+  <rect class="fig-alt" x="40" y="160" width="520" height="42"/>
+  <text class="fig-t" x="56" y="180">x_q: [nt][id] int8 blocks + f16 scale per block</text>
+  <text class="fig-s" x="56" y="196">34 B per 32 values, 306 B per 256</text>
+  <path class="fig-edge" d="M300 202 V 216" marker-end="url(#fig24-arrow)"/>
+  <rect class="fig-card" x="40" y="218" width="520" height="30"/>
+  <text class="fig-t" x="56" y="238">cpu_quant_matmul -> thread pool</text>
+  <text class="fig-s" x="580" y="238">mm_rows: one row per worker</text>
+  <path class="fig-edge" d="M300 248 V 262" marker-end="url(#fig24-arrow)"/>
+  <rect class="fig-alt" x="40" y="264" width="520" height="42"/>
+  <text class="fig-t" x="56" y="284">w row o: [id] quantized blocks</text>
+  <text class="fig-s" x="56" y="300">18/22/24/34/144/176/210 B per 32/256 values, by type</text>
+  <path class="fig-edge" d="M300 306 V 320" marker-end="url(#fig24-arrow)"/>
+  <rect class="fig-card" x="40" y="322" width="520" height="30"/>
+  <text class="fig-t" x="56" y="342">dot_&lt;T&gt;_q8_0(wrow, xrow)</text>
+  <text class="fig-s" x="580" y="342">the inner loop, per (output, token)</text>
+  <path class="fig-edge" d="M300 352 V 366" marker-end="url(#fig24-arrow)"/>
+  <rect class="fig-alt" x="40" y="368" width="520" height="42"/>
+  <text class="fig-t" x="56" y="388">out: [nt][od] f32</text>
+  <text class="fig-s" x="56" y="404">one float per (token, output row); scales folded in per block</text>
+</svg>

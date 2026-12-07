@@ -14,14 +14,9 @@ Doc 05 built the layer as a graph; docs 08–10 executed its matmuls. What is le
 
 For a beginner, the mental model of one decoder layer is:
 
-```text
-h ──► RMSNorm ──► [W_q W_k W_v matmuls] ──► RoPE(q, k) ──► store K,V into the cache
-                                                                │
-              ┌─────────────────────────────────────────────────┘
-              ▼
-   attention: each query token reads the cached K/V of its allowed prefix
-              ──► [W_o matmul] ──► (+ residual) ──► RMSNorm ──► FFN ──► (+ residual) ──► h'
-```
+<figure class="book-figure">{{#include ../figures/25-attention-stage.svg}}</figure>
+
+*Figure 25.1 - one decoder layer in two rows: this chapter owns every op between and around the matmuls, and attention is the one op whose inputs reach across positions.*
 
 This document walks the four mechanisms in order: RMSNorm (§3.2.1), RoPE (§3.2.2), the KV store/load pair (§3.2.3), and attention (§3.2.4), each with the actual code and a worked numeric example. Everything here is the **CPU** implementation; the GPU backends run the same math with different execution models (docs 14/15).
 
