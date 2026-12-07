@@ -610,16 +610,34 @@ The fix is mechanical, because mdBook 0.4.37 supports anchor includes: wrap the 
 `// ANCHOR: <name>` / `// ANCHOR_END: <name>` and write
 
     ```rust
-    \{{#rustdoc_include ../../src/…:name}}
+    \{{#include ../../src/…:name}}
     ```
 
 in the page. The leading `\` is mdBook's escape: without it the preprocessor runs this *example*
 too and fails on a file that does not exist
-([#780](https://github.com/yusiwen/minfer/issues/780)). `rustdoc_include`, not `include`, because
-`scripts/check_figures.py` claims every plain include for figures (it failed this repository's build
-with `E203` the first time). The included text is the file's own bytes, so a rename, a reorder or a
-rewrite appears in the book without anyone re-copying it — and a renamed anchor is a build failure,
-which is the loud half.
+([#780](https://github.com/yusiwen/minfer/issues/780)).
+
+`include`, not `rustdoc_include`: in mdBook 0.4.37 `rustdoc_include` **ignores** the `:anchor` and
+`:start:end` modifiers and renders the whole file inside a doctest wrapper — measured on 2026-12-07
+at `2e56524`, the two `rustdoc_include` blocks on chapter 15 had grown to 1,067 lines and ~49 KB
+each. Plain
+`include` resolves the anchor and renders only that range. `scripts/check_figures.py` used to claim
+every plain include for figures; since #912 it owns SVG includes only, and a `.rs` include is checked
+for existence but not wrapped in a `<figure>`.
+
+The included text is the file's own bytes, so a rename, a reorder or a rewrite appears in the book
+without anyone re-copying it. A renamed **anchor**, however, is *not* a build failure in mdBook
+0.4.37: it silently renders nothing (measured in #911 — the block vanished, the build stayed green).
+A migration to includes therefore needs an include-anchor gate; until #911 lands one, a new include
+must be verified by hand.
+
+`scripts/check_doc_includes.py` (#911) is that gate. It reads every unescaped `{{#include}}`, resolves
+the path relative to the page, and requires `:name` to be a complete `// ANCHOR: name` /
+`// ANCHOR_END: name` pair in the target, or `:start[:end]` to satisfy
+`1 <= start <= end <= lines`. An image include is left to `check_figures.py` (existence only here).
+The escaped `\{{#include ...}}` is documentation, not a directive. It exists because the failure it
+guards is silent: a refactor that renames an anchor removes the listing from the page and no
+existing gate — including the book build — says a word.
 
 That half was quiet until [#780](https://github.com/yusiwen/minfer/issues/780): mdBook 0.4.37 reports
 an unresolvable include as an `[ERROR]` line on stderr, leaves the directive in the rendered page, and
