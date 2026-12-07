@@ -191,13 +191,9 @@ value as a small integer relative to that scale. Two block shapes exist:
 The canonical example is Q4_0. Its 32 values are stored in 18 bytes — an `f16`
 (2-byte) scale plus 16 bytes holding 32 4-bit nibbles:
 
-```text
-BlockQ4_0 (18 bytes)                      value ≈ d × (q − 8)
-┌─────────────┬───────────────────────────────┐
-│ d : f16 (2B)│ qs : 16 bytes = 32 × 4 bits   │
-└─────────────┴───────────────────────────────┘
-  18 × 8 / 32 = 4.5 bits per weight
-```
+<figure class="book-figure">{{#include ../figures/16-q4-0-block.svg}}</figure>
+
+*Figure 16.1 - one Q4_0 block: a 2-byte f16 scale then 16 bytes of 4-bit quants, two per byte, so 32 weights in 18 bytes or 4.5 bits per weight.*
 
 The layouts are `repr(C)` structs in `block.rs` mirroring llama.cpp's
 `ggml-common.h` — `BlockQ4_0 { d: Fp16, qs: [u8; 16] }` (lines 51–56) — with
