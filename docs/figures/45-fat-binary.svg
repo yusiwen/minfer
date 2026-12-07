@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 262" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One nvcc invocation embeds native SASS for every probed architecture from sm_70 to sm_121, plus backward PTX for compute 70 and 72 so an older card can JIT forward, and PTX for the highest arch so a newer GPU can JIT.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-grid  { stroke: var(--quote-border, #274357); stroke-width: .75; opacity: .65; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <text class="fig-cap" x="40" y="20">ONE NVCC RUN, MANY TARGETS</text>
+  <text class="fig-t" x="40" y="66">native SASS</text>
+  <rect class="fig-alt" x="120" y="46" width="620" height="34"/>
+  <text class="fig-s" x="130" y="68">one -gencode per probed arch</text>
+  <text class="fig-s" x="120" y="96">sm_70</text>
+  <text class="fig-s" x="740" y="96" text-anchor="end">sm_121</text>
+  <text class="fig-t" x="40" y="140">PTX</text>
+  <rect class="fig-card" x="120" y="120" width="120" height="34"/>
+  <text class="fig-s" x="130" y="142">compute_70/72</text>
+  <rect class="fig-card" x="540" y="120" width="200" height="34"/>
+  <text class="fig-s" x="550" y="142">compute_&lt;highest&gt;</text>
+  <text class="fig-s" x="250" y="142">an older card JITs forward</text>
+  <text class="fig-s" x="540" y="176">a newer GPU JITs from here</text>
+  <text class="fig-s" x="40" y="212">The candidate list is probed at build time with a one-line dummy kernel: an arch this toolkit does not accept fails its</text>
+  <text class="fig-s" x="40" y="230">probe and is skipped, so one list works on every CUDA version. The floor is sm_70, not Pascal - the prefill GEMM</text>
+  <text class="fig-s" x="40" y="248">needs WMMA tensor-core intrinsics, which Volta introduced.</text>
+</svg>

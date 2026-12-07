@@ -161,6 +161,10 @@ Both quantized families follow the same algebra — walkthrough doc 10 §2.4
 if the pairing is not reflexive yet — but they sit at opposite ends of the
 `nt` axis:
 
+<figure class="book-figure">{{#include ../figures/46-nt-kernel-switch.svg}}</figure>
+
+*Figure 46.1 - one nt axis, three kernels: the single-row dot, the token loop for 2-8, and the tensor-core tile from 9 up, split by the mma output tile's 16 rows.*
+
 - **MMVQ** (decode, `nt == 1`): quantize the single activation row to int8
   once (a 40-byte-per-block "pad40" layout), then each weight block's packed
   nibbles form an integer dot with the int8 activation values via `__dp4a` —

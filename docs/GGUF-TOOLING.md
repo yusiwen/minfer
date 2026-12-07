@@ -109,6 +109,10 @@ it does not add row padding. A tensor of type `T` with row length `ne[0]`:
 | `Q6_K` | 210 | 256 | `ne[0]/256 × 210` | `ql[128]` (16 sub-blocks of 16, `L[j+l]&0xF` / `L[j+l+64]&0xF` low, `L[j+l+32]`/`L[j+l+96]` high), `qh[64]` (the 2 high bits of each of the four 32-element quarters, shifted 0/2/4/6), `scales[16]: i8`, `d: f16` |
 | `Q2_K`/`Q3_K`/`Q8_K` and every I-quant | — | — | — | copied verbatim (rewrite/split only; **no encoder**) |
 
+<figure class="book-figure">{{#include figures/49-q6-k-block.svg}}</figure>
+
+*Figure 49.1 - a Q6_K super-block to scale: 128 bytes of low nibbles, 64 of high bits, 16 int8 sub-block scales and one f16 super-scale, 210 bytes for 256 weights.*
+
 The writer validates that `ne[0] % blck_size == 0`, that every dimension is
 ≥ 1, that names are unique and < 64 bytes, and that the provider hands it
 exactly `nbytes` — a short or long payload is a loud error, never a file whose
