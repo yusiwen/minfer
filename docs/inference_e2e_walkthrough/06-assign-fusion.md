@@ -197,22 +197,9 @@ old `silu` node — it merely stops referencing it. The node becomes an **orphan
 and the *next* stage (the allocator, doc 07) gives orphans no buffer, so the executor skips them
 (§3.4). The pass itself stays a pure op-substitution:
 
-```
-BEFORE (silu and mul are two nodes, two intermediate buffers)
+<figure class="book-figure">{{#include ../figures/20-ffn-fusion.svg}}</figure>
 
-  normed ──► MatMul(ffn_gate) ──► Silu ──┐
-                                         ├──► Mul ──► MatMul(ffn_down)
-  normed ──► MatMul(ffn_up) ─────────────┘
-
-AFTER (silu folded into SwiGLU; the Silu node is orphaned)
-
-  normed ──► MatMul(ffn_gate) ───────────┐
-                                         ├──► SwiGLU ──► MatMul(ffn_down)
-  normed ──► MatMul(ffn_up) ─────────────┘
-
-  Silu out: [nt, nf] buf written+read     Silu: still in the node list, but
-  Mul  out: [nt, nf] buf written          orphaned → no buffer → never runs
-```
+*Figure 20.1 - the SwiGLU rewrite: the two matmuls meet in one node, the Silu node is left orphaned, and one [nt, nf] buffer stops being written.*
 
 The matcher's exact logic (`fusion.rs:`, read in full in §3.2):
 
@@ -237,14 +224,9 @@ together with its capability tag.
 
 For contrast, the *builder-built* decode fusion (not this pass) collapses ten nodes into two:
 
-```
-DECODE (nt == 1, GPU, fuse_qkv on) — built by GraphBuilder, not by FusionPass
+<figure class="book-figure">{{#include ../figures/20-qkv-fusion.svg}}</figure>
 
-BEFORE:  MatMul(wq) ─ Add(bq) ─ RoPE ─┐
-         MatMul(wk) ─ Add(bk) ─ RoPE ─┼─ KvcacheStore   ⇒  10 dispatches / layer
-         MatMul(wv) ─ Add(bv) ────────┘
-AFTER:   FusedQKV(concat matmul W_qkv) ── attn_bias_rope_store   ⇒  2 dispatches / layer
-```
+*Figure 20.2 - the builder-built decode fusion: ten dispatches per layer become two, because one kernel does the bias, the rope and the KV store.*
 
 ### 2.4 The gating story: who may fuse what
 
