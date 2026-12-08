@@ -32,6 +32,12 @@ the earlier four are enough for the fits below. **The µs column is within-run o
 showed these absolute numbers inflate ~3.5× against a different lock, so nothing here is compared to
 llama.cpp.
 
+> **Erratum (2026-12-09, record 139):** the rule derived below ("only fewer sectors moves the wall") was
+> **falsified by intervention**. Cutting the A half's global-load sectors **33 %** on every class (record
+> 139, bit-exact) moved the wall **0.2 %** (0.9982×), so the two fits here are *cross-class correlations*,
+> not causal coefficients: the wide classes both read more sectors and do more mma work. The capture below
+> remains the reference for the counter *counts*; the inference from them does not stand.
+
 ## 2. The two fits
 
 | relation | fit | residual over the four measured points |

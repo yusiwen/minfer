@@ -297,6 +297,7 @@
         - [136 — #871/#894: the counter baseline, and why instructions are not an independent lever](./cuda_optimization_steps/136-prefill-gemm-counter-baseline.md)
         - [137 — #894 task 1: llama.cpp re-measured on our protocol — 4.22× fewer sectors](./cuda_optimization_steps/137-llama-vs-minfer-sectors.md)
         - [138 — #894 candidate 1: the cluster-shared B panel, costed and not taken](./cuda_optimization_steps/138-cluster-candidate-feasibility.md)
+        - [139 — #894 candidate 2: A-side panel staging — sectors −33 %, wall flat, and record 136's rule falsified](./cuda_optimization_steps/139-panel-a-staging-neutral.md)
 
 # Sampling and Chat Templates
 
