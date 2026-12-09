@@ -1,8 +1,18 @@
 #!/usr/bin/env python3
-# Vendored from the `mdbook-figures` skill (v1.1.0, scripts/figcheck.py). Only this header is
-# added: every rule, message and CLI flag below is upstream's, so a fix can be taken from there
-# without a merge. The checker's own fixtures live beside it in scripts/check_figures_tests.py,
-# and `check-docs` runs both (`--root . --strict`, then the tests).
+# Vendored from the `mdbook-figures` skill (its `scripts/figcheck.py`, v1.1.0). The rules, messages and
+# CLI flags below are upstream's, **plus two local rules that upstream's copy does not have** — both
+# exist because this repo uses `{{#include}}` for source excerpts far more than for pictures:
+#
+#   * an escaped `\{{#include ...}}` is documentation, never a directive (#780). GATE-CONTRACT.md
+#     documents the escape, so upstream's copy reports three phantom "missing file" findings on it.
+#   * only a `.svg` target is a figure. A source excerpt (`{{#include src/x.rs:anchor}}`) has its file
+#     checked for existence and nothing else, so E201/E203/W305 never fire on a code listing.
+#     Upstream's copy flags every fenced source excerpt as an unwrapped figure — 146 phantom findings
+#     on this book, which is how #931 was filed by mistake.
+#
+# **Re-copying upstream's file loses both rules**: re-apply them, or `check-docs` jumps from 0 to ~149
+# findings on pages that have no figure defect at all. Both rules have a fixture in
+# scripts/check_figures_tests.py, so a re-copy that drops either one turns the suite red first.
 #
 # Why the repo carries a copy instead of calling the skill: CI must run the version the repo
 # pins, and a self-contained repository is the only copy a runner can execute.
