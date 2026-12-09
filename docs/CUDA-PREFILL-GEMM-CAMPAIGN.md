@@ -30,6 +30,10 @@ interleaved runs, same-session `nsys` pairs.
 | norms + rope | 7.5 ms | ~4 ms | minfer ahead |
 | **wall** | **104.6 ms** | **252 ms** | llama **2.41×** |
 
+<figure class="book-figure">{{#include figures/150-cpg-gap-is-one-kernel.svg}}</figure>
+
+*Figure 150.1 - one `pp2048` pass on both engines: the bars differ by 147.4 ms, and the GEMM segment alone differs by 146.5 ms.*
+
 The gap is therefore **one kernel family**: `mmq_nt_kernel`, the int8 tensor-core GEMM that reads Q8_0
 weights. Everything else on that pass is at parity or better. Record
 [123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) split it per class (layer 0): minfer
