@@ -1,3 +1,20 @@
+# CUDA optimization — the campaign log
+
+> **Current state of the Q8_0 prefill GEMM campaign (2026-12-09).** The engine's small-model CUDA prefill
+> is **2.41×** behind llama.cpp end-to-end, and after attention reached parity (1.08× *ahead*) the whole
+> gap is one kernel family: the Q8_0 weight GEMM, **5.69× per launch** (162.0 vs 921.1 µs) and ~70 % of our
+> wall at `pp2048` on Qwen3-0.6B Q8_0 (record 122). Measured on the same protocol, llama.cpp moves
+> **4.22× fewer global-load sectors** for identical tensor-core math, and its instructions per sector are
+> *higher* than ours (4.25 vs 2.17) — so the gap is **bytes per output tile**, not instructions (record 137).
+> The campaign has since bought **+26.4 %** on that cell (8 448.8 → 10 677.7 tok/s) from the two chunk-major
+> planes and from staging-depth occupancy (records 126–131), all bit-identical. Three models of the
+> remaining bottleneck were then **falsified by intervention**: cutting instructions 20 % (record 133),
+> cutting global-load sectors **33 %** (record 139) and growing the token tile (record 135, −39 %) each
+> left the wall flat or worse. The surviving explanation is a **latency-bound kernel at a tile geometry
+> that is too small**, and the open work is the arithmetic that follows from it (row-axis tile growth,
+> 48-byte bank-conflict-free rows, panel-wide staging). Full argument, principles and the candidate list
+> with their ceilings: [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md).
+
 # CUDA Inference Path — Optimization History and Current State
 
 > **STATUS (2026-09-06, post-r60): history-organized reference.** This document

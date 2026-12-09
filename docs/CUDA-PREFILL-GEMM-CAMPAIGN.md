@@ -1,0 +1,323 @@
+# The Q8_0 prefill GEMM campaign — the problem, the principles, and what is left
+
+> **This page is the argument; the `cuda_optimization_steps/` records are the evidence.** It exists because
+> the gap below the records is not another measurement: it is a *model* — and three of the models this
+> campaign has held were falsified by its own interventions.
+>
+> Tickets: **[#871](https://github.com/yusiwen/minfer/issues/871)** (umbrella, open) →
+> [#882](https://github.com/yusiwen/minfer/issues/882) (closed, premise falsified) →
+> **[#894](https://github.com/yusiwen/minfer/issues/894)** (the structural scope, open). Sub-steps that
+> landed: [#878](https://github.com/yusiwen/minfer/issues/878) (fusion gating),
+> [#884](https://github.com/yusiwen/minfer/issues/884) (device-chosen staging depth).
+>
+> **Measurement stamp**: every number here is from the records listed in §8, taken on `dgxspark`
+> (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), on an idle device where the record says so.
+
+## 1. Where the gap is
+
+Record [122](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md) compared the engine against llama.cpp
+at **our** cell for the first time: `pp2048`, Qwen3-0.6B Q8_0, hd 128, llama's `ca3d5a3e1` build,
+interleaved runs, same-session `nsys` pairs.
+
+| slice (f16 KV, one pass) | llama.cpp | minfer | |
+|---|---:|---:|---|
+| attention per layer | 537.6 µs | **499.9 µs** | minfer **1.08× faster** |
+| attention per prompt | 15.1 ms (14.4% of its wall) | 14.0 ms (5.6%) | — |
+| **Q8_0 prefill GEMM, per launch** | **162.0 µs** | **921.1 µs** | llama 5.69× faster |
+| GEMM per prompt (193 launches) | 31.3 ms | 177.8 ms | llama 5.7× |
+| quantize prepass | 10.2 ms | 9.8 ms | parity |
+| swiglu | 8.8 ms | 9.6 ms | parity |
+| norms + rope | 7.5 ms | ~4 ms | minfer ahead |
+| **wall** | **104.6 ms** | **252 ms** | llama **2.41×** |
+
+The gap is therefore **one kernel family**: `mmq_nt_kernel`, the int8 tensor-core GEMM that reads Q8_0
+weights. Everything else on that pass is at parity or better. Record
+[123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) split it per class (layer 0): minfer
+246.8 / 271.9 / 271.9 / 249.1 / 240.6 / 240.6 / 248.4 µs against llama 60.7 / 60.3 / 65.0 / 52.2 / 51.2 /
+51.6 / 45.6 — **4.07×–5.44× per launch**, 4.68× per layer.
+
+**What the campaign then bought** (records [126](./cuda_optimization_steps/126-q80-gemm-chunk-major.md),
+[127](./cuda_optimization_steps/127-q80-gemm-a-chunk-major.md),
+[128](./cuda_optimization_steps/128-q80-gemm-fuse-policy.md),
+[129](./cuda_optimization_steps/129-mmq-kd4-occupancy.md),
+[131](./cuda_optimization_steps/131-mmq-kd2-four-blocks.md)): the wall went **8 448.8 → 10 677.7 tok/s**
+on this cell, **+26.4 %**, all bit-identical — ≈13 % from moving fewer bytes (the two chunk-major planes)
+and ≈12 % from occupancy (one → two → four resident blocks). That is real, and it is not close to the 4–5×.
+
+## 2. The counter baseline — and why it is not the answer
+
+Record [136](./cuda_optimization_steps/136-prefill-gemm-counter-baseline.md) captured all seven classes in
+one `ncu` run (`pp2048`, layer 0, current default `KD=2`):
+
+| class | grid | K | global-load sectors | instructions | µs (ncu-locked) |
+|---|---:|---:|---:|---:|---:|
+| `attn_q` | 32×32 | 1 024 | 20 447 232 | 44 302 336 | 807.3 |
+| `attn_k` | 32×16 | 1 024 | 10 223 616 | 22 151 168 | 444.0 |
+| `attn_v` | 32×16 | 1 024 | 10 223 616 | 22 151 168 | 423.5 |
+| `attn_o` | 32×16 | 2 048 | 20 447 232 | 43 909 120 | 787.2 |
+| `ffn_gate` | 32×48 | 1 024 | 30 670 848 | 66 453 504 | — |
+| `ffn_up` | 32×48 | 1 024 | 30 670 848 | 66 453 504 | — |
+| `ffn_down` | 32×16 | 3 072 | 30 670 848 | 65 667 072 | — |
+
+Record [137](./cuda_optimization_steps/137-llama-vs-minfer-sectors.md) re-took **llama.cpp's** counters on
+the same protocol (same `ncu` flags, same cell, the campaign anchor built locally):
+
+| | llama.cpp `mul_mat_q` | minfer `mmq_nt_kernel` | |
+|---|---:|---:|---:|
+| sectors, largest class | 4 849 664 | 20 447 232 | **4.22×** |
+| sectors, middle class | 2 424 832 | 10 223 616 | **4.22×** |
+| instructions, largest class | 20 615 168 | 44 302 336 | 2.15× |
+| **instructions per sector** | **4.25** | **2.17** | we are 2× tighter |
+
+So the instruction deficit is **not** a deficit — llama.cpp simply moves four times fewer sectors. That is
+the whole gap in one line: **bytes per output tile**.
+
+## 3. The three models this campaign held, and how each died
+
+| # | model of the bottleneck | the intervention | the measurement | verdict |
+|---|---|---|---|---|
+| 1 | **instruction stream** ("mma identical, total 2.22×, LSU 3.37×") | 4-byte `cp.async` for the A staging ([132](./cuda_optimization_steps/132-mmq-async-a-negative.md)); an 8-byte A-fragment read ([133](./cuda_optimization_steps/133-mmq-int2-a-negative.md)) | shared-load instructions **−20 %** (7 864 320 → 6 291 456), wall **flat** (0.9979×) | **falsified** — instruction count is not the binding resource |
+| 2 | **sector count** ("time ≈ 40 µs per 1 M sectors, so only fewer sectors can help") | stage the A plane as raw 40-byte blocks with 8-byte panel loads ([139](./cuda_optimization_steps/139-panel-a-staging-neutral.md)) | sectors **−33 % on every class** (20 447 232 → 13 631 488, …), wall **0.9982×**, instructions +12 % | **falsified** — the "40 µs per M sectors" fit was a *cross-class correlation*, confounded by the shapes |
+| 3 | **tile size** ("halve the `bx` panel re-reads with a 128-token tile") | `BI=128` ([135](./cuda_optimization_steps/135-mmq-bi128-negative.md)) | **0.61×** the wall; sectors on the profiled launch **3× worse**; registers 62 (no spill), occupancy unchanged | **falsified** — it inflates the *activation* panel, which is the larger term |
+
+Record [136](./cuda_optimization_steps/136-prefill-gemm-counter-baseline.md) carries the **erratum** for
+model 2: its counts stand, its inference does not. The honest state after these three is:
+
+> **The binding resource of this kernel is not one of the three quantities we can count** (instructions,
+> global-load sectors, tile dimensions). Every intervention that moved one of them either did nothing or
+> made it worse.
+
+The surviving candidate — argued in §4.4 and implied by record 139 — is that the kernel is
+**latency-bound at its current geometry**, and that the missing piece is a *validated* model, not another
+counter.
+
+## 4. The principles
+
+### 4.1 What a GEMM tile costs: arithmetic intensity, in our own units
+
+Take a tile of `M_t` tokens × `N_t` output rows, K along the contraction. One 32-element K-chunk of a
+Q8_0 weight costs **34 B per row**; one 32-value chunk of the pad40 activation plane costs **40 B per
+token**. For K = 1 024:
+
+- activation panel per token: `K/32 × 40 B = 32 × 40 = 1 280 B`;
+- weight panel per output row: `K/32 × 34 B = 32 × 34 = 1 088 B`;
+- **bytes per output element** ≈ `1 280 / N_t + 1 088 / M_t`.
+
+| tile (`M_t × N_t`) | A per output | B per output | total |
+|---|---:|---:|---:|
+| 64 × 64 (ours) | 20 B | 17 B | **37 B** |
+| 64 × 128 | 10 B | 17 B | **27 B** (−27 %) |
+| 128 × 64 | 20 B | 8.5 B | 28.5 B (−23 %) |
+
+This is the arithmetic of record 137's 4.22×. **Two different tiles can halve different halves of the
+traffic**: growing `N_t` amortises the *activation* panel, growing `M_t` amortises the *weight* panel. Which
+half dominates depends on the shape:
+`ffn_down` (K = 3 072) reads **491 KB of A against 209 KB of B per block**, so its activation panel is
+already the larger term — and that is exactly why record 135's `M_t → 128` (which grows the A panel) lost
+39 %, while the *untested* direction is `N_t → 128`.
+
+**Arithmetic intensity** is the reciprocal view: `2·M_t·N_t·K` int8 MACs over those bytes. At
+K = 1 024, our 37 B/output means **~17 MAC/B**; llama's 128-row panel shape is closer to 27 B/output, i.e.
+~23 MAC/B. On a machine whose balance point (peak MAC/s ÷ peak B/s) is far above both numbers, **both
+kernels are memory-side, and the smaller-tile one is more so** — that is the 4.22× in one sentence.
+
+### 4.2 Why the sector granularity matters: 34-byte and 40-byte blocks are sector-hostile
+
+The memory system moves in **32-byte sectors**. A Q8_0 weight block is 34 B and a pad40 activation block is
+40 B; neither is a multiple of 32, so **a block cannot be one sector** — read one block per 32-element
+chunk and you pay **two** sectors for 34–40 useful bytes (≈60–80 % efficiency), and the second sector's
+tail belongs to the *next* row, which a per-row gather cannot use.
+
+That is why the two chunk-major planes (records 126, 127) paid: they did not change the block size, they
+made **one chunk's blocks contiguous**, so consecutive rows' blocks share sectors and the request pattern
+becomes sequential instead of strided. Measured: **−10.9 % sectors per launch on every class** for the
+weight plane, the same for the activation plane, and **+12.9 % wall** in total.
+
+Coalescing has the same granularity. A warp that reads 32 consecutive 4-byte words covers 128 B = 4 sectors
+in one transaction; a warp that reads 4 bytes per row across 32 rows covers 32 sectors for 128 useful bytes.
+The second form is what a per-row gather does, and it is what panel-wide loads (llama's `mmq-load-tiles`)
+avoid.
+
+### 4.3 Shared memory → occupancy → latency hiding
+
+Our kernel's dynamic shared memory is a closed-form function of the staging depth `KD` and the tile:
+
+```
+smem(KD) = 2·KD·(M_t·WS + N_t·WS)·4      // A and B tiles, double-buffered, WS words per row
+         + 2·KD·M_t·4·5                 // A scales/sums (four planes, see the source)
+```
+
+with `WS = 9` words (8 payload + one bank-conflict padding word). Measured values: **94 208 B** at KD=8,
+**47 104 B** at KD=4, **23 552 B** at KD=2. The device's opt-in cap is **101 376 B per block**, so with
+`101 376 / smem(KD)` resident blocks:
+
+| KD | smem | blocks/SM | warps/SM (8 warps/block) | measured wall |
+|---:|---:|---:|---:|---:|
+| 8 | 94 208 B | 1 | 8 | 9 539.6 tok/s |
+| 4 | 47 104 B | 2 | 16 | 10 340.5 |
+| 2 | 23 552 B | 4 | 32 | 10 567.2 |
+
+Why more blocks is worth up to 8.5 %: staging a tile means issuing global loads and then *waiting* for
+them. A warp can only wait; a **different warp** can issue. With one block per SM there are 8 warps to hide
+a ~500-cycle global latency; with four there are 32. Little's law in its practical form: the bytes in flight
+needed to cover latency `L` at bandwidth `B` is `L·B`; with a fixed per-block staging size, more resident
+blocks is the only way to keep that many bytes in flight.
+
+The cap is why `KD=16` is *infeasible* rather than merely slow (record
+[124](./cuda_optimization_steps/124-q80-gemm-staging-depth.md): 188 416 B > 101 376 B), and why the
+device-chosen KD exists at all (record [130](./cuda_optimization_steps/130-mmq-kd-runtime-selection.md)):
+the best depth is a function of the device's cap and SM count, so the build asks the device at init.
+
+### 4.4 Latency-bound vs throughput-bound: the diagnosis, and our numbers
+
+- **Throughput-bound** shows `Memory Throughput` or `Compute (SM) Throughput` near 100 %, high achieved
+  occupancy, and stalls that shrink when traffic shrinks.
+- **Latency-bound** shows *low* achieved occupancy relative to theoretical, most issue cycles spent
+  stalled, and **no response to traffic reduction**.
+
+Our profile (`ffn_down`, `KD=2`, record 131 and 133):
+
+| metric | value |
+|---|---:|
+| Memory throughput | 76.9 % |
+| Compute (SM) throughput | 27.5 % |
+| Active warps per scheduler | **3.88** of 12 |
+| Eligible warps per scheduler | 0.19 |
+| Warp cycles per issued instruction | 28.67 |
+| Stall: **L1TEX scoreboard** | **49.4 %** of the issue cycles |
+| Stall: MIO (shared-memory queue) | 31.6 % |
+| Stall: barrier | 12.3 % |
+| Stall: LG throttle | 9.6 % |
+
+Two readings follow, and they are the heart of this page:
+
+1. **"Memory throughput 76.9 %" is not DRAM saturation.** It is the L1TEX/L2 path's utilization
+   *while only 3.88 warps of 12 are resident and 0.19 are eligible* — a queue that is busy because so few
+   warps feed it slowly, not because the DRAM is out of bandwidth.
+2. **A 33 % sector cut with a flat wall is the signature of latency** (record 139). If the kernel were
+   bandwidth-bound the sectors would have translated directly into time; if it were instruction-bound the
+   −20 % shared-load cut would have (record 133). Neither did.
+
+The consequence for the whole campaign: **cutting work is not the lever; adding concurrency or shortening
+the wait is.** That is why occupancy (records 129, 131) is the only intervention with a repeatable win, and
+why the two transport interventions were flat.
+
+### 4.5 Bank conflicts: the 32-bank arithmetic
+
+Shared memory is **32 banks × 4 bytes**. A warp's 32 lanes service in one cycle if their addresses hit
+distinct banks; a conflict serialises. For the mma fragment reads, a warp touches **eight rows** at once
+(`lane >> 2` selects the row, `lane & 3` the word), so the row *stride* decides the pattern:
+
+| layout | stride | bank of lane `(row, q)` | distinct for 8 rows? |
+|---|---:|---|---|
+| `MMQ_WS = 9` words (current fragment layout) | 36 B | `(9·row + q) mod 32` | **yes** — 9 is odd and coprime with 32 |
+| raw 40-byte blocks (record 139) | 40 B | `(10·row + 1 + q) mod 32` | **no** — `10·row` collides for rows 0 and 4, 1 and 5, … |
+| 48-byte padded rows (the untested probe) | 48 B | `(12·row + 1 + q) mod 32` | **yes** — `12·row` covers 0,12,24,4,16,28,8,20 for rows 0–7 |
+
+So `WS = 9` is not arbitrary: it is the smallest odd stride that keeps eight rows on distinct banks. Record
+139's raw panel kept the payload's 40-byte stride and thereby **reintroduced a 2-way conflict** exactly where
+the old layout avoided it — the most likely reason its 33 % sector win did not reach the wall.
+
+### 4.6 The tensor math is not the problem
+
+Both engines issue **1 572 864** mma instructions for the same launch (record 123) — the arithmetic is
+identical. Compute throughput sits at 27.5 %, so the tensor pipes are idle most of the time. This is worth
+stating plainly because it rules out the most common intuition ("our GEMM is slower because our math is
+slower"): *the math is the same; the feed is not.*
+
+### 4.7 The triangle: tile size ↔ smem ↔ occupancy
+
+Putting §4.1 and §4.3 together gives the trade that every probe has bumped into:
+
+```
+bigger tile  →  fewer bytes per output (§4.1)  but  more smem (§4.3)  →  fewer resident blocks  →  worse latency hiding
+```
+
+Worked examples from this campaign:
+
+| change | bytes/output | smem | blocks/SM | measured |
+|---|---|---|---|---|
+| baseline (64×64, KD=2) | 37 B | 23 552 B | 4 | 10 567 tok/s |
+| `M_t=128` (record 135) | 28.5 B | 37 888 B | 2 (16 warps) | **0.61×** |
+| `KD=4` (record 129) | 37 B | 47 104 B | 2 | 1.085× |
+| `KD=8` (record 129) | 37 B | 94 208 B | 1 | 0.925× |
+| `N_t=128` (untested) | 27 B | ~32 768 B | 3 | — |
+
+The one cell that has never been measured is the last: growing the **row** axis, which amortises the
+*activation* panel and costs less smem than growing the token axis (B's tile is `2·KD·N_t·WS`, but the A
+tile stays at `M_t=64`). It is the cell the arithmetic favours and the one record 135 accidentally argued
+against by testing the *other* axis.
+
+### 4.8 What llama.cpp does with these principles
+
+- **Tile**: 128 output rows per block (`mul_mat_q<8,128>`), i.e. the amortise-the-activation-panel direction
+  of §4.1.
+- **Staging**: panel-wide loads (`mmq-load-tiles.cuh`) — whole 32-element blocks per lane group, coalesced,
+  instead of a per-row gather, which is the §4.2 arithmetic.
+- **Schedule**: per-arch tile/occupancy configuration tables (`mmq-config-*.cuh`), chosen at runtime — the
+  same "ask the device" idea minfer adopted in record 130, but with the tile *and* the occupancy target as
+  the knobs, not just the staging depth.
+
+Its own structure, numerics and SASS census are in
+[LLAMA-CPP-MMQ-ANALYSIS.md](./LLAMA-CPP-MMQ-ANALYSIS.md); note that its §9–§10 contrast refers to minfer's
+**raw K-quant** kernel (`mmq_raw_wide_nt_kernel`), not to the Q8_0 kernel this page is about.
+
+## 5. Why each intervention failed, read through the model
+
+| intervention | what the model predicted | what happened | the model's explanation |
+|---|---|---|---|
+| 4-byte `cp.async` (132) | fewer instructions on the load path → faster | flat | it also *added* MIO-queue pressure (4-B copies per word) — the very resource 31.6 % stalled |
+| int2 fragment read (133) | 20 % fewer shared loads → faster | flat | the stall is *bandwidth* through the same queue, not issue count |
+| chunk-major planes (126, 127) | fewer sectors **and** sequential requests → faster | **+12.9 %** | both effects point the same way: fewer *and* better-shaped requests |
+| `BI=128` (135) | half the `bx` re-reads → faster | 0.61× | it grew the activation panel (§4.1's `M_t` column), which already dominates long-K shapes |
+| panel staging (139) | −33 % sectors → faster | flat | the sector win was real but the layout it forced reintroduced bank conflicts (§4.5) and left the latency structure untouched |
+
+The pattern: **only the intervention that improved the request *shape*** (contiguity) moved the wall; the
+ones that changed a *count* did not.
+
+## 6. What is left, with ceilings and bars
+
+| candidate | mechanism | ceiling | pre-registered bar |
+|---|---|---|---|
+| **48-byte padded A panel** | keeps record 139's −33 % sectors and removes the 10-word bank stride (§4.5); 12 288 B, four blocks still fit | the sector win, if the conflict hypothesis is right | **≥3 % wall** |
+| **`N_t = 128` (row axis)** | amortise the activation panel (§4.1); ~32 768 B → three blocks | −27 % bytes/output | **≥5 % wall** |
+| **B-side panel staging** | same as 139 but for the weight plane | the B share of the sectors | ≥3 % |
+| **cluster-shared B panel** | share one B tile across two blocks (`cluster.map_shared_rank`) | ≈ B share ≈ **1.3×** at best | rejected — requires a build-system change (record [138](./cuda_optimization_steps/138-cluster-candidate-feasibility.md)) |
+| **panel-wide data-flow rewrite** | llama's shape: `N_t=128` + coalesced panel loads (+`ldmatrix` for int8, which needs a b16 repack) | the 4.22× | the only path to the bulk; a rewrite, to be scoped separately |
+
+**The order the evidence supports**: 48-byte rows (cheap, tests the conflict hypothesis) → `N_t=128` (the
+arithmetic's favourite) → B-side → the rewrite. If the first two are flat again, the honest conclusion is
+that the binding resource is not in this list, and #894 should close with that verdict rather than another
+guess.
+
+## 7. Tickets and records
+
+- Umbrella: [#871](https://github.com/yusiwen/minfer/issues/871); structural scope:
+  [#894](https://github.com/yusiwen/minfer/issues/894); closed sub-steps:
+  [#882](https://github.com/yusiwen/minfer/issues/882) (premise falsified),
+  [#884](https://github.com/yusiwen/minfer/issues/884), [#878](https://github.com/yusiwen/minfer/issues/878).
+- Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
+  [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
+  [#865](https://github.com/yusiwen/minfer/issues/865).
+- Excluded by measurement: weight repacking ([#433](https://github.com/yusiwen/minfer/issues/433)), the p32
+  plane (record [125](./cuda_optimization_steps/125-q80-gemm-p32-plane.md)), `KD=16` (record
+  [124](./cuda_optimization_steps/124-q80-gemm-staging-depth.md)).
+- The evidence trail, in order: records [122](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md) →
+  [123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) → 124 → 125 → 126 → 127 → 128 → 129 → 130
+  → 131 → 132 → 133 → 134 → 135 → 136 → 137 → 138 → 139.
+
+## 8. How these numbers were taken
+
+- **Same protocol on both engines**: `ncu --kernel-name regex:<kernel> --launch-skip 0 --launch-count 7
+  --metrics gpu__time_duration.sum,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,smsp__inst_executed.sum`,
+  root plus the system loader, one `pp2048` pass, llama via `llama-bench -p 2048 -n 0 -r 1 -ub 2048 -fa on`.
+- **Absolute µs from `ncu` are not comparable across sessions** (record 123's erratum: the same command
+  shape reproduces 1.6–3.3× different numbers). Only *within-run* ratios and the wall are compared.
+- **Wall numbers** come from `bench -p 2048 -n 8 -r 3` on an idle device, as medians of alternating rounds,
+  and a change lands only if it clears its pre-registered bar with a same-binary A/B.
+- **Bit identity** is a gate, not a nicety: every landed step in this line passed
+  `cuda_prefill_mmq_parity` and a 65/65 dump comparison; every reverted one was bit-exact too, which is why
+  the verdicts are about performance and never about correctness.
+
+<- [Index of the step records](./cuda_optimization_steps/index.md) · [Backend design](./CUDA-BACKEND-DESIGN.md) ·
+[llama.cpp MMQ analysis](./LLAMA-CPP-MMQ-ANALYSIS.md)

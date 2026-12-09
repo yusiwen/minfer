@@ -153,6 +153,7 @@
 - [Metal Optimization](./METAL_OPTIMIZATIONS.md)
 - [CUDA Optimization](./CUDA_OPTIMIZATION.md)
     - [Overview & Index](./cuda_optimization_steps/index.md)
+- [The Q8_0 prefill GEMM campaign — problem, principles, what is left](./CUDA-PREFILL-GEMM-CAMPAIGN.md)
     - [Verification Methodology (capstone)](./cuda_optimization_steps/77-verification-methodology.md)
     - [Part I — Era A: Phase 7/8 foundations]()
         - [Phase 7 — CUDA backend: raw FFI device layer + graph backend 7a–7e (LANDED)](./cuda_optimization_steps/01-phase7-cuda-backend.md)
