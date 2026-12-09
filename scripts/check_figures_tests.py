@@ -254,6 +254,21 @@ class PageChecks(FigcheckTestCase):
         self.book.page("ch1.md", "# c\n\n{{#include figures/01-a.svg}}\n\n*Figure 1.1 - x*\n")
         self.assertCode("E201")
 
+    def test_source_include_is_not_a_figure(self) -> None:
+        # A `{{#include src/x.rs:anchor}}` is a code listing, not a figure: E201/E203 must not fire on
+        # it even though it is not wrapped in <figure> and has no caption (this repo includes source
+        # excerpts far more than pictures). Its target is still checked for existence, so a missing
+        # one is E202 and nothing else. The figure is present because the page checks only run when
+        # the book has at least one figure.
+        self.book.figure("01-a.svg", CLEAN_FIGURE)
+        self.book.write("src/foo.rs", "fn x() {}\n")
+        self.book.page("ch1.md", "# c\n\n```rust\n{{#include ../src/foo.rs:1:1}}\n```\n")
+        rep = self.book.report()
+        self.assertEqual(rep["errors"], [])
+        self.book.page("ch2.md", "# c\n\n```rust\n{{#include ../src/nope.rs:1:1}}\n```\n")
+        hits = self.assertCode("E202")
+        self.assertEqual(len(hits), 1)
+
     def test_escaped_include_is_example_text_not_an_include(self) -> None:
         # #780: a page documents the directive, and `\{{#include ...}}` is mdBook's escape
         # (it renders as text). It must not be judged as an include — no E201/E202/E203 — while
