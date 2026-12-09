@@ -11,7 +11,7 @@ The fifteen chapters each take one stage and show its real code and its real num
 truth about minfer, and none of them can be multiplied by hand. This chapter is the opposite trade:
 a toy model with eight dimensions, whose every step fits on a page, run through the *same* stages in
 the same order. The toy is a definition, not a model minfer loads — wherever a figure shows a toy
-number, it shows the real one beside it, and §5 lists what the toy leaves out.
+number, it shows the real one beside it, and §7 lists what the toy leaves out.
 
 ## 1. The toy model
 
@@ -97,7 +97,59 @@ The output is `id_tokens = [0, 1, 2]`. The real model runs the identical four st
 is bigger — 151,936 entries and the merge ranks that came out of training — and the merge loop is
 the excerpt in [04](04-tokenizer-template.md) §3.2.3.
 
-## 4. The shape sheet
+## 4. The weights, before any math
+
+Every matmul in §6 multiplies a vector by a *weight row*, and the engine never stores that row as
+eight f32 numbers. It stores one small scale for a block of values and then integers. The toy's block
+is eight values so the arithmetic fits on a line; the real block is 32.
+
+<figure class="book-figure">{{#include ../figures/30-quantized-weights.svg}}</figure>
+
+*Figure 30.3 - the weight row and the activation row quantized: one scale per row, an integer per value, the stored bytes, and the integer dot that scales back to the same answer the f32 rows give.*
+
+Read the figure as three steps:
+
+1. **One scale for the row.** `d = 0.5` is the row's largest magnitude divided by 7, so the largest
+   offset lands at `±7` and the stored code is `q = x / d + 8`, an integer in `0..15`.
+2. **Four bits per value, two bytes for the scale.** The toy row costs `2 + 4 = 6` bytes for 8
+   values, six bits per weight. The real `Q4_0` block is 32 values, `2 + 16 = 18` bytes, **4.5 bits
+   per weight** — the real ratio is better because the scale is amortised over four times as many
+   values.
+3. **The activation side is quantized too**, on the fly, to Q8_0: a scale and 32 int8 values per
+   block (`d_a = 0.25`, `q_a = 4 0 4 0 8 2 0 6` here). The kernel's inner loop is then an integer
+   dot product, `sum (q - 8) * q_a`, and the two scales are applied once at the end:
+   `6 * 0.5 * 0.25 = 0.75`, which is exactly what the f32 rows multiply to.
+
+The toy's numbers were chosen as multiples of their scales, so its round trip is lossless. The real
+one is not, and that loss is the trade the format makes: four bits per weight against a small
+rounding error. The storage layout, the kernel and the scale arithmetic are in
+[10](10-cpu-matmul-kernels.md); the struct is `block.rs`'s `BlockQ4_0` and the dot is
+`dot_q4_0_q8_0`.
+
+## 5. One layer is a node list
+
+The math above is what the engine *executes*, but not what it *builds*. The builder emits a list of
+nodes — one per operation, each with an output shape — and the scheduler then assigns each node a
+backend and cuts the list into runs. At toy size the list is twelve nodes and the whole run is a
+single split on the CPU; at real size it is the same list 24 times over.
+
+<figure class="book-figure">{{#include ../figures/30-one-layer-as-nodes.svg}}</figure>
+
+*Figure 30.4 - one pre-norm layer as the builder emits it: twelve nodes from the first norm to the final residual, each with the toy shape it produces.*
+
+Three things about that list are worth noticing, because they are decisions the series explains
+later and not implementation detail:
+
+- **The residual, not the normalised stream, is what flows forward.** `add(x, attn)` and
+  `add(h, ffn)` take the *un*-normalised input; that is what "pre-norm" means, and it is why the
+  norms appear twice as nodes rather than once as a formula.
+- **The topology depends only on the parameters**, not on the data: the same twelve nodes are built
+  for three tokens and for three hundred. That is what lets the graph be reused across decode steps
+  ([13](13-decode-loop-graph-reuse.md)).
+- **Nothing in the list says "CPU".** Backend assignment is a separate pass over the same list
+  ([08](08-scheduler-execute.md)); at toy size every node lands on the CPU, so the list is one split.
+
+## 6. The shape sheet
 
 What each later step produces, at toy size. The next sections fill in the numbers; this table is the
 contract they have to satisfy.
@@ -118,11 +170,11 @@ because there are 2 heads of 4, but K and V are only 4 wide because there is **o
 by both query heads. minfer's cache arithmetic is built on that ratio — the real model has
 `n_kv_embd = 128` against `n_embd = 896`, 7x narrower — and the toy keeps the same relation at 2x.
 
-## 5. What the toy hides
+## 7. What the toy hides
 
 | the toy | the real engine | where |
 |---|---|---|
-| f32 weights, 8 of them per row | Q4_0/K-quant blocks: 2-byte scale + nibbles, 4.5 bits per weight | 10 |
+| a block holds 8 values: 6 bytes, 6 bits per weight | a Q4_0 block holds 32: 18 bytes, 4.5 bits per weight | 10 |
 | one layer, run once | 24 layers, 28 matmuls each | 10, 11 |
 | the arithmetic, written out | the same math as graph nodes, built once and reused | 05-08 |
 | K/V rows written at `pos` | two persistent KV regions per layer, positions as data | 07, 09 |
@@ -133,13 +185,13 @@ by both query heads. minfer's cache arithmetic is built on that ratio — the re
 The chapter is not a substitute for those: it is the map you can keep in your head while you read
 them.
 
-## 6. Where this chapter sits
+## 8. Where this chapter sits
 
 - It is not a stage: the fifteen numbered chapters are the stages, and this one runs all of them at
   once on data small enough to check.
 - It reads in one pass (about fifteen minutes) before chapter 01; come back to it after 13 to see
   why the decode loop is the shape it is.
 - Every claim about the real model is the stage chapter's; every number here is the toy's own
-  definition, and §4 is the table that keeps the two apart.
+  definition, and §6 is the table that keeps the two apart.
 
 ← [Index](./index.md) · [01 — CLI args and model resolution](01-cli-args-model-resolution.md) →
