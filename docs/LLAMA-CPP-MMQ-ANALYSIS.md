@@ -410,7 +410,14 @@ schedule requires a **separate fixup pass** (+34 μs) to reorder fp partial sums
 **coupled to the ubatch shape** — `J=128` is chosen to minimize `ntx` for the 512-token ubatch, and
 `mul_mat_q_switch_J` picks the largest `J` that fits `ntiles_x` (mmq.cuh:1484-1500).
 
-## 9. Contrast with minfer's MMQ
+> **Scope note (2026-12-09):** §9 and §10 below contrast llama.cpp with minfer's **raw K-quant** kernel
+> (`mmq_raw_wide_nt_kernel`, the q4_K path of r13–r25). They do **not** describe the Q8_0 weight kernel
+> (`mmq_nt_kernel`) that the prefill campaign has been chasing since #871 — that kernel's structure, its
+> 4.22× sector gap and the falsified bottleneck models are in
+> [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md), whose §4.8 is the Q8_0 contrast.
+> The r13–r25 lever list in §10 (raw-nibble B, half2 rescale, warp shape) applies to the raw kernel only.
+
+## 9. Contrast with minfer's MMQ (the raw K-quant kernel — see the scope note above)
 
 The campaign's kernel is `mmq_raw_wide_nt_kernel<KDR>` (mmq_raw.cu:222):
 block 128 od × 128 tokens, warp = 16 od-rows × full 128-token tile, 8 A-frags + 2 B-frags = 16
@@ -446,7 +453,7 @@ binding resource is "more resident warps per SM", i.e. 2 blocks/SM, i.e. the sme
 86% (r23) memory-throughput GEMM illustrates the other half — the raw-byte B-stream (4.5 bit/weight)
 at high SOL is what beats an f16 16-bit stream by ~1.5×/MAC.
 
-## 10. Implications for a redesign
+## 10. Implications for a redesign (raw K-quant kernel — see the scope note at §9)
 
 The campaign's lever map (each family measured-closed in r13–r25) leaves exactly three untried, and
 all three are on the *occupancy* and *instruction-width* axes, not the memory/scheduling axes:
