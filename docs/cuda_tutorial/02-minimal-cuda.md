@@ -872,7 +872,7 @@ and bandwidth becomes the limit. The grid-size formula does not change; the
 regime does.
 
 **Launch overhead is the decode tax, and CUDA Graphs are the subtraction.**
-The D4-4 record in `docs/CUDA_OPTIMIZATION.md:153` ("§0 Master history table — the complete optimizat") measures what graph replay
+The D4-4 record in `docs/CUDA_OPTIMIZATION.md:170` ("§0 Master history table — the complete optimizat") measures what graph replay
 recovers at "~2 µs/launch" of graph gap; multiply by the ~100+ launches of a
 decode step (the same record's census) and you get hundreds of microseconds —
 a real fraction of a small-model decode step. That, not kernel bandwidth, is
