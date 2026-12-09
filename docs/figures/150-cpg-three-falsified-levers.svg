@@ -1,0 +1,40 @@
+<svg viewBox="0 0 800 306" role="img" aria-label="Three interventions and what each moved: cutting shared-memory instructions by 20 percent, cutting global-load sectors by 33 percent, and doubling the token tile each left the wall flat or worse (0.998, 0.998 and 0.61 times), so none of the three counted resources was the bottleneck.">
+<style>
+  .fig-t    { fill: var(--fg, var(--foreground, #24313d)); font-size: 12.5px; font-weight: 600; }
+  .fig-s    { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11.5px; opacity: .90; }
+  .fig-cap  { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+  .fig-card { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-axis { stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-flat { fill: #6f8496; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-worse { fill: #c4736a; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-chip { fill: #10151a; font-size: 12.5px; font-weight: 600; }
+</style>
+<text class="fig-cap" x="10" y="18">THREE MODELS / THREE INTERVENTIONS / THREE NULLS - RECORDS 133, 139, 135</text>
+<text class="fig-s" x="34" y="46">THE LEVER</text>
+<text class="fig-s" x="300" y="46">THE QUANTITY IT MOVED</text>
+<text class="fig-s" x="660" y="46" text-anchor="middle">THE WALL</text>
+<rect class="fig-card" x="24" y="56" width="752" height="44" rx="3"/>
+<text class="fig-t" x="34" y="76">4-byte cp.async + int2 fragment read</text>
+<text class="fig-s" x="34" y="92">records 132, 133</text>
+<text class="fig-s" x="300" y="76">shared-load instructions -20%</text>
+<text class="fig-s" x="300" y="92">7 864 320 -> 6 291 456 per launch</text>
+<rect class="fig-a-flat" x="612" y="66" width="96" height="24" rx="2"/>
+<text class="fig-a-chip" x="660" y="82" text-anchor="middle">0.998x flat</text>
+<rect class="fig-card" x="24" y="112" width="752" height="44" rx="3"/>
+<text class="fig-t" x="34" y="132">raw 40-byte panel staging</text>
+<text class="fig-s" x="34" y="148">record 139</text>
+<text class="fig-s" x="300" y="132">global-load sectors -33% on every class</text>
+<text class="fig-s" x="300" y="148">20 447 232 -> 13 631 488 (attn_q)</text>
+<rect class="fig-a-flat" x="612" y="122" width="96" height="24" rx="2"/>
+<text class="fig-a-chip" x="660" y="138" text-anchor="middle">0.998x flat</text>
+<rect class="fig-card" x="24" y="168" width="752" height="44" rx="3"/>
+<text class="fig-t" x="34" y="188">token tile 64 -> 128</text>
+<text class="fig-s" x="34" y="204">record 135</text>
+<text class="fig-s" x="300" y="188">sectors 3x worse on the profiled launch</text>
+<text class="fig-s" x="300" y="204">the activation panel doubles with the tile</text>
+<rect class="fig-a-worse" x="612" y="178" width="96" height="24" rx="2"/>
+<text class="fig-a-chip" x="660" y="194" text-anchor="middle">0.61x worse</text>
+<text class="fig-s" x="10" y="240">In all three the quantity moved and the wall did not follow. The page's section 3 reads that as: the</text>
+<text class="fig-s" x="10" y="258">binding resource is none of the three we can count - which is why the remaining candidates are</text>
+<text class="fig-s" x="10" y="276">structural (shared-memory layout, row-axis tile) and not another counter to drive down.</text>
+</svg>
