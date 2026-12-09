@@ -115,6 +115,7 @@
 # Inference E2E Walkthrough
 
 - [Overview & Index](./inference_e2e_walkthrough/index.md)
+- [One run by the numbers — a worked example](./inference_e2e_walkthrough/00-one-run-by-the-numbers.md)
 - [Part I — From CLI to weights]()
     - [CLI args and model resolution](./inference_e2e_walkthrough/01-cli-args-model-resolution.md)
     - [GGUF load](./inference_e2e_walkthrough/02-gguf-load.md)
