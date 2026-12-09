@@ -91,6 +91,10 @@ model 2: its counts stand, its inference does not. The honest state after these 
 > global-load sectors, tile dimensions). Every intervention that moved one of them either did nothing or
 > made it worse.
 
+<figure class="book-figure">{{#include figures/150-cpg-three-falsified-levers.svg}}</figure>
+
+*Figure 150.2 - the three interventions, side by side: each moved the quantity its model named, and none of them moved the wall.*
+
 The surviving candidate — argued in §4.4 and implied by record 139 — is that the kernel is
 **latency-bound at its current geometry**, and that the missing piece is a *validated* model, not another
 counter.
@@ -119,6 +123,10 @@ half dominates depends on the shape:
 `ffn_down` (K = 3 072) reads **491 KB of A against 209 KB of B per block**, so its activation panel is
 already the larger term — and that is exactly why record 135's `M_t → 128` (which grows the A panel) lost
 39 %, while the *untested* direction is `N_t → 128`.
+
+<figure class="book-figure">{{#include figures/150-cpg-tile-bytes-per-output.svg}}</figure>
+
+*Figure 150.3 - why two different tiles halve different halves of the cost: the activation strip is shared by N_t outputs, the weight strip by M_t tokens.*
 
 **Arithmetic intensity** is the reciprocal view: `2·M_t·N_t·K` int8 MACs over those bytes. At
 K = 1 024, our 37 B/output means **~17 MAC/B**; llama's 128-row panel shape is closer to 27 B/output, i.e.
