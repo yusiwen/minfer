@@ -23,6 +23,13 @@ or a quantized matmul.
 - Each doc must read standalone: repeating one paragraph of key background is
   fine; do not copy-paste large tables or code between docs.
 
+> **One exception**: `00-one-run-by-the-numbers.md` is not a stage document. It has no
+> `Stage` line and no fixed five-section order; its contract is instead the shape in that file —
+> the toy model and its weights, one section per step with the arithmetic written out, a
+> "what the toy hides" table naming every simplification, and a map from each step to the stage
+> chapter that owns it. It still ends with the nav line, still pins its tree, and still puts
+> figures through the same gate as every other page.
+
 ## Fixed per-doc structure (Markdown; order must not change)
 
 ```markdown

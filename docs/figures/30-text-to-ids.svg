@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 372" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="Text to ids on the toy model: the pre-tokenizer splits the prompt into three pieces, each piece is byte-encoded, the merge loop rebuilds it from characters using the toy's merge ranks, and each surviving piece is looked up in the eight-entry vocabulary to produce ids 0, 1 and 2.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-mono  { fill: var(--fg, #dce6f0); font-size: 11.5px; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig302-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">STEP 0: TEXT TO IDS, ON AN EIGHT-WORD VOCABULARY</text>
+  <rect class="fig-alt" x="40" y="38" width="300" height="38"/>
+  <text class="fig-t" x="56" y="62">"the cat sat"</text>
+  <text class="fig-s" x="190" y="62">one string in</text>
+  <path class="fig-edge" d="M190 76 V 92" marker-end="url(#fig302-arrow)"/>
+  <rect class="fig-card" x="40" y="94" width="300" height="66"/>
+  <text class="fig-t" x="56" y="114">pre-tokenizer</text>
+  <text class="fig-s" x="56" y="132">the leading space glues to the letters,</text>
+  <text class="fig-s" x="56" y="148">so the pieces are the / " cat" / " sat"</text>
+  <path class="fig-edge" d="M190 160 V 176" marker-end="url(#fig302-arrow)"/>
+  <rect class="fig-card" x="40" y="178" width="300" height="66"/>
+  <text class="fig-t" x="56" y="198">byte-encode</text>
+  <text class="fig-mono" x="56" y="216">the   -&gt;  t h e</text>
+  <text class="fig-mono" x="56" y="232">" cat" -&gt;  Ġ c a t</text>
+  <text class="fig-s" x="180" y="232">(space becomes Ġ)</text>
+  <text class="fig-mono" x="56" y="248">" sat" -&gt;  Ġ s a t</text>
+  <rect class="fig-alt" x="370" y="38" width="400" height="94"/>
+  <text class="fig-t" x="386" y="58">merge loop on the piece " cat"</text>
+  <text class="fig-mono" x="386" y="80">Ġ c a t</text>
+  <text class="fig-s" x="470" y="80">rank 2 joins (Ġ, c)</text>
+  <text class="fig-mono" x="386" y="100">Ġc a t</text>
+  <text class="fig-s" x="470" y="100">rank 3 joins (Ġc, a)</text>
+  <text class="fig-mono" x="386" y="120">Ġca t -&gt; Ġcat</text>
+  <text class="fig-s" x="470" y="120">rank 4 joins (Ġca, t)</text>
+  <path class="fig-edge" d="M190 244 V 262" marker-end="url(#fig302-arrow)"/>
+  <rect class="fig-card" x="40" y="264" width="730" height="94"/>
+  <text class="fig-t" x="56" y="284">vocabulary lookup: the toy's eight entries, stored in byte-encoded form</text>
+  <text class="fig-mono" x="56" y="308">id 0  "the"    id 1  "Ġcat"   id 2  "Ġsat"    id 3  "Ġon"</text>
+  <text class="fig-mono" x="56" y="328">id 4  "Ġmat"   id 5  "Ġa"     id 6  "Ġdog"    id 7  "&lt;|im_end|&gt;", special</text>
+  <text class="fig-s" x="56" y="348">the three pieces are entries 0, 1 and 2, so the run's input ids are [0, 1, 2]</text>
+</svg>

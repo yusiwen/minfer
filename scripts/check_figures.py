@@ -100,9 +100,13 @@ VERSION = "1.1.0"
 # SVG cannot typeset LaTeX (gamma lambda delta pi theta beta tau). Override per repo:
 #   --allow-chars ""            pure ASCII only
 #   --allow-chars "\u2014\u03bb"  just an em dash and lambda
+#: The repo's effective allowlist. `\u0120` (the byte-level encoding of a space) is the one
+#: addition to this vendored default: the tokenizer figures must show the same glyph the
+#: prose prints for a space inside a vocabulary entry, and a figure that renamed it would
+#: force the reader to translate between the page and the picture.
 DEFAULT_ALLOW_CHARS = (
     "\u2014\u2013\u2026\u2192\u2194\u25ba\u25b2\u2500\u2502\u250c\u2510\u2514\u2518"
-    "\u2705\u26a0\ufe0f\u274c\u2248\u03b3\u03bb\u03b4\u03c0\u03b8\u03b2\u03c4"
+    "\u2705\u26a0\ufe0f\u274c\u2248\u03b3\u03bb\u03b4\u03c0\u03b8\u03b2\u03c4\u0120"
 )
 
 SVG_INCLUDE = re.compile(r"\{\{#include\s+([^}]+?)\s*\}\}")

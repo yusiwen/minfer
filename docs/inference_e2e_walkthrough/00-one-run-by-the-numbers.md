@@ -1,0 +1,145 @@
+# 00 · One run by the numbers
+
+> **Scope**: the same run the other fifteen chapters take apart, done once on a model small enough to
+> check with a pen: three tokens in, one token out. Read this first if the shapes in the stage
+> chapters are still abstract; read it again afterwards to see the whole path in one place.
+> Lines verified at `2a281aa` (2026-12-09): this chapter quotes no `src/` line numbers, so the
+> pin only names the tree the toy's shape sheet was written against.
+
+The fifteen chapters each take one stage and show its real code and its real numbers
+(`n_embd = 896`, 14 query heads of 64, 24 layers, a 151,936-token vocabulary). Those numbers are the
+truth about minfer, and none of them can be multiplied by hand. This chapter is the opposite trade:
+a toy model with eight dimensions, whose every step fits on a page, run through the *same* stages in
+the same order. The toy is a definition, not a model minfer loads — wherever a figure shows a toy
+number, it shows the real one beside it, and §5 lists what the toy leaves out.
+
+## 1. The toy model
+
+| item | toy | real (Qwen2.5-0.5B) |
+|---|---|---|
+| prompt | `the cat sat` | 3 of `n_ctx` 4,096 positions |
+| vocabulary | 8 entries | 151,936 |
+| embedding width `d` | 8 | 896 |
+| attention | 2 query heads x 4 dims, **1** KV head (GQA, group 2) | 14 query heads x 64, 2 KV heads |
+| layers | 1 | 24 |
+| FFN | 8 → 16 → 8, SwiGLU | 4,864 |
+| positions | 6 | 4,096 |
+
+The eight vocabulary entries, in the byte-encoded form the model actually stores (§2.3 of
+[04](04-tokenizer-template.md) explains why a space is written `Ġ`):
+
+| id | stored | reads as |
+|---|---|---|
+| 0 | `the` | `the` |
+| 1 | `Ġcat` | ` cat` |
+| 2 | `Ġsat` | ` sat` |
+| 3 | `Ġon` | ` on` |
+| 4 | `Ġmat` | ` mat` |
+| 5 | `Ġa` | ` a` |
+| 6 | `Ġdog` | ` dog` |
+| 7 | `<|im_end|>` | a special token, matched whole |
+
+Two things the toy keeps from the real model because they change the arithmetic, not just the size:
+
+- **Pre-norm blocks, not post-norm.** A layer is `n = RMSNorm(x); h = x + Attn(n); m = RMSNorm(h);
+  out = h + FFN(m)`. The normalisation happens *before* each sub-layer and the residual carries the
+  un-normalised stream — this is Qwen2's shape and minfer's graph, and it differs from the widely
+  copied textbook diagram, which normalises after.
+- **SwiGLU, not ReLU.** The FFN computes `down(silu(gate(x)) * up(x))`: two 8→16 projections whose
+  product, not a bare activation, feeds the 16→8 one.
+
+## 2. The run on one page
+
+<figure class="book-figure">{{#include ../figures/30-one-run-on-a-page.svg}}</figure>
+
+*Figure 30.1 - the whole path at toy size: three pieces become three ids, one pre-norm layer turns them into three vectors, the output projection gives one score per vocabulary entry, the sampler picks one id, and the next step writes one more KV row and reuses the same graph.*
+
+The rest of this chapter walks that picture from the left. One section per step, each with the
+arithmetic written out, and each naming the stage chapter that owns it and the real number it
+becomes. Nothing here is measured: every toy number is a choice, and the point is that you can
+recompute it.
+
+## 3. Step 0 — text to ids
+
+<figure class="book-figure">{{#include ../figures/30-text-to-ids.svg}}</figure>
+
+*Figure 30.2 - text to ids at toy size: the pre-tokenizer cuts the prompt into three pieces, each piece is rebuilt from characters by the merge loop, and each surviving piece is looked up in the eight-entry vocabulary.*
+
+The prompt `the cat sat` is one string. Four steps turn it into `[0, 1, 2]` — the same four
+[04](04-tokenizer-template.md) documents at real size:
+
+1. **Special-token scan.** None of the three pieces is a special token, so nothing is consumed here.
+   In a chat run this is where `<|im_start|>` would become one id without ever reaching the merge
+   loop.
+2. **Pre-tokenize.** The `qwen2` rule glues a leading space to the letters that follow it, so the
+   pieces are `the`, `" cat"`, `" sat"`. A digit would be its own piece, which is why `2+2` costs
+   four ids in the real model (§2.3 of 04).
+3. **Byte-encode.** Printable ASCII maps to itself and a space maps to `Ġ`, so the second piece
+   becomes `Ġcat`. This is why the vocabulary stores `Ġcat` and not `" cat"`.
+4. **Merge, then look up.** The merge loop rebuilds each piece from single characters using the
+   toy's merge table:
+
+```text
+piece " cat"   chars   Ġ  c  a  t
+               rank 2  (Ġ, c)      -> Ġc a t
+               rank 3  (Ġc, a)     -> Ġca t
+               rank 4  (Ġca, t)    -> Ġcat        (no pair left: stop)
+               lookup  vocab["Ġcat"] = 1
+piece "the"    chars   t  h  e
+               rank 0  (t, h)      -> th e
+               rank 1  (th, e)     -> the         (no pair left: stop)
+               lookup  vocab["the"] = 0
+piece " sat"   the same three merges as " cat", with (Ġ, s), (Ġs, a), (Ġsa, t) at ranks 5, 6, 7
+               lookup  vocab["Ġsat"] = 2
+```
+
+The output is `id_tokens = [0, 1, 2]`. The real model runs the identical four steps; only the table
+is bigger — 151,936 entries and the merge ranks that came out of training — and the merge loop is
+the excerpt in [04](04-tokenizer-template.md) §3.2.3.
+
+## 4. The shape sheet
+
+What each later step produces, at toy size. The next sections fill in the numbers; this table is the
+contract they have to satisfy.
+
+| step | what it does | toy shape | real shape | stage chapter |
+|---|---|---|---|---|
+| 1 | embedding lookup: one row per id | `[3][8]` | `[3][896]` | 11 |
+| 2 | `RMSNorm`, then Q, K, V projections | `Q [3][8]`, `K/V [3][4]` | `Q [3][896]`, `K/V [3][128]` | 11 |
+| 3 | RoPE on q and k, then the KV write | `q,k` rotated in place | same buffers | 11 |
+| 4 | causal attention over positions `0..=pos` | scores `[3][3]`, out `[3][8]` | scores `[3][3]` per head | 11 |
+| 5 | `W_O`, residual, `RMSNorm`, SwiGLU FFN, residual | `[3][8]` | `[3][896]` | 10, 11 |
+| 6 | output norm and the vocabulary projection | logits `[3][8]` | logits `[3][151936]` | 11 |
+| 7 | sampler: top-k, softmax, one draw | 8 logits → 1 id | 151,936 → 1 id | 12 |
+| 8 | decode: one new row, same graph | KV `[4][4]` per region | KV `[4096][128]` per region | 07, 09, 13 |
+
+Two rows of that table are about the toy's *smallest* real difference from the textbook: Q is 8 wide
+because there are 2 heads of 4, but K and V are only 4 wide because there is **one** KV head shared
+by both query heads. minfer's cache arithmetic is built on that ratio — the real model has
+`n_kv_embd = 128` against `n_embd = 896`, 7x narrower — and the toy keeps the same relation at 2x.
+
+## 5. What the toy hides
+
+| the toy | the real engine | where |
+|---|---|---|
+| f32 weights, 8 of them per row | Q4_0/K-quant blocks: 2-byte scale + nibbles, 4.5 bits per weight | 10 |
+| one layer, run once | 24 layers, 28 matmuls each | 10, 11 |
+| the arithmetic, written out | the same math as graph nodes, built once and reused | 05-08 |
+| K/V rows written at `pos` | two persistent KV regions per layer, positions as data | 07, 09 |
+| 8 f32 logits in a table | 151,936 logits, 607 KB of f32, plus the sampler's whole gate chain | 12 |
+| one rebuild, one run | graph reuse keyed on `GraphParams`, one rebuild per run | 13 |
+| CPU, scalar, one thread | SIMD dots, a thread pool, Metal and CUDA backends | 10, 14, 15 |
+
+The chapter is not a substitute for those: it is the map you can keep in your head while you read
+them.
+
+## 6. Where this chapter sits
+
+- It is not a stage: the fifteen numbered chapters are the stages, and this one runs all of them at
+  once on data small enough to check.
+- It reads in one pass (about fifteen minutes) before chapter 01; come back to it after 13 to see
+  why the decode loop is the shape it is.
+- Every claim about the real model is the stage chapter's; every number here is the toy's own
+  definition, and §4 is the table that keeps the two apart.
+
+← [Index](./index.md) · [01 — CLI args and model resolution](01-cli-args-model-resolution.md) →

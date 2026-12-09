@@ -3,7 +3,9 @@
 This series follows **one real inference run** through the minfer engine, from
 the moment you type a prompt to the moment generated text streams out — one
 document per pipeline stage, each with the actual code, the data shapes at that
-point, and the reasoning behind every design choice.
+point, and the reasoning behind every design choice. One extra page,
+[00 · One run by the numbers](00-one-run-by-the-numbers.md), runs all the stages
+at once on a model small enough to compute with a pen.
 
 > **Who this is for.** You can read Rust, but you have never built an LLM
 > inference engine. Every concept (token, embedding, KV cache, attention,
@@ -53,6 +55,10 @@ macOS the same graph runs on Metal ([14](14-metal-backend.md)); with
 NVIDIA GPUs with int8 MMQ prefill and CUDA Graph replay
 ([15](15-cuda-backend.md)).
 
+The same run with pen-and-paper numbers — three tokens, eight dimensions, one layer — is
+[00 · One run by the numbers](00-one-run-by-the-numbers.md); read it first if the shapes
+below are still abstract.
+
 <figure class="book-figure">{{#include ../figures/14-walkthrough-acts.svg}}</figure>
 
 *Figure 14.1 - the fifteen chapters as four acts in reading order; the dashed arrows show where chapter 13 loops back to 09 and where 14 and 15 replace the CPU kernel chapters.*
@@ -79,6 +85,8 @@ NVIDIA GPUs with int8 MMQ prefill and CUDA Graph replay
 
 ## Reading orders
 
+- **First pass (about fifteen minutes)**: [00](00-one-run-by-the-numbers.md) on its own, then
+  the timeline below.
 - **Timeline (default)**: 01 → 15 in order; dashed arrows in the diagram show
   where 14/15 swap in for the CPU kernels and where 13 loops back to 09.
 - **"I only care about the graph"**: 05 → 06 → 07 → 08 → 13.
@@ -96,4 +104,4 @@ NVIDIA GPUs with int8 MMQ prefill and CUDA Graph replay
 - The series mirrors `docs/cuda_optimization_steps/` in form: numbered
   standalone docs + this index + the shared writing contract.
 
-← Start · [01 — CLI args and model resolution](01-cli-args-model-resolution.md) →
+← Start · [00 — One run by the numbers](00-one-run-by-the-numbers.md) →
