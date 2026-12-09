@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 420" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="The sampler on the toy's eight scores: softmax turns them into probabilities, top-k keeps the three largest, greedy takes the largest, and the chosen id joins the sequence for the next decode step, which writes one KV row and reuses the graph.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-mono  { fill: var(--fg, #dce6f0); font-size: 11.5px; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig308-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">THE SAMPLER, THEN THE LOOP</text>
+  <rect class="fig-card" x="40" y="36" width="730" height="66"/>
+  <text class="fig-s" x="56" y="58">the eight logits of the last position</text>
+  <text class="fig-mono" x="190" y="80" text-anchor="middle">0.000</text>
+  <text class="fig-mono" x="234" y="80" text-anchor="middle">0.215</text>
+  <text class="fig-mono" x="278" y="80" text-anchor="middle">0.258</text>
+  <text class="fig-mono" x="322" y="80" text-anchor="middle">3.944</text>
+  <text class="fig-mono" x="366" y="80" text-anchor="middle">0.402</text>
+  <text class="fig-mono" x="410" y="80" text-anchor="middle">0.300</text>
+  <text class="fig-mono" x="454" y="80" text-anchor="middle">0.343</text>
+  <text class="fig-mono" x="498" y="80" text-anchor="middle">0.386</text>
+  <text class="fig-s" x="56" y="96">softmax: subtract nothing here, the numbers are small; each entry becomes a probability</text>
+  <path class="fig-edge" d="M405 102 V 118" marker-end="url(#fig308-arrow)"/>
+  <rect class="fig-alt" x="40" y="120" width="730" height="66"/>
+  <text class="fig-s" x="56" y="142">the same eight entries as probabilities</text>
+  <text class="fig-mono" x="190" y="164" text-anchor="middle">0.016</text>
+  <text class="fig-mono" x="234" y="164" text-anchor="middle">0.020</text>
+  <text class="fig-mono" x="278" y="164" text-anchor="middle">0.021</text>
+  <text class="fig-mono" x="322" y="164" text-anchor="middle">0.848</text>
+  <text class="fig-mono" x="366" y="164" text-anchor="middle">0.025</text>
+  <text class="fig-mono" x="410" y="164" text-anchor="middle">0.022</text>
+  <text class="fig-mono" x="454" y="164" text-anchor="middle">0.023</text>
+  <text class="fig-mono" x="498" y="164" text-anchor="middle">0.024</text>
+  <path class="fig-edge" d="M405 186 V 202" marker-end="url(#fig308-arrow)"/>
+  <rect class="fig-card" x="40" y="204" width="730" height="106"/>
+  <text class="fig-s" x="56" y="226">top-k keeps the three largest: on 0.848, mat 0.025, im_end 0.024; the other five are dropped</text>
+  <text class="fig-mono" x="56" y="248">greedy pick: id 3, "on"  (temperature 0: the largest probability wins, no draw)</text>
+  <text class="fig-mono" x="56" y="268">sampled id 3 joins the sequence: the cat sat | on, and the KV gains row 3</text>
+  <text class="fig-s" x="56" y="290">with temperature above 0 the three kept probabilities are renormalised and one is drawn</text>
+  <path class="fig-edge" d="M405 310 V 326" marker-end="url(#fig308-arrow)"/>
+  <rect class="fig-alt" x="40" y="328" width="730" height="76"/>
+  <text class="fig-s" x="56" y="350">decode step 2: same graph, row 4 written, attention reads 0 ..= 4 -> "the" (id 0)</text>
+  <text class="fig-s" x="56" y="368">decode step 3: same graph, row 5 written, attention reads 0 ..= 5 -> "mat" (id 4)</text>
+  <text class="fig-s" x="56" y="386">then n_predict is reached and the loop stops: "the cat sat on the mat"</text>
+  <text class="fig-s" x="40" y="410">Real model: top-k 40 of 151,936, one graph rebuild at the first decode step, then reuse.</text>
+</svg>

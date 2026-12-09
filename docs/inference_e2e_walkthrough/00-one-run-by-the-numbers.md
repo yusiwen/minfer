@@ -11,7 +11,7 @@ The fifteen chapters each take one stage and show its real code and its real num
 truth about minfer, and none of them can be multiplied by hand. This chapter is the opposite trade:
 a toy model with eight dimensions, whose every step fits on a page, run through the *same* stages in
 the same order. The toy is a definition, not a model minfer loads — wherever a figure shows a toy
-number, it shows the real one beside it, and §9 lists what the toy leaves out.
+number, it shows the real one beside it, and §11 lists what the toy leaves out.
 
 ## 1. The toy model
 
@@ -215,7 +215,51 @@ Three consequences, and they are the reason this chapter spends a section on fou
   head; the real model caches `n_kv_embd = 128` floats per position per region, 24 KB for K and V
   across 24 layers at f32 ([11](11-attention-vecops-kv.md) does that arithmetic).
 
-## 8. The shape sheet
+## 8. The FFN, then one score per word
+
+`n2` is what the second half of the layer consumes. The toy's FFN is the real shape at quarter size:
+two projections from 8 to 16, a SiLU gate multiplied by the up projection, and one projection back to
+8 — then the residual, the final norm and the output projection.
+
+<figure class="book-figure">{{#include ../figures/30-ffn-and-logits.svg}}</figure>
+
+*Figure 30.7 - the FFN and the output projection at toy size: the two 8-to-16 projections, the SwiGLU product, the projection back to 8, the residual, the final norm, and the eight scores that end in a prediction.*
+
+Three things to read off it:
+
+- **Only four of the sixteen hidden units are non-zero**, because the toy's `W_gate` and `W_up` read
+  four dimension pairs and zero the rest. That is a legibility choice, not a property of SwiGLU: the
+  real FFN is 4,864 wide and every unit participates.
+- **The gate is what makes SwiGLU a gate.** `silu(gate) * up` — the same input, projected twice and
+  multiplied, so one half decides how much of the other half passes. A bare `ReLU` FFN (the textbook
+  version) would be one projection, an activation, one projection.
+- **The output projection is the vocabulary.** `logits = n2f . W_lm` gives one score per entry; the
+  largest is id 3, `on`. That is the whole of what the engine means by "predicting the next token":
+  a score per vocabulary entry, not a word.
+
+The three rows the toy produces for one run, in the shape the code prints them, are the reason the
+chapter has a §6, a §7 and this section at all: each is a different stage of the same eight numbers.
+
+## 9. The sampler, then the loop
+
+The last position's eight logits go through the sampler's gates and come out as one id. At toy size
+the chain is short enough to show every step:
+
+<figure class="book-figure">{{#include ../figures/30-sampler-and-loop.svg}}</figure>
+
+*Figure 30.8 - the sampler and the loop at toy size: softmax over the eight scores, top-k keeping three, the greedy pick, and three decode steps that reuse one graph and write one KV row each.*
+
+- **Softmax** turns the scores into probabilities; the largest is 0.848 for `on`.
+- **Top-k** keeps three of the eight and drops the rest — at real size it keeps 40 of 151,936.
+- **Greedy** takes the largest; with a temperature above zero the kept three are renormalised and one
+  is drawn instead. The toy's story only works with greedy or a fixed seed, which is why
+  [12](12-sampler.md) treats the draw as the one non-deterministic step.
+- **The loop** repeats the whole chapter three times, one KV row per step, and stops when the
+  configured token count is reached: `the cat sat on the mat`. The first decode step is also the one
+  place a run rebuilds the graph (three tokens to one); after that the same graph serves every step
+  ([13](13-decode-loop-graph-reuse.md)).
+
+## 10. The shape sheet
 
 What each later step produces, at toy size. The next sections fill in the numbers; this table is the
 contract they have to satisfy.
@@ -236,7 +280,7 @@ because there are 2 heads of 4, but K and V are only 4 wide because there is **o
 by both query heads. minfer's cache arithmetic is built on that ratio — the real model has
 `n_kv_embd = 128` against `n_embd = 896`, 7x narrower — and the toy keeps the same relation at 2x.
 
-## 9. What the toy hides
+## 11. What the toy hides
 
 | the toy | the real engine | where |
 |---|---|---|
@@ -251,13 +295,13 @@ by both query heads. minfer's cache arithmetic is built on that ratio — the re
 The chapter is not a substitute for those: it is the map you can keep in your head while you read
 them.
 
-## 10. Where this chapter sits
+## 12. Where this chapter sits
 
 - It is not a stage: the fifteen numbered chapters are the stages, and this one runs all of them at
   once on data small enough to check.
 - It reads in one pass (about fifteen minutes) before chapter 01; come back to it after 13 to see
   why the decode loop is the shape it is.
 - Every claim about the real model is the stage chapter's; every number here is the toy's own
-  definition, and §8 is the table that keeps the two apart.
+  definition, and §10 is the table that keeps the two apart.
 
 ← [Index](./index.md) · [01 — CLI args and model resolution](01-cli-args-model-resolution.md) →
