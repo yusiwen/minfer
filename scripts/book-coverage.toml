@@ -90,3 +90,7 @@ reason = "completed migration plan, kept as a repository artifact (#516)"
 [[exclude]]
 glob = "docs/METAL_OBJC-ECOSYSTEM.md"
 reason = "survey document, kept as a repository artifact (#516)"
+
+[[exclude]]
+glob = "docs/FIGURES-PLAN.md"
+reason = "figure plan for docs/CUDA-PREFILL-GEMM-CAMPAIGN.md (mdbook-figures): a to-do list for the author, not a page a reader should be handed"
