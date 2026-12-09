@@ -1,0 +1,40 @@
+<svg viewBox="0 0 800 372" role="img" aria-label="The remaining candidates, cheapest first: 48-byte padded rows and a row-axis tile are cheap probes with registered bars of 3 and 5 percent; B-side staging is a third probe; the cluster-shared panel is rejected because it needs a build-system change for at most 1.3x; the panel-wide data-flow rewrite is the only path to the 4.22x gap and is not scoped.">
+<style>
+  .fig-t    { fill: var(--fg, var(--foreground, #24313d)); font-size: 12.5px; font-weight: 600; }
+  .fig-s    { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11.5px; opacity: .90; }
+  .fig-cap  { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+  .fig-card { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-alt  { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-a-go   { fill: #3f8f6f; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-hold { fill: #6f8496; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-no   { fill: #c4736a; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-ink  { fill: #10151a; font-size: 11.5px; font-weight: 600; }
+</style>
+<text class="fig-cap" x="10" y="18">WHAT IS LEFT, CHEAPEST FIRST / BARS ARE PRE-REGISTERED, CEILINGS ARE ARITHMETIC</text>
+<rect class="fig-card" x="16" y="34" width="768" height="54" rx="3"/>
+<text class="fig-t" x="28" y="56">1. 48-byte padded A panel rows</text>
+<text class="fig-s" x="28" y="74">keeps record 139's -33 % sectors, removes the 10-word bank stride</text>
+<rect class="fig-a-go" x="560" y="48" width="212" height="26" rx="2"/>
+<text class="fig-a-ink" x="666" y="65" text-anchor="middle">bar >= 3 % wall</text>
+<rect class="fig-card" x="16" y="96" width="768" height="54" rx="3"/>
+<text class="fig-t" x="28" y="118">2. row-axis tile (N_t = 128)</text>
+<text class="fig-s" x="28" y="136">-27 % bytes per output at the same activation panel per block</text>
+<rect class="fig-a-hold" x="560" y="110" width="212" height="26" rx="2"/>
+<text class="fig-a-ink" x="666" y="127" text-anchor="middle">bar >= 5 % wall</text>
+<rect class="fig-card" x="16" y="158" width="768" height="54" rx="3"/>
+<text class="fig-t" x="28" y="180">3. B-side panel staging</text>
+<text class="fig-s" x="28" y="198">the weight half of the same mechanism</text>
+<rect class="fig-a-go" x="560" y="172" width="212" height="26" rx="2"/>
+<text class="fig-a-ink" x="666" y="189" text-anchor="middle">bar >= 3 % wall</text>
+<rect class="fig-card" x="16" y="220" width="768" height="54" rx="3"/>
+<text class="fig-t" x="28" y="242">4. cluster-shared B panel</text>
+<text class="fig-s" x="28" y="260">one B tile shared across blocks; ceiling ~ B's share, <= 1.3x</text>
+<rect class="fig-a-no" x="560" y="234" width="212" height="26" rx="2"/>
+<text class="fig-a-ink" x="666" y="251" text-anchor="middle">rejected: needs a build-system change</text>
+<rect class="fig-card" x="16" y="282" width="768" height="54" rx="3"/>
+<text class="fig-t" x="28" y="304">5. panel-wide data flow (llama's shape)</text>
+<text class="fig-s" x="28" y="322">coalesced whole-panel loads; the only path to the 4.22x</text>
+<rect class="fig-a-no" x="560" y="296" width="212" height="26" rx="2"/>
+<text class="fig-a-ink" x="666" y="313" text-anchor="middle">a rewrite, to be scoped</text>
+<text class="fig-s" x="16" y="362">The first two are cheap probes the counters justify; the last two are structural, and the fourth is rejected on cost.</text>
+</svg>

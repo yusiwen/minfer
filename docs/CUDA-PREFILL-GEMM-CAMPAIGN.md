@@ -179,6 +179,10 @@ a ~500-cycle global latency; with four there are 32. Little's law in its practic
 needed to cover latency `L` at bandwidth `B` is `L·B`; with a fixed per-block staging size, more resident
 blocks is the only way to keep that many bytes in flight.
 
+<figure class="book-figure">{{#include figures/150-cpg-occupancy-staircase.svg}}</figure>
+
+*Figure 150.5 - the measured curve: one, two and four resident blocks against the campaign's starting wall, with the first extra block worth 8.5% and the next two 2.2%.*
+
 The cap is why `KD=16` is *infeasible* rather than merely slow (record
 [124](./cuda_optimization_steps/124-q80-gemm-staging-depth.md): 188 416 B > 101 376 B), and why the
 device-chosen KD exists at all (record [130](./cuda_optimization_steps/130-mmq-kd-runtime-selection.md)):
@@ -236,7 +240,7 @@ the old layout avoided it — the most likely reason its 33 % sector win did not
 
 <figure class="book-figure">{{#include figures/150-cpg-bank-strides.svg}}</figure>
 
-*Figure 150.5 - the same warp access at the three strides: 3, 10 and 0 colliding banks, which is why WS = 9 existed, why the raw 40-byte panel is suspect, and why 48-byte rows are the probe.*
+*Figure 150.6 - the same warp access at the three strides: 3, 10 and 0 colliding banks, which is why WS = 9 existed, why the raw 40-byte panel is suspect, and why 48-byte rows are the probe.*
 
 ### 4.6 The tensor math is not the problem
 
@@ -262,6 +266,10 @@ Worked examples from this campaign:
 | `KD=4` (record 129) | 37 B | 47 104 B | 2 | 1.085× |
 | `KD=8` (record 129) | 37 B | 94 208 B | 1 | 0.925× |
 | `N_t=128` (untested) | 27 B | ~32 768 B | 3 | — |
+
+<figure class="book-figure">{{#include figures/150-cpg-tile-trade-map.svg}}</figure>
+
+*Figure 150.7 - the three tile choices on the two axes that matter: bytes per output against the activation panel each block must read. The untested row-axis tile is the only point that improves one without paying on the other.*
 
 The one cell that has never been measured is the last: growing the **row** axis, which amortises the
 *activation* panel and costs less smem than growing the token axis (B's tile is `2·KD·N_t·WS`, but the A
@@ -304,6 +312,10 @@ ones that changed a *count* did not.
 | **B-side panel staging** | same as 139 but for the weight plane | the B share of the sectors | ≥3 % |
 | **cluster-shared B panel** | share one B tile across two blocks (`cluster.map_shared_rank`) | ≈ B share ≈ **1.3×** at best | rejected — requires a build-system change (record [138](./cuda_optimization_steps/138-cluster-candidate-feasibility.md)) |
 | **panel-wide data-flow rewrite** | llama's shape: `N_t=128` + coalesced panel loads (+`ldmatrix` for int8, which needs a b16 repack) | the 4.22× | the only path to the bulk; a rewrite, to be scoped separately |
+
+<figure class="book-figure">{{#include figures/150-cpg-candidate-ladder.svg}}</figure>
+
+*Figure 150.8 - the five candidates, cheapest first, with each one's pre-registered bar or its rejection reason.*
 
 **The order the evidence supports**: 48-byte rows (cheap, tests the conflict hypothesis) → `N_t=128` (the
 arithmetic's favourite) → B-side → the rewrite. If the first two are flat again, the honest conclusion is
