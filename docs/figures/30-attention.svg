@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 356" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="Attention at toy size for one head: the three by three score matrix scaled by the square root of the head dimension, the causal mask blocking future positions, the softmax weights per row, and the weighted sum of the value rows that gives position two its output.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-mono  { fill: var(--fg, #dce6f0); font-size: 11.5px; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig305-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">ATTENTION: NINE SCORES, ONE MASK, TWO HEADS</text>
+  <text class="fig-t" x="40" y="48">scores q.k / 2, head 0</text>
+  <text class="fig-s" x="152" y="62" text-anchor="middle">pos 0</text>
+  <text class="fig-s" x="222" y="62" text-anchor="middle">pos 1</text>
+  <text class="fig-s" x="292" y="62" text-anchor="middle">pos 2</text>
+  <text class="fig-s" x="114" y="92" text-anchor="end">pos 0</text>
+  <rect class="fig-alt" x="120" y="70" width="64" height="30"/>
+  <text class="fig-mono" x="152" y="90" text-anchor="middle">2.00</text>
+  <rect class="fig-alt" x="190" y="70" width="64" height="30"/>
+  <text class="fig-mono" x="222" y="90" text-anchor="middle">-inf</text>
+  <rect class="fig-alt" x="260" y="70" width="64" height="30"/>
+  <text class="fig-mono" x="292" y="90" text-anchor="middle">-inf</text>
+  <text class="fig-s" x="114" y="126" text-anchor="end">pos 1</text>
+  <rect class="fig-alt" x="120" y="104" width="64" height="30"/>
+  <text class="fig-mono" x="152" y="124" text-anchor="middle">0.00</text>
+  <rect class="fig-alt" x="190" y="104" width="64" height="30"/>
+  <text class="fig-mono" x="222" y="124" text-anchor="middle">2.00</text>
+  <rect class="fig-alt" x="260" y="104" width="64" height="30"/>
+  <text class="fig-mono" x="292" y="124" text-anchor="middle">-inf</text>
+  <text class="fig-s" x="114" y="160" text-anchor="end">pos 2</text>
+  <rect class="fig-alt" x="120" y="138" width="64" height="30"/>
+  <text class="fig-mono" x="152" y="158" text-anchor="middle">0.00</text>
+  <rect class="fig-alt" x="190" y="138" width="64" height="30"/>
+  <text class="fig-mono" x="222" y="158" text-anchor="middle">0.00</text>
+  <rect class="fig-alt" x="260" y="138" width="64" height="30"/>
+  <text class="fig-mono" x="292" y="158" text-anchor="middle">2.00</text>
+  <text class="fig-t" x="390" y="48">softmax per row</text>
+  <text class="fig-s" x="472" y="62" text-anchor="middle">pos 0</text>
+  <text class="fig-s" x="542" y="62" text-anchor="middle">pos 1</text>
+  <text class="fig-s" x="612" y="62" text-anchor="middle">pos 2</text>
+  <text class="fig-s" x="434" y="92" text-anchor="end">pos 0</text>
+  <rect class="fig-card" x="440" y="70" width="64" height="30"/>
+  <text class="fig-mono" x="472" y="90" text-anchor="middle">1.000</text>
+  <rect class="fig-card" x="510" y="70" width="64" height="30"/>
+  <text class="fig-mono" x="542" y="90" text-anchor="middle">0.000</text>
+  <rect class="fig-card" x="580" y="70" width="64" height="30"/>
+  <text class="fig-mono" x="612" y="90" text-anchor="middle">0.000</text>
+  <text class="fig-s" x="434" y="126" text-anchor="end">pos 1</text>
+  <rect class="fig-card" x="440" y="104" width="64" height="30"/>
+  <text class="fig-mono" x="472" y="124" text-anchor="middle">0.119</text>
+  <rect class="fig-card" x="510" y="104" width="64" height="30"/>
+  <text class="fig-mono" x="542" y="124" text-anchor="middle">0.881</text>
+  <rect class="fig-card" x="580" y="104" width="64" height="30"/>
+  <text class="fig-mono" x="612" y="124" text-anchor="middle">0.000</text>
+  <text class="fig-s" x="434" y="160" text-anchor="end">pos 2</text>
+  <rect class="fig-card" x="440" y="138" width="64" height="30"/>
+  <text class="fig-mono" x="472" y="158" text-anchor="middle">0.107</text>
+  <rect class="fig-card" x="510" y="138" width="64" height="30"/>
+  <text class="fig-mono" x="542" y="158" text-anchor="middle">0.107</text>
+  <rect class="fig-card" x="580" y="138" width="64" height="30"/>
+  <text class="fig-mono" x="612" y="158" text-anchor="middle">0.787</text>
+  <text class="fig-s" x="40" y="190">-inf marks a position the causal mask blocks: a token may look backwards only</text>
+  <rect class="fig-alt" x="40" y="206" width="730" height="92"/>
+  <text class="fig-t" x="56" y="228">position 2 now reads all three value rows:</text>
+  <text class="fig-mono" x="56" y="250">0.107 * v0 + 0.107 * v1 + 0.787 * v2</text>
+  <text class="fig-mono" x="56" y="270">= [0.213, 0.213, 1.574, 0]</text>
+  <text class="fig-mono" x="470" y="234">v0 = [2, 0, 0, 0]</text>
+  <text class="fig-mono" x="470" y="252">v1 = [0, 2, 0, 0]</text>
+  <text class="fig-mono" x="470" y="270">v2 = [0, 0, 2, 0]</text>
+  <text class="fig-s" x="56" y="290">head 1 repeats with q/2 and gets 0.212 / 0.212 / 0.576</text>
+  <text class="fig-s" x="40" y="322">concat(head 0, head 1) is 8 wide; W_O averages each dimension with its counterpart, so both halves carry both heads.</text>
+  <text class="fig-s" x="40" y="342">Real model: 14 heads of 64 dims each, the same nine scores computed per head.</text>
+</svg>

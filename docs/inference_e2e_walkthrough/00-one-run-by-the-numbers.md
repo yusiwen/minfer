@@ -11,7 +11,7 @@ The fifteen chapters each take one stage and show its real code and its real num
 truth about minfer, and none of them can be multiplied by hand. This chapter is the opposite trade:
 a toy model with eight dimensions, whose every step fits on a page, run through the *same* stages in
 the same order. The toy is a definition, not a model minfer loads — wherever a figure shows a toy
-number, it shows the real one beside it, and §7 lists what the toy leaves out.
+number, it shows the real one beside it, and §9 lists what the toy leaves out.
 
 ## 1. The toy model
 
@@ -149,7 +149,73 @@ later and not implementation detail:
 - **Nothing in the list says "CPU".** Backend assignment is a separate pass over the same list
   ([08](08-scheduler-execute.md)); at toy size every node lands on the CPU, so the list is one split.
 
-## 6. The shape sheet
+## 6. Attention: nine scores, one mask
+
+The projections turn `n1` into three vectors per position: `q` is 8 wide because there are two query
+heads of 4, and `k` and `v` are only 4 wide because **one** KV head serves both. With the toy's
+`W_Q = diag(1,1,1,1,0.5,0.5,0.5,0.5)` and `W_K = W_V` taking the first four dimensions, the three
+positions get
+
+```text
+n1 = [2 0 0 0 2 0 0 0]   [0 2 0 0 0 2 0 0]   [0 0 2 0 0 0 2 0]
+q  = [2 0 0 0 1 0 0 0]   [0 2 0 0 0 1 0 0]   [0 0 2 0 0 0 1 0]
+k  = [2 0 0 0]           [0 2 0 0]           [0 0 2 0]      (v is the same)
+```
+
+<figure class="book-figure">{{#include ../figures/30-attention.svg}}</figure>
+
+*Figure 30.5 - attention at toy size: nine scores for one head, the causal mask, the softmax weights per row, and position 2's output as a weighted sum of the value rows.*
+
+Three things happen between those vectors and the output:
+
+1. **Scores, scaled.** `s_ij = q_i . k_j / sqrt(hd)` with `hd = 4`, so the divisor is 2 and the diagonal
+   scores are 2.0. Without the scaling the scores would grow with the head size and push softmax into
+   a one-hot; the toy's `2.0` is already sharp enough to see that.
+2. **The mask.** Position 0 may look only at 0, position 1 at 0 and 1, position 2 at all three. The
+   blocked cells are `-inf` before the softmax, which is what makes them probability zero — a mask
+   applied *after* the softmax would have to renormalise.
+3. **The weighted sum.** Position 2's weights are `0.107 / 0.107 / 0.787`, so its output is
+   `0.107 · v0 + 0.107 · v1 + 0.787 · v2 = [0.213, 0.213, 1.574, 0]`. Head 1 sees the same `k` and `v`
+   with `q` halved, so its scores are 1.0 and its weights spread wider (`0.212 / 0.212 / 0.576`) —
+   the two heads genuinely disagree about how much history to use, which is the point of having two.
+
+The two 4-wide head outputs concatenate to 8, the toy's `W_O` averages each dimension with its
+counterpart (so both halves carry both heads), and the result is added to the un-normalised input:
+
+```text
+attention out = [2 0 0 0 2 0 0 0]   [0.388 1.612 0 0 0.388 1.612 0 0]   [0.318 0.318 1.363 0 0.318 0.318 1.363 0]
+h = x + out   = [3 0 0 0 3 0 0 0]   [0.388 2.612 0 0 0.388 2.612 0 0]   [0.318 0.318 2.363 0 0.318 0.318 2.363 0]
+n2            = [2 0 0 0 2 0 0 0]   [0.294 1.978 0 0 0.294 1.978 0 0]   [0.264 0.264 1.965 0 0.264 0.264 1.965 0]
+```
+
+`n2` is what the FFN consumes in §8. The real model runs this nine-score computation 14 times per
+layer — once per query head, over 64 dimensions each, with 2 KV heads shared 7 ways.
+
+## 7. The KV rows: the position is data
+
+Attention needs the `k` and `v` of every earlier position, and those are what the two persistent
+regions hold. At toy size each region is `[6][4]` — six positions, four dimensions — and the first
+three rows are what the prefill wrote:
+
+<figure class="book-figure">{{#include ../figures/30-kv-rows.svg}}</figure>
+
+*Figure 30.6 - the two KV regions of the toy layer: the prefill filled rows 0-2, the first decode step writes row 3 at the position the graph carries, and attention reads the contiguous range 0 ..= 3.*
+
+The decode step that follows the prefill appends the token the sampler chose — say id 3, `on`. Its
+embedding is `[0,0,0,1,0,0,0,1]`, its norm is `[0,0,0,2,0,0,0,2]`, so its `k` (the first four
+dimensions) is `[0,0,0,2]`: one row written, no data moved.
+
+Three consequences, and they are the reason this chapter spends a section on four columns of numbers:
+
+- **The row index is the position**, and the position is a value the graph carries, not a shape. That
+  is why the same graph can serve a one-token decode after a 300-token prefill
+  ([13](13-decode-loop-graph-reuse.md) is the whole argument).
+- **The read window is contiguous**: `0 ..= pos`. Nothing has to be gathered or compacted.
+- **The width is the GQA ratio.** Four floats per row here because both query heads share one KV
+  head; the real model caches `n_kv_embd = 128` floats per position per region, 24 KB for K and V
+  across 24 layers at f32 ([11](11-attention-vecops-kv.md) does that arithmetic).
+
+## 8. The shape sheet
 
 What each later step produces, at toy size. The next sections fill in the numbers; this table is the
 contract they have to satisfy.
@@ -170,7 +236,7 @@ because there are 2 heads of 4, but K and V are only 4 wide because there is **o
 by both query heads. minfer's cache arithmetic is built on that ratio — the real model has
 `n_kv_embd = 128` against `n_embd = 896`, 7x narrower — and the toy keeps the same relation at 2x.
 
-## 7. What the toy hides
+## 9. What the toy hides
 
 | the toy | the real engine | where |
 |---|---|---|
@@ -185,13 +251,13 @@ by both query heads. minfer's cache arithmetic is built on that ratio — the re
 The chapter is not a substitute for those: it is the map you can keep in your head while you read
 them.
 
-## 8. Where this chapter sits
+## 10. Where this chapter sits
 
 - It is not a stage: the fifteen numbered chapters are the stages, and this one runs all of them at
   once on data small enough to check.
 - It reads in one pass (about fifteen minutes) before chapter 01; come back to it after 13 to see
   why the decode loop is the shape it is.
 - Every claim about the real model is the stage chapter's; every number here is the toy's own
-  definition, and §6 is the table that keeps the two apart.
+  definition, and §8 is the table that keeps the two apart.
 
 ← [Index](./index.md) · [01 — CLI args and model resolution](01-cli-args-model-resolution.md) →
