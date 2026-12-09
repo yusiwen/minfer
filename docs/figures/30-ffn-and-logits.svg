@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 448" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="The FFN and the output projection at toy size: the normalised vector feeds two eight-to-sixteen projections whose product goes back to eight dimensions, the residual adds it to the un-normalised stream, the final norm rescales it, and one score per vocabulary entry comes out with the word on highest.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-mono  { fill: var(--fg, #dce6f0); font-size: 11.5px; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig307-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">THE FFN, THEN ONE SCORE PER WORD</text>
+  <rect class="fig-card" x="40" y="36" width="730" height="66"/>
+  <text class="fig-s" x="56" y="58">n2, the normalised stream (position 2)</text>
+  <text class="fig-mono" x="190" y="80" text-anchor="middle">0.265</text>
+  <text class="fig-mono" x="234" y="80" text-anchor="middle">0.265</text>
+  <text class="fig-mono" x="278" y="80" text-anchor="middle">1.965</text>
+  <text class="fig-mono" x="322" y="80" text-anchor="middle">0.0</text>
+  <text class="fig-mono" x="366" y="80" text-anchor="middle">0.265</text>
+  <text class="fig-mono" x="410" y="80" text-anchor="middle">0.265</text>
+  <text class="fig-mono" x="454" y="80" text-anchor="middle">1.965</text>
+  <text class="fig-mono" x="498" y="80" text-anchor="middle">0.0</text>
+  <text class="fig-s" x="56" y="96">only 4 of the 16 hidden units are non-zero in this toy</text>
+  <path class="fig-edge" d="M405 102 V 118" marker-end="url(#fig307-arrow)"/>
+  <rect class="fig-alt" x="40" y="120" width="730" height="106"/>
+  <text class="fig-s" x="56" y="142">gate = n2 . W_gate</text>
+  <text class="fig-mono" x="300" y="142" text-anchor="middle">0.530</text>
+  <text class="fig-mono" x="360" y="142" text-anchor="middle">0.530</text>
+  <text class="fig-mono" x="420" y="142" text-anchor="middle">3.929</text>
+  <text class="fig-mono" x="480" y="142" text-anchor="middle">0.0</text>
+  <text class="fig-s" x="56" y="164">up = n2 . W_up</text>
+  <text class="fig-mono" x="300" y="164" text-anchor="middle">0.397</text>
+  <text class="fig-mono" x="360" y="164" text-anchor="middle">0.397</text>
+  <text class="fig-mono" x="420" y="164" text-anchor="middle">2.947</text>
+  <text class="fig-mono" x="480" y="164" text-anchor="middle">0.0</text>
+  <text class="fig-s" x="56" y="186">silu(gate) * up</text>
+  <text class="fig-mono" x="300" y="186" text-anchor="middle">0.132</text>
+  <text class="fig-mono" x="360" y="186" text-anchor="middle">0.132</text>
+  <text class="fig-mono" x="420" y="186" text-anchor="middle">11.356</text>
+  <text class="fig-mono" x="480" y="186" text-anchor="middle">0.0</text>
+  <text class="fig-s" x="56" y="208">then W_down: 16 back to 8, and the residual adds it in</text>
+  <path class="fig-edge" d="M405 226 V 242" marker-end="url(#fig307-arrow)"/>
+  <rect class="fig-card" x="40" y="244" width="730" height="66"/>
+  <text class="fig-s" x="56" y="266">h2 = h + ffn, then the final RMSNorm</text>
+  <text class="fig-mono" x="190" y="288" text-anchor="middle">0.332</text>
+  <text class="fig-mono" x="234" y="288" text-anchor="middle">0.332</text>
+  <text class="fig-mono" x="278" y="288" text-anchor="middle">3.499</text>
+  <text class="fig-mono" x="322" y="288" text-anchor="middle">0.0</text>
+  <text class="fig-mono" x="366" y="288" text-anchor="middle">0.325</text>
+  <text class="fig-mono" x="410" y="288" text-anchor="middle">0.325</text>
+  <text class="fig-mono" x="454" y="288" text-anchor="middle">2.931</text>
+  <text class="fig-mono" x="498" y="288" text-anchor="middle">0.0</text>
+  <path class="fig-edge" d="M405 310 V 326" marker-end="url(#fig307-arrow)"/>
+  <rect class="fig-alt" x="40" y="328" width="730" height="92"/>
+  <text class="fig-s" x="56" y="350">n2f = RMSNorm(h2), then logits = n2f . W_lm: one score per entry</text>
+  <text class="fig-mono" x="190" y="372" text-anchor="middle">0.000</text>
+  <text class="fig-mono" x="234" y="372" text-anchor="middle">0.215</text>
+  <text class="fig-mono" x="278" y="372" text-anchor="middle">0.258</text>
+  <text class="fig-mono" x="322" y="372" text-anchor="middle">3.944</text>
+  <text class="fig-mono" x="366" y="372" text-anchor="middle">0.402</text>
+  <text class="fig-mono" x="410" y="372" text-anchor="middle">0.300</text>
+  <text class="fig-mono" x="454" y="372" text-anchor="middle">0.343</text>
+  <text class="fig-mono" x="498" y="372" text-anchor="middle">0.386</text>
+  <text class="fig-s" x="190" y="392" text-anchor="middle">the</text>
+  <text class="fig-s" x="234" y="392" text-anchor="middle">cat</text>
+  <text class="fig-s" x="278" y="392" text-anchor="middle">sat</text>
+  <text class="fig-s" x="322" y="392" text-anchor="middle">on</text>
+  <text class="fig-s" x="366" y="392" text-anchor="middle">mat</text>
+  <text class="fig-s" x="410" y="392" text-anchor="middle">a</text>
+  <text class="fig-s" x="454" y="392" text-anchor="middle">dog</text>
+  <text class="fig-s" x="498" y="392" text-anchor="middle">im_end</text>
+  <text class="fig-s" x="56" y="410">the largest score is id 3, "on": the toy has just predicted the next token</text>
+  <text class="fig-s" x="40" y="438">Real model: the FFN is 8 -> 4,864 -> 8 per position, and the output projection is 896 wide against a 151,936-entry vocabulary.</text>
+</svg>
