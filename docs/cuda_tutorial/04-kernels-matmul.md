@@ -721,7 +721,7 @@ diverge.
 
 The default prefill path (`nt ≥ 9`, `mmq_active()`, `MINFER_MMQ` unset) is
 the campaign's flagship: the int8 MMQ GEMM, promoted default-on at r60 after
-measuring **1.080× vs llama.cpp on 7B Q4_K_M** (`docs/CUDA_OPTIMIZATION.md:133`, the r60 promotion row;
+measuring **1.080× vs llama.cpp on 7B Q4_K_M** (`docs/CUDA_OPTIMIZATION.md:150`, the r60 promotion row;
 P6). Its anatomy is a whole reference doc, and
 the tutorial's policy is to link, not re-explain — but you should recognize
 its pieces in a profile:

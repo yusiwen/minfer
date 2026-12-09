@@ -605,7 +605,7 @@ Candidate geometry table (bytes; KD=8, KDR=8; T=tokens, O=od-rows):
 49.5 KB ⇒ 2. `QB_raw` holds the qs plane only; the header scales are staged into SDS separately.)
 
 **Justification (A-reuse vs B-reuse, r23 + r24).** The measured re-read amplification at 128×128 is
-**A ≈ 327 MB vs B ≈ 152 MB ⇒ A dominates 2.1:1** (CUDA_OPTIMIZATION.md:314-319). A-re-reads scale
+**A ≈ 327 MB vs B ≈ 152 MB ⇒ A dominates 2.1:1** (CUDA_OPTIMIZATION.md:331-336). A-re-reads scale
 with the od-tile count (`od/O`); B-re-reads with the token-tile count (`nt/T`). The **dominant**
 stream is A (activation), so the geometry must keep **O large** and take any shrink on **T**:
 
