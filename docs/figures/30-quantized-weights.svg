@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 380" width="100%" style="max-width:100%;height:auto"
+     role="img" aria-label="One weight row and one activation row quantized to four and eight bits: the row gets one shared scale, each value becomes an integer offset, the stored bytes are the scale plus the packed nibbles, and the int8 dot product multiplied by the two scales equals the f32 dot product.">
+  <style>
+    .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
+    .fig-t     { fill: var(--fg, #dce6f0); font-size: 12.5px; font-weight: 600; }
+    .fig-s     { fill: var(--fg, #6f8496); font-size: 11.5px; opacity: .90; }
+    .fig-cap   { fill: var(--fg, #6f8496); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+    .fig-mono  { fill: var(--fg, #dce6f0); font-size: 11.5px; }
+    .fig-edge  { stroke: var(--quote-border, #3c6b8f); stroke-width: 1.25; fill: none; }
+    .fig-a-acc { fill: #4d86b8; }
+    .fig-a-pos { fill: #3f8f6f; }
+    .fig-a-neg { fill: #b06a5e; }
+  </style>
+  <defs>
+    <marker id="fig303-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
+    </marker>
+  </defs>
+  <text class="fig-cap" x="40" y="20">THE WEIGHTS ARE FOUR BITS AND A SCALE</text>
+  <rect class="fig-card" x="40" y="36" width="730" height="112"/>
+  <text class="fig-t" x="56" y="58">a weight row of the toy's layer</text>
+  <text class="fig-s" x="56" y="80">x</text>
+  <text class="fig-mono" x="190" y="80" text-anchor="middle">0.5</text>
+  <text class="fig-mono" x="234" y="80" text-anchor="middle">-1.0</text>
+  <text class="fig-mono" x="278" y="80" text-anchor="middle">0.0</text>
+  <text class="fig-mono" x="322" y="80" text-anchor="middle">1.5</text>
+  <text class="fig-mono" x="366" y="80" text-anchor="middle">-0.5</text>
+  <text class="fig-mono" x="410" y="80" text-anchor="middle">1.0</text>
+  <text class="fig-mono" x="454" y="80" text-anchor="middle">-1.5</text>
+  <text class="fig-mono" x="498" y="80" text-anchor="middle">0.5</text>
+  <text class="fig-s" x="56" y="100">one scale for the whole row: d = 0.5, the largest magnitude divided by 7</text>
+  <text class="fig-s" x="56" y="120">q = x / d + 8</text>
+  <text class="fig-mono" x="190" y="120" text-anchor="middle">9</text>
+  <text class="fig-mono" x="234" y="120" text-anchor="middle">6</text>
+  <text class="fig-mono" x="278" y="120" text-anchor="middle">8</text>
+  <text class="fig-mono" x="322" y="120" text-anchor="middle">11</text>
+  <text class="fig-mono" x="366" y="120" text-anchor="middle">7</text>
+  <text class="fig-mono" x="410" y="120" text-anchor="middle">10</text>
+  <text class="fig-mono" x="454" y="120" text-anchor="middle">5</text>
+  <text class="fig-mono" x="498" y="120" text-anchor="middle">9</text>
+  <text class="fig-s" x="56" y="140">stored: d (2 bytes) + 8 nibbles (4 bytes) = 6 bytes, 6 bits per weight</text>
+  <path class="fig-edge" d="M405 148 V 164" marker-end="url(#fig303-arrow)"/>
+  <rect class="fig-alt" x="40" y="166" width="730" height="72"/>
+  <text class="fig-t" x="56" y="188">the activation row is quantized the same way, on the fly</text>
+  <text class="fig-s" x="56" y="208">a</text>
+  <text class="fig-mono" x="190" y="208" text-anchor="middle">1.0</text>
+  <text class="fig-mono" x="234" y="208" text-anchor="middle">0.0</text>
+  <text class="fig-mono" x="278" y="208" text-anchor="middle">1.0</text>
+  <text class="fig-mono" x="322" y="208" text-anchor="middle">0.0</text>
+  <text class="fig-mono" x="366" y="208" text-anchor="middle">2.0</text>
+  <text class="fig-mono" x="410" y="208" text-anchor="middle">0.5</text>
+  <text class="fig-mono" x="454" y="208" text-anchor="middle">0.0</text>
+  <text class="fig-mono" x="498" y="208" text-anchor="middle">1.5</text>
+  <text class="fig-s" x="56" y="228">d_a = 0.25 -> q_a</text>
+  <text class="fig-mono" x="190" y="228" text-anchor="middle">4</text>
+  <text class="fig-mono" x="234" y="228" text-anchor="middle">0</text>
+  <text class="fig-mono" x="278" y="228" text-anchor="middle">4</text>
+  <text class="fig-mono" x="322" y="228" text-anchor="middle">0</text>
+  <text class="fig-mono" x="366" y="228" text-anchor="middle">8</text>
+  <text class="fig-mono" x="410" y="228" text-anchor="middle">2</text>
+  <text class="fig-mono" x="454" y="228" text-anchor="middle">0</text>
+  <text class="fig-mono" x="498" y="228" text-anchor="middle">6</text>
+  <path class="fig-edge" d="M405 238 V 254" marker-end="url(#fig303-arrow)"/>
+  <rect class="fig-card" x="40" y="256" width="730" height="104"/>
+  <text class="fig-t" x="56" y="278">one integer dot, then one float multiply</text>
+  <text class="fig-s" x="56" y="300">sum (q - 8) * q_a = 4 + 0 + 0 + 0 - 8 + 4 + 0 + 6 = 6</text>
+  <text class="fig-s" x="56" y="320">6 * 0.5 * 0.25 = 0.75</text>
+  <text class="fig-s" x="56" y="342">the same 0.75 the f32 rows give; these toy numbers quantize exactly, real ones round</text>
+  <text class="fig-s" x="40" y="372">The kernel folds the -8 into the weight side and keeps the sum in integers, which is why the inner loop is int8 x int8.</text>
+</svg>
