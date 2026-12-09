@@ -19,8 +19,8 @@ numbers this page, renumber its figures in one commit.
 | 150.1 | `150-cpg-gap-is-one-kernel.svg` | **P0** | **DRAWN** | stacked bar, two bars | L1 | The per-pass wall of both engines split into GEMM / attention / prepass / swiglu / norms: llama's 104.6 ms and our 252 ms differ almost entirely in one segment, the Q8_0 weight GEMM. |
 | 150.2 | `150-cpg-three-falsified-levers.svg` | **P0** | **DRAWN** | three rows, lever → outcome | L1 | Three interventions that moved the quantity each model named — instructions −20 %, sectors −33 %, token tile ×2 — and the wall outcome beside each: flat, −0.2 %, −39 %. |
 | 150.3 | `150-cpg-tile-bytes-per-output.svg` | **P0** | **DRAWN** | panel diagram + formula strip | L2 | A 64×64 tile costs 37 bytes per output at K = 1024; growing the row axis to 128 gives 27, growing the token axis to 128 gives 28.5 while inflating the activation panel. |
-| 150.4 | `150-cpg-sector-straddle.svg` | **P0** | byte ruler | L2 | A 34-byte weight block and a 40-byte activation block each straddle a 32-byte sector boundary, and making one chunk's blocks contiguous is what removes the extra request. |
-| 150.5 | `150-cpg-bank-strides.svg` | **P0** | three bank maps | L3 | Eight rows of a warp read at word strides 9, 10 and 12 land on 32 banks as fully spread, 2-way colliding, and fully spread again — which is why WS = 9 existed and why 48-byte rows are the fix. |
+| 150.4 | `150-cpg-sector-straddle.svg` | **P0** | **DRAWN** | byte ruler | L2 | A 34-byte weight block and a 40-byte activation block each straddle a 32-byte sector boundary, and making one chunk's blocks contiguous is what removes the extra request. |
+| 150.5 | `150-cpg-bank-strides.svg` | **P0** | **DRAWN** | three bank maps | L3 | Eight rows of a warp read at word strides 9, 10 and 12 land on 32 banks as fully spread, 2-way colliding, and fully spread again — which is why WS = 9 existed and why 48-byte rows are the fix. |
 | 150.6 | `150-cpg-occupancy-staircase.svg` | P1 | step chart, 3 points | L2 | Resident blocks per SM against measured wall: 1 → 9 539.6, 2 → 10 340.5, 4 → 10 567.2 tok/s, i.e. the second block is worth 8.5 % and the next two 2.2 %. |
 | 150.7 | `150-cpg-tile-smem-occupancy.svg` | P1 | triangle with measured cells | L2 | The closed trade: a bigger tile lowers bytes per output but raises shared memory and lowers resident blocks — with the measured cells marked (KD 2/4/8, token tile ×2 at 0.61×). |
 | 150.8 | `150-cpg-candidate-ladder.svg` | P1 | ladder, four rungs | L1 | What is left, cheapest first, with each rung's ceiling and pre-registered bar beside it. |
@@ -55,7 +55,7 @@ Each batch ships with the page editing the include in, the caption line under it
 | | count | command |
 |---|---:|---|
 | planned | 8 | rows in the table above |
-| drawn | 3 | `ls docs/figures/150-*.svg 2>/dev/null \| wc -l` |
+| drawn | 5 | `ls docs/figures/150-*.svg 2>/dev/null \| wc -l` |
 | pages carrying a campaign figure | 1 | `grep -rl 'figures/150-' docs/ \| wc -l` |
 | figures already in the book | 33 | `ls docs/figures/*.svg \| wc -l` |
 

@@ -145,6 +145,10 @@ made **one chunk's blocks contiguous**, so consecutive rows' blocks share sector
 becomes sequential instead of strided. Measured: **−10.9 % sectors per launch on every class** for the
 weight plane, the same for the activation plane, and **+12.9 % wall** in total.
 
+<figure class="book-figure">{{#include figures/150-cpg-sector-straddle.svg}}</figure>
+
+*Figure 150.4 - why the two chunk-major planes paid: the same 64 blocks cost 128 sector requests at a token stride and 80 once a chunk is contiguous.*
+
 Coalescing has the same granularity. A warp that reads 32 consecutive 4-byte words covers 128 B = 4 sectors
 in one transaction; a warp that reads 4 bytes per row across 32 rows covers 32 sectors for 128 useful bytes.
 The second form is what a per-row gather does, and it is what panel-wide loads (llama's `mmq-load-tiles`)
@@ -229,6 +233,10 @@ distinct banks; a conflict serialises. For the mma fragment reads, a warp touche
 So `WS = 9` is not arbitrary: it is the smallest odd stride that keeps eight rows on distinct banks. Record
 139's raw panel kept the payload's 40-byte stride and thereby **reintroduced a 2-way conflict** exactly where
 the old layout avoided it — the most likely reason its 33 % sector win did not reach the wall.
+
+<figure class="book-figure">{{#include figures/150-cpg-bank-strides.svg}}</figure>
+
+*Figure 150.5 - the same warp access at the three strides: 3, 10 and 0 colliding banks, which is why WS = 9 existed, why the raw 40-byte panel is suspect, and why 48-byte rows are the probe.*
 
 ### 4.6 The tensor math is not the problem
 

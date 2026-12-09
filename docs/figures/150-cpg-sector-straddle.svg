@@ -1,0 +1,40 @@
+<svg viewBox="0 0 800 320" role="img" aria-label="A 40-byte activation block straddles the boundary between two 32-byte sectors and wastes the tail of the second; one chunk's 64 blocks cost 128 sector requests at a token stride and 80 when the chunk is contiguous, which is what the two chunk-major planes changed.">
+<style>
+  .fig-t    { fill: var(--fg, var(--foreground, #24313d)); font-size: 12.5px; font-weight: 600; }
+  .fig-s    { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11.5px; opacity: .90; }
+  .fig-cap  { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+  .fig-card { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-alt  { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-a-act { fill: #8f7ad1; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-waste { fill: #c4736a; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-good { fill: #3f8f6f; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-axis { stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-outline { fill: none; stroke: #8f7ad1; stroke-width: 2; }
+</style>
+<text class="fig-cap" x="10" y="18">ONE 40-BYTE ACTIVATION BLOCK AGAINST TWO 32-BYTE SECTORS</text>
+<rect class="fig-alt" x="30" y="36" width="160" height="42"/>
+<rect class="fig-a-waste" x="190" y="36" width="24" height="42"/>
+<rect class="fig-a-outline" x="30" y="36" width="160" height="42"/>
+<line class="fig-a-axis" x1="130" y1="32" x2="130" y2="86"/>
+<text class="fig-s" x="46" y="62">sector 0</text>
+<text class="fig-s" x="134" y="62">sector 1</text>
+<text class="fig-s" x="30" y="100">0</text>
+<text class="fig-s" x="86" y="100" text-anchor="middle">32 B</text>
+<text class="fig-s" x="134" y="100">40 B block ends here</text>
+<text class="fig-s" x="300" y="52">The block is 40 bytes, the sector is 32: reading one block on its own</text>
+<text class="fig-s" x="300" y="68">costs two requests, and the 24-byte tail of the second sector belongs</text>
+<text class="fig-s" x="300" y="84">to the next block, which a per-row gather cannot use.</text>
+<text class="fig-t" x="10" y="140">one 32-k chunk of the activation plane, 64 blocks = 2 560 B</text>
+<text class="fig-s" x="10" y="170">row-major, one block per token</text>
+<rect class="fig-a-waste" x="270" y="158" width="384" height="18" rx="2"/>
+<text class="fig-s" x="662" y="172">128 sectors</text>
+<text class="fig-s" x="10" y="210">chunk-major, one chunk contiguous</text>
+<rect class="fig-a-good" x="270" y="198" width="240" height="18" rx="2"/>
+<text class="fig-s" x="518" y="212">80 sectors</text>
+<line class="fig-a-axis" x1="270" y1="228" x2="654" y2="228"/>
+<text class="fig-s" x="270" y="244">0</text>
+<text class="fig-s" x="654" y="244" text-anchor="end">the same 2 560 bytes, 37% fewer requests</text>
+<text class="fig-s" x="10" y="272">The two chunk-major planes (records 126, 127) are that change and nothing else: the block size stays 40 B,</text>
+<text class="fig-s" x="10" y="290">the values stay identical. Measured: -10.9 % global-load sectors per launch on every class, +12.9 % wall.</text>
+<text class="fig-s" x="10" y="308">The request ratio here is arithmetic (80 vs 128); the wall number is the measurement.</text>
+</svg>

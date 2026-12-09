@@ -1,0 +1,106 @@
+<svg viewBox="0 0 800 332" role="img" aria-label="One warp access reads eight rows and four words of a shared-memory tile; at the raw panel's 40-byte row stride the 32 bank numbers collide in ten places, while the current 36-byte stride collides in three and 48-byte padded rows in none.">
+<style>
+  .fig-t    { fill: var(--fg, var(--foreground, #24313d)); font-size: 12.5px; font-weight: 600; }
+  .fig-s    { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11.5px; opacity: .90; }
+  .fig-cap  { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+  .fig-card { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-alt  { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-a-ok  { fill: #3f8f6f; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-bad { fill: #c4736a; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-ink { fill: #10151a; }
+</style>
+<text class="fig-cap" x="10" y="18">BANK = (STRIDE x ROW + WORD) MOD 32 / ONE WARP ACCESS, 8 ROWS x 4 WORDS</text>
+<text class="fig-t" x="10" y="40">stride 10 words (40 B) - the raw panel of record 139</text>
+<text class="fig-s" x="113.0" y="52" text-anchor="middle">word 0</text>
+<text class="fig-s" x="165.0" y="52" text-anchor="middle">word 1</text>
+<text class="fig-s" x="217.0" y="52" text-anchor="middle">word 2</text>
+<text class="fig-s" x="269.0" y="52" text-anchor="middle">word 3</text>
+<text class="fig-s" x="10" y="74">row 0</text>
+<rect class="fig-a-bad" x="90.0" y="58.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="113.0" y="73.0" text-anchor="middle">0</text>
+<rect class="fig-a-bad" x="142.0" y="58.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="165.0" y="73.0" text-anchor="middle">1</text>
+<rect class="fig-alt" x="194.0" y="58.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="217.0" y="73.0" text-anchor="middle">2</text>
+<rect class="fig-alt" x="246.0" y="58.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="269.0" y="73.0" text-anchor="middle">3</text>
+<text class="fig-s" x="10" y="98">row 1</text>
+<rect class="fig-a-bad" x="90.0" y="82.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="113.0" y="97.0" text-anchor="middle">10</text>
+<rect class="fig-a-bad" x="142.0" y="82.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="165.0" y="97.0" text-anchor="middle">11</text>
+<rect class="fig-alt" x="194.0" y="82.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="217.0" y="97.0" text-anchor="middle">12</text>
+<rect class="fig-alt" x="246.0" y="82.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="269.0" y="97.0" text-anchor="middle">13</text>
+<text class="fig-s" x="10" y="122">row 2</text>
+<rect class="fig-a-bad" x="90.0" y="106.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="113.0" y="121.0" text-anchor="middle">20</text>
+<rect class="fig-a-bad" x="142.0" y="106.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="165.0" y="121.0" text-anchor="middle">21</text>
+<rect class="fig-alt" x="194.0" y="106.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="217.0" y="121.0" text-anchor="middle">22</text>
+<rect class="fig-alt" x="246.0" y="106.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="269.0" y="121.0" text-anchor="middle">23</text>
+<text class="fig-s" x="10" y="146">row 3</text>
+<rect class="fig-a-bad" x="90.0" y="130.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="113.0" y="145.0" text-anchor="middle">30</text>
+<rect class="fig-a-bad" x="142.0" y="130.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="165.0" y="145.0" text-anchor="middle">31</text>
+<rect class="fig-a-bad" x="194.0" y="130.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="217.0" y="145.0" text-anchor="middle">0</text>
+<rect class="fig-a-bad" x="246.0" y="130.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="269.0" y="145.0" text-anchor="middle">1</text>
+<text class="fig-s" x="10" y="170">row 4</text>
+<rect class="fig-a-bad" x="90.0" y="154.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="113.0" y="169.0" text-anchor="middle">8</text>
+<rect class="fig-a-bad" x="142.0" y="154.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="165.0" y="169.0" text-anchor="middle">9</text>
+<rect class="fig-a-bad" x="194.0" y="154.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="217.0" y="169.0" text-anchor="middle">10</text>
+<rect class="fig-a-bad" x="246.0" y="154.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="269.0" y="169.0" text-anchor="middle">11</text>
+<text class="fig-s" x="10" y="194">row 5</text>
+<rect class="fig-alt" x="90.0" y="178.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="113.0" y="193.0" text-anchor="middle">18</text>
+<rect class="fig-alt" x="142.0" y="178.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="165.0" y="193.0" text-anchor="middle">19</text>
+<rect class="fig-a-bad" x="194.0" y="178.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="217.0" y="193.0" text-anchor="middle">20</text>
+<rect class="fig-a-bad" x="246.0" y="178.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="269.0" y="193.0" text-anchor="middle">21</text>
+<text class="fig-s" x="10" y="218">row 6</text>
+<rect class="fig-alt" x="90.0" y="202.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="113.0" y="217.0" text-anchor="middle">28</text>
+<rect class="fig-alt" x="142.0" y="202.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="165.0" y="217.0" text-anchor="middle">29</text>
+<rect class="fig-a-bad" x="194.0" y="202.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="217.0" y="217.0" text-anchor="middle">30</text>
+<rect class="fig-a-bad" x="246.0" y="202.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="269.0" y="217.0" text-anchor="middle">31</text>
+<text class="fig-s" x="10" y="242">row 7</text>
+<rect class="fig-alt" x="90.0" y="226.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="113.0" y="241.0" text-anchor="middle">6</text>
+<rect class="fig-alt" x="142.0" y="226.0" width="46" height="20" rx="2"/>
+<text class="fig-t" x="165.0" y="241.0" text-anchor="middle">7</text>
+<rect class="fig-a-bad" x="194.0" y="226.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="217.0" y="241.0" text-anchor="middle">8</text>
+<rect class="fig-a-bad" x="246.0" y="226.0" width="46" height="20" rx="2"/>
+<text class="fig-t fig-a-ink" x="269.0" y="241.0" text-anchor="middle">9</text>
+<text class="fig-s" x="380" y="64">each cell prints the bank that access lands on;</text>
+<text class="fig-s" x="380" y="80">the ten tinted cells share their bank with another</text>
+<text class="fig-s" x="380" y="96">access, so those rows take a second cycle.</text>
+<text class="fig-t" x="380" y="130">collisions out of 32 accesses</text>
+<text class="fig-s" x="380" y="159">stride 9 words (36 B), today</text>
+<rect class="fig-a-bad" x="700" y="146" width="70" height="18" rx="2"/>
+<text class="fig-t fig-a-ink" x="735" y="160" text-anchor="middle">3</text>
+<text class="fig-s" x="380" y="185">stride 10 words (40 B), raw panel</text>
+<rect class="fig-a-bad" x="700" y="172" width="70" height="18" rx="2"/>
+<text class="fig-t fig-a-ink" x="735" y="186" text-anchor="middle">10</text>
+<text class="fig-s" x="380" y="211">stride 12 words (48 B), padded rows</text>
+<rect class="fig-a-ok" x="700" y="198" width="70" height="18" rx="2"/>
+<text class="fig-t fig-a-ink" x="735" y="212" text-anchor="middle">0</text>
+<text class="fig-s" x="10" y="286">Shared memory has 32 banks of 4 bytes; 32 accesses fit one cycle only when the mapping is a bijection.</text>
+<text class="fig-s" x="10" y="304">The current 36-byte row is near-perfect; the raw 40-byte row is not, which is the most likely reason its</text>
+<text class="fig-s" x="10" y="322">-33 % sector win did not reach the wall; padding rows to 48 bytes is the untested probe.</text>
+</svg>
