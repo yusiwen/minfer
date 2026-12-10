@@ -11,7 +11,7 @@ The fifteen chapters each take one stage and show its real code and its real num
 truth about minfer, and none of them can be multiplied by hand. This chapter is the opposite trade:
 a toy model with eight dimensions, whose every step fits on a page, run through the *same* stages in
 the same order. The toy is a definition, not a model minfer loads — wherever a figure shows a toy
-number, it shows the real one beside it, and §11 lists what the toy leaves out.
+number, it shows the real one beside it, and §12 lists what the toy leaves out.
 
 ## 1. The toy model
 
@@ -47,6 +47,9 @@ Two things the toy keeps from the real model because they change the arithmetic,
   copied textbook diagram, which normalises after.
 - **SwiGLU, not ReLU.** The FFN computes `down(silu(gate(x)) * up(x))`: two 8→16 projections whose
   product, not a bare activation, feeds the 16→8 one.
+- **No positional embedding.** Nothing is added to the token vector at the embedding step: order
+  enters later, by rotating `q` and `k` with an angle that depends on the position (§6). A model that
+  *added* a position vector would put order into `x` itself and leave attention position-blind.
 
 ## 2. The run on one page
 
@@ -99,7 +102,7 @@ the excerpt in [04](04-tokenizer-template.md) §3.2.3.
 
 ## 4. The weights, before any math
 
-Every matmul in §6 multiplies a vector by a *weight row*, and the engine never stores that row as
+Every matmul in §7 multiplies a vector by a *weight row*, and the engine never stores that row as
 eight f32 numbers. It stores one small scale for a block of values and then integers. The toy's block
 is eight values so the arithmetic fits on a line; the real block is 32.
 
@@ -149,61 +152,94 @@ later and not implementation detail:
 - **Nothing in the list says "CPU".** Backend assignment is a separate pass over the same list
   ([08](08-scheduler-execute.md)); at toy size every node lands on the CPU, so the list is one split.
 
-## 6. Attention: nine scores, one mask
+## 6. RoPE: the angle comes from the position
 
-The projections turn `n1` into three vectors per position: `q` is 8 wide because there are two query
-heads of 4, and `k` and `v` are only 4 wide because **one** KV head serves both. With the toy's
-`W_Q = diag(1,1,1,1,0.5,0.5,0.5,0.5)` and `W_K = W_V` taking the first four dimensions, the three
-positions get
+The layer's third node is `rope(q, k)`, and it is the only place where the *order* of the tokens
+enters the arithmetic. The idea is small: pair up the dimensions of a head (`0` with `1`, `2` with
+`3`) and rotate each pair by an angle proportional to the token's position. The toy uses two pairs
+per head, turning `90°` and `45°` per position — a definition, since a real model draws its angles
+from a base (10000) over 64 dimensions, and any frequency choice makes RoPE what it is.
+
+<figure class="book-figure">{{#include ../figures/30-rope.svg}}</figure>
+
+*Figure 30.5 - RoPE at toy size: the angle each pair of dimensions turns by at each position, the query of head 0 before and after, and the score that changes because of it.*
+
+Read the last line of the figure as the point of the whole mechanism: **before** the rotation,
+position 1's score against position 0 was `0.00`; **after** it, `-2.00`. The score is no longer a
+function of the two token vectors alone — it also depends on *where* they sat. That is what lets a
+transformer tell `the cat sat` from `sat cat the` inside the attention product; the causal mask only
+smuggles in a weaker version of the same information.
+
+Two things the toy makes visible, and one it hides:
+
+- **`q` and `k` are rotated, `v` is not.** The rotation moves information between dimensions, and the
+  weighted sum must keep the *values* untouched — §8 shows the consequence in the two KV regions.
+- **The rotation is a function of the position only**, so a token's rotated key depends on nothing
+  else; the score between positions `i` and `j` therefore depends on both positions, which is how a
+  relative signal appears without anyone computing a relative distance.
+- **Hidden:** in the toy the tokens' signals occupy *disjoint* dimensions (each embedding is a
+  one-hot pair), so a rotation can never make two different tokens overlap: position 2's
+  off-diagonal scores stay `0.00` while position 1's move. In the real model every one of the 64
+  dimensions is shared, and the score becomes a function of the position *difference*.
+
+## 7. Attention: nine scores, one mask
+
+After the rotation, the projections give the rotated `q` and `k` (and the unrotated `v`):
 
 ```text
-n1 = [2 0 0 0 2 0 0 0]   [0 2 0 0 0 2 0 0]   [0 0 2 0 0 0 2 0]
-q  = [2 0 0 0 1 0 0 0]   [0 2 0 0 0 1 0 0]   [0 0 2 0 0 0 1 0]
-k  = [2 0 0 0]           [0 2 0 0]           [0 0 2 0]      (v is the same)
+n1      = [2 0 0 0 2 0 0 0]   [0 2 0 0 0 2 0 0]   [0 0 2 0 0 0 2 0]
+q rope  = [2 0 0 0 1 0 0 0]   [-2 0 0 0 -1 0 0 0]  [0 0 0 2 0 0 0 1]
+k rope  = [2 0 0 0]           [-2 0 0 0]           [0 0 0 2]      (v stays [2 0 0 0] [0 2 0 0] [0 0 2 0])
 ```
 
 <figure class="book-figure">{{#include ../figures/30-attention.svg}}</figure>
 
-*Figure 30.5 - attention at toy size: nine scores for one head, the causal mask, the softmax weights per row, and position 2's output as a weighted sum of the value rows.*
+*Figure 30.6 - attention at toy size after the rotation: nine scores for one head, the causal mask, the softmax weights per row, and position 2's output as a weighted sum of the value rows.*
 
 Three things happen between those vectors and the output:
 
 1. **Scores, scaled.** `s_ij = q_i . k_j / sqrt(hd)` with `hd = 4`, so the divisor is 2 and the diagonal
-   scores are 2.0. Without the scaling the scores would grow with the head size and push softmax into
-   a one-hot; the toy's `2.0` is already sharp enough to see that.
+   scores are `2.0`. Position 1 against position 0 is `-2.0`, because the rotation has turned its query
+   away from the earlier key; that single number is RoPE's contribution to this matrix.
 2. **The mask.** Position 0 may look only at 0, position 1 at 0 and 1, position 2 at all three. The
    blocked cells are `-inf` before the softmax, which is what makes them probability zero — a mask
    applied *after* the softmax would have to renormalise.
 3. **The weighted sum.** Position 2's weights are `0.107 / 0.107 / 0.787`, so its output is
-   `0.107 · v0 + 0.107 · v1 + 0.787 · v2 = [0.213, 0.213, 1.574, 0]`. Head 1 sees the same `k` and `v`
-   with `q` halved, so its scores are 1.0 and its weights spread wider (`0.212 / 0.212 / 0.576`) —
-   the two heads genuinely disagree about how much history to use, which is the point of having two.
+   `0.107 · v0 + 0.107 · v1 + 0.787 · v2 = [0.213, 0.213, 1.574, 0]`. Position 1's weights are
+   `0.018 / 0.982` — after RoPE it is nearly self-attending, because its key and its own query still
+   point the same way. Head 1 runs the same `k`/`v` with `q` halved and weights
+   `0.212 / 0.212 / 0.576` at position 2, the two heads genuinely disagreeing about how much history
+   to use.
 
 The two 4-wide head outputs concatenate to 8, the toy's `W_O` averages each dimension with its
 counterpart (so both halves carry both heads), and the result is added to the un-normalised input:
 
 ```text
-attention out = [2 0 0 0 2 0 0 0]   [0.388 1.612 0 0 0.388 1.612 0 0]   [0.318 0.318 1.363 0 0.318 0.318 1.363 0]
-h = x + out   = [3 0 0 0 3 0 0 0]   [0.388 2.612 0 0 0.388 2.612 0 0]   [0.318 0.318 2.363 0 0.318 0.318 2.363 0]
-n2            = [2 0 0 0 2 0 0 0]   [0.294 1.978 0 0 0.294 1.978 0 0]   [0.264 0.264 1.965 0 0.264 0.264 1.965 0]
+attention out = [2 0 0 0 2 0 0 0]   [0.137 1.863 0 0 0.137 1.863 0 0]   [0.318 0.318 1.363 0 0.318 0.318 1.363 0]
+h = x + out   = [3 0 0 0 3 0 0 0]   [0.137 2.863 0 0 0.137 2.863 0 0]   [0.318 0.318 2.363 0 0.318 0.318 2.363 0]
+n2            = [2 0 0 0 2 0 0 0]   [0.096 1.998 0 0 0.096 1.998 0 0]   [0.265 0.265 1.965 0 0.265 0.265 1.965 0]
 ```
 
-`n2` is what the FFN consumes in §8. The real model runs this nine-score computation 14 times per
+`n2` is what the FFN consumes in §9. The real model runs this nine-score computation 14 times per
 layer — once per query head, over 64 dimensions each, with 2 KV heads shared 7 ways.
 
-## 7. The KV rows: the position is data
+## 8. The KV rows: the position is data
 
-Attention needs the `k` and `v` of every earlier position, and those are what the two persistent
-regions hold. At toy size each region is `[6][4]` — six positions, four dimensions — and the first
-three rows are what the prefill wrote:
+Attention needs the rotated `k` and the plain `v` of every earlier position, and those are what the
+two persistent regions hold. At toy size each region is `[6][4]` — six positions, four dimensions —
+and the first three rows are what the prefill wrote:
 
 <figure class="book-figure">{{#include ../figures/30-kv-rows.svg}}</figure>
 
-*Figure 30.6 - the two KV regions of the toy layer: the prefill filled rows 0-2, the first decode step writes row 3 at the position the graph carries, and attention reads the contiguous range 0 ..= 3.*
+*Figure 30.7 - the two KV regions of the toy layer: the K region holds the rotated keys and the V region the unrotated values, the prefill filled rows 0-2, the first decode step writes row 3 at the position the graph carries, and attention reads the contiguous range 0 ..= 3.*
+
+The K and V rows for the same position are different vectors, and the difference is exactly §6's
+rotation: position 1's key is `[-2, 0, 0, 0]` while its value is `[0, 2, 0, 0]`. A reader who skips
+RoPE would expect the two regions to hold the same numbers in a different order; they do not.
 
 The decode step that follows the prefill appends the token the sampler chose — say id 3, `on`. Its
-embedding is `[0,0,0,1,0,0,0,1]`, its norm is `[0,0,0,2,0,0,0,2]`, so its `k` (the first four
-dimensions) is `[0,0,0,2]`: one row written, no data moved.
+embedding is `[0,0,0,1,0,0,0,1]`, its norm is `[0,0,0,2,0,0,0,2]`, and its key is that norm's first
+four dimensions *rotated by position 3*: `[0, 0, -1.414, -1.414]`. One row written, no data moved.
 
 Three consequences, and they are the reason this chapter spends a section on four columns of numbers:
 
@@ -215,7 +251,7 @@ Three consequences, and they are the reason this chapter spends a section on fou
   head; the real model caches `n_kv_embd = 128` floats per position per region, 24 KB for K and V
   across 24 layers at f32 ([11](11-attention-vecops-kv.md) does that arithmetic).
 
-## 8. The FFN, then one score per word
+## 9. The FFN, then one score per word
 
 `n2` is what the second half of the layer consumes. The toy's FFN is the real shape at quarter size:
 two projections from 8 to 16, a SiLU gate multiplied by the up projection, and one projection back to
@@ -223,7 +259,7 @@ two projections from 8 to 16, a SiLU gate multiplied by the up projection, and o
 
 <figure class="book-figure">{{#include ../figures/30-ffn-and-logits.svg}}</figure>
 
-*Figure 30.7 - the FFN and the output projection at toy size: the two 8-to-16 projections, the SwiGLU product, the projection back to 8, the residual, the final norm, and the eight scores that end in a prediction.*
+*Figure 30.8 - the FFN and the output projection at toy size: the two 8-to-16 projections, the SwiGLU product, the projection back to 8, the residual, the final norm, and the eight scores that end in a prediction.*
 
 Three things to read off it:
 
@@ -238,16 +274,16 @@ Three things to read off it:
   a score per vocabulary entry, not a word.
 
 The three rows the toy produces for one run, in the shape the code prints them, are the reason the
-chapter has a §6, a §7 and this section at all: each is a different stage of the same eight numbers.
+chapter spends a section on each stage at all: every one of them is a step of the same eight numbers.
 
-## 9. The sampler, then the loop
+## 10. The sampler, then the loop
 
 The last position's eight logits go through the sampler's gates and come out as one id. At toy size
 the chain is short enough to show every step:
 
 <figure class="book-figure">{{#include ../figures/30-sampler-and-loop.svg}}</figure>
 
-*Figure 30.8 - the sampler and the loop at toy size: softmax over the eight scores, top-k keeping three, the greedy pick, and three decode steps that reuse one graph and write one KV row each.*
+*Figure 30.9 - the sampler and the loop at toy size: softmax over the eight scores, top-k keeping three, the greedy pick, and three decode steps that reuse one graph and write one KV row each.*
 
 - **Softmax** turns the scores into probabilities; the largest is 0.848 for `on`.
 - **Top-k** keeps three of the eight and drops the rest — at real size it keeps 40 of 151,936.
@@ -259,7 +295,7 @@ the chain is short enough to show every step:
   place a run rebuilds the graph (three tokens to one); after that the same graph serves every step
   ([13](13-decode-loop-graph-reuse.md)).
 
-## 10. The shape sheet
+## 11. The shape sheet
 
 What each later step produces, at toy size. The next sections fill in the numbers; this table is the
 contract they have to satisfy.
@@ -280,11 +316,12 @@ because there are 2 heads of 4, but K and V are only 4 wide because there is **o
 by both query heads. minfer's cache arithmetic is built on that ratio — the real model has
 `n_kv_embd = 128` against `n_embd = 896`, 7x narrower — and the toy keeps the same relation at 2x.
 
-## 11. What the toy hides
+## 12. What the toy hides
 
 | the toy | the real engine | where |
 |---|---|---|
 | a block holds 8 values: 6 bytes, 6 bits per weight | a Q4_0 block holds 32: 18 bytes, 4.5 bits per weight | 10 |
+| two angle steps, 90 and 45 degrees per position | a base-10000 ladder over 64 dimensions, so each pair turns far less | 11 |
 | one layer, run once | 24 layers, 28 matmuls each | 10, 11 |
 | the arithmetic, written out | the same math as graph nodes, built once and reused | 05-08 |
 | K/V rows written at `pos` | two persistent KV regions per layer, positions as data | 07, 09 |
@@ -295,13 +332,13 @@ by both query heads. minfer's cache arithmetic is built on that ratio — the re
 The chapter is not a substitute for those: it is the map you can keep in your head while you read
 them.
 
-## 12. Where this chapter sits
+## 13. Where this chapter sits
 
 - It is not a stage: the fifteen numbered chapters are the stages, and this one runs all of them at
   once on data small enough to check.
 - It reads in one pass (about fifteen minutes) before chapter 01; come back to it after 13 to see
   why the decode loop is the shape it is.
 - Every claim about the real model is the stage chapter's; every number here is the toy's own
-  definition, and §10 is the table that keeps the two apart.
+  definition, and §11 is the table that keeps the two apart.
 
 ← [Index](./index.md) · [01 — CLI args and model resolution](01-cli-args-model-resolution.md) →

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 372" width="100%" style="max-width:100%;height:auto"
-     role="img" aria-label="The two KV regions of the toy layer: rows zero to two were written by the prefill, row three is written by the first decode step at the position the graph carries, rows four and five are unused, and attention reads the contiguous range from zero to the current position.">
+     role="img" aria-label="The two KV regions of the toy layer after the rotation: the K region holds the rotated keys and the V region the unrotated values, rows zero to two came from the prefill, row three comes from the first decode step, and attention reads the contiguous range from zero to the current position.">
   <style>
     .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
     .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
@@ -19,7 +19,7 @@
     </marker>
   </defs>
   <text class="fig-cap" x="40" y="20">THE KV ROWS: THE POSITION IS DATA, NOT STRUCTURE</text>
-  <text class="fig-t" x="40" y="48">kv.0.k region, [6][4]</text>
+  <text class="fig-t" x="40" y="48">kv.0.k region, [6][4], rotated</text>
   <rect class="fig-card" x="40" y="60" width="300" height="30"/>
   <text class="fig-mono" x="80" y="80" text-anchor="middle">2</text>
   <text class="fig-mono" x="154" y="80" text-anchor="middle">0</text>
@@ -27,22 +27,22 @@
   <text class="fig-mono" x="302" y="80" text-anchor="middle">0</text>
   <text class="fig-s" x="34" y="80" text-anchor="end">row 0</text>
   <rect class="fig-card" x="40" y="98" width="300" height="30"/>
-  <text class="fig-mono" x="80" y="118" text-anchor="middle">0</text>
-  <text class="fig-mono" x="154" y="118" text-anchor="middle">2</text>
+  <text class="fig-mono" x="80" y="118" text-anchor="middle">-2</text>
+  <text class="fig-mono" x="154" y="118" text-anchor="middle">0</text>
   <text class="fig-mono" x="228" y="118" text-anchor="middle">0</text>
   <text class="fig-mono" x="302" y="118" text-anchor="middle">0</text>
   <text class="fig-s" x="34" y="118" text-anchor="end">row 1</text>
   <rect class="fig-card" x="40" y="136" width="300" height="30"/>
   <text class="fig-mono" x="80" y="156" text-anchor="middle">0</text>
   <text class="fig-mono" x="154" y="156" text-anchor="middle">0</text>
-  <text class="fig-mono" x="228" y="156" text-anchor="middle">2</text>
-  <text class="fig-mono" x="302" y="156" text-anchor="middle">0</text>
+  <text class="fig-mono" x="228" y="156" text-anchor="middle">0</text>
+  <text class="fig-mono" x="302" y="156" text-anchor="middle">2</text>
   <text class="fig-s" x="34" y="156" text-anchor="end">row 2</text>
   <rect class="fig-alt" x="40" y="174" width="300" height="30"/>
   <text class="fig-mono" x="80" y="194" text-anchor="middle">0</text>
   <text class="fig-mono" x="154" y="194" text-anchor="middle">0</text>
-  <text class="fig-mono" x="228" y="194" text-anchor="middle">0</text>
-  <text class="fig-mono" x="302" y="194" text-anchor="middle">2</text>
+  <text class="fig-mono" x="228" y="194" text-anchor="middle">-1.414</text>
+  <text class="fig-mono" x="302" y="194" text-anchor="middle">-1.414</text>
   <text class="fig-s" x="34" y="194" text-anchor="end">row 3</text>
   <rect class="fig-void" x="40" y="212" width="300" height="30"/>
   <text class="fig-mono" x="190" y="232" text-anchor="middle">not written yet</text>
@@ -50,7 +50,7 @@
   <rect class="fig-void" x="40" y="250" width="300" height="30"/>
   <text class="fig-mono" x="190" y="270" text-anchor="middle">not written yet</text>
   <text class="fig-s" x="34" y="270" text-anchor="end">row 5</text>
-  <text class="fig-t" x="420" y="48">kv.0.v region, [6][4]</text>
+  <text class="fig-t" x="420" y="48">kv.0.v region, [6][4], not rotated</text>
   <rect class="fig-card" x="420" y="60" width="300" height="30"/>
   <text class="fig-mono" x="460" y="80" text-anchor="middle">2</text>
   <text class="fig-mono" x="534" y="80" text-anchor="middle">0</text>
@@ -81,8 +81,8 @@
   <rect class="fig-void" x="420" y="250" width="300" height="30"/>
   <text class="fig-mono" x="570" y="270" text-anchor="middle">not written yet</text>
   <text class="fig-s" x="414" y="270" text-anchor="end">row 5</text>
-  <text class="fig-s" x="40" y="300">rows 0-2 came from the prefill of the three prompt tokens; row 3 is written by the first decode step</text>
-  <text class="fig-s" x="40" y="318">at position 3, and attention then reads the contiguous range 0 ..= 3. Rows 4-5 stay unused until the run reaches them.</text>
-  <text class="fig-s" x="40" y="344">The row index is the `pos` the graph carries, so a decode step never moves data: it writes one row and widens the read window.</text>
-  <text class="fig-s" x="40" y="362">Real regions: [4096][128] per layer per region, 24 layers, 24 KB per position; 4 wide here because one KV head serves both query heads.</text>
+  <text class="fig-s" x="40" y="300">rows 0-2 came from the prefill of the three prompt tokens; row 3 is written by the first decode step, at position 3</text>
+  <text class="fig-s" x="40" y="318">the K row is the rotated key and the V row the plain value, so the two regions differ by exactly the rotation of the previous figure</text>
+  <text class="fig-s" x="40" y="344">The row index is the position and the position is a value the graph carries, so a decode step writes one row and widens the</text>
+  <text class="fig-s" x="40" y="362">read window 0 ..= pos. Real regions: [4096][128] per layer per region, 24 layers, 24 KB per position; 4 wide here (one KV head).</text>
 </svg>
