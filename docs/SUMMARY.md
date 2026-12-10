@@ -302,6 +302,7 @@
         - [138 — #894 candidate 1: the cluster-shared B panel, costed and not taken](./cuda_optimization_steps/138-cluster-candidate-feasibility.md)
         - [139 — #894 candidate 2: A-side panel staging — sectors −33 %, wall flat, and record 136's rule falsified](./cuda_optimization_steps/139-panel-a-staging-neutral.md)
         - [140 — #894: the 48-byte-padded panel is also flat — the counter-based levers are exhausted](./cuda_optimization_steps/140-panel-pad48-neutral.md)
+        - [141 — #944 step 0: the loop-rewrite bar anchored on elapsed cycles](./cuda_optimization_steps/141-loop-step0-anchor.md)
 
 # Sampling and Chat Templates
 
