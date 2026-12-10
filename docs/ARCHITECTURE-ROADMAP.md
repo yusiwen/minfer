@@ -515,9 +515,10 @@ accounting from §2.3.
 `general.architecture` (`models/mod.rs:`). Every other family is absent:
 MoE, MLA, sliding-window/hybrid, state-space (Mamba/RWKV), multimodal, and every
 non-Qwen dense family (Llama, Mistral, Phi, GLM, InternLM). The per-family
-decision, its prerequisites and its cost live in `MODEL-SUPPORT-ROADMAP.md`; the
-caveat that matters here is §2.1 — its Tier 1 estimate holds only while a family
-needs no new IR structure. 🟠
+decision, its prerequisites and its cost live in `MODEL-SUPPORT-ROADMAP.md`, and
+the first structural family has a slice-by-slice plan in
+[`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md); the caveat that matters here is
+§2.1 — its Tier 1 estimate holds only while a family needs no new IR structure. 🟠
 
 **Quantization coverage.** Eight quant types; no Q2_K/Q3_K/Q8_K, no I-quants, no
 MXFP4/NVFP4 (`SUPPORT-MATRIX.md §Not Yet Supported`;
@@ -728,7 +729,10 @@ and queue are gone — it disables rather than restarts, which is why the two ex
 are classified differently. The §2.8 item is closed.
 
 The trace/viz stack remains a *development* instrument, not an operations one.
-🟡 for a research engine, 🟠 the moment it is deployed.
+🟡 for a research engine, 🟠 the moment it is deployed. The operations surface is
+scheduled as §3.29 — a stats page on the serving port, whose experts panel is the
+readout of the MoE residency work in [`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md);
+until that lands, this verdict stands.
 
 ---
 
@@ -768,7 +772,7 @@ work predates the tracker has no issue, and the plan is its record.
 |---|---|---|---|
 | 15 | **Constrained decoding**: GBNF-style grammar + JSON-schema → grammar. — **landed in F2 (2026-09-24)**: [#47](https://github.com/yusiwen/minfer/issues/47), `src/grammar.rs` + the mask in `src/sampler.rs`; the design record is `docs/GRAMMAR-DESIGN.md` | §2.7 | M |
 | 16 | **Sampler set**: min-p, typical, XTC, DRY, mirostat, logit bias. — **landed in F3 (2026-09-24)**: [#48](https://github.com/yusiwen/minfer/issues/48) | §2.7 | M |
-| 17 | **MoE support** (see `MODEL-SUPPORT-ROADMAP.md` Tier 2 #1) — depends on item 7 for a clean implementation. | §2.1, §2.7 | L |
+| 17 | **MoE support** (see `MODEL-SUPPORT-ROADMAP.md` Tier 2 #1 and [`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md)) — the router, per-expert addressing, a grouped matmul on CPU/Metal/CUDA, and the Qwen3-MoE model. The IR prerequisite (item 7) landed in D1, so what remains is model work. Slices, gates and the release split (the expert cache is v0.0.13's) are in the plan | §2.1, §2.7 | L |
 | 18 | **Dense architecture port wave** (see `MODEL-SUPPORT-ROADMAP.md` Tier 1) — parameter mapping plus the per-port items listed there. | §2.7 | M–L |
 | 19 | **Chat-template fidelity**: replace or extend minijinja so Qwen3's template actually renders. — **landed in F7 (2026-09-24)**: [#50](https://github.com/yusiwen/minfer/issues/50), the Python-`str`-method hook + the loud refusal; design record `docs/CHAT-TEMPLATE-AND-TOKENIZER-DESIGN.md`; **completed 2026-10-18**: `--chat-template <FILE>` on the CLI/`serve`/`viz`, `strftime_now` over one injected clock, and `splitlines`/`ljust`/`rjust` with committed CPython fixtures ([#133](https://github.com/yusiwen/minfer/issues/133), ADR-0057) | §2.7 | M |
 | 20 | **Tokenizer generality**: SentencePiece/unigram, per-model pre-tokenizer variants, data-driven special tokens. — **partly landed in F7 (2026-09-24)**: [#50](https://github.com/yusiwen/minfer/issues/50) made `tokenizer.ggml.pre` authoritative (`qwen2`/`qwen35`, byte-for-byte gated, unknown values refused) and replaced the silent byte fallback; [#132](https://github.com/yusiwen/minfer/issues/132) S1 added the model's declared NFC normalizer (2026-10-15, ADR-0042), S2 made the special-token set the file's declarations rather than a name hardcode (2026-10-15, ADR-0043), S3's first rules added `llama-bpe` and `lfm2` (2026-10-15); and S4 made the engine a dispatch, landing SentencePiece (`model = llama`), WordPiece (`model = bert`), unigram (`model = t5`), gemma4 (`model = gemma4`), rwkv (`model = rwkv`), plamo2 (`model = plamo2`), hybriddna (`model = hybriddna`) and the vocabulary-less `none`/`no_vocab` as eight more values (2026-10-15/16, ADR-0045–ADR-0052) — the remaining engines, plus the remaining pre-tokenizer rules, are the rest of [#132](https://github.com/yusiwen/minfer/issues/132) | §2.7 | M |
@@ -785,6 +789,7 @@ work predates the tracker has no issue, and the plan is its record.
 | 26 | **Remove the dead identity fields**: delete `CParams.n_batch`; keep `GraphParams.n_seqs` marked *reserved for item 3* (decision recorded in `ARCHITECTURE-EXECUTION-PLAN.md` §8). — **done in A7; fully closed in E2**, which deleted `n_seqs` too after item 3 showed it was redundant, not just unread | §2.5 | S |
 | 27 | **Re-key the cross-backend staging map** by `(node, dst_backend)`. — **done in A5** | §2.2 | S |
 | 28 | **CPU per-op allocations**: `cpu_backend.rs:` clones the K/V sources on every store node and `:195` allocates a `Vec<&[f32]>` per node. — **closed in A6 as not worth doing**: the allocation removal measured −1.2 % prefill / −1.8 % decode and was reverted (the loop is weight-streaming bound) | §2.3 | S |
+| 29 | **Serving stats page**: `/` on the serving port — speed, slots, queue, requests and the experts panel. The operations surface `minfer viz` never was (§2.8); its two axes come from item 17 (routing) and B1–B4 (residency), so it rides with it. Slices and gates: [`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md) Part C | §2.8 | M |
 
 ---
 
@@ -931,18 +936,24 @@ the suite records are in [`TEST-BASELINES.md`](./TEST-BASELINES.md).
 **Done means:** a cached Llama GGUF decodes on CPU with greedy tokens matching llama.cpp, and on
 both devices; and a Metal-path PR blocks on the runner check.
 
-### 6.3 v0.0.11 — MoE (Qwen3-MoE 30B-A3B)
+### 6.3 v0.0.11 — MoE (Qwen3-MoE 30B-A3B) and the stats page
 
 **Scope.** A design record first (routing, 3-D expert layout, grouped matmul, KV and memory budget,
-offload), then the router (top-k softmax), 3-D expert weights, a grouped GEMM (General
-Matrix-Multiply) on CPU, Metal and CUDA, the Qwen3-MoE model, and a real-model gate against
-llama.cpp.
+the determinism contract an expert cache will need), then the router (top-k softmax), 3-D expert
+weights, a grouped GEMM (General Matrix-Multiply) on CPU, Metal and CUDA, the Qwen3-MoE model, and a
+real-model gate against llama.cpp. **Also carries** §3.29 — the stats page at `/` on the serving port
+and its experts panel: the per-expert residency index, the telemetry endpoints and the honeycomb
+([`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md) Parts B and C). The panel's residency axis reads
+100 % VRAM until the expert cache lands in v0.0.13; that is the widget reporting a true fact about a
+model whose experts all fit, not a placeholder.
 
 **Why here.** It is §3.17 and the model roadmap's first Tier-2 family. The IR pieces it needs have
 landed: zero-copy views, `split_parts`, and `Op::GetRows` for the routing shape. Qwen3-MoE 30B-A3B
-at Q4_K_M is about 17–18 GB, which fits the 48 GB M4 Pro used for the Metal gate.
+at Q4_K_M is about 17–18 GB, which fits the 48 GB M4 Pro used for the Metal gate. The page rides
+along because its two axes are produced here — routing (Part A) and residency (Part B).
 
-**Depends on.** Nothing new. **Size.** XL.
+**Depends on.** Nothing new; the 3-D tooling slice can consume llama.cpp's packs instead of waiting
+for `convert`. **Size.** XL (MoE) + M (the page). Slice by slice: the plan above.
 
 ### 6.4 v0.0.12 — MLA (Multi-head Latent Attention) and DeepSeek R1
 
@@ -961,12 +972,15 @@ change needs an ADR and a migration story.
 
 **Scope.** Mixed prefill+decode batches (§3.10's remainder), server-side context shift (the engine's
 C2 overflow handling wired into the serving model instead of a 400), server-driven KV compaction
-(§2.4's remainder), per-block offload tuning (§3.8–9's remainder), true cross-split overlap
-including the Metal side (§3.14's remainder), a worker recovery policy beyond the stall and panic
-handling already landed, and a concurrent load/soak gate.
+(§2.4's remainder), per-block offload tuning (§3.8–9's remainder), **the expert cache and its demand
+streaming** (§3.17's B2 — the slice that turns the map's tier colours real, and the one whose
+determinism contract needs an ADR first), true cross-split overlap including the Metal side (§3.14's
+remainder), a worker recovery policy beyond the stall and panic handling already landed, and a
+concurrent load/soak gate.
 
 **Why here.** It is the last system-layer block. It has no hard dependency on the model work, so it
-can be reordered ahead of §6.4 if a serving release is more valuable at that point.
+can be reordered ahead of §6.4 if a serving release is more valuable at that point — except the
+expert cache, which needs v0.0.11's per-expert residency index.
 
 **Size.** M–L.
 
@@ -1003,9 +1017,11 @@ The §3 items with a recorded remainder, and where each lands:
 | 8–9 per-block offload tuning | v0.0.13 |
 | 10 mixed prefill+decode batches (E3's remainder) | v0.0.13 |
 | 14 true cross-split overlap and Metal | v0.0.13 |
-| 17 MoE | v0.0.11 |
+| 17 MoE core (router, experts, grouped matmul, the model) | v0.0.11 |
+| 17 expert cache and demand streaming (B2) | v0.0.13 |
 | 18 dense architecture wave | v0.0.10 ([#723](https://github.com/yusiwen/minfer/issues/723)) and v0.0.14 |
 | 20 tokenizer long tail | v0.0.10 ([#727](https://github.com/yusiwen/minfer/issues/727)) and v0.0.14 |
+| 29 serving stats page and the experts panel | v0.0.11 (§6.3) |
 
 Every other §3 item is recorded as done in §3's table. The model roadmap's Tier 1–2 families are all
 in §6.2–§6.6; Tier 3 is in §6.7.
