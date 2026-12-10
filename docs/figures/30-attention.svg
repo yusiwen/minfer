@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 356" width="100%" style="max-width:100%;height:auto"
-     role="img" aria-label="Attention at toy size for one head: the three by three score matrix scaled by the square root of the head dimension, the causal mask blocking future positions, the softmax weights per row, and the weighted sum of the value rows that gives position two its output.">
+     role="img" aria-label="Attention at toy size after the rotation: the three by three score matrix scaled by the square root of the head dimension, the causal mask blocking future positions, the softmax weights per row, and position two's output as a weighted sum of the value rows.">
   <style>
     .fig-card  { fill: var(--quote-bg, #13293d); stroke: var(--quote-border, #274357); stroke-width: 1; }
     .fig-alt   { fill: var(--table-alternate-bg, #0f2438); stroke: var(--quote-border, #274357); stroke-width: 1; }
@@ -13,7 +13,7 @@
     .fig-a-neg { fill: #b06a5e; }
   </style>
   <defs>
-    <marker id="fig305-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="fig306a-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="var(--quote-border, #3c6b8f)"/>
     </marker>
   </defs>
@@ -31,7 +31,7 @@
   <text class="fig-mono" x="292" y="90" text-anchor="middle">-inf</text>
   <text class="fig-s" x="114" y="126" text-anchor="end">pos 1</text>
   <rect class="fig-alt" x="120" y="104" width="64" height="30"/>
-  <text class="fig-mono" x="152" y="124" text-anchor="middle">0.00</text>
+  <text class="fig-mono" x="152" y="124" text-anchor="middle">-2.00</text>
   <rect class="fig-alt" x="190" y="104" width="64" height="30"/>
   <text class="fig-mono" x="222" y="124" text-anchor="middle">2.00</text>
   <rect class="fig-alt" x="260" y="104" width="64" height="30"/>
@@ -56,9 +56,9 @@
   <text class="fig-mono" x="612" y="90" text-anchor="middle">0.000</text>
   <text class="fig-s" x="434" y="126" text-anchor="end">pos 1</text>
   <rect class="fig-card" x="440" y="104" width="64" height="30"/>
-  <text class="fig-mono" x="472" y="124" text-anchor="middle">0.119</text>
+  <text class="fig-mono" x="472" y="124" text-anchor="middle">0.018</text>
   <rect class="fig-card" x="510" y="104" width="64" height="30"/>
-  <text class="fig-mono" x="542" y="124" text-anchor="middle">0.881</text>
+  <text class="fig-mono" x="542" y="124" text-anchor="middle">0.982</text>
   <rect class="fig-card" x="580" y="104" width="64" height="30"/>
   <text class="fig-mono" x="612" y="124" text-anchor="middle">0.000</text>
   <text class="fig-s" x="434" y="160" text-anchor="end">pos 2</text>
