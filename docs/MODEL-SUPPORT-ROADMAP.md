@@ -16,8 +16,10 @@ including DeepSeek-R1-Distill-Qwen) and the Qwen3 dense graph
 (`"qwen3"`, 0.6B–32B). All dense models share one graph family; the only
 attention-level deltas are Qwen3's decoupled head dim and per-head Q/K
 RMSNorm (`Op::QkNorm`). Backend kernels are architecture-agnostic and reused
-as-is — but only 2 of the 8 quantized CPU dot products have AVX2 kernels
-(`docs/ARCHITECTURE-ROADMAP.md` §2.7), so "reused as-is" is not the same as
+as-is — but on x86 five of the 8 quantized CPU dot products have AVX2 kernels
+(`Q4_0`/`Q8_0`, plus `Q4_K`/`Q5_K`/`Q6_K` since
+[#56](https://github.com/yusiwen/minfer/issues/56) —
+`docs/ARCHITECTURE-ROADMAP.md` §2.7), so "reused as-is" is not the same as
 "equally fast everywhere".
 
 ## Selection Criteria
@@ -106,14 +108,15 @@ instead of being hand-written per backend.
 - Three additions: the router (`ffn_gate_inp` linear + top-k softmax), 3-D
   expert weight indexing (`[n_embd, n_ff_exp, n_expert]` layout), and a
   `moe_ffn` operator.
-- **Prerequisite: `ARCHITECTURE-ROADMAP.md` §3 item 7.** The IR has no
-  `mul_mat_id` equivalent and no multi-output node, so 3-D expert indexing is
-  not expressible today; `moe_ffn` would have to be a bespoke op at the
-  five-site cost. With item 7 landed, the three additions above are
-  compositions.
+- **Prerequisite: `ARCHITECTURE-ROADMAP.md` §3 item 7 — landed (D1, 2026-09-19).**
+  Zero-copy views, `GraphBuilder::split_parts` and `Op::GetRows` make 3-D expert
+  indexing expressible as compositions, so what remains is model work — plus a
+  grouped matmul, because 128 experts composed as views is `n_expert × n_layers`
+  nodes per forward. The slice-by-slice plan, its gates and its release split:
+  [`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md).
 - Watch out for `expert_weights_scale` (1.0 for 30B-A3B, 0.5 for 235B-A22B).
 - 30B-A3B activates only 3B params; Q4_K_M is ~17–18 GB — **runs on M4 Pro**,
-  which makes it the natural first structural target once item 7 lands.
+  which makes it the natural first structural target now that item 7 has landed.
 - Reference: llama.cpp `build_moe_ffn` (src/models/qwen3moe.cpp).
 
 ### 2. DeepSeek-V3/R1 (MLA + MoE)
@@ -159,13 +162,18 @@ Unblocked today (Tier 1):
   2. GLM-4-9B                 ← easy; no known prerequisite
   3. InternLM2 · Phi-3/4      ← easy; same wave as 1–2
 
+Unblocked, structural (Tier 2):
+  4. Qwen3-MoE (30B-A3B)      ← item 7 landed; planned v0.0.11 (MOE-SUPPORT-PLAN.md)
+
 Gated on ARCHITECTURE-ROADMAP work:
-  4. Qwen3-MoE (30B-A3B)      ← §3 item 7 (IR views / multi-output)
   5. DeepSeek-V3 / R1 (MLA)   ← §3 items 1 + 2 + 7
-  6. Gemma 2 · Qwen3-Next     ← sliding-window mask (+ §3 item 17 for Qwen3-Next)
+  6. Gemma 2 · Qwen3-Next     ← sliding-window mask (+ item 17 for Qwen3-Next)
 ```
 
-The single highest-leverage system-layer item for this document is
-`ARCHITECTURE-ROADMAP.md` §3 item 7: it unlocks Qwen3-MoE, is a prerequisite
-for MLA, and removes the five-site tax from every future structural port. The
-second is the sliding-window mask, which Gemma 2 and Qwen3-Next share.
+The single highest-leverage system-layer item for this document *was*
+`ARCHITECTURE-ROADMAP.md` §3 item 7: it unlocked Qwen3-MoE, is a prerequisite
+for MLA, and removed the five-site tax from every future structural port. It has
+landed (D1), so the leverage now sits one level up: the MoE work itself
+(`MOE-SUPPORT-PLAN.md`), which MLA and Qwen3-Next both inherit. The other
+cross-family prerequisite is the sliding-window mask, which Gemma 2 and
+Qwen3-Next share.

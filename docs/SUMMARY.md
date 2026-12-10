@@ -109,6 +109,7 @@
 # Model Support
 
 - [Model Support Roadmap](./MODEL-SUPPORT-ROADMAP.md)
+- [MoE support and the experts map — plan](./MOE-SUPPORT-PLAN.md)
 - [Qwen2](./QWEN2-SUPPORT.md)
 - [Qwen3](./QWEN3-SUPPORT-PLAN.md)
 
