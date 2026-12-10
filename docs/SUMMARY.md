@@ -303,6 +303,7 @@
         - [139 — #894 candidate 2: A-side panel staging — sectors −33 %, wall flat, and record 136's rule falsified](./cuda_optimization_steps/139-panel-a-staging-neutral.md)
         - [140 — #894: the 48-byte-padded panel is also flat — the counter-based levers are exhausted](./cuda_optimization_steps/140-panel-pad48-neutral.md)
         - [141 — #944 step 0: the loop-rewrite bar anchored on elapsed cycles](./cuda_optimization_steps/141-loop-step0-anchor.md)
+        - [142 — #944 candidate 1: cross-k-tile async staging on the A panel — cycles −4.6 %, wall +0.4 %, reverted](./cuda_optimization_steps/142-loop-async-a-partial.md)
 
 # Sampling and Chat Templates
 
