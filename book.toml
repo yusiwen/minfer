@@ -26,7 +26,12 @@ git-repository-url = "https://github.com/yusiwen/minfer"
 # <link> mdBook emits. An absolute path is NOT an alternative: `Path::join`
 # replaces the prefix, so the input and the output become the same file and the
 # copy truncates the source (exit 0, nothing emitted).
-additional-css = ["docs/css/figures.css"]
+#
+# Two stylesheets, one subject each: figures.css holds the figure palette and the
+# caption rule, book.css the sidebar (mdBook's own `--sidebar-non-existant` is dark on
+# a dark sidebar, which erases a draft part heading). They load in this order, after
+# mdBook's theme variables, which is what lets a theme override win the cascade.
+additional-css = ["docs/css/figures.css", "docs/css/book.css"]
 
 [output.html.fold]
 enable = true
