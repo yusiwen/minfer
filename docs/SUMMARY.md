@@ -344,6 +344,7 @@
 - [Qwen3-4B perf vs llama.cpp](./PERF-QWEN3-4B-VS-LLAMACPP.md)
 - [Technology Primer — every CUDA/GPU technique minfer uses, explained](./CUDA-TECH-PRIMER.md)
 - [Glossary — every term/formula in the campaign docs, classified into 7 layers](./GLOSSARY.md)
+- [Formulas — every equation the docs use, with the document that owns it](./FORMULAS.md)
 - [llama.cpp Metal (MPS) End-to-End Inference Path ](./LLAMA_METAL_E2E.md)
 - [llama.cpp Compute Graph](./LLAMA-COMPUTE-GRAPH.md)
 - [llama.cpp MMQ Analysis](./LLAMA-CPP-MMQ-ANALYSIS.md)
