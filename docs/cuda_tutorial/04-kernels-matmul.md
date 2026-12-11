@@ -251,7 +251,7 @@ f32 weights, one decode token:
 - `ffn_down` `[896 out, 4864 in]`: weights = 896·4864·4 B = **17.4 MB**;
   FLOPs = 2·896·4864 ≈ 8.72 MFLOP.
 
-At the GB10's documented ~273 GB/s (`docs/GLOSSARY.md:127` ("L3 — Performance model")), `ffn_down`
+At the GB10's documented ~273 GB/s (`docs/GLOSSARY.md:131` ("L3 — Performance model")), `ffn_down`
 cannot finish faster than 17.4 MB ÷ 273 GB/s ≈ **63.7 µs** — and the math it
 must do (8.7 MFLOP) is ~136 GFLOP/s at that pace, *nothing* for a GPU. That
 asymmetry is the whole story: a GEMV's arithmetic intensity — FLOPs per byte
@@ -575,7 +575,7 @@ regime. The differences are load widths and loop nesting, never dot algebra.
 §3.1's budget: same `ffn_down` layer, now Q4_0. Weight bytes: 896 rows ×
 152 blocks × 18 B = **2.45 MB** (was 17.4 MB — 7.1× less traffic);
 intensity: 2 FLOP per 0.5625-byte element = **3.56 FLOP/weight-byte** (was
-0.5; `docs/GLOSSARY.md:126` ("L3 — Performance model") rounds this to "~1 MAC per weight-byte →
+0.5; `docs/GLOSSARY.md:130` ("L3 — Performance model") rounds this to "~1 MAC per weight-byte →
 bandwidth-bound"). The floor drops from 63.7 µs to 2.45 MB ÷ 273 GB/s ≈
 **9.0 µs** — still memory-bound (you never escape that at `nt == 1`), but
 7× lower. And the compute to fill that bandwidth — 8.7 MFLOP in 9 µs — is
@@ -768,7 +768,7 @@ records) for how minfer's grew against it.
 ### 4.1 The arithmetic-intensity table — decode vs prefill
 
 Arithmetic intensity (**AI**) is FLOPs performed per byte of memory traffic
-(`docs/GLOSSARY.md:126` ("L3 — Performance model")). For a matmul it is decided by the shape, and the
+(`docs/GLOSSARY.md:130` ("L3 — Performance model")). For a matmul it is decided by the shape, and the
 deciding variable is `nt` — how many token rows share each weight byte. The
 numbers below are this chapter's own byte/FLOP arithmetic, for one
 Qwen2.5-0.5B `ffn_down` layer `[od=896, id=4864]` in Q4_0 (dims:
@@ -778,7 +778,7 @@ Qwen2.5-0.5B `ffn_down` layer `[od=896, id=4864]` in Q4_0 (dims:
 |---|---|---|---|---|
 | decode, f32 weights | `f32_f32_matmul_{scalar,vec}` | 17.4 MB | **0.5** | weight bytes, by a landslide |
 | decode, Q4_0 (MMVQ) | `q4_0_q8_mmvq` | **2.45 MB** (+ ~6 KB q8 activations) | **≈ 3.6** | still weight bytes — 7.1× lower wall |
-| decode, any type (`nt == 1`) | — | one weight stream | ~1 MAC/weight-byte (`docs/GLOSSARY.md:126` ("L3 — Performance model")) | bandwidth, always |
+| decode, any type (`nt == 1`) | — | one weight stream | ~1 MAC/weight-byte (`docs/GLOSSARY.md:130` ("L3 — Performance model")) | bandwidth, always |
 | prefill, `nt = 512` (MMQ) | `mmq_raw_nb_bt_kernel` | 2.45 MB weights + 3.1 MB pad40 activations + 1.8 MB output ≈ **7.4 MB** | **≈ 600** | math (tensor-core) throughput |
 
 The derivation of the last row: FLOPs = 2·512·896·4864 ≈ 4.46 GFLOP; MMQ bytes ≈
@@ -804,11 +804,11 @@ Two consequences worth internalizing:
 
 The **roofline model** prices any kernel as
 `time ≥ max(FLOPs / peak-FLOPs, bytes / peak-BW)` — the larger term wins
-(`docs/GLOSSARY.md:125` ("L3 — Performance model")). On GB10 the bandwidth term uses the documented
-~273 GB/s unified LPDDR5x figure (`docs/GLOSSARY.md:127` ("L3 — Performance model"); chapter 01's toy
+(`docs/GLOSSARY.md:129` ("L3 — Performance model")). On GB10 the bandwidth term uses the documented
+~273 GB/s unified LPDDR5x figure (`docs/GLOSSARY.md:131` ("L3 — Performance model"); chapter 01's toy
 measured ~225–229 GB/s of it, `01-gpu-mental-model.md:227` ("§2.3 The memory hierarchy — where the bytes actually are"), and the
 glossary's one-line classification is this chapter's summary: **GB10 decode
-is memory-bound, prefill compute-bound** (`docs/GLOSSARY.md:124` ("L3 — Performance model")). Check it
+is memory-bound, prefill compute-bound** (`docs/GLOSSARY.md:128` ("L3 — Performance model")). Check it
 against the table: decode Q4_0 at AI ≈ 3.6 tops out near 273 GB/s × 3.6 ≈
 1 TFLOP/s *if every byte were useful* — the compute side is far above that,
 so bytes bind at every quant level. Prefill at AI ≈ 600 would need ~160
