@@ -1,26 +1,32 @@
 /* Book furniture: the sidebar, not the figures.
  *
- * mdBook 0.4.37 dims a SUMMARY entry that has no file behind it - a part heading whose chapters are
- * not written yet - through `.chapter li { color: var(--sidebar-non-existant) }` (chrome.css). That
- * variable is a *dark* grey in every dark theme, including the two whose sidebar is dark as well:
- * #505254 on rust's #3b2e2a is 1.66:1, coal 1.79:1, navy 1.82:1, ayu 3.06:1, and the light theme's
- * #aaaaaa on #fafafa is 2.23:1. Under those numbers the entry is not "quieter than a written
- * chapter", it is gone - and "this part has no page yet" is the only thing the entry exists to say.
+ * mdBook gives a SUMMARY entry that has no page behind it a colour of its own:
+ * `.chapter li { color: var(--sidebar-non-existant) }` (chrome.css), while an entry that does have a
+ * page is an `<a>` and takes `--sidebar-fg`. That rule is mdBook saying "this chapter is not written
+ * yet" - and it is not what this book's empty links mean. All ten `[Title]()` entries are *grouping
+ * headings* whose children are written pages: `- [Part I - From CLI to weights]()` sits above 19.1 to
+ * 19.4, exactly as `- [Architecture Decision Records - index](./adr/README.md)` sits above the ADRs.
+ * The dimming was therefore not information but misinformation: two headings at the same level in the
+ * same list, one legible and one not, with nothing in the book's structure behind the difference.
  *
- * The fix keeps mdBook's intent and only lifts the colour over the 4.5:1 AA floor: a draft entry
- * still sits below var(--sidebar-fg), which is 6.1:1 (coal) to 10.8:1 (ayu) on the same background.
- * Each value is that theme's own --sidebar-fg mixed into its own --sidebar-bg until the ratio
- * reached 4.6:1, so the hue stays the theme's rather than a grey invented here; the ratios in the
- * comments are measured, not eyeballed. This does not belong in figures.css - a caption bug and a
- * sidebar bug are different failures with different owners.
+ * So both of mdBook's colours point at --sidebar-fg. The override also repairs 0.4.37's own palette
+ * while it is here: its `--sidebar-non-existant` is a dark grey on a dark sidebar (#505254 on rust's
+ * #3b2e2a is 1.66:1, coal 1.79:1, navy 1.82:1, ayu 3.06:1, and the light theme's #aaaaaa on #fafafa
+ * is 2.23:1), so a genuinely unwritten chapter - if this book ever wants one back - would be
+ * invisible. Reintroduce that signal with a colour of its own at 4.5:1 or better; do not fall back to
+ * mdBook's value.
+ *
+ * Measured after the change, sidebar text against each theme's own sidebar background: rust 7.97:1,
+ * coal 6.14:1, navy 8.35:1, ayu 10.80:1, light 20.12:1. Whether an entry can be clicked is still
+ * visible on hover, which is where it belongs - not in a contrast gap between 8:1 and 4.6:1.
  *
  * The ratios are against mdBook 0.4.37's palettes, the version scripts/build_book.sh installs.
- * Re-measure them when that version moves: a theme override that stops matching the theme it
- * overrides is the same defect again, one upgrade later.
+ * Re-measure them when that version moves: an override that stops matching the theme it overrides is
+ * the same defect again, one upgrade later.
  */
 
-.rust  { --sidebar-non-existant: #9b98a3; } /* 4.60:1 on #3b2e2a */
-.coal  { --sidebar-non-existant: #8b959e; } /* 4.60:1 on #292c2f */
-.navy  { --sidebar-non-existant: #9295a7; } /* 4.60:1 on #282d3f */
-.ayu   { --sidebar-non-existant: #7f828f; } /* 4.60:1 on #14191f */
-.light { --sidebar-non-existant: #727272; } /* 4.59:1 on #fafafa */
+.rust  { --sidebar-non-existant: var(--sidebar-fg); }
+.coal  { --sidebar-non-existant: var(--sidebar-fg); }
+.navy  { --sidebar-non-existant: var(--sidebar-fg); }
+.ayu   { --sidebar-non-existant: var(--sidebar-fg); }
+.light { --sidebar-non-existant: var(--sidebar-fg); }
