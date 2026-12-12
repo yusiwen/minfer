@@ -439,6 +439,24 @@ extern "C" int cuda_mmq_smem_bytes(int kd) { return mmq_dynamic_smem_bytes(kd); 
 // selector never asks for one that was not compiled.
 extern "C" int cuda_mmq_kd_supported(int kd) { return (kd == 2 || kd == 4 || kd == 8) ? 1 : 0; }
 
+// #144: resident blocks per SM for a staging depth, from the runtime's own occupancy
+// calculator. The selector's rule still picks the depth (it encodes the measured
+// preference: depth 1's extra blocks do not pay for its halved staging depth), but the
+// init log reports *this* number instead of a mirrored smem formula that went stale
+// twice during the campaign.
+extern "C" int cuda_mmq_occupancy(int kd) {
+    int blocks = 0;
+    const void* fn = nullptr;
+    switch (kd) {
+        case 2: fn = (const void*)mmq_nt_kernel<2, 0, 1, false>; break;
+        case 4: fn = (const void*)mmq_nt_kernel<4, 0, 1, false>; break;
+        case 8: fn = (const void*)mmq_nt_kernel<8, 0, 1, false>; break;
+        default: return 0;
+    }
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, fn, 256, mmq_dynamic_smem_bytes(kd));
+    return blocks;
+}
+
 // #147: returns 1 = launched and accepted, 0 = refused (the dynamic-smem
 // opt-in failed or the launch errored; both are named at the site). The Rust
 // caller turns a 0 into an `Err`.

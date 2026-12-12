@@ -216,9 +216,8 @@ impl CudaState {
                 );
                 tier_mmq = false;
             }
-            let blocks = crate::cuda::mmq_config::pick_kd(smem_cap, &[2, 4, 8])
-                .map(|(_, b)| b)
-                .unwrap_or(1);
+            // #144: report the runtime's answer, not a mirrored formula.
+            let blocks = unsafe { cuda_mmq_occupancy(mmq_kd as i32) };
             eprintln!(
                 "minfer/cuda: MMQ staging depth kd={mmq_kd} ({} B of {smem_have} B per-block cap, {blocks} block(s)/SM)",
                 crate::cuda::mmq_config::smem_bytes(mmq_kd)
