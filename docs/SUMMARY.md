@@ -307,6 +307,7 @@
         - [143 — #944: both panels async — `attn_q` cycles −3.3 %, wall +0.1 %, and the ticket closes](./cuda_optimization_steps/143-loop-b-async-verdict.md)
         - [144 — #871: the prefill GEMM is 63 % scalar + 2.4 % mma, and its occupancy is register-bound](./cuda_optimization_steps/144-gemm-instruction-mix.md)
         - [145 — #871: a fifth resident block is possible and loses — occupancy is exhausted at four](./cuda_optimization_steps/145-occupancy-five-blocks.md)
+        - [146 — #871 path C: TMA is feasible, contained, and not worth building](./cuda_optimization_steps/146-tma-feasibility.md)
 
 # Sampling and Chat Templates
 
