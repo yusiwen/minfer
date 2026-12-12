@@ -96,6 +96,9 @@ extern "C" {
     /// #884: whether the MMQ translation unit instantiates the staging depth
     /// `kd` (4 and 8 today), so the host selector never asks for a missing one.
     pub(crate) fn cuda_mmq_kd_supported(kd: i32) -> i32;
+    /// #144: resident blocks per SM for the staging depth `kd` (runtime occupancy
+    /// calculator; 0 = the depth is not instantiated).
+    pub(crate) fn cuda_mmq_occupancy(kd: i32) -> i32;
     // CUDA Graph APIs
     pub(crate) fn cudaStreamBeginCapture(stream: *mut std::ffi::c_void, mode: i32) -> i32;
     pub(crate) fn cudaStreamEndCapture(
