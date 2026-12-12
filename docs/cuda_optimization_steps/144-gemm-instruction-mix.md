@@ -52,6 +52,14 @@ Four blocks is what the campaign tuned to (records 129/131: `KD=8→4→2`, +11 
 5 blocks would need ≤51 registers/thread (5 × 256 × 51 = 65 280 ≤ 65 536). `__launch_bounds__(256, 5)` forces
 ptxas to try, at the risk of spills — a one-line experiment on the only lever that has ever paid.
 
+> **Erratum (2026-12-13, [#953](https://github.com/yusiwen/minfer/issues/953)):** the table below calls
+> `ldmatrix` and 128-row tiles "untried". They are **not**: `mmq_raw_wide_nt_kernel` (`mmq_raw.cu`) has a
+> **128 × 128** tile, `ldmatrix.sync.aligned.m8n8.x4` for both fragments, XOR-swizzled shared memory and
+> `cp.async` staging — for **q4_K/q6_K**, where that structure closed the lines to **1.06–1.13× llama.cpp**.
+> The q8_0 path simply never received it (`(void)type_id; // q4_K only in the first cut`). So the remaining work
+> is a **port of q8_0 onto the wide raw kernel**, not a new kernel; paths C (TMA) and D in this record should be
+> read with that correction.
+
 ## 4. The remaining paths, with their ceilings
 
 | # | path | what it changes | cost | ceiling |
