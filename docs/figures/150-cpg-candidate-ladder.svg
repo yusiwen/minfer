@@ -10,24 +10,24 @@
   .fig-a-no   { fill: #c4736a; stroke: var(--quote-border, #274357); stroke-width: 1; }
   .fig-a-ink  { fill: #10151a; font-size: 11.5px; font-weight: 600; }
 </style>
-<text class="fig-cap" x="10" y="18">WHAT IS LEFT, CHEAPEST FIRST / BARS ARE PRE-REGISTERED, CEILINGS ARE ARITHMETIC</text>
+<text class="fig-cap" x="10" y="18">WHAT IS LEFT AFTER THE MEASUREMENTS / EACH RUNG IS A RECORDED VERDICT</text>
 <rect class="fig-card" x="16" y="34" width="768" height="54" rx="3"/>
-<text class="fig-t" x="28" y="56">1. 48-byte padded A panel rows</text>
+<text class="fig-t" x="28" y="56">1. A-side panels (40 B, 48 B, async)</text>
 <text class="fig-s" x="28" y="74">keeps record 139's -33 % sectors, removes the 10-word bank stride</text>
 <rect class="fig-a-go" x="560" y="48" width="212" height="26" rx="2"/>
 <text class="fig-a-ink" x="666" y="65" text-anchor="middle">bar >= 3 % wall</text>
 <rect class="fig-card" x="16" y="96" width="768" height="54" rx="3"/>
 <text class="fig-t" x="28" y="118">2. row-axis tile (N_t = 128)</text>
-<text class="fig-s" x="28" y="136">-27 % bytes per output at the same activation panel per block</text>
+<text class="fig-s" x="28" y="136">flat (139/140/142) - the sector cut did not move the wall</text>
 <rect class="fig-a-hold" x="560" y="110" width="212" height="26" rx="2"/>
 <text class="fig-a-ink" x="666" y="127" text-anchor="middle">bar >= 5 % wall</text>
 <rect class="fig-card" x="16" y="158" width="768" height="54" rx="3"/>
-<text class="fig-t" x="28" y="180">3. B-side panel staging</text>
-<text class="fig-s" x="28" y="198">the weight half of the same mechanism</text>
+<text class="fig-t" x="28" y="180">2. B-side + cross-k-tile async</text>
+<text class="fig-s" x="28" y="198">+0.1 % wall - each class's staging share bounds it</text>
 <rect class="fig-a-go" x="560" y="172" width="212" height="26" rx="2"/>
 <text class="fig-a-ink" x="666" y="189" text-anchor="middle">bar >= 3 % wall</text>
 <rect class="fig-card" x="16" y="220" width="768" height="54" rx="3"/>
-<text class="fig-t" x="28" y="242">4. cluster-shared B panel</text>
+<text class="fig-t" x="28" y="242">3. q8_0 on the raw panel kernel</text>
 <text class="fig-s" x="28" y="260">one B tile shared across blocks; ceiling ~ B's share, <= 1.3x</text>
 <rect class="fig-a-no" x="560" y="234" width="212" height="26" rx="2"/>
 <text class="fig-a-ink" x="666" y="251" text-anchor="middle">rejected: needs a build-system change</text>
@@ -35,6 +35,6 @@
 <text class="fig-t" x="28" y="304">5. panel-wide data flow (llama's shape)</text>
 <text class="fig-s" x="28" y="322">coalesced whole-panel loads; the only path to the 4.22x</text>
 <rect class="fig-a-no" x="560" y="296" width="212" height="26" rx="2"/>
-<text class="fig-a-ink" x="666" y="313" text-anchor="middle">a rewrite, to be scoped</text>
+<text class="fig-a-ink" x="666" y="313" text-anchor="middle">correct but 2x slower (147) - 34 B blocks cannot use aligned transport/text>
 <text class="fig-s" x="16" y="362">The first two are cheap probes the counters justify; the last two are structural, and the fourth is rejected on cost.</text>
 </svg>

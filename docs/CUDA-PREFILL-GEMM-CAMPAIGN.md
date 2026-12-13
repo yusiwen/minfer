@@ -290,6 +290,20 @@ Its own structure, numerics and SASS census are in
 [LLAMA-CPP-MMQ-ANALYSIS.md](./LLAMA-CPP-MMQ-ANALYSIS.md); note that its §9–§10 contrast refers to minfer's
 **raw K-quant** kernel (`mmq_raw_wide_nt_kernel`), not to the Q8_0 kernel this page is about.
 
+### 4.7 The block geometry is a hard constraint on transport, not a detail
+
+The raw-panel kernel wins on q4_K/q6_K because their **144-byte super-block is 16-byte aligned and 16-byte
+granular**: a super-block moves wholesale through `cp.async`, and a fragment is a `uint32` read. Q8_0's block is
+**34 bytes with the payload at offset 2** — `34·j` is 2-mod-4 for odd `j`, so no `cp.async` size is legal for
+half the rows, and a 32-bit shared-memory read at `2 + 4w` is illegal, forcing two 16-bit loads and a shift in
+the hot loop. Record [147](./cuda_optimization_steps/147-q80-raw-arm-geometry.md) implemented that arm anyway:
+correct (parity green) and **2× slower**, unchanged by occupancy. The only aligned transport left is the whole
+chunk-major panel, which record [143](./cuda_optimization_steps/143-loop-b-async-verdict.md) already measured as
+neutral — and the padded-plane alternative costs +20–41 % weight bytes.
+
+The lesson generalises: a layout change is only worth its bytes if it makes the **transport** cheaper, and the
+transport's unit is the alignment the block already has.
+
 ## 5. Why each intervention failed, read through the model
 
 | intervention | what the model predicted | what happened | the model's explanation |
@@ -303,30 +317,42 @@ Its own structure, numerics and SASS census are in
 The pattern: **only the intervention that improved the request *shape*** (contiguity) moved the wall; the
 ones that changed a *count* did not.
 
-## 6. What is left, with ceilings and bars
+## 6. What is left — one candidate, because the rest were measured
+
+The table this section used to carry has been closed out by measurement:
+
+| candidate | outcome | record |
+|---|---|---|
+| 48-byte padded A panel | **flat** (0.9963×) — the conflict hypothesis did not survive | [140](./cuda_optimization_steps/140-panel-pad48-neutral.md) |
+| B-side panel staging | implemented; **+0.13 %** wall — the staging share bounds it | [143](./cuda_optimization_steps/143-loop-b-async-verdict.md) |
+| cross-k-tile async, both panels | `ffn_down` cycles −4.6 %, `attn_q` −3.3 %, wall ≤0.4 % — **ceiling ≈1 %** | [142](./cuda_optimization_steps/142-loop-async-a-partial.md), [143](./cuda_optimization_steps/143-loop-b-async-verdict.md) |
+| fifth resident block | possible (48 regs) and **loses 1.5 %** — occupancy is exhausted at four | [145](./cuda_optimization_steps/145-occupancy-five-blocks.md) |
+| TMA transport | feasible and contained, but its L1 bypass is worth **0.05 %** and its instruction half was already flat | [146](./cuda_optimization_steps/146-tma-feasibility.md) |
+| cluster-shared B panel | rejected on build cost | [138](./cuda_optimization_steps/138-cluster-candidate-feasibility.md) |
+| **q8_0 on the raw-panel kernel** | correct and **2× slower** — the 34-byte block cannot use aligned transport | [147](./cuda_optimization_steps/147-q80-raw-arm-geometry.md) |
+
+What remains is the one the arithmetic has always pointed at and no adaptation reaches:
 
 | candidate | mechanism | ceiling | pre-registered bar |
 |---|---|---|---|
-| **48-byte padded A panel** | keeps record 139's −33 % sectors and removes the 10-word bank stride (§4.5); 12 288 B, four blocks still fit | the sector win, if the conflict hypothesis is right | **≥3 % wall** |
-| **`N_t = 128` (row axis)** | amortise the activation panel (§4.1); ~32 768 B → three blocks | −27 % bytes/output | **≥5 % wall** |
-| **B-side panel staging** | same as 139 but for the weight plane | the B share of the sectors | ≥3 % |
-| **cluster-shared B panel** | share one B tile across two blocks (`cluster.map_shared_rank`) | ≈ B share ≈ **1.3×** at best | rejected — requires a build-system change (record [138](./cuda_optimization_steps/138-cluster-candidate-feasibility.md)) |
-| **panel-wide data-flow rewrite** | llama's shape: `N_t=128` + coalesced panel loads (+`ldmatrix` for int8, which needs a b16 repack) | the 4.22× | the only path to the bulk; a rewrite, to be scoped separately |
+| **panel-wide data-flow rewrite** | llama's shape: `N_t = 128` tokens per tile + coalesced panel loads + `ldmatrix` for int8 (needs the b16 repack). Note the raw kernel already does this for **q4_K** (`MMQ_WBI = MMQ_WBJ = 128`, `ldmatrix.x4`, XOR-swizzled smem) — see the erratum in record [144](./cuda_optimization_steps/144-gemm-instruction-mix.md) — so the rewrite is "the same structure, for q8_0", not an unknown design. | the 4.22× | scoped separately; a project, not a patch |
 
 <figure class="book-figure">{{#include figures/150-cpg-candidate-ladder.svg}}</figure>
 
-*Figure 150.8 - the five candidates, cheapest first, with each one's pre-registered bar or its rejection reason.*
+*Figure 150.8 - the candidates, cheapest first, now carrying their recorded verdicts: the A-side panels were
+measured flat (records 139/140/142), the B side and the cross-k-tile pipeline are bounded by the staging share
+(143), and the q8_0 port is correct but 2× slower (147).*
 
-**The order the evidence supports**: 48-byte rows (cheap, tests the conflict hypothesis) → `N_t=128` (the
-arithmetic's favourite) → B-side → the rewrite. If the first two are flat again, the honest conclusion is
-that the binding resource is not in this list, and #894 should close with that verdict rather than another
-guess.
+**The order the evidence supports** is now a single decision: fund the rewrite, or accept 2.17× and spend the
+effort elsewhere. Everything cheaper has been measured and closed.
 
 ## 7. Tickets and records
 
 - Umbrella: [#871](https://github.com/yusiwen/minfer/issues/871); structural scope:
-  [#894](https://github.com/yusiwen/minfer/issues/894); closed sub-steps:
-  [#882](https://github.com/yusiwen/minfer/issues/882) (premise falsified),
+  [#894](https://github.com/yusiwen/minfer/issues/894) (closed with the "no countable lever" verdict);
+  [#944](https://github.com/yusiwen/minfer/issues/944) (loop structure — both candidates measured, closed);
+  [#953](https://github.com/yusiwen/minfer/issues/953) (q8_0 on the raw panel — correct, 2× slower, verdict
+  recorded); closed sub-steps: [#882](https://github.com/yusiwen/minfer/issues/882) (premise falsified),
   [#884](https://github.com/yusiwen/minfer/issues/884), [#878](https://github.com/yusiwen/minfer/issues/878).
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
@@ -336,7 +362,8 @@ guess.
   [124](./cuda_optimization_steps/124-q80-gemm-staging-depth.md)).
 - The evidence trail, in order: records [122](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md) →
   [123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) → 124 → 125 → 126 → 127 → 128 → 129 → 130
-  → 131 → 132 → 133 → 134 → 135 → 136 → 137 → 138 → 139.
+  → 131 → 132 → 133 → 134 → 135 → 136 → 137 → 138 → 139 → 140 → [141](./cuda_optimization_steps/141-loop-step0-anchor.md)
+  → 142 → 143 → [144](./cuda_optimization_steps/144-gemm-instruction-mix.md) → 145 → 146 → 147.
 
 ## 8. How these numbers were taken
 
