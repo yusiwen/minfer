@@ -10,6 +10,17 @@ by 2.2%; the opposite reading for 4-vs-8 came from a *loaded* device).
 whether two blocks fit — and any other value is refused with the selector's answer used
 instead. Record 130 has the templating and the measurement.
 
+## The q8_0 padded weight plane (`MINFER_MMQ_Q80_PAD48`)
+
+Off by default. When set, the loader registers a **48-byte padded** q8_0 weight plane *instead of* the
+chunk-major one: `payload[32]` at offset 0, the f16 scale at 32, zero pad to 48 (record
+[148](./cuda_optimization_steps/148-pad48-plane-p0.md)). It is what a panel kernel can transport with 16-byte
+`cp.async`/`ldmatrix` granules — the 34-byte GGUF block puts the payload at a 2-mod-4 offset, which record
+[147](./cuda_optimization_steps/147-q80-raw-arm-geometry.md) measured as unusable for aligned transport. The
+native kernel reads it through a dedicated branch (record
+[149](./cuda_optimization_steps/149-pad48-plane-p1.md)); the plane is +41 % over the raw bytes but **−29 %**
+against the raw + chunk-major holding, and no performance claim is attached to it yet (#955 P2).
+
 ## The q8_0 chunk-major weight plane (`MINFER_MMQ_Q80_KMAJOR`)
 
 Off by default (record 126). With it on, a q8_0 weight is registered a second time in
