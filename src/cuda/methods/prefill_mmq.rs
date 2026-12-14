@@ -441,7 +441,7 @@ impl CudaState {
                     // plane when both are enabled; q4_K/q6_K keep the super-block
                     // path with a null padded pointer.
                     let wpad_wide = if type_id == 0 {
-                        self.q80_pad48_plane(wptr as usize)
+                        self.q80_pad48_plane(wptr as usize, od, id)
                             .unwrap_or(std::ptr::null())
                     } else {
                         std::ptr::null()
@@ -508,7 +508,7 @@ impl CudaState {
             // #955 P1: the 48-byte padded plane (opt-in; the loader registers it
             // *instead of* the chunk-major one, so at most one of the two is live).
             let wpad = if type_id == 0 {
-                self.q80_pad48_plane(wptr as usize)
+                self.q80_pad48_plane(wptr as usize, od, id)
                     .unwrap_or(std::ptr::null())
             } else {
                 std::ptr::null()
@@ -518,11 +518,11 @@ impl CudaState {
             // q4_K-only, so a gate there never ran for type 0.
             if type_id == 0
                 && crate::config::get().mmq_q80_pad48
-                && std::env::var("MINFER_MMQ_Q80_PANEL").is_ok_and(|v| v != "0")
+                && std::env::var("MINFER_MMQ_Q80_PANEL").map_or(true, |v| v != "0")
                 && (id / 32) % 8 == 0
             {
                 let wpad = self
-                    .q80_pad48_plane(wptr as usize)
+                    .q80_pad48_plane(wptr as usize, od, id)
                     .unwrap_or(std::ptr::null());
                 if wpad != std::ptr::null() {
                     let q8p = self.mmq_quantize_native(
