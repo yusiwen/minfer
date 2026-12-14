@@ -44,6 +44,8 @@ extern "C" {
         id: i32,
         stream: *mut std::ffi::c_void,
         kd: i32,
+        // #955 P2: the 48-byte padded plane the q8_0 arm reads (null for q4_K/q6_K).
+        wpad: *const u8,
     ) -> i32;
     // P6 Direction-A: NB raw-nibble MMQ (q4_K, KD=8 native, 64x128, 2 blk/SM).
     // Returns 1 when it ran (KD=8), 0 on clean fallback (KD!=8 / smem / regs).
@@ -435,6 +437,24 @@ impl CudaState {
                              window violated"
                             .to_string());
                     }
+                    // #955 P2: type 0 takes the wide panel kernel on the padded
+                    // plane when both are enabled; q4_K/q6_K keep the super-block
+                    // path with a null padded pointer.
+                    let wpad_wide = if type_id == 0 {
+                        self.q80_pad48_plane(wptr as usize)
+                            .unwrap_or(std::ptr::null())
+                    } else {
+                        std::ptr::null()
+                    };
+                    // #955 P2: q8_0 takes the wide panel kernel only when both the
+                    // padded plane and the panel flag are on, so q4_K/q6_K keep
+                    // whatever `MINFER_MMQ_RAW_WIDE` said.
+                    let wide = if type_id == 0 {
+                        wpad_wide != std::ptr::null()
+                            && std::env::var("MINFER_MMQ_Q80_PANEL").is_ok_and(|v| v != "0")
+                    } else {
+                        wide
+                    };
                     let wide_ok = q8 != 0
                         && wide
                         && launch_mmq_raw_wide_nt(
@@ -447,6 +467,7 @@ impl CudaState {
                             id as i32,
                             stream,
                             kd,
+                            wpad_wide,
                         ) == 1;
                     if !wide_ok
                         && launch_mmq_raw_nt(

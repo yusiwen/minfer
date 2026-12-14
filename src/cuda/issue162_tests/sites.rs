@@ -626,7 +626,18 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         (8, "launch:mmq_raw_wide_kd8"),
     ] {
         go!(&[token], || unsafe {
-            launch_mmq_raw_wide_nt(5, ctx.u(0), ctx.u(1), ctx.f(2), 2, 8, 64, st, kd);
+            launch_mmq_raw_wide_nt(
+                5,
+                ctx.u(0),
+                ctx.u(1),
+                ctx.f(2),
+                2,
+                8,
+                64,
+                st,
+                kd,
+                std::ptr::null(),
+            );
         });
     }
     for (kd, token) in [(4, "launch:mmq_raw_nt_kd4"), (8, "launch:mmq_raw_nt_kd8")] {

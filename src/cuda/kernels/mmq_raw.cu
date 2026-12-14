@@ -214,13 +214,16 @@ __global__ void __launch_bounds__(256) mmq_raw_nt_kernel(
 #endif // __CUDA_ARCH__ >= 800
 }
 
-template <int KDR>
+// #955 P2: Q80 = true selects the q8_0 arm on the 48-byte padded plane (payload
+// at 0, `d` at 32); the q4_K/q6_K super-block staging is the default arm.
+template <int KDR, bool Q80 = false>
 // (wide clone: 128-token x 128-od block tile; each warp owns 16 od-rows and
 // issues 16 independent mma chains per 32-k chunk = 2 B-frags (8 od-rows
 // each) x 8 A-frags (16 tokens each) — llama.cpp MMQ accumulator depth.)
 #undef RAW_STAGE
 __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
+    const uint8_t* __restrict__ wpad,
     float* __restrict__ C, int nt, int od, int id
 ) {
 #define MMQ_WBI 128
@@ -349,6 +352,27 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
          * expanded qb8 persists across the kt barrier - restage only when    \
          * this k-tile starts a new super-block. */                           \
         if (((kt) * KDR & 7) == 0) {                                           \
+        if constexpr (Q80) {                                                   \
+            /* #955 P2: the padded plane's 32-byte payload IS the slot layout —   \
+             * no nibble math, no repack: two 16-byte copies per (row, chunk). */ \
+            _Pragma("unroll")                                                  \
+            for (int x = threadIdx.x; x < MMQ_WBJ * 8; x += blockDim.x) {       \
+                const int r = x >> 3, sg = x & 7;                             \
+                const int j = j0 + r;                                      \
+                const int c = (((kt) * KDR) >> 3) * 8 + sg;                    \
+                uint8_t* dst = qb8 + (size_t)sg * (MMQ_WBJ * MMQ_WBQ)          \
+                             + (size_t)r * MMQ_WBQ;                            \
+                if (j < od && c < nchunk) {                                    \
+                    const uint8_t* src =                                       \
+                        wpad + ((size_t)c * od + (size_t)j) * 48;              \
+                    *(uint4*)(dst)      = *(const uint4*)(src);                \
+                    *(uint4*)(dst + 16) = *(const uint4*)(src + 16);           \
+                } else {                                                       \
+                    *(uint4*)(dst)      = make_uint4(0, 0, 0, 0);               \
+                    *(uint4*)(dst + 16) = make_uint4(0, 0, 0, 0);               \
+                }                                                                \
+            }                                                                \
+        } else {                                                        \
         for (int x = threadIdx.x; x < MMQ_WBJ * 4; x += blockDim.x) {          \
             const int r = x >> 2, p = x & 3;                                   \
             const int j = j0 + r, sb = ((kt) * KDR) >> 3;                      \
@@ -378,21 +402,25 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                                               (v1.w >> 4) & M);                \
         }                                                                      \
         }                                                                      \
-        for (int x = threadIdx.x; x < MMQ_WBJ * KDR; x += blockDim.x) {        \
-            int r = x % MMQ_WBJ, kd = x / MMQ_WBJ;                             \
-            int j = j0 + r, c = (kt) * KDR + kd;                               \
-            float dv = 0.0f, mv = 0.0f;                                        \
-            if (j < od && c < nchunk) {                                        \
-                const uint8_t* blk =                                           \
-                    W + (size_t)j * ((size_t)nsb * 144)                        \
-                      + (size_t)(c >> 3) * 144;                                \
-                float d = h2f(*(const uint16_t*)blk);                          \
-                float dmin = h2f(*(const uint16_t*)(blk + 2));                 \
-                uint8_t sc, m;                                                 \
-                get_scale_min_k4(c & 7, blk + 4, &sc, &m);                     \
+        }                                                                      \
+        for (int x = threadIdx.x; x < MMQ_WBJ * KDR; x += blockDim.x) {          \
+            int r = x % MMQ_WBJ, kd = x / MMQ_WBJ;                              \
+            int j = j0 + r, c = (kt) * KDR + kd;                             \
+            float dv = 0.0f, mv = 0.0f;                                      \
+            if constexpr (Q80) {                                               \
+                const uint8_t* blk = wpad + ((size_t)c * od + (size_t)j) * 48;  \
+                dv = h2f(*(const uint16_t*)(blk + 32));                           \
+                mv = 0.0f;                                                   \
+            } else {                                                       \
+                const uint8_t* blk = W + (size_t)j * ((size_t)nsb * 144)             \
+                                      + (size_t)(c >> 3) * 144;                        \
+                float d = h2f(*(const uint16_t*)blk);                            \
+                float dmin = h2f(*(const uint16_t*)(blk + 2));                      \
+                uint8_t sc, m;                                                \
+                get_scale_min_k4(c & 7, blk + 4, &sc, &m);                         \
                 dv = d * (float)sc;                                            \
-                mv = -(dmin * (float)m);                                       \
-            }                                                                  \
+                mv = -(dmin * (float)m);                                         \
+            }                                                                \
             sds[(size_t)kd * MMQ_WBJ + r] = make_float2(dv, mv);               \
         }                                                                      \
     } while (0)
@@ -561,9 +589,13 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
 
 extern "C" int launch_mmq_raw_wide_nt(
     int type_id, const uint8_t* w, const uint8_t* q8, float* c,
-    int nt, int od, int id, cudaStream_t stream, int kd
+    int nt, int od, int id, cudaStream_t stream, int kd,
+    const uint8_t* wpad
 ) {
-    (void)type_id;
+    // #955 P2: type 0 takes the Q80 arm on the padded plane; every other type keeps
+    // the q4_K/q6_K super-block staging. Both arms share the tile, the swizzle, the
+    // ldmatrix reads and the smem budget (the 48-byte slot is unchanged).
+    const bool q80 = (type_id == 0);
     // 16-chain layout: 128-token x 128-od block tile. r14: qb8 slot-major
     // 48B stride (ldmatrix-for-B) + packed scales. KD=8 totals 98,304B and
     // KD=4 73,728B — both inside the ~99KB opt-in cap, 1 block/SM. The
@@ -571,31 +603,33 @@ extern "C" int launch_mmq_raw_wide_nt(
     // SILENTLY (r7 phantom 2124). #147 routes both through the shared named
     // helpers, so a failure says which call and which instantiation.
     dim3 grid((nt + 127) / 128, (od + 127) / 128);
+#define MMQ_WIDE_LAUNCH(kdr, flag, tag)                                        \
+    do {                                                                       \
+        const int smem = (kdr) * MMQ_WBI * 32 + (kdr) * MMQ_WBI * 8            \
+                       + 8 * MMQ_WBJ * MMQ_WBQ + 2 * (kdr) * MMQ_WBJ * 4;      \
+        const char* const kname = "mmq_raw_wide_nt_kernel<" #kdr tag ">";      \
+        const char* const attr = "attr:mmq_raw_wide_" #kdr tag;                \
+        const char* const lname = "launch:mmq_raw_wide_" #kdr tag;             \
+        if (!minfer_smem_optin(                                                 \
+                attr, kname,                                                    \
+                reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<kdr, flag>), \
+                smem))                                                          \
+            return 0;                                                           \
+        minfer_launch_prelude(lname, kname);                                    \
+        mmq_raw_wide_nt_kernel<kdr, flag>                                       \
+            <<<grid, 256, minfer_launch_smem(lname, smem), stream>>>(           \
+                w, q8, wpad, c, nt, od, id);                                    \
+        if (!minfer_launch_ok_opt(lname, kname)) return 0;                      \
+    } while (0)
+
     if (kd <= 4) {
-        const int smem = 4 * MMQ_WBI * 32 + 4 * MMQ_WBI * 8
-                       + 8 * MMQ_WBJ * MMQ_WBQ + 2 * 4 * MMQ_WBJ * 4;
-        const char* const kname = "mmq_raw_wide_nt_kernel<4>";
-        if (!minfer_smem_optin("attr:mmq_raw_wide_kd4", kname,
-                               reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<4>), smem))
-            return 0;
-        minfer_launch_prelude("launch:mmq_raw_wide_kd4", kname);
-        mmq_raw_wide_nt_kernel<4><<<grid, 256,
-                                    minfer_launch_smem("launch:mmq_raw_wide_kd4", smem),
-                                    stream>>>(w, q8, c, nt, od, id);
-        if (!minfer_launch_ok_opt("launch:mmq_raw_wide_kd4", kname)) return 0;
+        if (q80) { MMQ_WIDE_LAUNCH(4, true, "_q8"); }
+        else { MMQ_WIDE_LAUNCH(4, false, ""); }
     } else {
-        const int smem = 8 * MMQ_WBI * 32 + 8 * MMQ_WBI * 8
-                       + 8 * MMQ_WBJ * MMQ_WBQ + 2 * 8 * MMQ_WBJ * 4;
-        const char* const kname = "mmq_raw_wide_nt_kernel<8>";
-        if (!minfer_smem_optin("attr:mmq_raw_wide_kd8", kname,
-                               reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<8>), smem))
-            return 0;
-        minfer_launch_prelude("launch:mmq_raw_wide_kd8", kname);
-        mmq_raw_wide_nt_kernel<8><<<grid, 256,
-                                    minfer_launch_smem("launch:mmq_raw_wide_kd8", smem),
-                                    stream>>>(w, q8, c, nt, od, id);
-        if (!minfer_launch_ok_opt("launch:mmq_raw_wide_kd8", kname)) return 0;
+        if (q80) { MMQ_WIDE_LAUNCH(8, true, "_q8"); }
+        else { MMQ_WIDE_LAUNCH(8, false, ""); }
     }
+#undef MMQ_WIDE_LAUNCH
     return 1;
 }
 
