@@ -820,7 +820,11 @@ pub struct CudaState {
     /// record 126: raw q8_0 weight pointer -> chunk-major plane pointer.
     q80_kmajor: Mutex<HashMap<usize, usize>>,
     /// #955 P1: the 48-byte padded q8_0 plane, keyed by the raw weight pointer.
-    q80_pad48: Mutex<HashMap<usize, usize>>,
+    /// The value carries the shape (`od`, `id`) because a device pointer can be
+    /// recycled after a model is dropped: a stale entry must not be served for a
+    /// different tensor that happens to land at the same address (the suite runs
+    /// many loads in one process).
+    q80_pad48: Mutex<HashMap<usize, (usize, usize, usize)>>,
     // doc 104: q8_0 p32 split planes — original weight device ptr -> (payload, d)
     q80_p32: Mutex<HashMap<usize, (usize, usize)>>,
     /// r53: pre-expanded q6_K B planes (dense centered-int8, `od * id` bytes,

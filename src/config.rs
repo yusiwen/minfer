@@ -242,7 +242,7 @@ impl Default for EngineConfig {
             mmq_a_transpose: true,
             mmq_q6k_nb: true,
             mmq_q80_kmajor: false,
-            mmq_q80_pad48: false,
+            mmq_q80_pad48: true,
             q6k_dpl: true,
             mmq_a_fuse: 2,
             mmq_ksplit_target: None,
@@ -343,7 +343,7 @@ impl EngineConfig {
             mmq_a_transpose: std::env::var("MINFER_MMQ_A_TRANSPOSE").map_or(true, |v| v != "0"),
             mmq_q6k_nb: std::env::var("MINFER_MMQ_Q6K_NB").map_or(true, |v| v != "0"),
             mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").map_or(true, |v| v != "0"),
-            mmq_q80_pad48: std::env::var("MINFER_MMQ_Q80_PAD48").is_ok_and(|v| v != "0"),
+            mmq_q80_pad48: std::env::var("MINFER_MMQ_Q80_PAD48").map_or(true, |v| v != "0"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),
             mmq_a_fuse: match std::env::var("MINFER_MMQ_A_FUSE").as_deref() {
                 Err(std::env::VarError::NotPresent) => 2,

@@ -1085,14 +1085,19 @@ impl CudaState {
         self.register_weight(&pname, &pad);
         let w = self.weights.lock().unwrap();
         if let Some((ppp, _)) = w.get(&pname) {
-            self.q80_pad48.lock().unwrap().insert(orig, ppp.0 as usize);
+            self.q80_pad48
+                .lock()
+                .unwrap()
+                .insert(orig, (ppp.0 as usize, od, id));
         }
     }
 
     /// #955 P1: the padded plane for `wptr`, if one was registered.
-    pub fn q80_pad48_plane(&self, wptr: usize) -> Option<*const u8> {
+    pub fn q80_pad48_plane(&self, wptr: usize, od: usize, id: usize) -> Option<*const u8> {
         let m = self.q80_pad48.lock().unwrap();
-        m.get(&wptr).map(|p| *p as *const u8)
+        m.get(&wptr)
+            .filter(|(_, pod, pid)| *pod == od && *pid == id)
+            .map(|(p, _, _)| *p as *const u8)
     }
 
     pub fn q80_kmajor_plane(&self, wptr: usize) -> Option<*const u8> {
