@@ -666,6 +666,16 @@ make a *wrong* listing right, but it makes the copy impossible to keep by accide
 
 ## Citations: a hash that does not resolve is history, and the document says so
 
+**The walkthrough's `Lines verified at `<hash>`` pins are repaired automatically.**
+They name the commit a chapter's `path:NNN` references were verified against, and a pin written against a
+**branch head** stops resolving the moment the PR is rebase- or squash-merged — which cost a one-line follow-up
+PR on every merge that moved a pinned source file (four times in #955). The `Repoint pins` workflow
+(`.github/workflows/repoint-pins.yml`) now runs `scripts/repoint_unreachable_pins.py --apply` on every push to
+`master`: for each pin whose commit is unreachable it finds the **reachable commit with the same tree** (the
+merged twin of the rewritten commit) and rewrites the pin to it, then commits and pushes as the Actions bot. A
+pin with no tree-twin is **left alone and reported** — the script exits 1, so the human decision stays with a
+human. The script has a `--selftest`.
+
 The third locator class, after `path:NNN` and a relative link: a backticked commit hash. Neither
 checker sees one, so
 [#443](https://github.com/yusiwen/minfer/issues/443)'s rule — no document cites a commit

@@ -1,0 +1,46 @@
+# Repair the "Lines verified at `<hash>`" pins after a rebase-merge (#963).
+#
+# A pin written against a branch head names a commit that a rebase- or squash-merge rewrites
+# away, so `check-doc-hashes` fails on `master` the moment the PR lands. This job runs the
+# mechanical repair documented in docs/GATE-CONTRACT.md: for every pin whose commit is no longer
+# reachable it rewrites the pin to the reachable commit with the same tree (the merged twin),
+# then commits and pushes that change to `master` as the Actions bot. It is idempotent: when no
+# pin is stale nothing is written and no push happens.
+name: Repoint pins
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repoint-pins
+  cancel-in-progress: false
+
+jobs:
+  repoint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The push must use the job token, and the history must include the merge commit the
+          # pins are rewritten to (a shallow checkout would make every old pin look unreachable).
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Repoint unreachable pins
+        run: python3 scripts/repoint_unreachable_pins.py --apply
+      - name: Commit and push when the pins moved
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- docs; then
+            echo "no pin moved"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs
+          git commit -m "docs: repoint line-verification pins to their merged commits (#963)"
+          git push
