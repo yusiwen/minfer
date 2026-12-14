@@ -393,6 +393,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
                 256,
                 stream,
                 4,
+                std::ptr::null(),
             )
         },
     );
@@ -411,6 +412,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
                 256,
                 stream,
                 8,
+                std::ptr::null(),
             )
         },
     );
@@ -629,6 +631,7 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
                 256,
                 stream,
                 4,
+                std::ptr::null(),
             )
         },
     );
@@ -647,6 +650,7 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
                 256,
                 stream,
                 8,
+                std::ptr::null(),
             )
         },
     );
