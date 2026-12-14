@@ -500,6 +500,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 dmv-free rescale | 151: **the q8_0 rescale drops the `dmin` term** — it is a multiply-add of zero for q8_0; `if constexpr (!Q80)` skips 64 FMAs/warp/chunk, bit-identically: `pp2048` **15 335 → 15 810 tok/s**, panel arm **1.481×** over native, engine gap **1.47×** vs llama | 🟢 |
 | C5 q8_0 panel default | 152: **the padded plane + panel kernel are the default** — `pp2048` **15 835 tok/s**, `pp512` 15 467, gap vs llama **1.47×**, 40-token greedy byte-identical, parity green at the default config. The chunk-major plane is retired as a default (the padded plane replaces it) → q8_0 weight footprint **−29 %** vs the old raw + chunk-major pair. Both knobs stay opt-out | 🟢 |
 | C5 q8_0 tile 64 | 153: **#966 candidate 1 — the 64-row B tile: 2 blocks/SM achieved, wall 0.9866×, reverted** — B slots halve to 24 576 B, occupancy limit 1→2 blocks, issue-active 18.95 % → 21.62 %, yet `pp2048` 15 784 → 15 573: the tile traded occupancy for **duplicate A-panel reads** (each output-row tile stages its own A panel). Bit-identical; reverted on its bar | 🔴 |
+| C5 q8_0 cpasync B | 154: **#966 candidate 2 — `cp.async` for the B payload: flat 0.9964×, reverted** — two 16-byte copies + commit/wait, bit-identical, `pp2048` 15 884 → 15 827; flat because the A staging is still synchronous and at 1 block/SM there is no second block to hide behind | 🔴 |
 
 ### Methodology
 

@@ -315,6 +315,7 @@
         - [151 — #955 P3: the q8_0 rescale drops the dmin term — panel arm → 1.481×, gap 1.47×](./cuda_optimization_steps/151-q80-rescale-dmv-free.md)
         - [152 — #955 P4: the padded plane + panel kernel become the default](./cuda_optimization_steps/152-q80-panel-default.md)
         - [153 — #966 candidate 1: the 64-row B tile — two blocks/SM, wall 0.9866×, reverted](./cuda_optimization_steps/153-q80-tile64-negative.md)
+        - [154 — #966 candidate 2: `cp.async` for the B payload — flat 0.9964×, reverted](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)
 
 # Sampling and Chat Templates
 
