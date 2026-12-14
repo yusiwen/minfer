@@ -446,15 +446,6 @@ impl CudaState {
                     } else {
                         std::ptr::null()
                     };
-                    // #955 P2: q8_0 takes the wide panel kernel only when both the
-                    // padded plane and the panel flag are on, so q4_K/q6_K keep
-                    // whatever `MINFER_MMQ_RAW_WIDE` said.
-                    let wide = if type_id == 0 {
-                        wpad_wide != std::ptr::null()
-                            && std::env::var("MINFER_MMQ_Q80_PANEL").is_ok_and(|v| v != "0")
-                    } else {
-                        wide
-                    };
                     let wide_ok = q8 != 0
                         && wide
                         && launch_mmq_raw_wide_nt(
@@ -522,6 +513,43 @@ impl CudaState {
             } else {
                 std::ptr::null()
             };
+            // #955 P2: q8_0 takes the wide panel kernel on the padded plane. This is
+            // the only reachable place for it — the raw NB/wide blocks above are
+            // q4_K-only, so a gate there never ran for type 0.
+            if type_id == 0
+                && crate::config::get().mmq_q80_pad48
+                && std::env::var("MINFER_MMQ_Q80_PANEL").is_ok_and(|v| v != "0")
+                && (id / 32) % 8 == 0
+            {
+                let wpad = self
+                    .q80_pad48_plane(wptr as usize)
+                    .unwrap_or(std::ptr::null());
+                if wpad != std::ptr::null() {
+                    let q8p = self.mmq_quantize_native(
+                        x as *const f32,
+                        id as i32,
+                        nt as i32,
+                        stream,
+                        false,
+                    );
+                    if q8p != 0
+                        && launch_mmq_raw_wide_nt(
+                            0,
+                            wptr as *const u8,
+                            q8p as *const u8,
+                            out as *mut f32,
+                            nt as i32,
+                            od as i32,
+                            id as i32,
+                            stream,
+                            self.mmq_kd as i32,
+                            wpad,
+                        ) == 1
+                    {
+                        return Ok(());
+                    }
+                }
+            }
             if launch_mmq_nt(
                 type_id,
                 wptr as *const u8,
