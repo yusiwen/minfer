@@ -547,7 +547,10 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                         const float da = da_q[l >> 1];
                         const int idx = (g * 2 + nh) * 4 + l;
                         sum[idx] += da * dsv[nh][l & 1] * (float)clow[g][nh][l];
-                        sum[idx] += dma[l >> 1] * dmv[nh][l & 1];
+                        // #955 P3: q8_0 has no dmin term — `mv` is zero by staging,
+                        // so the correction is exactly zero and can be left out.
+                        if constexpr (!Q80)
+                            sum[idx] += dma[l >> 1] * dmv[nh][l & 1];
                     }
             }
         }
