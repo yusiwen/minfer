@@ -177,6 +177,7 @@ struct CudaDevicePropBuf([u8; 4096]);
 mod ffi_runtime;
 mod methods;
 mod mmq_config;
+pub mod q80_pad48;
 
 use self::ffi_runtime::*;
 #[cfg(test)]

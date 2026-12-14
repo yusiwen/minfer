@@ -309,6 +309,7 @@
         - [145 — #871: a fifth resident block is possible and loses — occupancy is exhausted at four](./cuda_optimization_steps/145-occupancy-five-blocks.md)
         - [146 — #871 path C: TMA is feasible, contained, and not worth building](./cuda_optimization_steps/146-tma-feasibility.md)
         - [147 — #953: the Q8_0 raw-panel arm is correct and 2× slower](./cuda_optimization_steps/147-q80-raw-arm-geometry.md)
+        - [148 — #955 P0: the 48-byte padded block, bijection-gated, with the memory saving measured](./cuda_optimization_steps/148-pad48-plane-p0.md)
 
 # Sampling and Chat Templates
 
