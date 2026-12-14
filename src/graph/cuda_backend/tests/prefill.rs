@@ -402,10 +402,16 @@ fn cuda_prefill_mmq_parity() {
         // The output must be bit-identical to the row-major raw path.
         state.register_weight("mmq_w80km", &wq80);
         state.register_weight_q80_kmajor("mmq_w80km", &wq80, od, id);
+        // #955 P1: the same q8_0 bytes registered a third time in the 48-byte
+        // padded layout; the native kernel must read it bit-identically to the
+        // row-major raw path (the plane is a pure permutation).
+        state.register_weight("mmq_w80pad", &wq80);
+        state.register_weight_q80_pad48("mmq_w80pad", &wq80, od, id);
 
-        let cases: [(TensorType, &str, bool); 10] = [
+        let cases: [(TensorType, &str, bool); 11] = [
             (TensorType::Q8_0, "mmq_w80", false),
             (TensorType::Q8_0, "mmq_w80km", false),
+            (TensorType::Q8_0, "mmq_w80pad", false),
             (TensorType::Q4_0, "mmq_w40", false),
             (TensorType::Q4_1, "mmq_w41", false),
             (TensorType::Q5_0, "mmq_w50", false),
@@ -422,7 +428,7 @@ fn cuda_prefill_mmq_parity() {
                 return;
             }
             let wbytes: &[u8] = match name {
-                "mmq_w80" | "mmq_w80km" => &wq80,
+                "mmq_w80" | "mmq_w80km" | "mmq_w80pad" => &wq80,
                 "mmq_w40" => &wq40,
                 "mmq_w41" => &wq41,
                 "mmq_w50" => &wq50,
@@ -445,14 +451,10 @@ fn cuda_prefill_mmq_parity() {
             // row-major one (only the global read order differs).
             if name == "mmq_w80" {
                 raw_q80 = Some(got.clone());
-            } else if name == "mmq_w80km" {
+            } else if name == "mmq_w80km" || name == "mmq_w80pad" {
                 let raw = raw_q80.as_ref().expect("the raw q8_0 arm ran first");
                 for (a, b) in got.iter().zip(raw.iter()) {
-                    assert_eq!(
-                        a.to_bits(),
-                        b.to_bits(),
-                        "chunk-major differs at {a} vs {b}"
-                    );
+                    assert_eq!(a.to_bits(), b.to_bits(), "{name} differs at {a} vs {b}");
                 }
             }
         }

@@ -646,6 +646,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             40,
             st,
             std::ptr::null(),
+            std::ptr::null(),
             0,
             4,
         );
