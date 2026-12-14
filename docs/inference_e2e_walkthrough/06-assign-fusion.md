@@ -271,7 +271,7 @@ ops its assigned backend claimed.
 ### 2.5 The env toggles: fusion as a first-class A/B experiment
 
 Both builder fusions are controlled by environment variables that the **application** resolves
-once at startup (`EngineConfig::from_env`, `src/config.rs:304-317`); the builder reads
+once at startup (`EngineConfig::from_env`, `src/config.rs:308-321`); the builder reads
 `config::get()` and never calls `std::env` itself:
 
 ```

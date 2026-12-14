@@ -715,7 +715,7 @@ picks the Q6_K block stride (224 padded vs 210 raw), and then walks a
 first and each failure falls through cleanly:
 
 ```rust
-// src/cuda/methods/prefill_mmq.rs:293 (the q4_K raw-byte branch, abridged)
+// src/cuda/methods/prefill_mmq.rs:296 (the q4_K raw-byte branch, abridged)
 // P6: raw-byte staging variant (q4_K, whole super-blocks only).
 // Same quantized activations; the GEMM stages RAW weight bytes via
 // cp.async and dequants in registers (docs/CUDA_OPTIMIZATION.md).
