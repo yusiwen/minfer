@@ -41,19 +41,18 @@ fn every_payload_and_scale_byte_lands_exactly_once() {
         for c in 0..nb {
             let s = raw_block_offset(j, nb, c);
             let d = block_offset(j, od, c);
+            // The GGUF block is `d`(2) + payload(32); the padded block is the mirror.
             for t in 0..PAYLOAD {
-                assert!(seen[s + t].is_none(), "raw byte {} mapped twice", s + t);
-                seen[s + t] = Some(d + t);
-                assert_eq!(padded[d + t], raw[s + t]);
+                let src = s + 2 + t;
+                assert!(seen[src].is_none(), "raw byte {src} mapped twice");
+                seen[src] = Some(d + t);
+                assert_eq!(padded[d + t], raw[src]);
             }
             for t in 0..2 {
-                assert!(
-                    seen[s + PAYLOAD + t].is_none(),
-                    "scale byte {} mapped twice",
-                    s + PAYLOAD + t
-                );
-                seen[s + PAYLOAD + t] = Some(d + D_OFFSET + t);
-                assert_eq!(padded[d + D_OFFSET + t], raw[s + PAYLOAD + t]);
+                let src = s + t;
+                assert!(seen[src].is_none(), "scale byte {src} mapped twice");
+                seen[src] = Some(d + D_OFFSET + t);
+                assert_eq!(padded[d + D_OFFSET + t], raw[src]);
             }
         }
     }
@@ -70,6 +69,33 @@ fn every_payload_and_scale_byte_lands_exactly_once() {
         zeros,
         padded.len() - non_pad
     );
+}
+
+/// The bijection test above only proves a *permutation*. This one pins the **semantics**:
+/// the GGUF block starts with `d` and the padded block starts with the payload, so a pack
+/// that shifted instead of swapped would pass the bijection and still be wrong — which is
+/// exactly what happened on the first P1 attempt.
+#[test]
+fn the_payload_and_the_scale_swap_ends() {
+    let (od, nb) = (2usize, 2usize);
+    let raw = seeded_raw(od, nb);
+    let padded = pack(&raw, od, nb);
+    for j in 0..od {
+        for c in 0..nb {
+            let s = raw_block_offset(j, nb, c);
+            let d = block_offset(j, od, c);
+            assert_eq!(
+                &padded[d..d + PAYLOAD],
+                &raw[s + 2..s + RAW_BLOCK],
+                "payload"
+            );
+            assert_eq!(
+                &padded[d + D_OFFSET..d + D_OFFSET + 2],
+                &raw[s..s + 2],
+                "scale"
+            );
+        }
+    }
 }
 
 #[test]

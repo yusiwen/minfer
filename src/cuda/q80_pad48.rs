@@ -64,9 +64,10 @@ pub fn pack(raw: &[u8], od: usize, nb: usize) -> Vec<u8> {
         for c in 0..nb {
             let s = raw_block_offset(j, nb, c);
             let d = block_offset(j, od, c);
-            // payload 0..32, then d 32..34; the pad 34..48 stays zero.
-            out[d..d + PAYLOAD].copy_from_slice(&raw[s..s + PAYLOAD]);
-            out[d + D_OFFSET..d + D_OFFSET + 2].copy_from_slice(&raw[s + PAYLOAD..s + RAW_BLOCK]);
+            // The GGUF block is `d`(2) + payload(32); the padded block is
+            // payload(32) + `d`(2) — so the two halves swap ends, they do not shift.
+            out[d..d + PAYLOAD].copy_from_slice(&raw[s + 2..s + RAW_BLOCK]);
+            out[d + D_OFFSET..d + D_OFFSET + 2].copy_from_slice(&raw[s..s + 2]);
         }
     }
     out
@@ -80,9 +81,8 @@ pub fn unpack(padded: &[u8], od: usize, nb: usize) -> Vec<u8> {
         for c in 0..nb {
             let s = block_offset(j, od, c);
             let d = raw_block_offset(j, nb, c);
-            out[d..d + PAYLOAD].copy_from_slice(&padded[s..s + PAYLOAD]);
-            out[d + PAYLOAD..d + RAW_BLOCK]
-                .copy_from_slice(&padded[s + D_OFFSET..s + D_OFFSET + 2]);
+            out[d + 2..d + RAW_BLOCK].copy_from_slice(&padded[s..s + PAYLOAD]);
+            out[d..d + 2].copy_from_slice(&padded[s + D_OFFSET..s + D_OFFSET + 2]);
         }
     }
     out

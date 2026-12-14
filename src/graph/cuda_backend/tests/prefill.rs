@@ -407,6 +407,7 @@ fn cuda_prefill_mmq_parity() {
         // row-major raw path (the plane is a pure permutation).
         state.register_weight("mmq_w80pad", &wq80);
         state.register_weight_q80_pad48("mmq_w80pad", &wq80, od, id);
+        // #955 P1 debug: compare the device plane's first blocks with the host pack.
 
         let cases: [(TensorType, &str, bool); 11] = [
             (TensorType::Q8_0, "mmq_w80", false),
