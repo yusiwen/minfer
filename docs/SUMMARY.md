@@ -314,6 +314,7 @@
         - [150 — #955 P2: the q8_0 panel kernel — attn_q cycles −53.8 %, pp2048 ×1.419](./cuda_optimization_steps/150-q80-panel-kernel-win.md)
         - [151 — #955 P3: the q8_0 rescale drops the dmin term — panel arm → 1.481×, gap 1.47×](./cuda_optimization_steps/151-q80-rescale-dmv-free.md)
         - [152 — #955 P4: the padded plane + panel kernel become the default](./cuda_optimization_steps/152-q80-panel-default.md)
+        - [153 — #966 candidate 1: the 64-row B tile — two blocks/SM, wall 0.9866×, reverted](./cuda_optimization_steps/153-q80-tile64-negative.md)
 
 # Sampling and Chat Templates
 
