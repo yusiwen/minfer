@@ -10,6 +10,13 @@ by 2.2%; the opposite reading for 4-vs-8 came from a *loaded* device).
 whether two blocks fit — and any other value is refused with the selector's answer used
 instead. Record 130 has the templating and the measurement.
 
+## The q8_0 panel kernel (`MINFER_MMQ_Q80_PANEL`)
+
+Off by default; needs `MINFER_MMQ_Q80_PAD48=1` to have a plane to read. Routes q8_0 prefill onto the **wide raw
+kernel's `Q80` arm** (128-token × 128-row tile, `ldmatrix.x4`, two 16-byte copies per padded block) — record
+[150](./cuda_optimization_steps/150-q80-panel-kernel-win.md): `attn_q` cycles −53.8 %, `ffn_down` −50.2 %,
+`pp2048` **1.419×**, bit-identical.
+
 ## The q8_0 padded weight plane (`MINFER_MMQ_Q80_PAD48`)
 
 Off by default. When set, the loader registers a **48-byte padded** q8_0 weight plane *instead of* the
