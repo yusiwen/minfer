@@ -35,9 +35,11 @@ pub fn raw_bytes(od: usize, nb: usize) -> usize {
     od * nb * RAW_BLOCK
 }
 
-/// Offset of block `(j, c)` in the padded plane.
-pub fn block_offset(j: usize, nb: usize, c: usize) -> usize {
-    (j * nb + c) * BLOCK
+/// Offset of block `(j, c)` in the padded plane. The plane is **chunk-major**
+/// (`[c][j]`), so one 32-k chunk's `od` blocks are contiguous — that is what makes a
+/// panel load possible at all, and it matches the kernel's `(c·od + j)` indexing.
+pub fn block_offset(j: usize, od: usize, c: usize) -> usize {
+    (c * od + j) * BLOCK
 }
 
 /// Offset of block `(j, c)` in the raw plane.
@@ -61,7 +63,7 @@ pub fn pack(raw: &[u8], od: usize, nb: usize) -> Vec<u8> {
     for j in 0..od {
         for c in 0..nb {
             let s = raw_block_offset(j, nb, c);
-            let d = block_offset(j, nb, c);
+            let d = block_offset(j, od, c);
             // payload 0..32, then d 32..34; the pad 34..48 stays zero.
             out[d..d + PAYLOAD].copy_from_slice(&raw[s..s + PAYLOAD]);
             out[d + D_OFFSET..d + D_OFFSET + 2].copy_from_slice(&raw[s + PAYLOAD..s + RAW_BLOCK]);
@@ -76,7 +78,7 @@ pub fn unpack(padded: &[u8], od: usize, nb: usize) -> Vec<u8> {
     let mut out = vec![0u8; raw_bytes(od, nb)];
     for j in 0..od {
         for c in 0..nb {
-            let s = block_offset(j, nb, c);
+            let s = block_offset(j, od, c);
             let d = raw_block_offset(j, nb, c);
             out[d..d + PAYLOAD].copy_from_slice(&padded[s..s + PAYLOAD]);
             out[d + PAYLOAD..d + RAW_BLOCK]

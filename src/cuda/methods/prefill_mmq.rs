@@ -25,6 +25,9 @@ extern "C" {
         // record 126: the chunk-major q8_0 weight plane (each 32-k chunk's blocks
         // contiguous), or null to read the row-major raw weight.
         wkm: *const u8,
+        // #955 P1: the 48-byte padded q8_0 weight plane (payload at 0, `d` at 32),
+        // or null to read the 34-byte layouts above.
+        wpad: *const u8,
         // record 127: 1 when `q8` is the chunk-major A scratch.
         a_cm: i32,
         // #884: the staging depth (4 or 8), chosen per device at init.
@@ -490,6 +493,14 @@ impl CudaState {
             } else {
                 std::ptr::null()
             };
+            // #955 P1: the 48-byte padded plane (opt-in; the loader registers it
+            // *instead of* the chunk-major one, so at most one of the two is live).
+            let wpad = if type_id == 0 {
+                self.q80_pad48_plane(wptr as usize)
+                    .unwrap_or(std::ptr::null())
+            } else {
+                std::ptr::null()
+            };
             if launch_mmq_nt(
                 type_id,
                 wptr as *const u8,
@@ -501,6 +512,7 @@ impl CudaState {
                 block_stride,
                 stream,
                 wkm,
+                wpad,
                 if a_cm { 1 } else { 0 },
                 self.mmq_kd as i32,
             ) == 0

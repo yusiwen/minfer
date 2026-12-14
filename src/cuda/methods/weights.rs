@@ -1056,6 +1056,45 @@ impl CudaState {
     }
 
     /// The chunk-major plane registered for the raw q8_0 weight pointer, if any.
+    /// #955 P1: register the 48-byte padded plane for a q8_0 weight. Replaces the
+    /// chunk-major plane (the loader registers at most one of the two) and is the
+    /// plane the P2 panel kernel will read.
+    pub fn register_weight_q80_pad48(&self, name: &str, data: &[u8], od: usize, id: usize) {
+        if od == 0 || id == 0 || id % 32 != 0 {
+            return;
+        }
+        let nb = id / 32;
+        if data.len() < od * nb * 34 {
+            return;
+        }
+        // The plane is +41 % over the raw bytes but still *below* today's raw +
+        // chunk-major holding (record 148's measurement), so the budget is asked for
+        // the padded size and the replacement is what keeps the net footprint down.
+        if !self.plane_budget_ok(od * nb * 48) {
+            return;
+        }
+        let pad = crate::cuda::q80_pad48::pack(&data[..od * nb * 34], od, nb);
+        let orig = {
+            let w = self.weights.lock().unwrap();
+            match w.get(name) {
+                Some((p, sz)) if *sz == data.len() => p.0 as usize,
+                _ => return,
+            }
+        };
+        let pname = format!("{name}\u{1}pad48");
+        self.register_weight(&pname, &pad);
+        let w = self.weights.lock().unwrap();
+        if let Some((ppp, _)) = w.get(&pname) {
+            self.q80_pad48.lock().unwrap().insert(orig, ppp.0 as usize);
+        }
+    }
+
+    /// #955 P1: the padded plane for `wptr`, if one was registered.
+    pub fn q80_pad48_plane(&self, wptr: usize) -> Option<*const u8> {
+        let m = self.q80_pad48.lock().unwrap();
+        m.get(&wptr).map(|p| *p as *const u8)
+    }
+
     pub fn q80_kmajor_plane(&self, wptr: usize) -> Option<*const u8> {
         let m = self.q80_kmajor.lock().unwrap();
         m.get(&wptr).map(|p| *p as *const u8)

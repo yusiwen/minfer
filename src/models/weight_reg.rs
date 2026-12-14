@@ -196,8 +196,12 @@ pub(crate) fn register_cuda_weight(
                 cuda.register_weight_q80_p32(reg_name, data, od, id);
             }
             // record 126: the prefill GEMM's chunk-major plane (opt-in, so the
-            // default memory footprint is unchanged).
-            if crate::config::get().mmq_q80_kmajor {
+            // default memory footprint is unchanged). #955 P1: the padded plane
+            // replaces it when enabled — registering both would double the holding
+            // record 148 measured.
+            if crate::config::get().mmq_q80_pad48 {
+                cuda.register_weight_q80_pad48(reg_name, data, od, id);
+            } else if crate::config::get().mmq_q80_kmajor {
                 cuda.register_weight_q80_kmajor(reg_name, data, od, id);
             }
             if q4k_dsc {

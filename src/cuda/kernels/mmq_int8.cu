@@ -80,7 +80,8 @@ __device__ __forceinline__ void mmq_stage_a(
 // mirrors the bqa_* dequantizers / MMVQ kernels exactly.
 template <int TYPE>
 __device__ __forceinline__ void mmq_stage_b(
-    const uint8_t* __restrict__ W, const uint8_t* __restrict__ wkm, int j0, int od,
+    const uint8_t* __restrict__ W, const uint8_t* __restrict__ wkm,
+    const uint8_t* __restrict__ wpad, int j0, int od,
     int nb32, int c, int bstride, int* qb, float* ds, float* dm, float* ds1
 ) {
     int t = threadIdx.x;
@@ -104,6 +105,28 @@ __device__ __forceinline__ void mmq_stage_b(
         return;
     }
     if constexpr (TYPE == 0) {          // q8_0: 34B blocks, signed payload
+        // #955 P1: the padded plane has its own reader — payload at offset 0, `d` at
+        // 32 — so the 34-byte path below stays byte-for-byte what it was.
+        if (wpad != nullptr) {
+            for (int r2 = threadIdx.x >> 2; r2 < MMQ_BJ; r2 += blockDim.x >> 2) {
+                const int j2 = j0 + r2;
+                if (j2 >= od) {
+                    if ((threadIdx.x & 3) == 0) ds[r2] = 0.0f;
+                    #pragma unroll
+                    for (int w = (threadIdx.x & 3); w < 8; w += 4)
+                        qb[r2 * MMQ_WS + w] = 0;
+                    continue;
+                }
+                const uint8_t* blk =
+                    wpad + ((size_t)c * od + (size_t)j2) * 48;
+                const int hw = threadIdx.x & 3;
+                if (hw == 0) ds[r2] = h2f(*(const uint16_t*)(blk + 32));
+                #pragma unroll
+                for (int w = hw; w < 8; w += 4)
+                    qb[r2 * MMQ_WS + w] = (int)*reinterpret_cast<const int*>(blk + 4 * w);
+            }
+            return;
+        }
         // record 126: with the chunk-major plane (`wkm` non-null) a 32-k chunk's
         // blocks for all rows are CONTIGUOUS — 64 rows × 34 B = 2,176 B in ~68
         // sectors instead of 64 blocks at a nb·34-byte stride in ~128. Same
@@ -249,7 +272,7 @@ template <int KD, int TYPE, int KSPLIT, bool HAS_OFF>
 __global__ void __launch_bounds__(256) mmq_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
     float* __restrict__ C, int nt, int od, int id, int bstride,
-    const uint8_t* __restrict__ wkm, int a_cm
+    const uint8_t* __restrict__ wkm, const uint8_t* __restrict__ wpad, int a_cm
 ) {
 #if __CUDA_ARCH__ >= 800
     // mma.m16n8k32 (s8) needs sm_80+; sm_75 keeps the f16 w16-cache path.
@@ -286,7 +309,7 @@ __global__ void __launch_bounds__(256) mmq_nt_kernel(
                         qa + ((b) * KD + kd) * (MMQ_BI * MMQ_WS),           \
                         sda + ((b) * KD + kd) * MMQ_BI,                     \
                         ssa + ((b) * KD + kd) * MMQ_BI);                    \
-            mmq_stage_b<TYPE>(W, wkm, j0, od, nb32, c, bstride,                 \
+            mmq_stage_b<TYPE>(W, wkm, wpad, j0, od, nb32, c, bstride,          \
                               qb + ((b) * KD + kd) * (MMQ_BJ * MMQ_WS),     \
                               sds + ((b) * KD + kd) * MMQ_BJ,               \
                               sdm + ((b) * KD + kd) * MMQ_BJ,               \
@@ -463,7 +486,7 @@ extern "C" int cuda_mmq_occupancy(int kd) {
 extern "C" int launch_mmq_nt(
     int type_id, const uint8_t* w, const uint8_t* q8, float* c,
     int nt, int od, int id, int q6_stride, cudaStream_t stream,
-    const uint8_t* wkm, int a_cm, int kd
+    const uint8_t* wkm, const uint8_t* wpad, int a_cm, int kd
 ) {
     dim3 grid((nt + 63) / 64, (od + 63) / 64);
     // dynamic shared: qa+qb tiles, sda/sds/sds1/sdm (float) + ssa (int)
@@ -478,7 +501,7 @@ extern "C" int launch_mmq_nt(
                               reinterpret_cast<const void*>(&(KERN)), smem)) {       \
             minfer_launch_prelude("launch:mmq_nt", NAME);                            \
             (KERN)<<<grid, 256, minfer_launch_smem("launch:mmq_nt", smem), stream>>>( \
-                w, q8, c, nt, od, id, q6_stride, wkm, a_cm);                         \
+                w, q8, c, nt, od, id, q6_stride, wkm, wpad, a_cm);                  \
             ok = minfer_launch_ok("launch:mmq_nt", NAME) ? 1 : 0;                    \
         }                                                                            \
     } while (0)

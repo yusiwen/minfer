@@ -40,7 +40,7 @@ fn every_payload_and_scale_byte_lands_exactly_once() {
     for j in 0..od {
         for c in 0..nb {
             let s = raw_block_offset(j, nb, c);
-            let d = block_offset(j, nb, c);
+            let d = block_offset(j, od, c);
             for t in 0..PAYLOAD {
                 assert!(seen[s + t].is_none(), "raw byte {} mapped twice", s + t);
                 seen[s + t] = Some(d + t);
@@ -84,7 +84,7 @@ fn blocks_do_not_alias() {
     let (od, nb) = (3usize, 2usize);
     let mut offs: Vec<usize> = (0..od)
         .flat_map(|j| (0..nb).map(move |c| (j, c)))
-        .map(|(j, c)| block_offset(j, nb, c))
+        .map(|(j, c)| block_offset(j, od, c))
         .collect();
     offs.sort_unstable();
     offs.dedup();

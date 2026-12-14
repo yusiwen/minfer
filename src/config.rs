@@ -90,6 +90,9 @@ pub struct EngineConfig {
     /// the registration is behind `plane_budget_ok`, so a device that cannot
     /// afford the plane keeps the raw layout.
     pub mmq_q80_kmajor: bool,
+    /// #955 P1: register the 48-byte padded q8_0 weight plane *instead of* the
+    /// chunk-major one (opt-in until P2 measures the panel kernel on it).
+    pub mmq_q80_pad48: bool,
     /// `MINFER_Q6K_DPL`; on unless `0`.
     pub q6k_dpl: bool,
     /// `MINFER_MMQ_A_FUSE` — 0 off, 1 fused, 2 fused + skip the f32 write
@@ -239,6 +242,7 @@ impl Default for EngineConfig {
             mmq_a_transpose: true,
             mmq_q6k_nb: true,
             mmq_q80_kmajor: false,
+            mmq_q80_pad48: false,
             q6k_dpl: true,
             mmq_a_fuse: 2,
             mmq_ksplit_target: None,
@@ -339,6 +343,7 @@ impl EngineConfig {
             mmq_a_transpose: std::env::var("MINFER_MMQ_A_TRANSPOSE").map_or(true, |v| v != "0"),
             mmq_q6k_nb: std::env::var("MINFER_MMQ_Q6K_NB").map_or(true, |v| v != "0"),
             mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").map_or(true, |v| v != "0"),
+            mmq_q80_pad48: std::env::var("MINFER_MMQ_Q80_PAD48").is_ok_and(|v| v != "0"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),
             mmq_a_fuse: match std::env::var("MINFER_MMQ_A_FUSE").as_deref() {
                 Err(std::env::VarError::NotPresent) => 2,

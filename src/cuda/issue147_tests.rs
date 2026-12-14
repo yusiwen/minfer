@@ -308,6 +308,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
             40,
             stream,
             std::ptr::null(),
+            std::ptr::null(),
             0,
             4,
         )
@@ -545,6 +546,7 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
                 64,
                 40,
                 stream,
+                std::ptr::null(),
                 std::ptr::null(),
                 0,
                 4,
