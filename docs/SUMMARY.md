@@ -312,6 +312,7 @@
         - [148 — #955 P0: the 48-byte padded block, bijection-gated, with the memory saving measured](./cuda_optimization_steps/148-pad48-plane-p0.md)
         - [149 — #955 P1: the padded plane is live and bit-identical; the bug was a payload/scale swap](./cuda_optimization_steps/149-pad48-plane-p1.md)
         - [150 — #955 P2: the q8_0 panel kernel — attn_q cycles −53.8 %, pp2048 ×1.419](./cuda_optimization_steps/150-q80-panel-kernel-win.md)
+        - [151 — #955 P3: the q8_0 rescale drops the dmin term — panel arm → 1.481×, gap 1.47×](./cuda_optimization_steps/151-q80-rescale-dmv-free.md)
 
 # Sampling and Chat Templates
 
