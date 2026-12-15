@@ -435,6 +435,21 @@ schedule requires a **separate fixup pass** (+34 μs) to reorder fp partial sums
 > [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md), whose §4.8 is the Q8_0 contrast.
 > The r13–r25 lever list in §10 (raw-nibble B, half2 rescale, warp shape) applies to the raw kernel only.
 
+## The q8_0 MMQ launch schedule on Blackwell: stream-K
+
+Measured on `184f65360` at our cell (records
+[158](./cuda_optimization_steps/158-llama-inner-loop-counters.md),
+[159](./cuda_optimization_steps/159-llama-memory-profile.md)): for q8_0 the ampere config table applies
+(`mmq-config-ampere.cuh`, `I = 128`, `J = 128`, `K_vram = 256`, `nthreads = 256`, `occupancy = 1`,
+**`stream_k = true`**), and the kernel is `mul_mat_q<8, 128, 0>` with a **48-block grid — one block per SM** —
+followed by `mul_mat_q_stream_k_fixup<8, 128, 0>` (grid 48×4, 128 threads) after every matmul. Staging is
+synchronous (no `cp.async` in `mmq*`), `get_int_b2` reads two `u16` per word, activations are `block_q8_1` (36 B),
+weights stay in the raw 34-byte blocks, and `ldmatrix` is used.
+
+Per-class counters (pp2048, same session): `attn_q` 20.6 M instructions / 4.85 M sectors (instr/sector 4.25) /
+552 276 cycles; `ffn_down` 28.9 M / 7.27 M. Against minfer's padded-plane panel kernel that is 1.21× / 1.51× /
+1.49× — with **half** the load requests and **2.02×** the L2 read sectors on our side.
+
 ## 9. Contrast with minfer's MMQ (the raw K-quant kernel — see the scope note above)
 
 The campaign's kernel is `mmq_raw_wide_nt_kernel<KDR>` (mmq_raw.cu:224):
