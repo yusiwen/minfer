@@ -321,6 +321,7 @@
         - [157 — reading the raw 34-byte blocks in the panel arm — 0.933× and +19 % instructions, reverted](./cuda_optimization_steps/157-q80-raw-arm-read.md)
         - [158 — #973: llama.cpp's q8_0 MMQ is stream-K, 48 blocks — per-class counters](./cuda_optimization_steps/158-llama-inner-loop-counters.md)
         - [159 — #973: the 1.62× explained — half the requests, 2× the L2 reads](./cuda_optimization_steps/159-llama-memory-profile.md)
+        - [160 — #977 P0: the reference for the stream-K rewrite, frozen counters](./cuda_optimization_steps/160-q80-rewrite-p0-baseline.md)
 
 # Sampling and Chat Templates
 
