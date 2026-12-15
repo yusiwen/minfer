@@ -341,7 +341,8 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                 const int r = x & (MMQ_WBI - 1), kd = x >> 7;                  \
                 *(unsigned*)(sda_q + ((size_t)kd * MMQ_WBI + (r >> 4) * 8      \
                                       + (r & 7)) * 2 + ((r >> 3) & 1)) =       \
-                    dv[i] | (sv[i] << 16);                                     \
+                    Q80 ? __float_as_uint(h2f((unsigned short)dv[i]))           \
+                        : (dv[i] | (sv[i] << 16));                             \
             }                                                                  \
         }                                                                      \
         /* B: expand ONE 256-k super-block to per-k int8 AT STAGING - raw     \
@@ -533,10 +534,19 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                 // token pair (t, t+8) in one LDS.64 (uint2 tiling)
                 const uint2 pk2 = *(const uint2*)(sda_q
                     + (size_t)kd * MMQ_WBI * 2 + g * 16 + (lane >> 2) * 2);
-                da_q[0] = h2f((unsigned short)(pk2.x & 0xFFFF));
-                sa_q[0] = (int)(short)(pk2.x >> 16);
-                da_q[1] = h2f((unsigned short)(pk2.y & 0xFFFF));
-                sa_q[1] = (int)(short)(pk2.y >> 16);
+                if constexpr (Q80) {
+                    // #977: the staging pre-converted the scale to f32 — no HADD2
+                    // per chunk per warp (record 166's 16 HADD2/chunk/warp).
+                    da_q[0] = __uint_as_float(pk2.x);
+                    da_q[1] = __uint_as_float(pk2.y);
+                    sa_q[0] = 0;
+                    sa_q[1] = 0;
+                } else {
+                    da_q[0] = h2f((unsigned short)(pk2.x & 0xFFFF));
+                    sa_q[0] = (int)(short)(pk2.x >> 16);
+                    da_q[1] = h2f((unsigned short)(pk2.y & 0xFFFF));
+                    sa_q[1] = (int)(short)(pk2.y >> 16);
+                }
                 // r15: the dmv correction term is rank-1 in (token, od-col) —
                 // the row-side product da*sa is shared by the od-col pair of
                 // each C fragment, so fold it once per row (16 FMUL/chunk)
