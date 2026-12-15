@@ -324,6 +324,7 @@
         - [160 — #977 P0: the reference for the stream-K rewrite, frozen counters](./cuda_optimization_steps/160-q80-rewrite-p0-baseline.md)
         - [161 — #977 P1 scoping: llama's `block_q8_1_mmq` (f16 partial sums) does not fit our bit-identity gate](./cuda_optimization_steps/161-q8_1-scoping.md)
         - [162 — #977 P1: the q8_0 activation block at 36 bytes — sectors −16 %, wall +5.2 %](./cuda_optimization_steps/162-q80-a-pad36.md)
+        - [163 — #977 P2 pre-step: the q8_0 prefill quantized its activation twice per GEMM (+23 % wall)](./cuda_optimization_steps/163-q80-single-a-quantize.md)
 
 # Sampling and Chat Templates
 

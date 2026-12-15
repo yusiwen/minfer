@@ -493,18 +493,6 @@ impl CudaState {
             // (it does not run for a q8_0 GEMM), so the layout no longer has to be
             // gated on the fuse mode — the native quantize owns this scratch by
             // construction.
-            let a_cm = type_id == 0 && crate::config::get().mmq_q80_kmajor;
-            let q8 = self.mmq_quantize_native(
-                x as *const f32,
-                id as i32,
-                nt as i32,
-                stream,
-                a_cm,
-                false,
-            );
-            if q8 == 0 {
-                return Err("cuda: prefill MMQ q8 scratch OOM".to_string());
-            }
             // record 126: a q8_0 weight registered with the chunk-major plane reads
             // each 32-k chunk's blocks contiguously (~68 sectors per chunk instead of
             // ~128), which is what the GEMM's staging is bound by (record 123/125).
@@ -561,6 +549,18 @@ impl CudaState {
                         return Ok(());
                     }
                 }
+            }
+            let a_cm = type_id == 0 && crate::config::get().mmq_q80_kmajor;
+            let q8 = self.mmq_quantize_native(
+                x as *const f32,
+                id as i32,
+                nt as i32,
+                stream,
+                a_cm,
+                false,
+            );
+            if q8 == 0 {
+                return Err("cuda: prefill MMQ q8 scratch OOM".to_string());
             }
             if launch_mmq_nt(
                 type_id,
