@@ -269,6 +269,9 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
 
     float sum[64] = {0.0f};   // [g][nh][l]: 8 A-frags x 2 B-frags x 4 C regs
 
+    // #977 P1 (B-prime): q8_0-weight matmuls stage the activation as 36-byte blocks
+    // (no min term -> the 4-byte sum is never read); other types keep pad40.
+    constexpr int ASTR = Q80 ? 36 : 40;
 #define RAW_STAGE(kt)                                                          \
     do {                                                                       \
         /* llama.cpp-style synchronous staging, single buffer: plain global    \
@@ -302,7 +305,7 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                 unsigned v = 0;                                                \
                 if (tok < nt && c < nchunk)                                    \
                     v = *(const unsigned*)(q8x                                 \
-                        + ((size_t)tok * nb32 + c) * 40 + 4 + u * 4);          \
+                        + ((size_t)tok * nb32 + c) * ASTR + 4 + u * 4);          \
                 av[i] = v;                                                     \
             }                                                                  \
             _Pragma("unroll")                                                  \
@@ -314,9 +317,10 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                 unsigned ss = 0;                                               \
                 if (tok < nt && c < nchunk) {                                  \
                     const uint8_t* src = q8x                                   \
-                        + ((size_t)tok * nb32 + c) * 40;                       \
+                        + ((size_t)tok * nb32 + c) * ASTR;                       \
                     d16 = *(const unsigned short*)src;                         \
-                    ss = (unsigned)(short)*(const int*)(src + 36);             \
+                    if constexpr (!Q80)                                        \
+                        ss = (unsigned)(short)*(const int*)(src + 36);             \
                 }                                                              \
                 dv[i] = d16;                                                   \
                 sv[i] = ss;                                                    \

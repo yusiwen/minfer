@@ -66,6 +66,15 @@ extern "C" {
         // record 127: write the blocks chunk-major (1) or row-major (0).
         cm: i32,
     );
+    // #977 P1: 36-byte activation block for q8_0-weight matmuls (no sum tail).
+    pub(crate) fn launch_quantize_q8_0_pad36(
+        x: *const f32,
+        y: *mut u8,
+        dim: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+        cm: i32,
+    );
     // P6 r34: transposed-A q8_0 quantize prepass — emits the qs plane swizzled
     // per-64-token-block ([ntb][nchunk][2048]) and the d|ssum packed scale
     // ([ntb][nchunk][256]) for mmq_raw_nb_bt_kernel's bulk staging.

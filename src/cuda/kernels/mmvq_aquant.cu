@@ -77,6 +77,55 @@ __global__ void quantize_q8_0_pad40(
     *reinterpret_cast<uint32_t*>(dst + 36) = uint32_t(s);
 }
 
+// 36B layout: 2B f16 d, 2B pad, 32B int8 payload (offset 4). Identical math to
+// quantize_q8_0_pad40, but the 4-byte tail sum is not stored: the q8_0-weight
+// MMQ arm has no min term, so that sum is never read (#977 P1 / B-prime).
+#define Q8PB36 36
+__global__ void quantize_q8_0_pad36(
+    const float* __restrict__ x,
+    uint8_t* __restrict__ y,
+    int dim, int nt, int cm
+) {
+    int nb = dim / 32;
+    int total = nt * nb;
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= total) return;
+    int t = tid / nb;
+    int b = tid % nb;
+    const float* src = x + (size_t)t * dim + b * 32;
+    uint8_t* dst = cm ? y + ((size_t)b * nt + t) * Q8PB36
+                      : y + ((size_t)t * nb + b) * Q8PB36;
+    float4 sv[8];
+    #pragma unroll
+    for (int v = 0; v < 8; v++)
+        sv[v] = *reinterpret_cast<const float4*>(src + 4 * v);
+    float am = 0.0f;
+    #pragma unroll
+    for (int v = 0; v < 8; v++)
+        am = fmaxf(am, fmaxf(fmaxf(fabsf(sv[v].x), fabsf(sv[v].y)),
+                             fmaxf(fabsf(sv[v].z), fabsf(sv[v].w))));
+    float d = am / 127.0f;
+    float di = (d != 0.0f) ? 1.0f / d : 0.0f;
+    *reinterpret_cast<__half*>(dst) = __float2half(d);
+    *reinterpret_cast<uint16_t*>(dst + 2) = 0;
+    uint32_t packed[8];
+    #pragma unroll
+    for (int v = 0; v < 8; v++) {
+        const float* e = &sv[v].x;
+        uint32_t p = 0;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            int q = int(rintf(e[j] * di));
+            q = max(-128, min(127, q));
+            p |= (uint32_t)(uint8_t)(int8_t)q << (8 * j);
+        }
+        packed[v] = p;
+    }
+    #pragma unroll
+    for (int v = 0; v < 8; v++)
+        *reinterpret_cast<uint32_t*>(dst + 4 + 4 * v) = packed[v];
+}
+
 // --- P6 r34: transposed-A q8_0 quantize prepass ----------------------------
 // Quantizes activations to q8_0 and writes the result PRE-TRANSPOSED into the
 // exact layout mmq_raw_nb_bt_kernel stages via bulk LDG->STS (llama.cpp's
@@ -363,6 +412,19 @@ void launch_quantize_q8_0_pad40(
     minfer_launch_prelude("launch:quantize_q8_0_pad40", "quantize_q8_0_pad40");
     quantize_q8_0_pad40<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad40", block), 0, stream>>>(x, y, dim, nt, cm);
     minfer_launch_ok("launch:quantize_q8_0_pad40", "quantize_q8_0_pad40");
+}
+
+void launch_quantize_q8_0_pad36(
+    const float* x, uint8_t* y, int dim, int nt, cudaStream_t stream, int cm
+) {
+    int nb = dim / 32;
+    long long total = (long long)nt * nb;
+    int block = 256;
+    long long grid = (total + block - 1) / block;
+    if (grid > 2147483647LL) grid = 2147483647LL;
+    minfer_launch_prelude("launch:quantize_q8_0_pad36", "quantize_q8_0_pad36");
+    quantize_q8_0_pad36<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad36", block), 0, stream>>>(x, y, dim, nt, cm);
+    minfer_launch_ok("launch:quantize_q8_0_pad36", "quantize_q8_0_pad36");
 }
 
 void launch_quantize_q8_0_pad40_t(
