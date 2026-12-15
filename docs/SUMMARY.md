@@ -319,6 +319,7 @@
         - [155 — #966 candidate 3: per-class tile selection for small `nt` — flat, reverted](./cuda_optimization_steps/155-q80-tile-select-negative.md)
         - [156 — #966: the panel kernel's counters — sectors 1.51× vs llama, stream-K not indicated](./cuda_optimization_steps/156-panel-kernel-counters.md)
         - [157 — reading the raw 34-byte blocks in the panel arm — 0.933× and +19 % instructions, reverted](./cuda_optimization_steps/157-q80-raw-arm-read.md)
+        - [158 — #973: llama.cpp's q8_0 MMQ is stream-K, 48 blocks — per-class counters](./cuda_optimization_steps/158-llama-inner-loop-counters.md)
 
 # Sampling and Chat Templates
 
