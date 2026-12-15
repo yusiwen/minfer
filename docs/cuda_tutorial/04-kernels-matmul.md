@@ -75,7 +75,7 @@ Three things the table does not show:
    `_pf` (`mmvq_q6k.cu:65`) is q6_K's pipelined form for tall rows. Read one, you have read the family's skeleton.
 3. **Two quantize kernels serve two layouts.** `quantize_q8_0_pad40` (`mmvq_aquant.cu:27`)
    writes token-major q8 blocks (the GEMV/MMVQ layout), while
-   `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`) writes the *transposed, swizzled*
+   `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:138`) writes the *transposed, swizzled*
    layout the MMQ GEMM stages (§3.6). Same math — max, scale, round — different
    destination addresses.
 
@@ -439,7 +439,7 @@ The one-line answer to "which kernel does decode's Matmul dispatch to?":
   the MmqCache) the pad40 q8 activation plane via `quantize_q8_0_pad40`.
 - **prefill (`nt ≥ 9`)**: the same arm → `mmq_active()` →
   `prefill_mmq` (`src/cuda/methods/prefill_mmq.rs:144`) → for Q4_K: transposed-A prepass
-  `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`) then
+  `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:138`) then
   `launch_mmq_raw_nb_bt_nt` (`mmq_nb.cu:601`) →
   **`mmq_raw_nb_bt_kernel`** (`mmq_nb.cu:289`); Q6_K has its own BT kernel
   `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`); fallback shapes land on `mmq_nt_kernel` (`mmq_int8.cu:272`).
@@ -726,7 +726,7 @@ P6). Its anatomy is a whole reference doc, and
 the tutorial's policy is to link, not re-explain — but you should recognize
 its pieces in a profile:
 
-- **Activation prepass**: `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:89`)
+- **Activation prepass**: `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:138`)
   quantizes f32 activations to int8 *and writes them pre-transposed and
   swizzled* into the exact layout the GEMM stages (`mmq_nb.cu:289`, fed by
   `prefill_mmq.rs:144`); llama.cpp's `quantize_mmq_q8_1` design — "byte-identical … only
