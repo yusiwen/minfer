@@ -502,6 +502,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 tile 64 | 153: **#966 candidate 1 — the 64-row B tile: 2 blocks/SM achieved, wall 0.9866×, reverted** — B slots halve to 24 576 B, occupancy limit 1→2 blocks, issue-active 18.95 % → 21.62 %, yet `pp2048` 15 784 → 15 573: the tile traded occupancy for **duplicate A-panel reads** (each output-row tile stages its own A panel). Bit-identical; reverted on its bar | 🔴 |
 | C5 q8_0 cpasync B | 154: **#966 candidate 2 — `cp.async` for the B payload: flat 0.9964×, reverted** — two 16-byte copies + commit/wait, bit-identical, `pp2048` 15 884 → 15 827; flat because the A staging is still synchronous and at 1 block/SM there is no second block to hide behind | 🔴 |
 | C5 q8_0 tile select | 155: **#966 candidate 3 — per-class tile selection for small `nt`: flat, reverted** — 64 rows below 96 blocks (`pp512`: 32 blocks on 48 SMs), 128 above; `pp512` 15 634 → 15 735 = **1.0065×** while the unchanged `pp2048` control read **1.0069×** — ±0.7 % is the box's noise floor and 32 blocks was not the binding constraint | 🔴 |
+| C5 panel counters | 156: **the panel kernel's counters** — `attn_q` **7 340 032** sectors (was 20 447 232), `ffn_down` **11 010 048** (was 30 670 848): **2.79× fewer**, instructions −44 %, instr/sector **2.17 → 3.39** vs llama 4.25. The **4.22× sector gap is now 1.51×** and it is per-block bytes (the padded plane is 48 B/32 weights vs llama's 34 = 1.41×), not wave imbalance → **stream-K not indicated**, #966 closes | 🟢 |
 
 ### Methodology
 

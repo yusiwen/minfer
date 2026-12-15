@@ -317,6 +317,7 @@
         - [153 — #966 candidate 1: the 64-row B tile — two blocks/SM, wall 0.9866×, reverted](./cuda_optimization_steps/153-q80-tile64-negative.md)
         - [154 — #966 candidate 2: `cp.async` for the B payload — flat 0.9964×, reverted](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)
         - [155 — #966 candidate 3: per-class tile selection for small `nt` — flat, reverted](./cuda_optimization_steps/155-q80-tile-select-negative.md)
+        - [156 — #966: the panel kernel's counters — sectors 1.51× vs llama, stream-K not indicated](./cuda_optimization_steps/156-panel-kernel-counters.md)
 
 # Sampling and Chat Templates
 
