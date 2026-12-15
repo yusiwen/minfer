@@ -514,6 +514,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 split plane | 165: **#977 P2 — the split weight plane: L2 −30 %, wall flat (1.004×), reverted** — 32 B payload + 2 B scale arrays (34 B/block): `attn_q` L1 sectors **5 177 344**, L2 **3 062 352**, `pp2048` 20 291 → 20 370. **Falsifies the memory premise**: the wall tracks instruction count (24.8 M vs llama 20.6 M), not traffic | 🔴 |
 | C5 q8_0 instruction attribution | 166: **#977 — the 1.15× gap is +4.2 M non-rescale instructions** — rescale identical (I2FP+FMUL+FFMA 12 589 056 vs 12 582 912); the delta is **HADD2 +1.06 M (A-scale f16→f32 per chunk)**, IMAD +1.39 M, LOP3 +1.22 M, IADD3 +0.86 M, ISETP +0.80 M against LDS/LEA/LDG/IADD savings. Targets: pre-convert the A scale in staging, hoist the per-chunk swizzle | 🟢 |
 | C5 q8_0 A scale f32 | 167: **#977 — pre-convert the A scale to f32 in the staging** — the Q80 staging writes the f32 bits of `h2f(d)`, the inner loop reads floats: `attn_q` instructions **24 829 952 → 23 808 000 (−4.1 %)**, cycles **720 596 → 706 287**, `pp2048` **20 286 → 20 565 (1.0137×)**, bit-identical | 🟢 |
+| C5 q8_0 kd hoist | 168: **#977 — hoisting the chunk-loop bound check regresses ptxas codegen (+4.6 % instructions), reverted** — `if constexpr (Q80)` around the dead `c >= nchunk` break: **23 808 000 → 24 905 728 instructions**, cycles 700 034 → 713 247; a per-chunk pointer walk is worse (25 139 200 / 719 319). Bit-identical | 🔴 |
 
 ### Methodology
 
