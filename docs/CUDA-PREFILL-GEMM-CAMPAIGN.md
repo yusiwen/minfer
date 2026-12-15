@@ -334,6 +334,13 @@ default**:
 `attn_q` on the panel arm is **−53.8 % cycles** (record 150), with sectors **7.34 M against the native
 20.45 M** and instructions 24.9 M against 44.3 M (record 156). All bit-identical.
 
+<figure class="book-figure">{{#include figures/150-cpg-candidate-ladder.svg}}</figure>
+
+*Figure 150.8 - the candidates the campaign carried, cheapest first, with their recorded verdicts: the A-side
+panels measured flat (records 139/140/142), the B side and the cross-k-tile pipeline bounded by the staging share
+(143), the q8_0 port correct but 2× slower (147). The candidate that is left is not on this ladder: it is a
+schedule (records 158/159).*
+
 **The three cheap levers after that were measured and none paid**: the 64-row B tile reaches two blocks/SM and
 loses 1.3 % (record [153](./cuda_optimization_steps/153-q80-tile64-negative.md)), `cp.async` for the B payload is
 flat (record [154](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)), per-class tile selection for small
