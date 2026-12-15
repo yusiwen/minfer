@@ -39,24 +39,46 @@ static_assert(sizeof(block_q8_1_mmq) == 4*sizeof(block_q8_1));
 The four bytes pad40 spends beyond 36 are: 2 B of header alignment **plus** an exact **int32** sum instead of an
 f16 one (an exact sum needs 4 B; with the f16 scale that is 6 B → 8 B aligned header → 40 B blocks).
 
-**The prefill is bit-identical because that sum is exact** (`sa_q[..] = (float)ssat[...]` in
-`mmq_int8.cu`, and the parity reference computes the same integer sum). Storing it as f16 — as llama does —
-changes every `da·sa·dmv` correction by a rounding step: the parity sweep would fail, and the "bit-identical"
-gate that every step of this campaign has held to would no longer apply to this path.
+**The prefill is bit-identical there because that sum is exact** (`sa_q[..] = (float)ssat[...]` in
+`mmq_int8.cu`, and the parity reference computes the same integer sum). Storing it as f16 would round every
+`da·sa·dmv` correction of the **K-quant arms** by one step — the sentence that used to follow ("the parity sweep
+would fail") was not reproduced: the local probe in the erratum changed no parity maximum at all, and the q8_0
+arm does not read the sum in the first place.
 
 ## 3. The decision P1 faces
 
+> **Erratum (2025-12-15, [#977](https://github.com/yusiwen/minfer/issues/977)):** the "loss of bit-identity"
+> premise above was **wrong for the q8_0 path**, and the comparison of the two sums was imprecise. Reading
+> llama's source further (checked below) and simulating the f16 sum locally shows:
+>
+> - llama's `quantize_q8_1` writes `ds = make_half2(d, sum)` where `sum` is the **sum of the unquantized float
+>   values**, while our pad40 stores the **exact integer sum of the quantized values** — different quantities.
+> - llama's **q8_0** MMA dot reads only `d` (`__low2float(y_ds[...])`): the `s` half is consumed only by the
+>   `dmin`-carrying types. Our wide kernel's Q80 arm likewise skips the `dmv` term (`if constexpr (!Q80)`), so the
+>   activation sum is **unused for q8_0**.
+> - Local probe: a temporary build that rounds the activation-sum product through f16 in the wide kernel gives
+>   **identical parity maxima** (q8_0 3.814697e-06, q4_K 1.526e-05, q6_K 6.104e-05) and **identical greedy
+>   output** (40 tokens).
+>
+> So **option B does not cost bit-identity for the q8_0 path**: a 36-byte activation block for q8_0 weights drops a
+> field the kernel never reads, and stays exact. Only the K-quant arms' `dmin` correction depends on the sum at
+> all — llama accepts an f16 float sum there, we keep an exact int sum. The corrected statement replaces "the
+> prefill is no longer bit-identical" in sections 2 and 3 below.
+
+### The corrected decision
+
 | option | gain | cost |
 |---|---|---|
-| **A — keep bit identity, skip P1** | none on the A side (40 B stays) | the rewrite proceeds at P2/P3 with pad40; the 1.11× A-side block ratio stays |
-| **B — adopt `block_q8_1_mmq`** (36 B, transposed, f16 sums) | A bytes **−10 %**, plus the transposed tile (part of llama's locality) | **the prefill is no longer bit-identical**; the parity gate must become a tolerance gate, and the campaign's byte-identity promise for q8_0 prefill is retired |
+| **B′ — 36-byte activation block for q8_0 weights, drop the sum the q8_0 arm never reads** | A bytes **−10 %** on the q8_0 path | **none on correctness** — the field is unused for q8_0; parity stays exact. K-quant arms keep pad40 |
+| **B — llama's full `block_q8_1_mmq`** (f16 **float** partial sum, 128-value transpose) | the transpose (part of llama's locality) | the f16 sum differs from our exact int sum, but the q8_0 dot ignores it; only the K-quant `dmin` correction would move, and the measured parity maxima did not change |
 
-Option B is the one llama took; option A is the one this repo's gates currently demand. It is an **owner
-decision**, not a measurement — hence this record and the question on the ticket rather than a silent choice.
+The old table's "B costs bit-identity" is what this erratum retracts: **B′ is bit-identical for q8_0**, and llama's
+`ds.y` is a different quantity (float sum) that its q8_0 kernel does not read either.
 
-## 4. What P2/P3 can still do under option A
+## 4. What P2/P3 can still do
 
 P2 (raw 34-byte weights + `K_vram` tiling) and P3 (stream-K + fixup) do not touch the activation format and can
-stay bit-identical. Their gates (L2 sectors ≤ 3.2 M, `pp2048` ≥ 18 000) remain valid.
+stay bit-identical. Their gates (L2 sectors ≤ 3.2 M, `pp2048` ≥ 18 000) remain valid. P1 is redefined as **B′**
+above and keeps its exact-parity gate.
 
 <- [160 · #977 P0: the reference for the stream-K rewrite, frozen](./160-q80-rewrite-p0-baseline.md) · [Index](./index.md)
