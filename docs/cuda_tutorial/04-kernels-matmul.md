@@ -435,7 +435,7 @@ The one-line answer to "which kernel does decode's Matmul dispatch to?":
   `matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:162`) → per-type MMVQ — for Q4_0 with
   `id ≥ 2048`: `q4_0_decode_mmvq` (`src/cuda/methods/mmvq.rs:224`) →
   `launch_q4_0_q8_mmvq` (`mmvq_multi.cu:603`) → **`q4_0_q8_mmvq`** (`mmvq_multi.cu:446`),
-  after `decode_quantize_native` (`src/cuda/methods.rs:182`) has produced (or memoized,
+  after `decode_quantize_native` (`src/cuda/methods.rs:194`) has produced (or memoized,
   the MmqCache) the pad40 q8 activation plane via `quantize_q8_0_pad40`.
 - **prefill (`nt ≥ 9`)**: the same arm → `mmq_active()` →
   `prefill_mmq` (`src/cuda/methods/prefill_mmq.rs:144`) → for Q4_K: transposed-A prepass
@@ -473,7 +473,7 @@ shapes — the fusion is in the epilogue, not the matvec.
 Now the kernel your 0.5B Q4_0 `ffn_down` actually runs at `nt == 1`. First
 its ingredients, then the code.
 
-**The activation plane.** `decode_quantize_native` (`src/cuda/methods.rs:182`)
+**The activation plane.** `decode_quantize_native` (`src/cuda/methods.rs:194`)
 quantizes the one f32 activation row into the **pad40** layout — 40 bytes per
 32-element block: 2-byte f16 scale, 2 bytes of padding, 32 int8 values at
 offset 4, and a 4-byte int32 sum at offset 36. The layout comment
@@ -597,7 +597,7 @@ It is also the *escape* path today (the int8 MMQ of §3.6 is the default),
 but it is the right one to read first — smaller, and every idea transfers.
 
 **How to get there.** `MINFER_MMQ=0` routes prefill to
-`prefill_gemm_f16` (`src/cuda/methods.rs:226`), which obtains the weight as f16 (from the persistent
+`prefill_gemm_f16` (`src/cuda/methods.rs:243`), which obtains the weight as f16 (from the persistent
 per-weight f16 cache — `w16_get`, `src/cuda/methods/prefill_f16.rs:119`, dequantized once by
 chapter 03's `dequant_q*_f16` — or by dequantizing into scratch on this
 call), converts the f32 activations once (`launch_convert_f16`), and
