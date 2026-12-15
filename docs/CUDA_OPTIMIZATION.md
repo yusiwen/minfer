@@ -510,6 +510,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_1 scoping | 161: **#977 P1 scoping — llama's `block_q8_1_mmq` is 128-value transposed with f16 partial sums, so adopting it breaks bit-identity** — 144 B/128 values = 36 B/32; header 4×`half2` (scale + **f16** partial sum). pad40's extra 4 bytes are the exact int32 sum that makes the prefill bit-identical. Option A (skip P1, keep identity, proceed to P2/P3) vs option B (adopt, parity → tolerance) — an owner decision | 🟢 |
 | C5 q8_0 A pad36 | 162: **#977 P1 — q8_0 activation blocks at 36 bytes (drop the unread sum), bit-identical** — `attn_q` **7 340 032 → 6 160 384 sectors (−16.1 %), L2 4 981 034 → 4 371 024, cycles 795 217 → 720 596 → `pp2048` 15 906 → 16 727 (1.0516×)**; parity green, 40-token greedy identical. K-quant arms keep pad40 | 🟢 |
 | C5 q8_0 single A quantize | 163: **#977 P2 pre-step — the q8_0 prefill quantized the activation twice per GEMM** — the panel arm missed the pad40 cache entry (chunk-major vs row-major), so every q8_0 GEMM ran two quantizations. Panel gate moved ahead of the pad40 quantize: `pp2048` **16 600 → 20 467 (1.2329×)**, bit-identical. Pre-P1 master: 15 935 default vs **19 018** with `MINFER_MMQ_Q80_KMAJOR=0` | 🟢 |
+| C5 q8_0 panel raw34 | 164: **#977 P2 — the raw 34-byte weight blocks in the panel arm: 0.941×, reverted** — `q80_kmajor` plane, two `u16` per word: `pp2048` **20 285 → 19 080**, `attn_q` L1 sectors 6 160 384 → **20 840 448** (3.4×), cycles +13 %, L2 −7 %. Still cheaper to copy from the padded plane | 🔴 |
 
 ### Methodology
 
