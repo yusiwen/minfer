@@ -406,14 +406,14 @@ kernels in a profile:
   (`:690`) per weight. `warm_w16` (`src/cuda/methods/prefill_f16.rs:89`) maps
   `TensorType` → the same type ids and calls
   `w16_get`, which launches the dequant). But only for models whose matmul
-  weights total ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:724`) = 2 GiB **and**
+  weights total ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:728`) = 2 GiB **and**
   when the int8 MMQ prefill path is not active
   (`mmq_active` (`qwen2/loader.rs:750`)). A 0.5B Q4_0 model is far below that bar (its
   largest tensor, `tok_embd`, is 76.6 MB in Q4_0 — §4.1) and therefore runs
   **no** dequant at load today.
 - Otherwise `launch_dequant_f16` runs **per call** into a scratch buffer,
   from the f16 prefill GEMM path
-  `prefill_gemm_f16` (`src/cuda/methods.rs:226`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
+  `prefill_gemm_f16` (`src/cuda/methods.rs:243`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
 - Why a cache at all: the two-pass prefill GEMM used to dequantize W on
   *every* call — "288 ms per 7B @2K forward" — because weights are immutable
   after registration, the dequant result is cached per weight pointer
