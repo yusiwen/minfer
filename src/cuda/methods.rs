@@ -112,6 +112,7 @@ impl CudaState {
         cache.active = true;
         cache.key = key;
         cache.transposed = true;
+        cache.pad36 = false;
         cache.dead_write = false;
         cache.qa8 = qa8 as usize;
         cache.sda = sda as usize;
@@ -130,12 +131,18 @@ impl CudaState {
         nt: i32,
         stream: *mut std::ffi::c_void,
         cm: bool,
+        pad36: bool,
     ) -> usize {
-        let need = (nt as usize) * (id as usize / 32) * 40;
+        let need = (nt as usize) * (id as usize / 32) * if pad36 { 36 } else { 40 };
         let key = (x as usize, id as usize, nt as usize);
         let mut map = self.mmq_cache.lock().unwrap();
         let cache = map.entry(current_stream_key()).or_default();
-        if cache.active && cache.key == key && !cache.transposed && cache.cm == cm {
+        if cache.active
+            && cache.key == key
+            && !cache.transposed
+            && cache.cm == cm
+            && cache.pad36 == pad36
+        {
             let q8 = Self::get_or_grow(&self.buf_q8_prefill, need) as usize;
             if q8 == cache.q8 {
                 return q8;
@@ -153,11 +160,16 @@ impl CudaState {
             return 0;
         }
         let q8 = Self::get_or_grow(&self.buf_q8_prefill, need);
-        launch_quantize_q8_0_pad40(x, q8 as *mut u8, id, nt, stream, if cm { 1 } else { 0 });
+        if pad36 {
+            launch_quantize_q8_0_pad36(x, q8 as *mut u8, id, nt, stream, if cm { 1 } else { 0 });
+        } else {
+            launch_quantize_q8_0_pad40(x, q8 as *mut u8, id, nt, stream, if cm { 1 } else { 0 });
+        }
         cache.active = true;
         cache.key = key;
         cache.transposed = false;
         cache.cm = cm;
+        cache.pad36 = pad36;
         cache.dead_write = false;
         cache.qa8 = 0;
         cache.sda = 0;
@@ -185,7 +197,12 @@ impl CudaState {
         if !Self::no_decode_a_fuse() {
             let map = self.mmq_cache.lock().unwrap();
             if let Some(cache) = map.get(&current_stream_key()) {
-                if cache.active && !cache.transposed && !cache.dead_write && cache.key == key {
+                if cache.active
+                    && !cache.transposed
+                    && !cache.dead_write
+                    && !cache.pad36
+                    && cache.key == key
+                {
                     let q8 = Self::get_or_grow(&self.buf_q8_decode, need) as usize;
                     if q8 == cache.q8 {
                         return q8 as *mut u8;
