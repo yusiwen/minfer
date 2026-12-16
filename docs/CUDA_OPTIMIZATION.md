@@ -517,6 +517,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 kd hoist | 168: **#977 — hoisting the chunk-loop bound check regresses ptxas codegen (+4.6 % instructions), reverted** — `if constexpr (Q80)` around the dead `c >= nchunk` break: **23 808 000 → 24 905 728 instructions**, cycles 700 034 → 713 247; a per-chunk pointer walk is worse (25 139 200 / 719 319). Bit-identical | 🔴 |
 | C5 q8_0 B 4 slots | 169: **#977 — the 4-slot B layout: 2 blocks/SM, wall +8.7 %, bit-identical** — Q80 KDR=4 holds its current k-tile's 4 chunks (B slots 49 152 → 24 576 B, smem 73 728 → 49 152 B): occupancy **2 blocks**, issue-active 24.29 %, `attn_q` cycles **603 669** (717 718), `pp2048` **20 738 → 22 536 (1.0867×)** | 🟢 |
 | C5 q8_0 B 4 slots cross-cell | 170: **cross-cell check of the 4-slot B layout** — `pp512` **1.085×**, `pp1024` **1.157×**, `pp2048` **1.074×**, `pp256` 1.006× (16 blocks); Q4_K_M 7B 0.993×, panel-off 1.015×, decode 1.001× — no regression | 🟢 |
+| C5 q4_K 4 slots | 171: **#993 — the q4_K wide arm at 4 slots + 2 blocks/SM** — 129-register cap was the blocker; `NSLOT=4` + `__launch_bounds__(256,2)` → 128 regs, occupancy 2: forced-wide `pp512` **2 535 → 2 837 (1.119×)**, cycles −8.4 %; default 4 120 and q8_0 22 565 unchanged | 🟢 |
 
 ### Methodology
 
