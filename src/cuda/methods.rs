@@ -113,6 +113,7 @@ impl CudaState {
         cache.key = key;
         cache.transposed = true;
         cache.pad36 = false;
+        cache.qa_swz = false;
         cache.dead_write = false;
         cache.qa8 = qa8 as usize;
         cache.sda = sda as usize;
@@ -173,8 +174,70 @@ impl CudaState {
         cache.dead_write = false;
         cache.qa8 = 0;
         cache.sda = 0;
+        cache.qa_swz = false;
         cache.q8 = q8 as usize;
         q8 as usize
+    }
+
+    /// #977 lever B: quantize + pre-swizzle the activations for the q8_0 panel
+    /// arm. Returns (qs plane ptr, sda plane ptr); both are scratch in
+    /// `buf_qa8_t`/`buf_sda_t`, keyed in the MmqCache with a_swz = true. The
+    /// plane sizes depend on KDR (4 or 8) — the cache key carries it.
+    unsafe fn mmq_quantize_a_swz(
+        &self,
+        x: *const f32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+        kdr: i32,
+    ) -> (usize, usize) {
+        let nb32 = (id as usize) / 32;
+        let ntb = (nt as usize).div_ceil(128);
+        let nktile = nb32.div_ceil(kdr as usize);
+        let qbytes = ntb * nktile * (kdr as usize) * 128 * 32;
+        let sbytes = ntb * nktile * (kdr as usize) * 128 * 8;
+        let key = (x as usize, id as usize, nt as usize, kdr as usize);
+        let mut map = self.mmq_cache.lock().unwrap();
+        let cache = map.entry(current_stream_key()).or_default();
+        if cache.qa_swz && cache.key_swz == key && cache.a_swz_key == (ntb, nktile) {
+            let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes) as usize;
+            let sda = Self::get_or_grow(&self.buf_sda_t, sbytes) as usize;
+            if qa8 == cache.qa8 && sda == cache.sda {
+                return (qa8, sda);
+            }
+        }
+        if cache.active && cache.dead_write && cache.key.0 == x as usize {
+            eprintln!(
+                "minfer/cuda: a_swz A-quantize refused: mode-2 dead-write A (ptr {:#x})",
+                x as usize
+            );
+            return (0, 0);
+        }
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        launch_quantize_q8_0_a_swz(
+            x,
+            qa8 as *mut u8,
+            sda as *mut u32,
+            id,
+            nt,
+            ntb as i32,
+            nktile as i32,
+            kdr,
+            stream,
+        );
+        cache.active = true;
+        cache.transposed = false;
+        cache.pad36 = false;
+        cache.cm = false;
+        cache.qa_swz = true;
+        cache.key_swz = key;
+        cache.a_swz_key = (ntb, nktile);
+        cache.dead_write = false;
+        cache.qa8 = qa8 as usize;
+        cache.sda = sda as usize;
+        cache.q8 = 0;
+        (qa8 as usize, sda as usize)
     }
 
     /// D3-5 1a: decode-side native pad40 A-quantize with r49-style

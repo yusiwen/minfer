@@ -223,6 +223,7 @@ template <int KDR, bool Q80 = false>
 #undef RAW_STAGE
 __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
+    const uint8_t* __restrict__ q8s,
     const uint8_t* __restrict__ wpad,
     float* __restrict__ C, int nt, int od, int id
 ) {
@@ -297,7 +298,26 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
          * chunks has the lines resident), so folding saves little sector    \
          * traffic while the flat enumeration costs ALU + branchy batches    \
          * (-19% wall, see docs r22). */                                     \
-        {                                                                      \
+        if constexpr (Q80) {                                                   \
+            /* #977 lever B: the qs and sda planes arrive PRE-SWIZZLED per     \
+             * (token block, k-tile), so the A staging is a linear 16-byte      \
+             * copy (record 172's staging block was the address math). */       \
+            const int tb = blockIdx.x;                                         \
+            const size_t qg = ((size_t)tb * nktile + (kt)) *                  \
+                              (size_t)KDR * 128 * 32 / 16;                     \
+            const uint4* qsrc = reinterpret_cast<const uint4*>(q8x) + qg;      \
+            uint4* qdst = reinterpret_cast<uint4*>(qa8);                       \
+            _Pragma("unroll")                                                  \
+            for (int i = 0; i < (KDR * 128 * 32 / 16) / 256; ++i)              \
+                qdst[threadIdx.x + i * 256] = qsrc[threadIdx.x + i * 256];     \
+            const size_t sg = ((size_t)tb * nktile + (kt)) *                  \
+                              (size_t)KDR * 128 * 8 / 16;                      \
+            const uint4* ssrc = reinterpret_cast<const uint4*>(q8s) + sg;      \
+            uint4* sdst = reinterpret_cast<uint4*>(sda_q);                     \
+            _Pragma("unroll")                                                  \
+            for (int i = 0; i < (KDR * 128 * 8 / 16) / 256; ++i)               \
+                sdst[threadIdx.x + i * 256] = ssrc[threadIdx.x + i * 256];     \
+        } else {                                                               \
             unsigned av[KDR * 4];          /* qs words: 128*KDR*8 / 256 thr */ \
             unsigned short dv[KDR / 2];    /* d f16 words: 128*KDR / 256 */    \
             unsigned sv[KDR / 2];          /* ssum words */                    \
@@ -324,12 +344,12 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
                     const uint8_t* src = q8x                                   \
                         + ((size_t)tok * nb32 + c) * ASTR;                       \
                     d16 = *(const unsigned short*)src;                         \
-                    if constexpr (!Q80)                                        \
-                        ss = (unsigned)(short)*(const int*)(src + 36);             \
+                    ss = (unsigned)(short)*(const int*)(src + 36);             \
                 }                                                              \
                 dv[i] = d16;                                                   \
                 sv[i] = ss;                                                    \
-            }                                                                              _Pragma("unroll")                                                  \
+            }                                                                  \
+            _Pragma("unroll")                                                  \
             for (int i = 0; i < KDR * 4; ++i) {                                \
                 const int x = threadIdx.x + i * 256;                           \
                 const int u = x & 7, r = (x >> 3) & (MMQ_WBI - 1),             \
@@ -346,8 +366,7 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
                 const int r = x & (MMQ_WBI - 1), kd = x >> 7;                  \
                 *(unsigned*)(sda_q + ((size_t)kd * MMQ_WBI + (r >> 4) * 8      \
                                       + (r & 7)) * 2 + ((r >> 3) & 1)) =       \
-                    Q80 ? __float_as_uint(h2f((unsigned short)dv[i]))           \
-                        : (dv[i] | (sv[i] << 16));                             \
+                    dv[i] | (sv[i] << 16);                                     \
             }                                                                  \
         }                                                                      \
         /* B: expand ONE 256-k super-block to per-k int8 AT STAGING - raw     \
@@ -615,7 +634,8 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
 // (0x0F0F0F0F low, (v>>4)&0x0F0F0F0F high; upper nibble zero => positive int8).
 
 extern "C" int launch_mmq_raw_wide_nt(
-    int type_id, const uint8_t* w, const uint8_t* q8, float* c,
+    int type_id, const uint8_t* w, const uint8_t* q8, const uint8_t* q8s,
+    float* c,
     int nt, int od, int id, cudaStream_t stream, int kd,
     const uint8_t* wpad
 ) {
@@ -645,7 +665,7 @@ extern "C" int launch_mmq_raw_wide_nt(
         minfer_launch_prelude(lname, kname);                                    \
         mmq_raw_wide_nt_kernel<kdr, flag>                                       \
             <<<grid, 256, minfer_launch_smem(lname, smem), stream>>>(           \
-                w, q8, wpad, c, nt, od, id);                                    \
+                w, q8, q8s, wpad, c, nt, od, id);                              \
         if (!minfer_launch_ok_opt(lname, kname)) return 0;                      \
     } while (0)
 

@@ -126,6 +126,72 @@ __global__ void quantize_q8_0_pad36(
         *reinterpret_cast<uint32_t*>(dst + 4 + 4 * v) = packed[v];
 }
 
+// #977 lever B: quantize the activations into the panel kernel's PRE-SWIZZLED
+// qa8 / sda_q smem images, so the kernel's staging becomes a linear 16-byte copy.
+//
+// Per (128-token block tb, k-tile kt):
+//   qs slice  = KDR*128*32 B — granule (kd, r, h) at
+//     (kd*128 + (r & ~3))*32 + ((((r & 3) << 1) + h) ^ ((r >> 2) & 7))*16
+//   sda slice = KDR*128*8 B — word (kd*128 + (r>>4)*8 + (r&7))*2 + ((r>>3)&1)
+//     holds the f32 bits of d (the Q80 scale layout).
+__global__ void quantize_q8_0_a_swz(
+    const float* __restrict__ x, uint8_t* __restrict__ yq,
+    uint32_t* __restrict__ ys, int dim, int nt, int ntb, int nktile, int kdr
+) {
+    int nb = dim / 32;
+    int chunks = nktile * kdr;
+    long long rows = (long long)ntb * 128;
+    long long total = rows * chunks;
+    long long tid = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= total) return;
+    int tok = (int)(tid / chunks);
+    int c = (int)(tid % chunks);
+    int tb = tok >> 7, r = tok & 127;
+    int kt = c / kdr, kd = c % kdr;
+    int valid = (tok < nt && c < nb);
+
+    size_t qslice = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32;
+    int sw0 = ((r & 3) << 1) ^ ((r >> 2) & 7);
+    int sw1 = (((r & 3) << 1) + 1) ^ ((r >> 2) & 7);
+    uint8_t* p0 = yq + qslice + (size_t)(kd * 128 + (r & ~3)) * 32 + (size_t)sw0 * 16;
+    uint8_t* p1 = yq + qslice + (size_t)(kd * 128 + (r & ~3)) * 32 + (size_t)sw1 * 16;
+    size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
+                + (size_t)(kd * 128 + (r >> 4) * 8 + (r & 7)) * 2
+                + (size_t)((r >> 3) & 1);
+
+    uint32_t packed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float d = 0.0f;
+    if (valid) {
+        const float* src = x + (size_t)tok * dim + c * 32;
+        float am = 0.0f;
+        float4 sv[8];
+        #pragma unroll
+        for (int v = 0; v < 8; v++) {
+            sv[v] = *reinterpret_cast<const float4*>(src + 4 * v);
+            am = fmaxf(am, fmaxf(fmaxf(fabsf(sv[v].x), fabsf(sv[v].y)),
+                                 fmaxf(fabsf(sv[v].z), fabsf(sv[v].w))));
+        }
+        d = am / 127.0f;
+        float di = (d != 0.0f) ? 1.0f / d : 0.0f;
+        #pragma unroll
+        for (int v = 0; v < 8; v++) {
+            const float* e = &sv[v].x;
+            uint32_t w = 0;
+            #pragma unroll
+            for (int j = 0; j < 4; j++) {
+                int q = int(rintf(e[j] * di));
+                q = max(-128, min(127, q));
+                w |= (uint32_t)(uint8_t)(int8_t)q << (8 * j);
+            }
+            packed[v] = w;
+        }
+    }
+    *reinterpret_cast<uint4*>(p0) = make_uint4(packed[0], packed[1], packed[2], packed[3]);
+    *reinterpret_cast<uint4*>(p1) = make_uint4(packed[4], packed[5], packed[6], packed[7]);
+    float dh = __half2float(__float2half(d));  // the layout stored f16 d then f32
+    ys[sidx] = __float_as_uint(dh);
+}
+
 // --- P6 r34: transposed-A q8_0 quantize prepass ----------------------------
 // Quantizes activations to q8_0 and writes the result PRE-TRANSPOSED into the
 // exact layout mmq_raw_nb_bt_kernel stages via bulk LDG->STS (llama.cpp's
@@ -412,6 +478,19 @@ void launch_quantize_q8_0_pad40(
     minfer_launch_prelude("launch:quantize_q8_0_pad40", "quantize_q8_0_pad40");
     quantize_q8_0_pad40<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad40", block), 0, stream>>>(x, y, dim, nt, cm);
     minfer_launch_ok("launch:quantize_q8_0_pad40", "quantize_q8_0_pad40");
+}
+
+void launch_quantize_q8_0_a_swz(
+    const float* x, uint8_t* yq, uint32_t* ys,
+    int dim, int nt, int ntb, int nktile, int kdr, cudaStream_t stream
+) {
+    long long total = (long long)ntb * 128 * (long long)nktile * kdr;
+    int block = 256;
+    long long grid = (total + block - 1) / block;
+    if (grid > 2147483647LL) grid = 2147483647LL;
+    minfer_launch_prelude("launch:quantize_q8_0_a_swz", "quantize_q8_0_a_swz");
+    quantize_q8_0_a_swz<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_a_swz", block), 0, stream>>>(x, yq, ys, dim, nt, ntb, nktile, kdr);
+    minfer_launch_ok("launch:quantize_q8_0_a_swz", "quantize_q8_0_a_swz");
 }
 
 void launch_quantize_q8_0_pad36(
