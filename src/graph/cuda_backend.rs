@@ -2093,10 +2093,11 @@ impl CudaBackend {
                 if self.kv_layout() != crate::cuda::KV_LAYOUT_F32 {
                     // #1005: the attention producer may fuse its q8_0 panel
                     // plane only when every consumer is a q8_0 MatMul and the
-                    // causal prefill can reach the fused f16 FA epilogue (f16
-                    // KV directly, or packed KV that takes the staged f16
-                    // route). The gates stay in this prefill-only branch so
-                    // decode and the verify band pay nothing.
+                    // causal prefill can reach the fused epilogue on the
+                    // effective KV layout (f16 or q8_0 directly, or packed KV
+                    // through the staged f16 route). The gates stay in this
+                    // prefill-only branch so decode and the verify band pay
+                    // nothing.
                     let q80_fuse_ok = nt > 16
                         && !windowed
                         && self.fused_a_q80_ok(node.id)

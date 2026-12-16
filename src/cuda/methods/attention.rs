@@ -67,7 +67,8 @@ extern "C" {
         row_bytes: usize,
         stream: *mut std::ffi::c_void,
     ) -> i32;
-    /// #1005: causal f16 FA prefill that also writes the record-174 qa8/sda image.
+    /// #1005: causal f16 or packed q8_0 FA prefill that also writes the
+    /// record-174 qa8/sda image.
     pub(crate) fn launch_fa_prefill_kv_q8(
         q: *const f32,
         k: *const std::ffi::c_void,
@@ -363,12 +364,12 @@ impl CudaState {
     }
 
     /// #1005: q8_0 panel-aware prefill. It always runs the prefill — the fused
-    /// FA epilogue when the effective causal f16 route is reached, otherwise the
-    /// ordinary path — and returns true only when the fused kernel wrote the
+    /// epilogue when the effective causal f16/q8_0 route is reached, otherwise
+    /// the ordinary path — and returns true only when the fused kernel wrote the
     /// `(qa8, sda)` plane and the MmqCache entry was recorded. A causal packed
-    /// cache that takes the once-per-layer f16 staging route is therefore fused
-    /// too; a packed per-tile or windowed route falls back without recording.
-    /// The caller owns the all-q8_0 consumer and MMQ policy gates.
+    /// cache fuses on its effective layout (f16 or q8_0) directly, or through
+    /// the once-per-layer f16 staging route that keeps its staging cost. The
+    /// caller owns the all-q8_0 consumer, causality and MMQ policy gates.
     #[allow(clippy::too_many_arguments)]
     pub fn gqa_attn_kv_prefill_q8(
         &self,
@@ -602,7 +603,10 @@ impl CudaState {
             };
             let mut fused = false;
             let rc = if let Some(q8) = q8 {
-                if mode == AttnWindow::Causal.code() && llayout == crate::cuda::KV_LAYOUT_F16 {
+                if mode == AttnWindow::Causal.code()
+                    && (llayout == crate::cuda::KV_LAYOUT_F16
+                        || llayout == crate::cuda::KV_LAYOUT_Q8_0)
+                {
                     let rcf = unsafe {
                         launch_fa_prefill_kv_q8(
                             q as *const f32,

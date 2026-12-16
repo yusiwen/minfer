@@ -620,12 +620,40 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             );
         });
     }
-    // #1005 stage-1 probe: the two q8-output causal f16 instantiations.
-    for (hd, nktile, token) in [
-        (64usize, 1, "launch:fa_prefill_kv__f16_causal_hd64_q8"),
-        (128usize, 2, "launch:fa_prefill_kv__f16_causal_q8"),
+    // #1005: the four q8-output causal instantiations (f16 and packed q8_0,
+    // both head dims).
+    for (hd, layout, nktile, token) in [
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_F16,
+            1,
+            "launch:fa_prefill_kv__f16_causal_hd64_q8",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_F16,
+            2,
+            "launch:fa_prefill_kv__f16_causal_q8",
+        ),
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            1,
+            "launch:fa_prefill_kv__q8_0_causal_hd64_q8",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            2,
+            "launch:fa_prefill_kv__q8_0_causal_q8",
+        ),
     ] {
         let nkt = 2 * hd;
+        let row_bytes = if layout == crate::cuda::KV_LAYOUT_Q8_0 {
+            (2 * hd / 32) * 34
+        } else {
+            2 * 2 * hd
+        };
         go!(&[token], || unsafe {
             launch_fa_prefill_kv_q8(
                 ctx.cf(0),
@@ -639,8 +667,8 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                 hd as i32,
                 0.125,
                 2,
-                crate::cuda::KV_LAYOUT_F16,
-                2 * nkt,
+                layout,
+                row_bytes,
                 ctx.mu(5),
                 ctx.i32(6) as *mut u32,
                 nktile,
