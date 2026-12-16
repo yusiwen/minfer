@@ -620,6 +620,35 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             );
         });
     }
+    // #1005 stage-1 probe: the two q8-output causal f16 instantiations.
+    for (hd, nktile, token) in [
+        (64usize, 1, "launch:fa_prefill_kv__f16_causal_hd64_q8"),
+        (128usize, 2, "launch:fa_prefill_kv__f16_causal_q8"),
+    ] {
+        let nkt = 2 * hd;
+        go!(&[token], || unsafe {
+            launch_fa_prefill_kv_q8(
+                ctx.cf(0),
+                ctx.p(1),
+                ctx.p(2),
+                ctx.f(3),
+                ctx.ci32(4),
+                CAUSAL,
+                4,
+                2,
+                hd as i32,
+                0.125,
+                2,
+                crate::cuda::KV_LAYOUT_F16,
+                2 * nkt,
+                ctx.mu(5),
+                ctx.i32(6) as *mut u32,
+                nktile,
+                8,
+                st,
+            );
+        });
+    }
     for (type_id, token) in [
         (0, "launch:dequant_f16__q8_0"),
         (1, "launch:dequant_f16__q4_0"),

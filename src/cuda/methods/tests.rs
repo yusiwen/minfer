@@ -74,6 +74,19 @@ fn download_f32(ptr: *mut std::ffi::c_void, n: usize) -> Vec<f32> {
         .collect()
 }
 
+fn upload_i32(ptr: *mut std::ffi::c_void, data: &[i32]) {
+    let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+    upload_bytes(ptr, &bytes);
+}
+
+fn f16_bytes(data: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() * 2);
+    for &v in data {
+        out.extend_from_slice(&half::f16::from_f32(v).to_bits().to_le_bytes());
+    }
+    out
+}
+
 fn assert_bits_eq(a: &[f32], b: &[f32], what: &str) {
     assert_eq!(a.len(), b.len(), "{what}: length");
     if let Some(i) = a
@@ -144,6 +157,14 @@ fn q80_swz_fused_producers_match_the_standalone_prepass() {
         let s_plain_sw = CudaState::cuda_malloc(sbytes);
         let q_fused_sw = CudaState::cuda_malloc(qbytes);
         let s_fused_sw = CudaState::cuda_malloc(sbytes);
+        // The sda layout has unwritten padding words (the panel reader only
+        // consumes the indexed words). Both kernels leave that padding alone,
+        // so allocator reuse can make a whole-buffer comparison differ; zero
+        // both arms before the launches.
+        let zero_plane = vec![0u8; sbytes];
+        for p in [s_plain, s_fused, s_plain_sw, s_fused_sw] {
+            upload_bytes(p, &zero_plane);
+        }
         let stc = st.stream();
         unsafe {
             // RMSNorm: plain producer -> standalone prepass vs fused producer.
@@ -346,6 +367,254 @@ fn q80_swz_fused_producers_record_the_panel_cache() {
     );
     st.clear_mmq_cache();
     for p in [dx, dw, dy, dgate, dup, dsw] {
+        CudaState::cuda_free(p);
+    }
+}
+
+/// #1005 stage-1 probe: the fused attention epilogue must write both the same
+/// f32 output and the standalone `quantize_q8_0_a_swz` plane. It runs the
+/// production causal f16 FA path and the Q8OUT instantiation over identical
+/// inputs for both head dims and both KDR choices, with one full and one tail
+/// 128-token tile.
+#[test]
+fn q80_swz_attention_fused_kernel_matches_standalone() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let (nh, nk, nt, n_ctx) = (4usize, 2usize, 200usize, 256usize);
+    let ntb = nt.div_ceil(128);
+    let positions: Vec<i32> = (0..nt as i32).collect();
+    for hd in [64usize, 128] {
+        let nkt = nk * hd;
+        let dim = nh * hd;
+        let scale = 1.0f32 / (hd as f32).sqrt();
+        let qs = gen_acts(nt * dim, 0x1005_0000 + hd as u64);
+        let ks = gen_acts(nt * nkt, 0x1005_0100 + hd as u64);
+        let vs = gen_acts(nt * nkt, 0x1005_0200 + hd as u64);
+        let mut kbytes = vec![0u8; n_ctx * nkt * 2];
+        let mut vbytes = vec![0u8; n_ctx * nkt * 2];
+        kbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&ks));
+        vbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&vs));
+
+        let dq = CudaState::cuda_malloc(nt * dim * 4);
+        let dk = CudaState::cuda_malloc(n_ctx * nkt * 2);
+        let dv = CudaState::cuda_malloc(n_ctx * nkt * 2);
+        let dpos = CudaState::cuda_malloc(nt * 4);
+        let dplain = CudaState::cuda_malloc(nt * dim * 4);
+        let dfused = CudaState::cuda_malloc(nt * dim * 4);
+        upload_f32(dq, &qs);
+        upload_bytes(dk, &kbytes);
+        upload_bytes(dv, &vbytes);
+        upload_i32(dpos, &positions);
+
+        for kdr in [4i32, 8] {
+            let nchunk = dim / 32;
+            let nktile = nchunk.div_ceil(kdr as usize);
+            assert_eq!(nktile * kdr as usize, nchunk);
+            let qbytes = ntb * nktile * kdr as usize * 128 * 32;
+            let sbytes = ntb * nktile * kdr as usize * 128 * 8;
+            let q_ref = CudaState::cuda_malloc(qbytes);
+            let s_ref = CudaState::cuda_malloc(sbytes);
+            let q_fused = CudaState::cuda_malloc(qbytes);
+            let s_fused = CudaState::cuda_malloc(sbytes);
+            // The sda layout has unwritten padding words; initialize both arms
+            // so the whole-buffer comparison is deterministic under allocator
+            // reuse (see the #1002 producer test for the same layout).
+            let zero_plane = vec![0u8; sbytes];
+            upload_bytes(s_ref, &zero_plane);
+            upload_bytes(s_fused, &zero_plane);
+
+            let rc = unsafe {
+                launch_fa_prefill_kv(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dplain as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    st.stream(),
+                )
+            };
+            assert_eq!(rc, 0, "ordinary FA launch failed (hd {hd})");
+            let rc = unsafe {
+                launch_fa_prefill_kv_q8(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dfused as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    q_fused as *mut u8,
+                    s_fused as *mut u32,
+                    nktile as i32,
+                    kdr,
+                    st.stream(),
+                )
+            };
+            assert_eq!(rc, 0, "fused FA launch failed (hd {hd}, kdr {kdr})");
+            st.sync();
+
+            assert_bits_eq(
+                &download_f32(dplain, nt * dim),
+                &download_f32(dfused, nt * dim),
+                &format!("fused FA f32 output (hd {hd}, kdr {kdr})"),
+            );
+            unsafe {
+                launch_quantize_q8_0_a_swz(
+                    dplain as *const f32,
+                    q_ref as *mut u8,
+                    s_ref as *mut u32,
+                    dim as i32,
+                    nt as i32,
+                    ntb as i32,
+                    nktile as i32,
+                    kdr,
+                    st.stream(),
+                );
+            }
+            st.sync();
+            assert_bytes_eq(
+                &download_bytes(q_ref, qbytes),
+                &download_bytes(q_fused, qbytes),
+                &format!("fused FA qs plane (hd {hd}, kdr {kdr})"),
+            );
+            assert_bytes_eq(
+                &download_bytes(s_ref, sbytes),
+                &download_bytes(s_fused, sbytes),
+                &format!("fused FA sda plane (hd {hd}, kdr {kdr})"),
+            );
+            for p in [q_ref, s_ref, q_fused, s_fused] {
+                CudaState::cuda_free(p);
+            }
+        }
+        for p in [dq, dk, dv, dpos, dplain, dfused] {
+            CudaState::cuda_free(p);
+        }
+    }
+}
+
+/// #1005 stage-1 latency probe (manual): the actual Qwen3-0.6B attention shape
+/// (nh 16, nk 8, hd 128, nt 2048). It launches the ordinary kernel, the Q8OUT
+/// kernel and the standalone prepass three times each for an Nsight Systems
+/// per-launch comparison. Run with `--ignored`;
+/// `cargo test --release --features cuda --lib q80_swz_attention_fused_latency_probe -- --ignored`.
+#[test]
+#[ignore = "manual #1005 attention latency probe; run under Nsight Systems"]
+fn q80_swz_attention_fused_latency_probe() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let (nh, nk, hd, nt, n_ctx) = (16usize, 8usize, 128usize, 2048usize, 2048usize);
+    let nkt = nk * hd;
+    let dim = nh * hd;
+    let ntb = nt.div_ceil(128);
+    let kdr = if st.mmq_kd <= 4 { 4i32 } else { 8i32 };
+    let nchunk = dim / 32;
+    let nktile = nchunk.div_ceil(kdr as usize);
+    assert_eq!(nktile * kdr as usize, nchunk);
+    let qbytes = ntb * nktile * kdr as usize * 128 * 32;
+    let sbytes = ntb * nktile * kdr as usize * 128 * 8;
+    let qs = gen_acts(nt * dim, 0x1005_1000);
+    let ks = gen_acts(nt * nkt, 0x1005_1100);
+    let vs = gen_acts(nt * nkt, 0x1005_1200);
+    let positions: Vec<i32> = (0..nt as i32).collect();
+
+    let dq = CudaState::cuda_malloc(nt * dim * 4);
+    let dk = CudaState::cuda_malloc(n_ctx * nkt * 2);
+    let dv = CudaState::cuda_malloc(n_ctx * nkt * 2);
+    let dpos = CudaState::cuda_malloc(nt * 4);
+    let dplain = CudaState::cuda_malloc(nt * dim * 4);
+    let dfused = CudaState::cuda_malloc(nt * dim * 4);
+    let q_ref = CudaState::cuda_malloc(qbytes);
+    let s_ref = CudaState::cuda_malloc(sbytes);
+    let q_fused = CudaState::cuda_malloc(qbytes);
+    let s_fused = CudaState::cuda_malloc(sbytes);
+    upload_f32(dq, &qs);
+    upload_bytes(dk, &f16_bytes(&ks));
+    upload_bytes(dv, &f16_bytes(&vs));
+    upload_i32(dpos, &positions);
+    println!("attention probe: nh={nh} nk={nk} hd={hd} nt={nt} kdr={kdr} ntb={ntb}");
+
+    // One warmup iteration, then five measured ones. The standalone prepass
+    // follows the ordinary attention immediately, matching the consumer order
+    // whose launch #1005 removes; a prepass after the fused kernel would read a
+    // cold f32 output and overprice itself.
+    for iter in 0..6 {
+        unsafe {
+            let rc = launch_fa_prefill_kv(
+                dq as *const f32,
+                dk,
+                dv,
+                dplain as *mut f32,
+                dpos as *const i32,
+                0,
+                nh as i32,
+                nk as i32,
+                hd as i32,
+                1.0 / (hd as f32).sqrt(),
+                nt as i32,
+                crate::cuda::KV_LAYOUT_F16,
+                2 * nkt,
+                st.stream(),
+            );
+            assert_eq!(rc, 0, "ordinary FA launch in the latency probe");
+            launch_quantize_q8_0_a_swz(
+                dplain as *const f32,
+                q_ref as *mut u8,
+                s_ref as *mut u32,
+                dim as i32,
+                nt as i32,
+                ntb as i32,
+                nktile as i32,
+                kdr,
+                st.stream(),
+            );
+            let rc = launch_fa_prefill_kv_q8(
+                dq as *const f32,
+                dk,
+                dv,
+                dfused as *mut f32,
+                dpos as *const i32,
+                0,
+                nh as i32,
+                nk as i32,
+                hd as i32,
+                1.0 / (hd as f32).sqrt(),
+                nt as i32,
+                crate::cuda::KV_LAYOUT_F16,
+                2 * nkt,
+                q_fused as *mut u8,
+                s_fused as *mut u32,
+                nktile as i32,
+                kdr,
+                st.stream(),
+            );
+            assert_eq!(rc, 0, "fused FA launch in the latency probe");
+        }
+        if iter == 0 {
+            st.sync();
+        }
+    }
+    st.sync();
+    for p in [
+        dq, dk, dv, dpos, dplain, dfused, q_ref, s_ref, q_fused, s_fused,
+    ] {
         CudaState::cuda_free(p);
     }
 }
