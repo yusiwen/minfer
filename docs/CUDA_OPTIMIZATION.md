@@ -523,6 +523,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 A swz prepass | 174: **#977 lever B — pre-swizzled activation prepass: instructions −15.6 %, wall +8.3 %, q8_0 beats llama (0.962×)** — `quantize_q8_0_a_swz` writes the exact `qa8`/`sda` smem images; the kernel staging is a linear 16-byte copy: `attn_q` **23 967 744 → 20 234 240**, cycles **562 887**, `pp2048` **22 361 → 24 216 (1.083×)**. Bit-identical | 🟢 |
 | C5 q8_0 A swz scope | 175: **#977 lever B scope — q8_0 panel arm only** — parity green at KDR=4/8; **7B Q8_0 pp512 3 006 → 3 403 (+13.2 %)**, 7B Q4_K_M unchanged, panel-off native/decode unchanged. q4_K NB-BT already has its own prepass; other arms are opt-in or a different kernel | 🟢 |
 | C5 q8_0 A swz portability | 176: **#977 lever B portability — not GB10-specific** — plain CUDA prepass, the layout is the kernel's own software XOR swizzle, the wide kernel floor is sm_80; KDR chosen per device (`pick_kd`), prepass parameterized; 2 blocks/SM needs ≥ 98 KB smem/SM + 64 K regs. Only the *size* of the win is device-specific; no second GPU measured | 🟢 |
+| C5 q8_0 remaining room | 177: **#977 what is left — GEMM at parity in instructions (0.982×), 1.9 % behind in cycles** — `attn_q` **20 234 240 instr vs llama 20 615 168**, 562 887 vs 552 276 cycles, issue 20.97 % vs 22.6 %; stalls long-scoreboard 39.4 % / barrier 10.7 % vs 23.5 % / 3.5 %. Rescale at its scalar minimum (no packed FP32 on sm_121). Staging 11.8 %. Remaining: prepass fusion (~9 % of prefill) | 🟢 |
 
 ### Methodology
 
