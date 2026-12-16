@@ -330,6 +330,7 @@
         - [166 — #977: the 1.15× gap is +4.2 M non-rescale instructions (integer ALU + a per-chunk scale convert)](./cuda_optimization_steps/166-q80-instruction-attribution.md)
         - [167 — #977: pre-converting the A scale to f32 in staging — −4.1 % instructions, wall +1.4 %](./cuda_optimization_steps/167-q80-a-scale-f32.md)
         - [168 — #977: hoisting the chunk-loop bound check regresses ptxas codegen, reverted](./cuda_optimization_steps/168-q80-kd-hoist-negative.md)
+        - [169 — #977: the 4-slot B layout — 2 blocks/SM, cycles −16 %, wall +8.7 %](./cuda_optimization_steps/169-q80-b4slots.md)
 
 # Sampling and Chat Templates
 

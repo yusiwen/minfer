@@ -229,6 +229,11 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
 #define MMQ_WBI 128
 #define MMQ_WBJ 128
 #define MMQ_WBQ 48  // padded per-(sg,row) qb8 slot: 16B-aligned, 12r mod 32
+    // #977: with KDR = 4 the Q80 arm can hold just the 4 chunks of the current
+    // k-tile (the B staging then runs every k-tile); the B slots drop from
+    // 8*128*48 = 49,152 B to 24,576 B, so the block needs 49,152 B of smem and two
+    // blocks fit per SM. KDR = 8 (or the K-quant arms) keep 8 slots.
+    constexpr int NSLOT = (Q80 && KDR == 4) ? 4 : 8;
 #if __CUDA_ARCH__ >= 800
     extern __shared__ uint8_t mmq_raw_sh[];
     // Single-buffer sync-staged layout — KD=8 totals 98,304B (1 block/SM;
@@ -253,7 +258,7 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
     uint8_t* qa8 = mmq_raw_sh;
     uint32_t* sda_q = reinterpret_cast<uint32_t*>(qa8 + KDR * MMQ_WBI * 32);
     uint8_t* qb8 = reinterpret_cast<uint8_t*>(sda_q + KDR * MMQ_WBI * 2);
-    float2* sds = reinterpret_cast<float2*>(qb8 + 8 * MMQ_WBJ * MMQ_WBQ);
+    float2* sds = reinterpret_cast<float2*>(qb8 + NSLOT * MMQ_WBJ * MMQ_WBQ);
 
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
@@ -356,15 +361,17 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
          * At KDR=4 two consecutive k-tiles share the super-block and the     \
          * expanded qb8 persists across the kt barrier - restage only when    \
          * this k-tile starts a new super-block. */                           \
-        if (((kt) * KDR & 7) == 0) {                                           \
+        if (NSLOT == 4 || (((kt) * KDR & 7) == 0)) {                 \
         if constexpr (Q80) {                                                   \
             /* #955 P2: the padded plane's 32-byte payload IS the slot layout —   \
              * no nibble math, no repack: two 16-byte copies per (row, chunk). */ \
             _Pragma("unroll")                                                  \
-            for (int x = threadIdx.x; x < MMQ_WBJ * 8; x += blockDim.x) {       \
-                const int r = x >> 3, sg = x & 7;                             \
+            for (int x = threadIdx.x; x < MMQ_WBJ * NSLOT; x += blockDim.x) {  \
+                const int r = x >> (NSLOT == 4 ? 2 : 3);                       \
+                const int sg = x & (NSLOT - 1);                                \
                 const int j = j0 + r;                                      \
-                const int c = (((kt) * KDR) >> 3) * 8 + sg;                    \
+                const int c = (NSLOT == 4) ? (kt) * KDR + sg                   \
+                                           : (((kt) * KDR) >> 3) * 8 + sg;     \
                 uint8_t* dst = qb8 + (size_t)sg * (MMQ_WBJ * MMQ_WBQ)          \
                              + (size_t)r * MMQ_WBQ;                            \
                 if (j < od && c < nchunk) {                                    \
@@ -455,7 +462,7 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
         for (int kd = 0; kd < KDR; kd++) {
             const int c = kt * KDR + kd;
             if (c >= nchunk) break;
-            const int sg = c & 7;
+            const int sg = c & (NSLOT - 1);
             const uint8_t* qat = qa8 + (size_t)kd * MMQ_WBI * 32;
 
             // A fragments: 8 independent 16-token groups tile the full
@@ -620,10 +627,10 @@ extern "C" int launch_mmq_raw_wide_nt(
     // SILENTLY (r7 phantom 2124). #147 routes both through the shared named
     // helpers, so a failure says which call and which instantiation.
     dim3 grid((nt + 127) / 128, (od + 127) / 128);
-#define MMQ_WIDE_LAUNCH(kdr, flag, tag)                                        \
+#define MMQ_WIDE_LAUNCH(kdr, flag, tag, slots)                                 \
     do {                                                                       \
         const int smem = (kdr) * MMQ_WBI * 32 + (kdr) * MMQ_WBI * 8            \
-                       + 8 * MMQ_WBJ * MMQ_WBQ + 2 * (kdr) * MMQ_WBJ * 4;      \
+                       + (slots) * MMQ_WBJ * MMQ_WBQ + 2 * (kdr) * MMQ_WBJ * 4; \
         const char* const kname = "mmq_raw_wide_nt_kernel<" #kdr tag ">";      \
         const char* const attr = "attr:mmq_raw_wide_" #kdr tag;                \
         const char* const lname = "launch:mmq_raw_wide_" #kdr tag;             \
@@ -640,11 +647,11 @@ extern "C" int launch_mmq_raw_wide_nt(
     } while (0)
 
     if (kd <= 4) {
-        if (q80) { MMQ_WIDE_LAUNCH(4, true, "_q8"); }
-        else { MMQ_WIDE_LAUNCH(4, false, ""); }
+        if (q80) { MMQ_WIDE_LAUNCH(4, true, "_q8", 4); }
+        else { MMQ_WIDE_LAUNCH(4, false, "", 8); }
     } else {
-        if (q80) { MMQ_WIDE_LAUNCH(8, true, "_q8"); }
-        else { MMQ_WIDE_LAUNCH(8, false, ""); }
+        if (q80) { MMQ_WIDE_LAUNCH(8, true, "_q8", 8); }
+        else { MMQ_WIDE_LAUNCH(8, false, "", 8); }
     }
 #undef MMQ_WIDE_LAUNCH
     return 1;
