@@ -578,8 +578,8 @@ Two layers of checks are deliberately *not* in `supports_op`:
 | `GetRows` + no meta | `gather_rows_f32_on_gpu` | the G3 tail-row gather |
 | `Add` / `Mul` | `add_f32` / `mul_f32` | input element counts must match |
 | `Silu` | `copy_d2d` if not aliased, then `silu_f32` in place | in-place alias rule |
-| `SwiGLU` | producer-fused `swiglu_quant_nw` (mode 2) → `swiglu_quant` → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; plane OOM degrades mode 2 → 1 → unfused |
-| `RmsNorm` | prefill producer-fused `rms_norm_quant_nw`/`rms_norm_quant` → decode `rms_norm_quant_on_gpu` → `rms_norm` | prefill `n >= 16 && d % 256 == 0`; decode `n == 1 && d % 32 == 0 && !MINFER_NO_DECODE_A_FUSE` |
+| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant transposed consumers the existing arm; plane OOM degrades mode 2 → 1 → unfused |
+| `RmsNorm` | prefill producer-fused `rms_norm_quant_swz` (q8_0 panel, mode 1) or `rms_norm_quant_nw`/`rms_norm_quant` (K-quant) → decode `rms_norm_quant_on_gpu` → `rms_norm` | prefill `n >= 16 && d % 256 == 0`; decode `n == 1 && d % 32 == 0 && !MINFER_NO_DECODE_A_FUSE`; all-q8_0 consumers use `fused_a_q80` |
 | `QkNorm` | `rms_norm` with `d = hd` over the flat `[nt*nh, hd]` view | `hd % 4 == 0`, nonzero, divides the element count |
 | `MatMul` | `matmul_f32_ptr_layout` + optional `add_bias_f32` | see the family table below |
 | `RoPE` | `copy_d2d` if not aliased, then `rope_f32` (neox) or `rope_f32_interleaved` (#735, selected by the node's `style`) | `hd` even |
@@ -643,13 +643,20 @@ set to `0`**: `MINFER_MMQ` (the path itself), `MINFER_MMQ_RAW` (the raw-byte ten
 `MINFER_MMQ_RAW_NB` (their NB-transposed variant), `MINFER_MMQ_A_TRANSPOSE` (the transposed-A
 quantize prepass), `MINFER_MMQ_Q6K_NB` (the Q6_K NB kernel) and `MINFER_Q6K_DPL` (the dual-plane Q6_K
 decode kernel). `MINFER_MMQ_A_FUSE` picks the producer-fused A quantize: `0` off, `1` fused, `2`
-(the default) fused *and* skipping the f32 output write, degrading to `1` while any window reader
+(the default) fused *and* skipping the f32 output write for the K-quant transposed producers,
+degrading to `1` while any window reader
 (`MINFER_GRAPH_DUMP`, `MINFER_DUMP_DIR`, `MINFER_TRACE`, live viz) is active. The r28–r60 measurements
 behind the defaults are in `CUDA_OPTIMIZATION.md`; since [#769](https://github.com/yusiwen/minfer/issues/769)
 the flags are `EngineConfig` fields (`src/config.rs`), not environment reads at the dispatch sites, so
 a library consumer can set them from code and the six are no longer invisible to
 `scripts/check_env_vars.py` — the dynamic `mmq_gate_on(name)` helper was the one place a `MINFER_*`
 read could hide from the ledger.
+
+The q8_0 panel producers are a separate arm (#1002): `ComputeGraph::fused_a_is_q80_only` allows
+`rms_norm_quant_swz` / `swiglu_quant_swz` only when every consumer is a Q8_0 MatMul. They write
+record 174's `qa8`/`sda` plane while keeping the f32 output (mode 1), and the following panel GEMM
+consumes the plane through the `MmqCache`; a mixed consumer group stays unfused. The no-f32 variant
+is [#1006](https://github.com/yusiwen/minfer/issues/1006).
 
 ### 4.5 Allocator and scheduler integration
 
