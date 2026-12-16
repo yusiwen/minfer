@@ -372,7 +372,7 @@ gain class, same ceiling.
 
 Here is the section to bookmark: every MatMul-shaped node reaches the same
 match arm, and the arm hands everything to one function. The
-`Op::MatMul` arm (`src/graph/cuda_backend.rs:1796`), abridged to the calls that matter:
+`Op::MatMul` arm (`src/graph/cuda_backend.rs:1798`), abridged to the calls that matter:
 
 ```rust
 Op::MatMul { transpose_b } => {
@@ -704,7 +704,7 @@ trigger is a shared row stride that is an exact multiple of the bank count
 (32 floats = 128 bytes): every row's column 0 lands in bank 0, so a
 column-wise read across rows collapses to one bank. The standard fix is
 padding the stride by one bank's width — exactly what chapter 05's attention
-kernel does with `sstr = hd + 8` (`attention_prefill.cu:159`), whose comment
+kernel does with `sstr = hd + 8` (`attention_prefill.cu:167`), whose comment
 is a worked example worth rereading now that you know the term. This GEMM
 sidesteps the issue differently: its hot shared reads are `wmma::
 load_matrix_sync` calls, and the fragment-load hardware handles the layout.

@@ -247,4 +247,4 @@ baseline.
 4. **Test the path the mutation reaches.** Shared test buffers made an RMSNorm mutation invisible;
    distinct buffers and a pre-registered mutation turned a passing test into a real gate.
 
-<- [178 · #977 follow-up: the activation prepass costs ≈12 ms per prefill (14.3 %)](./178-q80-prepass-cost.md) · [Index](./index.md)
+<- [178 · #977 follow-up: the activation prepass costs ≈12 ms per prefill (14.3 %)](./178-q80-prepass-cost.md) · [Index](./index.md) · [180 · #1005: the attention-output prepass fuses into the FA prefill](./180-q80-attn-output-fusion.md) ->
