@@ -267,7 +267,9 @@ impl CudaBackend {
             .filter(|n| {
                 matches!(
                     n.op,
-                    crate::graph::ops::Op::RmsNorm { .. } | crate::graph::ops::Op::SwiGLU
+                    crate::graph::ops::Op::RmsNorm { .. }
+                        | crate::graph::ops::Op::SwiGLU
+                        | crate::graph::ops::Op::Attn { .. }
                 )
             })
             .filter(|n| graph.fused_a_is_q80_only(n.id))
@@ -2089,6 +2091,17 @@ impl CudaBackend {
                 // documented fallback. f32 stays on the general kernel (its
                 // staging would round the cache to f16 for no reason).
                 if self.kv_layout() != crate::cuda::KV_LAYOUT_F32 {
+                    // #1005: the attention producer may fuse its q8_0 panel
+                    // plane only when every consumer is a q8_0 MatMul and the
+                    // causal prefill can reach the fused f16 FA epilogue (f16
+                    // KV directly, or packed KV that takes the staged f16
+                    // route). The gates stay in this prefill-only branch so
+                    // decode and the verify band pay nothing.
+                    let q80_fuse_ok = nt > 16
+                        && !windowed
+                        && self.fused_a_q80_ok(node.id)
+                        && self.state.mmq_q80_swz_fusion_enabled()
+                        && (meta.n_head * meta.hd) % 256 == 0;
                     // #858: the packed causal staging plane is sized from the KV
                     // region's row capacity. `kv_row_bytes` is one cell's byte
                     // width, so the division is exact for all three layouts; a
@@ -2114,22 +2127,41 @@ impl CudaBackend {
                         self.kv_stage_bytes = plane_bytes;
                         self.pool_gen += 1;
                     }
-                    self.state.gqa_attn_kv_prefill(
-                        self.ptr_of_ref(in_bufs[0])?,
-                        self.ptr_of(k_id)?,
-                        self.ptr_of(v_id)?,
-                        self.ptr_of_ref(out_buf)?,
-                        pos,
-                        mode.code(),
-                        self.kv_layout(),
-                        meta.n_head,
-                        meta.n_head_kv,
-                        meta.hd,
-                        meta.scale,
-                        self.kv_row_bytes(meta.nkt),
-                        nt,
-                        kv_rows,
-                    );
+                    if q80_fuse_ok {
+                        self.state.gqa_attn_kv_prefill_q8(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            self.ptr_of(k_id)?,
+                            self.ptr_of(v_id)?,
+                            self.ptr_of_ref(out_buf)?,
+                            pos,
+                            mode.code(),
+                            self.kv_layout(),
+                            meta.n_head,
+                            meta.n_head_kv,
+                            meta.hd,
+                            meta.scale,
+                            self.kv_row_bytes(meta.nkt),
+                            nt,
+                            kv_rows,
+                        );
+                    } else {
+                        self.state.gqa_attn_kv_prefill(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            self.ptr_of(k_id)?,
+                            self.ptr_of(v_id)?,
+                            self.ptr_of_ref(out_buf)?,
+                            pos,
+                            mode.code(),
+                            self.kv_layout(),
+                            meta.n_head,
+                            meta.n_head_kv,
+                            meta.hd,
+                            meta.scale,
+                            self.kv_row_bytes(meta.nkt),
+                            nt,
+                            kv_rows,
+                        );
+                    }
                 } else {
                     self.state.gqa_attn_f32(
                         self.ptr_of_ref(in_bufs[0])?,

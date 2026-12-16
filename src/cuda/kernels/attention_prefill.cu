@@ -156,6 +156,10 @@ __global__ void fa_prefill_kv(
     extern __shared__ __align__(256) uint8_t smem[];
     constexpr int hd = HD;
     constexpr int NOB = HD / 16; // O fragments: 4 at hd 64, 8 at hd 128
+    // #1005: the f32 output stage keeps a +4-float row padding so consecutive
+    // rows land on different bank groups. A packed hd-stride stage puts every
+    // row on the same bank group.
+    constexpr int OSTR = HD + 4;
     // Padded smem row stride: a row is hd halves — 128 B at hd 64 and 256 B at
     // hd 128 — and both are ≡ 0 mod 32 banks, which makes every wmma ldmatrix
     // row land on the same bank group (8-way conflict per load). +8 halves
@@ -508,8 +512,8 @@ __global__ void fa_prefill_kv(
                 acc[ob], ne_q, wmma::mem_row_major);
             if constexpr (Q8OUT) {
                 wmma::store_matrix_sync(
-                    &reinterpret_cast<float*>(smem)[(size_t)(wm * 16) * hd + ob * 16],
-                    acc[ob], hd, wmma::mem_row_major);
+                    &reinterpret_cast<float*>(smem)[(size_t)(wm * 16) * OSTR + ob * 16],
+                    acc[ob], OSTR, wmma::mem_row_major);
             }
         }
     } else {
@@ -537,7 +541,7 @@ __global__ void fa_prefill_kv(
                 orow0[base + 8] = acc[ob].x[4] * i0;
                 orow0[base + 9] = acc[ob].x[5] * i0;
                 if constexpr (Q8OUT) {
-                    float* sg = reinterpret_cast<float*>(smem) + (size_t)row0 * hd + base;
+                    float* sg = reinterpret_cast<float*>(smem) + (size_t)row0 * OSTR + base;
                     sg[0] = acc[ob].x[0] * i0;
                     sg[1] = acc[ob].x[1] * i0;
                     sg[8] = acc[ob].x[4] * i0;
@@ -550,7 +554,7 @@ __global__ void fa_prefill_kv(
                 orow1[base + 8] = acc[ob].x[6] * i1;
                 orow1[base + 9] = acc[ob].x[7] * i1;
                 if constexpr (Q8OUT) {
-                    float* sg = reinterpret_cast<float*>(smem) + (size_t)row1 * hd + base;
+                    float* sg = reinterpret_cast<float*>(smem) + (size_t)row1 * OSTR + base;
                     sg[0] = acc[ob].x[2] * i1;
                     sg[1] = acc[ob].x[3] * i1;
                     sg[8] = acc[ob].x[6] * i1;
@@ -578,7 +582,7 @@ __global__ void fa_prefill_kv(
             uint32_t packed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
             float dsc = 0.0f;
             if (tq0 + rr < nt) {
-                const float* src = stage + (size_t)rr * hd + cl * 32;
+                const float* src = stage + (size_t)rr * OSTR + cl * 32;
                 float4 sv[8];
                 float am = 0.0f;
 #pragma unroll
@@ -683,7 +687,7 @@ int launch_dequant_kv_q8_0_f16(
 static bool fa_optin_hd128(void) {
     const int smem_f16 = (int)(((size_t)FA_TQ + 2 * FA_NBUF_F16_HD128 * FA_TKV) * (128 + 8) * 2);
     const int smem_q8 = (int)(((size_t)FA_TQ + 2 * FA_TKV) * (128 + 8) * 2);
-    const int smem_stage = (int)((size_t)FA_TQ * 128 * 4);
+    const int smem_stage = (int)((size_t)FA_TQ * (128 + 4) * 4);
     const int smem_f16_out = smem_f16 > smem_stage ? smem_f16 : smem_stage;
     const int smem_q8_out = smem_q8 > smem_stage ? smem_q8 : smem_stage;
 #define FA_OPTIN(C, M, L)                                                                    \
@@ -861,7 +865,7 @@ int launch_fa_prefill_kv_q8(
     }
     const size_t nbuf = hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64;
     size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
-    const size_t stage = (size_t)FA_TQ * hd * 4;
+    const size_t stage = (size_t)FA_TQ * (hd + 4) * 4;
     if (stage > smem) smem = stage;
     if (hd == 128) {
         static bool opted_in = false;
