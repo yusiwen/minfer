@@ -7,11 +7,11 @@
 > forward pass as one pure data structure: a declarative compute graph that
 > later stages assign to hardware, fuse, allocate, and execute.
 > **Code**: `src/graph/mod.rs` (`CNode` :159, `ComputeGraph` :204,
-> `topo_order` :299), `src/graph/ops.rs` (`Op` :47, `NodeMeta` :196),
+> `topo_order` :312), `src/graph/ops.rs` (`Op` :47, `NodeMeta` :196),
 > `src/graph/builder.rs` (`GraphBuilder` :16, `build` :714),
 > `src/models/qwen2/graph.rs` (`Qwen2Graph::build` :37, `forward_cached`
 > :469), `src/graph/params.rs` (`GraphParams` :88), `src/graph/cache.rs`
-> (`try_reuse` :69) — lines verified at `0f95fb8` (2026-12-04).
+> (`try_reuse` :69) — lines verified at `14e2803` (2026-12-16).
 
 ## 1. Background — where this stage sits
 
