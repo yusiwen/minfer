@@ -387,6 +387,10 @@ The ticket's P0–P4 phases and their records:
 | [172](./cuda_optimization_steps/172-q80-last-3pct-analysis.md) | last-3 % analysis | same issue rate, 16 % more instructions, 24 % in staging |
 | [173](./cuda_optimization_steps/173-q80-a48-uint4-negative.md) | 16-B-aligned A plane | instructions −11.9 %, wall 0.980×, reverted |
 | [174](./cuda_optimization_steps/174-q80-a-swz-prepass.md) | **pre-swizzled A prepass** | instructions −15.6 %, cycles −6.0 %, wall **+8.3 %** → **24 216 tok/s, 0.962× llama** |
+| [175](./cuda_optimization_steps/175-q80-a-swz-scope.md) | scope check | q8_0 panel arm only; 7B Q8_0 +13.2 %; other arms/decode unchanged |
+| [176](./cuda_optimization_steps/176-q80-a-swz-portability.md) | portability | not GB10-specific (plain CUDA, sm_80+ floor, per-device KDR) |
+| [177](./cuda_optimization_steps/177-q80-remaining-room.md) | remaining room | GEMM at parity in instructions (0.982×); the rest is stalls; no GEMM lever left |
+| [178](./cuda_optimization_steps/178-q80-prepass-cost.md) | follow-up | the activation prepass is 12.06 ms per pass = **14.3 %** of the wall → **#1002** |
 
 Final same-session comparison (`pp2048`, 0.6B Q8_0): **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM
 is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cycles 562 887 against llama's
@@ -403,6 +407,11 @@ is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cy
   closed sub-steps: [#953](https://github.com/yusiwen/minfer/issues/953) (q8_0 on the raw panel — correct, 2×
   slower), [#882](https://github.com/yusiwen/minfer/issues/882) (premise falsified),
   [#884](https://github.com/yusiwen/minfer/issues/884), [#878](https://github.com/yusiwen/minfer/issues/878).
+- The rewrite project: [#977](https://github.com/yusiwen/minfer/issues/977) (**closed — completed, 0.962×**;
+  records 160–178), with the q4_K wide-arm ticket [#993](https://github.com/yusiwen/minfer/issues/993)
+  (closed: forced-wide +11.9 %, default untouched, record 171) and the handed-off follow-up
+  [#1002](https://github.com/yusiwen/minfer/issues/1002) (fuse the activation prepass into its producer;
+  baseline 12.06 ms per pass = 14.3 % of the wall, record 178).
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
   [#865](https://github.com/yusiwen/minfer/issues/865).
@@ -413,7 +422,8 @@ is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cy
   [123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) → 124 → 125 → 126 → 127 → 128 → 129 → 130
   → 131 → 132 → 133 → 134 → 135 → 136 → 137 → 138 → 139 → 140 → [141](./cuda_optimization_steps/141-loop-step0-anchor.md)
   → 142 → 143 → [144](./cuda_optimization_steps/144-gemm-instruction-mix.md) → 145 → 146 → 147 → 148 → 149 →
-  150 → 151 → 152 → 153 → 154 → 155 → 156 → 157 → 158 → 159.
+  150 → 151 → 152 → 153 → 154 → 155 → 156 → 157 → 158 → 159 → 160 → 161 → 162 → 163 → 164 → 165 → 166 →
+  167 → 168 → 169 → 170 → 171 → 172 → 173 → 174 → 175 → 176 → 177 → 178.
 
 ## 8. How these numbers were taken
 
