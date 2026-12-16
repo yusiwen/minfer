@@ -565,7 +565,7 @@ __global__ void fa_prefill_kv(
     }
 
     if constexpr (Q8OUT) {
-        // #1005 probe: emit the record-174 qa8/sda image from the staged f32
+        // #1005: emit the record-174 qa8/sda image from the staged f32
         // output, with the standalone prepass's exact arithmetic and addresses.
         // Every block covers one head's HD/32 chunks for its 128-token tile;
         // rows past nt are zero-filled like the standalone prepass.
@@ -706,6 +706,7 @@ static bool fa_optin_hd128(void) {
     ok = ok && FA_OPTIN(false, false, KV_LAYOUT_Q8_0);
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_Q8_0);
     ok = ok && FA_OPTIN_Q8(true, false, KV_LAYOUT_F16);
+    ok = ok && FA_OPTIN_Q8(true, false, KV_LAYOUT_Q8_0);
 #undef FA_OPTIN
 #undef FA_OPTIN_Q8
     return ok;
@@ -846,9 +847,9 @@ int launch_fa_prefill_kv(
     return launched ? 0 : -1;
 }
 
-// #1005 probe: the default causal f16 FA prefill, with the record-174 qa8/sda
-// image written from the output tile's freed shared-memory area. Graph/MmqCache
-// wiring is deliberately absent; callers are tests and the later integration.
+// #1005: causal f16 / packed-q8_0 FA prefill with the record-174 qa8/sda image
+// written from the output tile's freed shared-memory area. The host wrapper
+// records the plane in MmqCache for the following q8_0 panel GEMM.
 int launch_fa_prefill_kv_q8(
     const float* q, const void* k, const void* v, float* o,
     const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
@@ -856,14 +857,17 @@ int launch_fa_prefill_kv_q8(
     uint8_t* yq, uint32_t* ys, int nktile, int kdr,
     cudaStream_t stream
 ) {
-    if ((hd != 64 && hd != 128) || mode != ATTN_WIN_CAUSAL || layout != KV_LAYOUT_F16) {
+    if ((hd != 64 && hd != 128) || mode != ATTN_WIN_CAUSAL
+        || (layout != KV_LAYOUT_F16 && layout != KV_LAYOUT_Q8_0)) {
         return -1;
     }
     if (yq == nullptr || ys == nullptr || kdr <= 0 || nktile <= 0 || nt <= 0
         || nh <= 0 || nk <= 0 || (long long)nh * hd / 32 != (long long)nktile * kdr) {
         return -1;
     }
-    const size_t nbuf = hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64;
+    const size_t nbuf = layout == KV_LAYOUT_F16
+                            ? (hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64)
+                            : 1;
     size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
     const size_t stage = (size_t)FA_TQ * (hd + 4) * 4;
     if (stage > smem) smem = stage;
@@ -876,18 +880,32 @@ int launch_fa_prefill_kv_q8(
     }
     dim3 grid((nt + FA_TQ - 1) / FA_TQ, nh, 1);
     bool launched = false;
-    if (hd == 64) {
-        minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_q8",
-                              "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true>");
-        fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
-        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_q8",
-                                        "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true>");
+    if (layout == KV_LAYOUT_F16) {
+        if (hd == 64) {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_q8",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_q8",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true>");
+        } else {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_q8",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_q8",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true>");
+        }
+    } else if (hd == 64) {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_hd64_q8",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_hd64_q8",
+                                        "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true>");
     } else {
-        minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_q8",
-                              "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true>");
-        fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
-        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_q8",
-                                        "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true>");
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_q8",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_q8",
+                                        "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true>");
     }
     return launched ? 0 : -1;
 }
@@ -901,9 +919,9 @@ int launch_fa_prefill_kv_q8(
 extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     cudaFuncAttributes a;
     // #845: twelve production instantiations — (hd 64, hd 128) x (f16, packed
-    // q8_0) x (causal, span, map). The two #1005 probe instantiations are the
-    // causal f16 variants with Q8OUT. Load-time pre-warm, so the first forward of
-    // each shape does not pay the module load (#223).
+    // q8_0) x (causal, span, map). The four #1005 fused instantiations are the
+    // causal f16 and packed q8_0 variants with Q8OUT. Load-time pre-warm, so the
+    // first forward of each shape does not pay the module load (#223).
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, false, KV_LAYOUT_F16, 64>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, true, KV_LAYOUT_F16, 64>));
@@ -918,6 +936,8 @@ extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, true, KV_LAYOUT_Q8_0, 128>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true>));
     // #858: the once-per-layer packed staging pass.
     MINFER_PREWARM_ONE(a, (dequant_kv_q8_0_f16));
     // #865: every hd-128 instantiation is now above the 48 KiB default dynamic-smem
