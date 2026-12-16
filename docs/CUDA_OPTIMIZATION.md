@@ -518,6 +518,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 B 4 slots | 169: **#977 — the 4-slot B layout: 2 blocks/SM, wall +8.7 %, bit-identical** — Q80 KDR=4 holds its current k-tile's 4 chunks (B slots 49 152 → 24 576 B, smem 73 728 → 49 152 B): occupancy **2 blocks**, issue-active 24.29 %, `attn_q` cycles **603 669** (717 718), `pp2048` **20 738 → 22 536 (1.0867×)** | 🟢 |
 | C5 q8_0 B 4 slots cross-cell | 170: **cross-cell check of the 4-slot B layout** — `pp512` **1.085×**, `pp1024` **1.157×**, `pp2048` **1.074×**, `pp256` 1.006× (16 blocks); Q4_K_M 7B 0.993×, panel-off 1.015×, decode 1.001× — no regression | 🟢 |
 | C5 q4_K 4 slots | 171: **#993 — the q4_K wide arm at 4 slots + 2 blocks/SM** — 129-register cap was the blocker; `NSLOT=4` + `__launch_bounds__(256,2)` → 128 regs, occupancy 2: forced-wide `pp512` **2 535 → 2 837 (1.119×)**, cycles −8.4 %; default 4 120 and q8_0 22 565 unchanged | 🟢 |
+| C5 q8_0 last 3% analysis | 172: **#977 — the last ~3 %: same issue rate, 16 % more instructions, 24 % in the staging** — same cell: ours 281.9 µs / 23 967 744 instr / issue 22.96 % / 2 blocks (128 regs) vs llama 265.3 µs / 20 615 168 / 22.60 % / 1 block (255 regs). Staging block = 403 instrs per k-tile per warp (16 × 4-byte A qs loads, payload at offset 4). Levers: 16-B-aligned A payload (−8 % instrs), pre-swizzled A prepass (−10 %), bounds-check removal (risky) | 🟢 |
 
 ### Methodology
 

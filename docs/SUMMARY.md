@@ -333,6 +333,7 @@
         - [169 — #977: the 4-slot B layout — 2 blocks/SM, cycles −16 %, wall +8.7 %](./cuda_optimization_steps/169-q80-b4slots.md)
         - [170 — #977 cross-cell check of the 4-slot B layout — wins pp512–pp2048, flat pp256, other paths unchanged](./cuda_optimization_steps/170-q80-b4slots-cross-cell.md)
         - [171 — #993: the q4_K wide arm at 4 slots + 2 blocks/SM — forced-wide pp512 +11.9 %](./cuda_optimization_steps/171-q4k-wide-4slots.md)
+        - [172 — #977: the last ~3 % — same issue rate, 16 % more instructions, 24 % in the staging block](./cuda_optimization_steps/172-q80-last-3pct-analysis.md)
 
 # Sampling and Chat Templates
 
