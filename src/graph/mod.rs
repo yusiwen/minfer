@@ -289,6 +289,19 @@ impl ComputeGraph {
                 )
             })
     }
+
+    /// #1002: whether every consumer of `id`'s output is a q8_0 MatMul. The
+    /// q8_0 panel GEMM reads the pre-swizzled `qa8`/`sda` images (record 174),
+    /// and the fused RMSNorm/SwiGLU producers write that same plane with the
+    /// f32 output still present (mode 1). A non-Q8_0 or non-matmul consumer
+    /// needs a different plane or the f32 tensor, so the producer must not be
+    /// fused. Zero consumers is never fusable.
+    pub fn fused_a_is_q80_only(&self, id: NodeId) -> bool {
+        let c = self.matmul_consumers(id);
+        !c.is_empty()
+            && c.iter()
+                .all(|(_, t)| matches!(t, Some(crate::tensor::TensorType::Q8_0)))
+    }
     pub fn n_nodes(&self) -> usize {
         self.nodes.len()
     }

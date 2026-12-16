@@ -117,6 +117,10 @@ pub struct CudaBackend {
     /// #878 step 4: nodes whose fused A producer is safe (every consumer reads
     /// the transposed plane); computed per graph by `set_fused_a_map`.
     fused_a_transposed: std::collections::HashSet<usize>,
+    /// #1002: nodes whose fused A producer may write the q8_0 panel's
+    /// pre-swizzled plane (every consumer is a q8_0 MatMul); computed per
+    /// graph by `set_fused_a_map`.
+    fused_a_q80: std::collections::HashSet<usize>,
     /// Open capture window (armed by `graph_replay`, closed by `synchronize`).
     capturing: Option<(u64, (usize, usize))>,
     /// `MINFER_NO_CUDA_GRAPH=1` (at construction) or a capture failure
@@ -257,6 +261,18 @@ impl CudaBackend {
             .filter(|n| graph.fused_a_is_transposed_only(n.id))
             .map(|n| n.id)
             .collect();
+        self.fused_a_q80 = graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.op,
+                    crate::graph::ops::Op::RmsNorm { .. } | crate::graph::ops::Op::SwiGLU
+                )
+            })
+            .filter(|n| graph.fused_a_is_q80_only(n.id))
+            .map(|n| n.id)
+            .collect();
     }
 
     /// Whether the fused A producer may run for `node` (only when every consumer
@@ -264,6 +280,13 @@ impl CudaBackend {
     #[inline]
     pub(crate) fn fused_a_ok(&self, node: usize) -> bool {
         self.fused_a_transposed.contains(&node)
+    }
+
+    /// Whether the q8_0 panel-A fused producer may run for `node` (only when
+    /// every consumer is an 8-bit q8_0 MatMul).
+    #[inline]
+    pub(crate) fn fused_a_q80_ok(&self, node: usize) -> bool {
+        self.fused_a_q80.contains(&node)
     }
 }
 
@@ -305,6 +328,7 @@ impl CudaBackend {
             graph_execs: Vec::new(),
             graph_runs: std::collections::HashMap::new(),
             fused_a_transposed: std::collections::HashSet::new(),
+            fused_a_q80: std::collections::HashSet::new(),
             capturing: None,
             graphs_mode,
             prefill_capture,
@@ -1175,7 +1199,26 @@ impl CudaBackend {
                 // reads the transposed plane — a q8_0 GEMM reads the native pad40
                 // plane and would lose its coalesced staging (record 127).
                 let fuse_ok = self.fused_a_ok(node.id);
-                if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && fuse_ok {
+                // #1002: an all-q8_0 consumer group instead reads the panel's
+                // pre-swizzled plane; the fused producer writes it (plus the f32
+                // output, mode 1), so the panel GEMM's prepass is a cache hit.
+                let q80_fuse_ok =
+                    self.fused_a_q80_ok(node.id) && self.state.mmq_q80_swz_fusion_enabled();
+                if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && q80_fuse_ok {
+                    if self
+                        .state
+                        .swiglu_quant_swz(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            self.ptr_of_ref(in_bufs[1])?,
+                            self.ptr_of_ref(out_buf)?,
+                            dim,
+                            rows,
+                        )
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                } else if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && fuse_ok {
                     match self.state.mmq_a_fuse_mode() {
                         2 => {
                             if self
@@ -1252,7 +1295,24 @@ impl CudaBackend {
                 // #878 step 4: same consumer gate as the SwiGLU arm — a q8_0 GEMM
                 // must keep the f32 write and the native quantize.
                 let fuse_ok = self.fused_a_ok(node.id);
-                if n >= 16 && d % 256 == 0 && fuse_ok {
+                let q80_fuse_ok =
+                    self.fused_a_q80_ok(node.id) && self.state.mmq_q80_swz_fusion_enabled();
+                if n >= 16 && d % 256 == 0 && q80_fuse_ok {
+                    if self
+                        .state
+                        .rms_norm_quant_swz(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            wptr,
+                            self.ptr_of_ref(out_buf)?,
+                            d,
+                            n,
+                            *eps,
+                        )
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                } else if n >= 16 && d % 256 == 0 && fuse_ok {
                     match self.state.mmq_a_fuse_mode() {
                         2 => {
                             if self
