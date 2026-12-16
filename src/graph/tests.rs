@@ -150,6 +150,7 @@ fn fused_a_query_reads_the_matmul_consumers_weight_types() {
         g.fused_a_is_transposed_only(n),
         "a q4_K consumer is the fused producer's case"
     );
+    assert!(!g.fused_a_is_q80_only(n));
     assert_eq!(g.matmul_consumers(n), vec![(m, Some(TensorType::Q4_K))]);
 
     // 2) a q8_0 consumer: native pad40, so the f32 write must happen.
@@ -162,6 +163,10 @@ fn fused_a_query_reads_the_matmul_consumers_weight_types() {
     assert!(
         !g.fused_a_is_transposed_only(n),
         "a q8_0 consumer reads the native plane"
+    );
+    assert!(
+        g.fused_a_is_q80_only(n),
+        "a q8_0-only consumer group takes the panel-A fusion"
     );
     assert_eq!(g.matmul_consumers(n), vec![(m, Some(TensorType::Q8_0))]);
 
@@ -177,6 +182,7 @@ fn fused_a_query_reads_the_matmul_consumers_weight_types() {
         !g.fused_a_is_transposed_only(n),
         "a non-matmul consumer needs the f32 value"
     );
+    assert!(!g.fused_a_is_q80_only(n));
     // The list identity for a non-matmul consumer is conservative (the scan
     // reports "not a matmul" rather than naming the consumer); the predicate is
     // what the fusion policy reads, and it must be false.
@@ -190,5 +196,19 @@ fn fused_a_query_reads_the_matmul_consumers_weight_types() {
     b.output(x);
     let g = b.build();
     assert!(!g.fused_a_is_transposed_only(n));
+    assert!(!g.fused_a_is_q80_only(n));
     assert_eq!(g.matmul_consumers(n), vec![(n, None)]);
+
+    // 5) mixed q4_K + q8_0 consumers: no single plane serves both, so neither
+    //    fusion arm may run (the f32 output stays the source of truth).
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let m4 = b.matmul(n, &weight(TensorType::Q4_K, "w4k_mix"), None);
+    let m8 = b.matmul(n, &weight(TensorType::Q8_0, "w80_mix"), None);
+    b.output(m4);
+    b.output(m8);
+    let g = b.build();
+    assert!(!g.fused_a_is_transposed_only(n));
+    assert!(!g.fused_a_is_q80_only(n));
 }

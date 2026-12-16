@@ -409,3 +409,5 @@ pub(crate) use self::mmvq::*;
 pub(crate) use self::prefill_f16::*;
 #[cfg(test)]
 pub(crate) use self::prefill_mmq::*;
+#[cfg(test)]
+mod tests;

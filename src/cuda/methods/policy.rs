@@ -98,6 +98,20 @@ impl CudaState {
             _ => 0,
         }
     }
+
+    /// #1002: may the fused RMSNorm/SwiGLU producer write the q8_0 panel's
+    /// pre-swizzled plane (`qa8`/`sda`)? The producer is mode-1 only (it still
+    /// writes the f32 output), so this needs MMQ, a requested A-fuse mode and
+    /// the q8_0 panel route; the K-quant NB-BT gates do not apply. The
+    /// consumer side still hits the normal `MmqCache` check, so a missing
+    /// panel plane only misses the shortcut, never changes a result.
+    pub fn mmq_q80_swz_fusion_enabled(&self) -> bool {
+        let cfg = crate::config::get();
+        self.mmq_active()
+            && cfg.mmq_a_fuse != 0
+            && cfg.mmq_q80_pad48
+            && std::env::var("MINFER_MMQ_Q80_PANEL").map_or(true, |v| v != "0")
+    }
 }
 
 /// #763 S2: `live` is the `observe` feature; without it nothing is being

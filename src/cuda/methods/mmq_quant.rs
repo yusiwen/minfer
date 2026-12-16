@@ -57,6 +57,33 @@ extern "C" {
         ntb: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1002: producer-fused q8_0 panel-A planes (128-token blocks, KDR
+    // k-tiles, f32 scale plane) — the record-174 swizzled layout.
+    pub(crate) fn launch_rms_norm_quant_swz(
+        x: *const f32,
+        w: *const f32,
+        y: *mut f32,
+        yq: *mut u8,
+        ys: *mut u32,
+        d: i32,
+        eps: f32,
+        n: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
+    pub(crate) fn launch_swiglu_quant_swz(
+        gate: *const f32,
+        up: *const f32,
+        dst: *mut f32,
+        yq: *mut u8,
+        ys: *mut u32,
+        dim: i32,
+        nt: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_quantize_q8_0_pad40(
         x: *const f32,
         y: *mut u8,
@@ -156,6 +183,39 @@ impl CudaState {
         c.key = (src, nt, id);
         c.transposed = true;
         c.dead_write = dead_write;
+        c.qa8 = qa8;
+        c.sda = sda;
+        c.q8 = 0;
+    }
+
+    /// #1002: record a producer-fused q8_0 panel-A result in the MmqCache.
+    /// The fused producer wrote the same `(qa8, sda)` planes as
+    /// `mmq_quantize_a_swz` (128-token blocks, KDR k-tiles, f32 scale plane);
+    /// the following q8_0 panel GEMM's `mmq_quantize_a_swz` hits this entry
+    /// and skips its standalone prepass. The f32 output is still written
+    /// (mode-1 semantics), so a fallback consumer can always re-quantize it.
+    fn record_mmq_cache_swz(
+        &self,
+        src: usize,
+        nt: usize,
+        id: usize,
+        kdr: usize,
+        ntb: usize,
+        nktile: usize,
+        qa8: usize,
+        sda: usize,
+    ) {
+        let mut map = self.mmq_cache.lock().unwrap();
+        let c = map.entry(current_stream_key()).or_default();
+        c.active = true;
+        c.key = (src, nt, id);
+        c.transposed = false;
+        c.cm = false;
+        c.pad36 = false;
+        c.qa_swz = true;
+        c.key_swz = (src, id, nt, kdr);
+        c.a_swz_key = (ntb, nktile);
+        c.dead_write = false;
         c.qa8 = qa8;
         c.sda = sda;
         c.q8 = 0;
@@ -324,6 +384,112 @@ impl CudaState {
             );
         }
         self.record_mmq_cache_transposed(dst as usize, nt, dim, qa8 as usize, sda as usize, true);
+        Ok(())
+    }
+
+    /// #1002: producer-fused RMSNorm + q8_0 panel-A plane. `y` is written
+    /// bit-identically to [`Self::rms_norm`]'s output, and the record-174
+    /// `(qa8, sda)` planes for `y` are written in the same pass. The caller
+    /// gates on `d % 256 == 0` (the panel arm's `nchunk % 8` requirement) and
+    /// `n >= 16`; store the plane in the MmqCache keyed on `y` so the
+    /// immediately following q8_0 panel GEMMs skip their prepass. Err = plane
+    /// OOM (the caller falls back to the unfused producer).
+    pub fn rms_norm_quant_swz(
+        &self,
+        x: *mut std::ffi::c_void,
+        w: *mut std::ffi::c_void,
+        y: *mut std::ffi::c_void,
+        d: usize,
+        n: usize,
+        eps: f32,
+    ) -> Result<(), String> {
+        let kdr = if self.mmq_kd <= 4 { 4 } else { 8 };
+        let ntb = n.div_ceil(128);
+        let nchunk = d / 32;
+        let nktile = nchunk.div_ceil(kdr as usize);
+        let qbytes = ntb * nktile * (kdr as usize) * 128 * 32;
+        let sbytes = ntb * nktile * (kdr as usize) * 128 * 8;
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        if qa8.is_null() || sda.is_null() {
+            return Err("cuda: rms_norm_quant_swz plane OOM".to_string());
+        }
+        let stream = self.stream();
+        unsafe {
+            launch_rms_norm_quant_swz(
+                x as *const f32,
+                w as *const f32,
+                y as *mut f32,
+                qa8 as *mut u8,
+                sda as *mut u32,
+                d as i32,
+                eps,
+                n as i32,
+                nktile as i32,
+                kdr,
+                stream,
+            );
+        }
+        self.record_mmq_cache_swz(
+            y as usize,
+            n,
+            d,
+            kdr as usize,
+            ntb,
+            nktile,
+            qa8 as usize,
+            sda as usize,
+        );
+        Ok(())
+    }
+
+    /// #1002: producer-fused SwiGLU + q8_0 panel-A plane — the SwiGLU
+    /// counterpart of [`Self::rms_norm_quant_swz`]. `dst` is written
+    /// bit-identically to [`Self::swiglu_f32`]'s output.
+    pub fn swiglu_quant_swz(
+        &self,
+        gate: *mut std::ffi::c_void,
+        up: *mut std::ffi::c_void,
+        dst: *mut std::ffi::c_void,
+        dim: usize,
+        nt: usize,
+    ) -> Result<(), String> {
+        let kdr = if self.mmq_kd <= 4 { 4 } else { 8 };
+        let ntb = nt.div_ceil(128);
+        let nchunk = dim / 32;
+        let nktile = nchunk.div_ceil(kdr as usize);
+        let qbytes = ntb * nktile * (kdr as usize) * 128 * 32;
+        let sbytes = ntb * nktile * (kdr as usize) * 128 * 8;
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        if qa8.is_null() || sda.is_null() {
+            return Err("cuda: swiglu_quant_swz plane OOM".to_string());
+        }
+        let stream = self.stream();
+        unsafe {
+            launch_swiglu_quant_swz(
+                gate as *const f32,
+                up as *const f32,
+                dst as *mut f32,
+                qa8 as *mut u8,
+                sda as *mut u32,
+                dim as i32,
+                nt as i32,
+                nktile as i32,
+                kdr,
+                stream,
+            );
+        }
+        self.record_mmq_cache_swz(
+            dst as usize,
+            nt,
+            dim,
+            kdr as usize,
+            ntb,
+            nktile,
+            qa8 as usize,
+            sda as usize,
+        );
         Ok(())
     }
 }
