@@ -338,6 +338,7 @@
         - [174 — #977 lever B: pre-swizzled activation prepass — instructions −15.6 %, wall +8.3 %, q8_0 beats llama](./cuda_optimization_steps/174-q80-a-swz-prepass.md)
         - [175 — #977 lever B scope check — q8_0 panel arm only; other arms need nothing or are opt-in](./cuda_optimization_steps/175-q80-a-swz-scope.md)
         - [176 — #977 lever B portability — the pre-swizzle prepass is not GB10-specific](./cuda_optimization_steps/176-q80-a-swz-portability.md)
+        - [177 — #977: what is left — GEMM at parity in instructions, the rest is stalls](./cuda_optimization_steps/177-q80-remaining-room.md)
 
 # Sampling and Chat Templates
 
