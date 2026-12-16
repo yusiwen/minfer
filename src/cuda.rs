@@ -693,6 +693,11 @@ struct MmqCache {
     /// #977 P1: true when `buf_q8_prefill` holds the 36-byte q8_0-weight layout
     /// (no activation sum; the q8_0 MMQ arm never reads it).
     pad36: bool,
+    /// #977 lever B: true when `buf_qa8_t`/`buf_sda_t` hold the pre-swizzled
+    /// panel-A images (keyed by (src, id, nt, kdr) and the tile geometry).
+    qa_swz: bool,
+    key_swz: (usize, usize, usize, usize),
+    a_swz_key: (usize, usize),
     /// r52: true when the entry was recorded by a mode-2 (skip-write) fused
     /// producer — the f32 src was NEVER written, so the plane is the only
     /// valid form of that activation. Any cache path that would re-quantize
@@ -714,6 +719,9 @@ impl Default for MmqCache {
             transposed: false,
             cm: false,
             pad36: false,
+            qa_swz: false,
+            key_swz: (0, 0, 0, 0),
+            a_swz_key: (0, 0),
             dead_write: false,
             qa8: 0,
             sda: 0,

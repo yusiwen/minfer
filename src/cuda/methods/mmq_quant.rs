@@ -75,6 +75,18 @@ extern "C" {
         stream: *mut std::ffi::c_void,
         cm: i32,
     );
+    // #977 lever B: quantize + pre-swizzle into the panel kernel's qa8/sda images.
+    pub(crate) fn launch_quantize_q8_0_a_swz(
+        x: *const f32,
+        yq: *mut u8,
+        ys: *mut u32,
+        dim: i32,
+        nt: i32,
+        ntb: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
     // P6 r34: transposed-A q8_0 quantize prepass — emits the qs plane swizzled
     // per-64-token-block ([ntb][nchunk][2048]) and the d|ssum packed scale
     // ([ntb][nchunk][256]) for mmq_raw_nb_bt_kernel's bulk staging.

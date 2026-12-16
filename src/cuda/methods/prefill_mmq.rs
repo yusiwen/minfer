@@ -38,6 +38,8 @@ extern "C" {
         type_id: i32,
         w: *const u8,
         q8: *const u8,
+        // #977 lever B: the pre-swizzled sda plane (null for the K-quant arms).
+        q8s: *const u8,
         c: *mut f32,
         nt: i32,
         od: i32,
@@ -454,6 +456,7 @@ impl CudaState {
                             type_id,
                             wptr as *const u8,
                             q8 as *const u8,
+                            std::ptr::null(),
                             out as *mut f32,
                             nt as i32,
                             od as i32,
@@ -522,21 +525,17 @@ impl CudaState {
                     .q80_pad48_plane(wptr as usize, od, id)
                     .unwrap_or(std::ptr::null());
                 if wpad != std::ptr::null() {
-                    // #977 P1 (B-prime): q8_0-weight A as 36-byte blocks — the
-                    // q8_0 arm has no min term, so the dropped sum is unread.
-                    let q8p = self.mmq_quantize_native(
-                        x as *const f32,
-                        id as i32,
-                        nt as i32,
-                        stream,
-                        false,
-                        true,
-                    );
+                    // #977 lever B: the panel arm's A is quantized + pre-swizzled
+                    // (KDR = 4 or 8) so its staging is a linear 16-byte copy.
+                    let kdr: i32 = if self.mmq_kd <= 4 { 4 } else { 8 };
+                    let (q8p, q8s) =
+                        self.mmq_quantize_a_swz(x as *const f32, id as i32, nt as i32, stream, kdr);
                     if q8p != 0
                         && launch_mmq_raw_wide_nt(
                             0,
                             wptr as *const u8,
                             q8p as *const u8,
+                            q8s as *const u8,
                             out as *mut f32,
                             nt as i32,
                             od as i32,
