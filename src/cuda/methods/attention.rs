@@ -59,6 +59,29 @@ extern "C" {
         row_bytes: usize,
         stream: *mut std::ffi::c_void,
     ) -> i32;
+    /// #1005 stage-1 probe: causal f16 FA prefill that also writes the record-174
+    /// qa8/sda image. Only tests call it until the graph/MmqCache integration lands.
+    #[cfg(test)]
+    pub(crate) fn launch_fa_prefill_kv_q8(
+        q: *const f32,
+        k: *const std::ffi::c_void,
+        v: *const std::ffi::c_void,
+        o: *mut f32,
+        bound: *const i32,
+        mode: i32,
+        nh: i32,
+        nk: i32,
+        hd: i32,
+        scale: f32,
+        nt: i32,
+        layout: i32,
+        row_bytes: usize,
+        yq: *mut u8,
+        ys: *mut u32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn launch_gqa_attn_f32_f16kv(
         q: *const f32,
         k: *const std::ffi::c_void,

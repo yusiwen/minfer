@@ -137,7 +137,7 @@ __device__ __forceinline__ void fa_stage_kv_async(
 // have been a way for the two to disagree. hd 64 and hd 128 are the two shapes
 // the supported models use — the same pair Metal's `prefill_flash_enabled`
 // accepts — and the launcher refuses anything else.
-template <bool CAUSAL, bool MAP, int LAYOUT, int HD>
+template <bool CAUSAL, bool MAP, int LAYOUT, int HD, bool Q8OUT = false>
 __global__ void fa_prefill_kv(
     const float* __restrict__ q,
     const void* __restrict__ k,
@@ -147,7 +147,11 @@ __global__ void fa_prefill_kv(
     int nh, int nk,
     float scale,
     int nt,
-    size_t row_bytes
+    size_t row_bytes,
+    uint8_t* __restrict__ yq,
+    uint32_t* __restrict__ ys,
+    int nktile,
+    int kdr
 ) {
     extern __shared__ __align__(256) uint8_t smem[];
     constexpr int hd = HD;
@@ -481,6 +485,12 @@ __global__ void fa_prefill_kv(
         bidx = (bidx + 1) % NBUF;
     }
 
+    if constexpr (Q8OUT) {
+        // #1005: the output quantizer reuses the K/V area, so every warp must
+        // have left its last read before the stage is overwritten.
+        __syncthreads();
+    }
+
     // write out: acc / l — rows with l == 0 stay 0 (fully masked). Full tiles
     // store the fragments straight to global o; the tail tile writes per element
     // with a row predicate (record 119 — it used to stage through shared memory).
@@ -496,6 +506,11 @@ __global__ void fa_prefill_kv(
             wmma::store_matrix_sync(
                 &o[(size_t)(tq0 + wm * 16) * ne_q + h * hd + ob * 16],
                 acc[ob], ne_q, wmma::mem_row_major);
+            if constexpr (Q8OUT) {
+                wmma::store_matrix_sync(
+                    &reinterpret_cast<float*>(smem)[(size_t)(wm * 16) * hd + ob * 16],
+                    acc[ob], hd, wmma::mem_row_major);
+            }
         }
     } else {
         // #865: the tail tile stores per element with a row predicate.
@@ -521,13 +536,87 @@ __global__ void fa_prefill_kv(
                 orow0[base + 1] = acc[ob].x[1] * i0;
                 orow0[base + 8] = acc[ob].x[4] * i0;
                 orow0[base + 9] = acc[ob].x[5] * i0;
+                if constexpr (Q8OUT) {
+                    float* sg = reinterpret_cast<float*>(smem) + (size_t)row0 * hd + base;
+                    sg[0] = acc[ob].x[0] * i0;
+                    sg[1] = acc[ob].x[1] * i0;
+                    sg[8] = acc[ob].x[4] * i0;
+                    sg[9] = acc[ob].x[5] * i0;
+                }
             }
             if (t1r < nt) {
                 orow1[base] = acc[ob].x[2] * i1;
                 orow1[base + 1] = acc[ob].x[3] * i1;
                 orow1[base + 8] = acc[ob].x[6] * i1;
                 orow1[base + 9] = acc[ob].x[7] * i1;
+                if constexpr (Q8OUT) {
+                    float* sg = reinterpret_cast<float*>(smem) + (size_t)row1 * hd + base;
+                    sg[0] = acc[ob].x[2] * i1;
+                    sg[1] = acc[ob].x[3] * i1;
+                    sg[8] = acc[ob].x[6] * i1;
+                    sg[9] = acc[ob].x[7] * i1;
+                }
             }
+        }
+    }
+
+    if constexpr (Q8OUT) {
+        // #1005 probe: emit the record-174 qa8/sda image from the staged f32
+        // output, with the standalone prepass's exact arithmetic and addresses.
+        // Every block covers one head's HD/32 chunks for its 128-token tile;
+        // rows past nt are zero-filled like the standalone prepass.
+        __syncthreads();
+        const float* stage = reinterpret_cast<const float*>(smem);
+        constexpr int CH = HD / 32;
+        const int tb = tq0 >> 7;
+        for (int task = tid; task < FA_TQ * CH; task += FA_NT) {
+            const int rr = task / CH;
+            const int cl = task % CH;
+            const int chunk = h * CH + cl;
+            const int kt = chunk / kdr;
+            const int kd = chunk % kdr;
+            uint32_t packed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            float dsc = 0.0f;
+            if (tq0 + rr < nt) {
+                const float* src = stage + (size_t)rr * hd + cl * 32;
+                float4 sv[8];
+                float am = 0.0f;
+#pragma unroll
+                for (int v = 0; v < 8; v++) {
+                    sv[v] = *reinterpret_cast<const float4*>(src + 4 * v);
+                    am = fmaxf(am, fmaxf(fmaxf(fabsf(sv[v].x), fabsf(sv[v].y)),
+                                         fmaxf(fabsf(sv[v].z), fabsf(sv[v].w))));
+                }
+                dsc = am / 127.0f;
+                const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
+#pragma unroll
+                for (int v = 0; v < 8; v++) {
+                    const float* e = &sv[v].x;
+                    uint32_t w = 0;
+#pragma unroll
+                    for (int j = 0; j < 4; j++) {
+                        int q = int(rintf(e[j] * di));
+                        q = max(-128, min(127, q));
+                        w |= (uint32_t)(uint8_t)(int8_t)q << (8 * j);
+                    }
+                    packed[v] = w;
+                }
+            }
+            const size_t qslice = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32;
+            const int sw0 = ((rr & 3) << 1) ^ ((rr >> 2) & 7);
+            const int sw1 = (((rr & 3) << 1) + 1) ^ ((rr >> 2) & 7);
+            uint8_t* p0 = yq + qslice + (size_t)(kd * 128 + (rr & ~3)) * 32
+                        + (size_t)sw0 * 16;
+            uint8_t* p1 = yq + qslice + (size_t)(kd * 128 + (rr & ~3)) * 32
+                        + (size_t)sw1 * 16;
+            *reinterpret_cast<uint4*>(p0) =
+                make_uint4(packed[0], packed[1], packed[2], packed[3]);
+            *reinterpret_cast<uint4*>(p1) =
+                make_uint4(packed[4], packed[5], packed[6], packed[7]);
+            const size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
+                + (size_t)(kd * 128 + (rr >> 4) * 8 + (rr & 7)) * 2
+                + (size_t)((rr >> 3) & 1);
+            ys[sidx] = __float_as_uint(__half2float(__float2half(dsc)));
         }
     }
 }
@@ -594,17 +683,27 @@ int launch_dequant_kv_q8_0_f16(
 static bool fa_optin_hd128(void) {
     const int smem_f16 = (int)(((size_t)FA_TQ + 2 * FA_NBUF_F16_HD128 * FA_TKV) * (128 + 8) * 2);
     const int smem_q8 = (int)(((size_t)FA_TQ + 2 * FA_TKV) * (128 + 8) * 2);
+    const int smem_stage = (int)((size_t)FA_TQ * 128 * 4);
+    const int smem_f16_out = smem_f16 > smem_stage ? smem_f16 : smem_stage;
+    const int smem_q8_out = smem_q8 > smem_stage ? smem_q8 : smem_stage;
 #define FA_OPTIN(C, M, L)                                                                    \
     minfer_smem_optin("attr:fa_prefill_kv", "fa_prefill_kv<" #C "," #M "," #L ",128>",        \
                       (const void*)&fa_prefill_kv<C, M, L, 128>,                             \
                       (L == KV_LAYOUT_F16) ? smem_f16 : smem_q8)
+#define FA_OPTIN_Q8(C, M, L)                                                                 \
+    minfer_smem_optin("attr:fa_prefill_kv_q8",                                               \
+                      "fa_prefill_kv<" #C "," #M "," #L ",128,true>",                        \
+                      (const void*)&fa_prefill_kv<C, M, L, 128, true>,                       \
+                      (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
     bool ok = FA_OPTIN(true, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(true, false, KV_LAYOUT_Q8_0);
     ok = ok && FA_OPTIN(false, false, KV_LAYOUT_Q8_0);
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_Q8_0);
+    ok = ok && FA_OPTIN_Q8(true, false, KV_LAYOUT_F16);
 #undef FA_OPTIN
+#undef FA_OPTIN_Q8
     return ok;
 }
 
@@ -658,19 +757,19 @@ int launch_fa_prefill_kv(
             if (mode == ATTN_WIN_MAP) {
                 minfer_launch_prelude("launch:fa_prefill_kv__q8_0_map_hd64",
                                       "fa_prefill_kv<false,true,KV_LAYOUT_Q8_0,64>");
-                fa_prefill_kv<false, true, KV_LAYOUT_Q8_0, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_map_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, true, KV_LAYOUT_Q8_0, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_map_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_map_hd64",
                                                 "fa_prefill_kv<false,true,KV_LAYOUT_Q8_0,64>");
             } else if (mode == ATTN_WIN_SPAN) {
                 minfer_launch_prelude("launch:fa_prefill_kv__q8_0_span_hd64",
                                       "fa_prefill_kv<false,false,KV_LAYOUT_Q8_0,64>");
-                fa_prefill_kv<false, false, KV_LAYOUT_Q8_0, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_span_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, false, KV_LAYOUT_Q8_0, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_span_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_span_hd64",
                                                 "fa_prefill_kv<false,false,KV_LAYOUT_Q8_0,64>");
             } else {
                 minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_hd64",
                                       "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64>");
-                fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_hd64",
                                                 "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64>");
             }
@@ -678,19 +777,19 @@ int launch_fa_prefill_kv(
             if (mode == ATTN_WIN_MAP) {
                 minfer_launch_prelude("launch:fa_prefill_kv__f16_map_hd64",
                                       "fa_prefill_kv<false,true,KV_LAYOUT_F16,64>");
-                fa_prefill_kv<false, true, KV_LAYOUT_F16, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_map_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, true, KV_LAYOUT_F16, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_map_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_map_hd64",
                                                 "fa_prefill_kv<false,true,KV_LAYOUT_F16,64>");
             } else if (mode == ATTN_WIN_SPAN) {
                 minfer_launch_prelude("launch:fa_prefill_kv__f16_span_hd64",
                                       "fa_prefill_kv<false,false,KV_LAYOUT_F16,64>");
-                fa_prefill_kv<false, false, KV_LAYOUT_F16, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_span_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, false, KV_LAYOUT_F16, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_span_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_span_hd64",
                                                 "fa_prefill_kv<false,false,KV_LAYOUT_F16,64>");
             } else {
                 minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64",
                                       "fa_prefill_kv<true,false,KV_LAYOUT_F16,64>");
-                fa_prefill_kv<true, false, KV_LAYOUT_F16, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<true, false, KV_LAYOUT_F16, 64><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64",
                                                 "fa_prefill_kv<true,false,KV_LAYOUT_F16,64>");
             }
@@ -702,19 +801,19 @@ int launch_fa_prefill_kv(
             if (mode == ATTN_WIN_MAP) {
                 minfer_launch_prelude("launch:fa_prefill_kv__q8_0_map",
                                       "fa_prefill_kv<false,true,KV_LAYOUT_Q8_0,128>");
-                fa_prefill_kv<false, true, KV_LAYOUT_Q8_0, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_map", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, true, KV_LAYOUT_Q8_0, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_map", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_map",
                                                 "fa_prefill_kv<false,true,KV_LAYOUT_Q8_0,128>");
             } else if (mode == ATTN_WIN_SPAN) {
                 minfer_launch_prelude("launch:fa_prefill_kv__q8_0_span",
                                       "fa_prefill_kv<false,false,KV_LAYOUT_Q8_0,128>");
-                fa_prefill_kv<false, false, KV_LAYOUT_Q8_0, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_span", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, false, KV_LAYOUT_Q8_0, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_span", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_span",
                                                 "fa_prefill_kv<false,false,KV_LAYOUT_Q8_0,128>");
             } else {
                 minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal",
                                       "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128>");
-                fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal",
                                                 "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128>");
             }
@@ -722,23 +821,69 @@ int launch_fa_prefill_kv(
             if (mode == ATTN_WIN_MAP) {
                 minfer_launch_prelude("launch:fa_prefill_kv__f16_map",
                                       "fa_prefill_kv<false,true,KV_LAYOUT_F16,128>");
-                fa_prefill_kv<false, true, KV_LAYOUT_F16, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_map", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, true, KV_LAYOUT_F16, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_map", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_map",
                                                 "fa_prefill_kv<false,true,KV_LAYOUT_F16,128>");
             } else if (mode == ATTN_WIN_SPAN) {
                 minfer_launch_prelude("launch:fa_prefill_kv__f16_span",
                                       "fa_prefill_kv<false,false,KV_LAYOUT_F16,128>");
-                fa_prefill_kv<false, false, KV_LAYOUT_F16, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_span", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<false, false, KV_LAYOUT_F16, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_span", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_span",
                                                 "fa_prefill_kv<false,false,KV_LAYOUT_F16,128>");
             } else {
                 minfer_launch_prelude("launch:fa_prefill_kv__f16_causal",
                                       "fa_prefill_kv<true,false,KV_LAYOUT_F16,128>");
-                fa_prefill_kv<true, false, KV_LAYOUT_F16, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes);
+                fa_prefill_kv<true, false, KV_LAYOUT_F16, 128><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, nullptr, nullptr, 0, 0);
                 launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal",
                                                 "fa_prefill_kv<true,false,KV_LAYOUT_F16,128>");
             }
         }
+    }
+    return launched ? 0 : -1;
+}
+
+// #1005 probe: the default causal f16 FA prefill, with the record-174 qa8/sda
+// image written from the output tile's freed shared-memory area. Graph/MmqCache
+// wiring is deliberately absent; callers are tests and the later integration.
+int launch_fa_prefill_kv_q8(
+    const float* q, const void* k, const void* v, float* o,
+    const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
+    int layout, size_t row_bytes,
+    uint8_t* yq, uint32_t* ys, int nktile, int kdr,
+    cudaStream_t stream
+) {
+    if ((hd != 64 && hd != 128) || mode != ATTN_WIN_CAUSAL || layout != KV_LAYOUT_F16) {
+        return -1;
+    }
+    if (yq == nullptr || ys == nullptr || kdr <= 0 || nktile <= 0 || nt <= 0
+        || nh <= 0 || nk <= 0 || (long long)nh * hd / 32 != (long long)nktile * kdr) {
+        return -1;
+    }
+    const size_t nbuf = hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64;
+    size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
+    const size_t stage = (size_t)FA_TQ * hd * 4;
+    if (stage > smem) smem = stage;
+    if (hd == 128) {
+        static bool opted_in = false;
+        if (!opted_in) {
+            if (!fa_optin_hd128()) return -1;
+            opted_in = true;
+        }
+    }
+    dim3 grid((nt + FA_TQ - 1) / FA_TQ, nh, 1);
+    bool launched = false;
+    if (hd == 64) {
+        minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_q8",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_q8",
+                                        "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true>");
+    } else {
+        minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_q8",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_q8", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_q8",
+                                        "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true>");
     }
     return launched ? 0 : -1;
 }
@@ -751,9 +896,10 @@ int launch_fa_prefill_kv(
 // to link).
 extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     cudaFuncAttributes a;
-    // #845: twelve instantiations — (hd 64, hd 128) x (f16, packed q8_0) x
-    // (causal, span, map). Load-time pre-warm, so the first forward of each
-    // shape does not pay the module load (#223).
+    // #845: twelve production instantiations — (hd 64, hd 128) x (f16, packed
+    // q8_0) x (causal, span, map). The two #1005 probe instantiations are the
+    // causal f16 variants with Q8OUT. Load-time pre-warm, so the first forward of
+    // each shape does not pay the module load (#223).
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, false, KV_LAYOUT_F16, 64>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, true, KV_LAYOUT_F16, 64>));
@@ -766,6 +912,8 @@ extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, false, KV_LAYOUT_Q8_0, 128>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, true, KV_LAYOUT_Q8_0, 128>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true>));
     // #858: the once-per-layer packed staging pass.
     MINFER_PREWARM_ONE(a, (dequant_kv_q8_0_f16));
     // #865: every hd-128 instantiation is now above the 48 KiB default dynamic-smem
