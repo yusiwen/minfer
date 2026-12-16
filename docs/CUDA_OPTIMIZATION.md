@@ -522,6 +522,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 A a48 uint4 | 173: **#977 lever A — 16-byte-aligned activation payload: instructions −11.9 % but wall 0.980×, reverted** — 48-B A block (payload @16) gives `4 × uint4` staging ops instead of `16 × 4-byte`: instructions **23 967 744 → 21 114 880**, issue 22.14 → **19.62 %**, cycles 598 605 → 634 620, `pp2048` **22 443 → 21 996**. MLP (16 loads vs 4) mattered more than instruction count | 🔴 |
 | C5 q8_0 A swz prepass | 174: **#977 lever B — pre-swizzled activation prepass: instructions −15.6 %, wall +8.3 %, q8_0 beats llama (0.962×)** — `quantize_q8_0_a_swz` writes the exact `qa8`/`sda` smem images; the kernel staging is a linear 16-byte copy: `attn_q` **23 967 744 → 20 234 240**, cycles **562 887**, `pp2048` **22 361 → 24 216 (1.083×)**. Bit-identical | 🟢 |
 | C5 q8_0 A swz scope | 175: **#977 lever B scope — q8_0 panel arm only** — parity green at KDR=4/8; **7B Q8_0 pp512 3 006 → 3 403 (+13.2 %)**, 7B Q4_K_M unchanged, panel-off native/decode unchanged. q4_K NB-BT already has its own prepass; other arms are opt-in or a different kernel | 🟢 |
+| C5 q8_0 A swz portability | 176: **#977 lever B portability — not GB10-specific** — plain CUDA prepass, the layout is the kernel's own software XOR swizzle, the wide kernel floor is sm_80; KDR chosen per device (`pick_kd`), prepass parameterized; 2 blocks/SM needs ≥ 98 KB smem/SM + 64 K regs. Only the *size* of the win is device-specific; no second GPU measured | 🟢 |
 
 ### Methodology
 

@@ -337,6 +337,7 @@
         - [173 — #977 lever A: the 16-byte-aligned activation payload — instructions −11.9 % but wall 0.980×, reverted](./cuda_optimization_steps/173-q80-a48-uint4-negative.md)
         - [174 — #977 lever B: pre-swizzled activation prepass — instructions −15.6 %, wall +8.3 %, q8_0 beats llama](./cuda_optimization_steps/174-q80-a-swz-prepass.md)
         - [175 — #977 lever B scope check — q8_0 panel arm only; other arms need nothing or are opt-in](./cuda_optimization_steps/175-q80-a-swz-scope.md)
+        - [176 — #977 lever B portability — the pre-swizzle prepass is not GB10-specific](./cuda_optimization_steps/176-q80-a-swz-portability.md)
 
 # Sampling and Chat Templates
 
