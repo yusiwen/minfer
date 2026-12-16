@@ -516,6 +516,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 A scale f32 | 167: **#977 — pre-convert the A scale to f32 in the staging** — the Q80 staging writes the f32 bits of `h2f(d)`, the inner loop reads floats: `attn_q` instructions **24 829 952 → 23 808 000 (−4.1 %)**, cycles **720 596 → 706 287**, `pp2048` **20 286 → 20 565 (1.0137×)**, bit-identical | 🟢 |
 | C5 q8_0 kd hoist | 168: **#977 — hoisting the chunk-loop bound check regresses ptxas codegen (+4.6 % instructions), reverted** — `if constexpr (Q80)` around the dead `c >= nchunk` break: **23 808 000 → 24 905 728 instructions**, cycles 700 034 → 713 247; a per-chunk pointer walk is worse (25 139 200 / 719 319). Bit-identical | 🔴 |
 | C5 q8_0 B 4 slots | 169: **#977 — the 4-slot B layout: 2 blocks/SM, wall +8.7 %, bit-identical** — Q80 KDR=4 holds its current k-tile's 4 chunks (B slots 49 152 → 24 576 B, smem 73 728 → 49 152 B): occupancy **2 blocks**, issue-active 24.29 %, `attn_q` cycles **603 669** (717 718), `pp2048` **20 738 → 22 536 (1.0867×)** | 🟢 |
+| C5 q8_0 B 4 slots cross-cell | 170: **cross-cell check of the 4-slot B layout** — `pp512` **1.085×**, `pp1024` **1.157×**, `pp2048` **1.074×**, `pp256` 1.006× (16 blocks); Q4_K_M 7B 0.993×, panel-off 1.015×, decode 1.001× — no regression | 🟢 |
 
 ### Methodology
 
