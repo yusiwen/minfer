@@ -317,7 +317,7 @@ transport's unit is the alignment the block already has.
 The pattern: **only the intervention that improved the request *shape*** (contiguity) moved the wall; the
 ones that changed a *count* did not.
 
-## 6. Where the gap stands — **1.47×**, and the remaining part is llama's schedule
+## 6. Where the gap stands — **1.04× faster than llama** at the end of the rewrite project
 
 The candidates this section used to carry are all closed — the list is in §5 and in the record table below.
 What happened since: **the padded plane + the panel kernel** (records
@@ -365,6 +365,32 @@ with two findings that change what a rewrite has to be:
 **So the rewrite target is a schedule**: a stream-K panel kernel (one persistent block per SM, `K_vram` tiling,
 fixup) with 34-byte raw weight blocks and `block_q8_1` activations. It is a project, not a patch — and the next
 section names its phases.
+
+### The rewrite project (#977): from 1.47× to **0.96×** (we are faster)
+
+The ticket's P0–P4 phases and their records:
+
+| record | what | result |
+|---|---|---|
+| [160](./cuda_optimization_steps/160-q80-rewrite-p0-baseline.md) | P0 frozen baseline | 15 723–15 880 tok/s; attn_q 795 217 cycles |
+| [161](./cuda_optimization_steps/161-q8_1-scoping.md) | P1 scoping | llama's `block_q8_1_mmq` has f16 partial sums; erratum: the q8_0 sum is unused → 36 B is bit-identical |
+| [162](./cuda_optimization_steps/162-q80-a-pad36.md) | P1 | q8_0 activation 36 B: sectors −16 %, wall **+5.2 %** |
+| [163](./cuda_optimization_steps/163-q80-single-a-quantize.md) | bug found while starting P2 | the activation was quantized **twice** per GEMM; reorder: wall **+23 %** → 20 467 |
+| [164](./cuda_optimization_steps/164-q80-panel-raw34-negative.md) | P2 raw weights | 0.941×, reverted |
+| [165](./cuda_optimization_steps/165-q80-split-plane.md) | P2 split weight plane | L2 −30 %, wall flat → **memory premise falsified** |
+| [166](./cuda_optimization_steps/166-q80-instruction-attribution.md) | attribution | rescale identical; +4.2 M instructions in the staging/bookkeeping |
+| [167](./cuda_optimization_steps/167-q80-a-scale-f32.md) | A scale f32 in staging | instructions −4.1 %, wall +1.4 % → 20 565 |
+| [168](./cuda_optimization_steps/168-q80-kd-hoist-negative.md) | chunk-loop hoist | ptxas regression, reverted |
+| [169](./cuda_optimization_steps/169-q80-b4slots.md) | 4-slot B, 2 blocks/SM | cycles −16 %, wall **+8.7 %** → 22 536 |
+| [170](./cuda_optimization_steps/170-q80-b4slots-cross-cell.md) | cross-cell | pp512–2048 win, pp256 flat, other paths unchanged |
+| [171](./cuda_optimization_steps/171-q4k-wide-4slots.md) | q4_K arm (opt-in) | forced-wide +11.9 %, default untouched |
+| [172](./cuda_optimization_steps/172-q80-last-3pct-analysis.md) | last-3 % analysis | same issue rate, 16 % more instructions, 24 % in staging |
+| [173](./cuda_optimization_steps/173-q80-a48-uint4-negative.md) | 16-B-aligned A plane | instructions −11.9 %, wall 0.980×, reverted |
+| [174](./cuda_optimization_steps/174-q80-a-swz-prepass.md) | **pre-swizzled A prepass** | instructions −15.6 %, cycles −6.0 %, wall **+8.3 %** → **24 216 tok/s, 0.962× llama** |
+
+Final same-session comparison (`pp2048`, 0.6B Q8_0): **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM
+is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cycles 562 887 against llama's
+552 276, instructions 20.2 M against 20.6 M — the instruction gap is closed.
 
 ## 7. Tickets and records
 
