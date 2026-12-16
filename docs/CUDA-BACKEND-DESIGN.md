@@ -653,10 +653,16 @@ a library consumer can set them from code and the six are no longer invisible to
 read could hide from the ledger.
 
 The q8_0 panel producers are a separate arm (#1002): `ComputeGraph::fused_a_is_q80_only` allows
-`rms_norm_quant_swz` / `swiglu_quant_swz` only when every consumer is a Q8_0 MatMul. They write
-record 174's `qa8`/`sda` plane while keeping the f32 output (mode 1), and the following panel GEMM
-consumes the plane through the `MmqCache`; a mixed consumer group stays unfused. The no-f32 variant
-is [#1006](https://github.com/yusiwen/minfer/issues/1006).
+`rms_norm_quant_swz` / `swiglu_quant_swz` and, since [#1005](https://github.com/yusiwen/minfer/issues/1005),
+the causal attention prefill's `Q8OUT` epilogue only when every consumer is a Q8_0 MatMul. They
+write record 174's `qa8`/`sda` plane while keeping the f32 output (mode 1), and the following panel
+GEMM consumes the plane through the `MmqCache`; a mixed consumer group stays unfused. The attention
+epilogue adds the plane from a bank-padded f32 stage in the freed K/V shared memory: causal f16 KV
+runs it directly, and causal packed q8_0 KV runs it directly on the per-tile route or after the
+once-per-layer f16 staging route; windowed prefill keeps the ordinary path. The no-f32 variant is
+[#1006](https://github.com/yusiwen/minfer/issues/1006). Record
+[180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) carries the bank-conflict and
+shared-memory measurements.
 
 ### 4.5 Allocator and scheduler integration
 
