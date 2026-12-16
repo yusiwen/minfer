@@ -221,7 +221,7 @@ template <int KDR, bool Q80 = false>
 // issues 16 independent mma chains per 32-k chunk = 2 B-frags (8 od-rows
 // each) x 8 A-frags (16 tokens each) — llama.cpp MMQ accumulator depth.)
 #undef RAW_STAGE
-__global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
+__global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ q8x,
     const uint8_t* __restrict__ wpad,
     float* __restrict__ C, int nt, int od, int id
@@ -233,7 +233,7 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
     // k-tile (the B staging then runs every k-tile); the B slots drop from
     // 8*128*48 = 49,152 B to 24,576 B, so the block needs 49,152 B of smem and two
     // blocks fit per SM. KDR = 8 (or the K-quant arms) keep 8 slots.
-    constexpr int NSLOT = (Q80 && KDR == 4) ? 4 : 8;
+    constexpr int NSLOT = (KDR == 4) ? 4 : 8;
 #if __CUDA_ARCH__ >= 800
     extern __shared__ uint8_t mmq_raw_sh[];
     // Single-buffer sync-staged layout — KD=8 totals 98,304B (1 block/SM;
@@ -385,8 +385,10 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                 }                                                                \
             }                                                                \
         } else {                                                        \
-        for (int x = threadIdx.x; x < MMQ_WBJ * 4; x += blockDim.x) {          \
-            const int r = x >> 2, p = x & 3;                                   \
+        for (int x = threadIdx.x; x < MMQ_WBJ * (NSLOT / 2); x += blockDim.x) { \
+            const int r = x >> ((NSLOT == 4) ? 1 : 2);                         \
+            const int p = (x & ((NSLOT == 4) ? 1 : 3))                         \
+                        + ((NSLOT == 4) ? ((kt) & 1) * 2 : 0);                 \
             const int j = j0 + r, sb = ((kt) * KDR) >> 3;                      \
             uint4 v0 = make_uint4(0, 0, 0, 0), v1 = make_uint4(0, 0, 0, 0);    \
             if (j < od && sb < nsb) {                                          \
@@ -397,7 +399,8 @@ __global__ void __launch_bounds__(256) mmq_raw_wide_nt_kernel(
                 v1 = *(const uint4*)(src + 16);                                \
             }                                                                  \
             const unsigned M = 0x0F0F0F0Fu;                                    \
-            uint8_t* dst = qb8 + (size_t)(p * 2) * (MMQ_WBJ * MMQ_WBQ)         \
+            const int slot0 = (p & ((NSLOT == 4) ? 1 : 3)) * 2;                \
+            uint8_t* dst = qb8 + (size_t)slot0 * (MMQ_WBJ * MMQ_WBQ)           \
                          + (size_t)r * MMQ_WBQ;                                \
             *(uint4*)(dst)      = make_uint4(v0.x & M, v0.y & M,               \
                                              v0.z & M, v0.w & M);              \
@@ -648,7 +651,7 @@ extern "C" int launch_mmq_raw_wide_nt(
 
     if (kd <= 4) {
         if (q80) { MMQ_WIDE_LAUNCH(4, true, "_q8", 4); }
-        else { MMQ_WIDE_LAUNCH(4, false, "", 8); }
+        else { MMQ_WIDE_LAUNCH(4, false, "", 4); }
     } else {
         if (q80) { MMQ_WIDE_LAUNCH(8, true, "_q8", 8); }
         else { MMQ_WIDE_LAUNCH(8, false, "", 8); }
