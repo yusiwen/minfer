@@ -525,6 +525,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 A swz portability | 176: **#977 lever B portability — not GB10-specific** — plain CUDA prepass, the layout is the kernel's own software XOR swizzle, the wide kernel floor is sm_80; KDR chosen per device (`pick_kd`), prepass parameterized; 2 blocks/SM needs ≥ 98 KB smem/SM + 64 K regs. Only the *size* of the win is device-specific; no second GPU measured | 🟢 |
 | C5 q8_0 remaining room | 177: **#977 what is left — GEMM at parity in instructions (0.982×), 1.9 % behind in cycles** — `attn_q` **20 234 240 instr vs llama 20 615 168**, 562 887 vs 552 276 cycles, issue 20.97 % vs 22.6 %; stalls long-scoreboard 39.4 % / barrier 10.7 % vs 23.5 % / 3.5 %. Rescale at its scalar minimum (no packed FP32 on sm_121). Staging 11.8 %. Remaining: prepass fusion (~9 % of prefill) | 🟢 |
 | C5 q8_0 prepass cost | 178: **the activation prepass costs ≈12 ms per prefill (14.3 %)** — `quantize_q8_0_a_swz` 36.18 ms over 3 passes = 12.06 ms of an 84.6 ms `pp2048`; 4 launches per layer; memory-bound on the f32 read. Fusion into the producer is the next ticket | 🟢 |
+| C5 q8_0 producer fusion | 179: **#1002 — the prepass fuses into RMSNorm and SwiGLU** — the fused producers write record 174's `qa8`/`sda` plane beside the f32 output; `pp2048` **24 170 → 25 561 tok/s (1.0575×)**, `quantize_q8_0_a_swz` **220 → 56 launches over two passes** (110 → 28 per pass; the rest is attention). Bit-identical; attention/skip-f32 handed off to #1005/#1006 | 🟢 |
 
 ### Methodology
 

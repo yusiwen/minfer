@@ -41,4 +41,4 @@ Per pass: **12.06 ms** of a **84.6 ms** `pp2048` wall → **14.3 %**.
 - Risks: the producers are shared by other consumers (the f32 tensor may be needed elsewhere — e.g. decode
   reuse, residual paths); a fused output adds a second output to the producer.
 
-<- [177 · #977: what is left — GEMM at parity in instructions](./177-q80-remaining-room.md) · [Index](./index.md)
+<- [177 · #977: what is left — GEMM at parity in instructions](./177-q80-remaining-room.md) · [Index](./index.md) · [179 · #1002: the prepass fuses into RMSNorm/SwiGLU](./179-q80-a-fuse-producers.md) ->
