@@ -331,6 +331,7 @@
         - [167 — #977: pre-converting the A scale to f32 in staging — −4.1 % instructions, wall +1.4 %](./cuda_optimization_steps/167-q80-a-scale-f32.md)
         - [168 — #977: hoisting the chunk-loop bound check regresses ptxas codegen, reverted](./cuda_optimization_steps/168-q80-kd-hoist-negative.md)
         - [169 — #977: the 4-slot B layout — 2 blocks/SM, cycles −16 %, wall +8.7 %](./cuda_optimization_steps/169-q80-b4slots.md)
+        - [170 — #977 cross-cell check of the 4-slot B layout — wins pp512–pp2048, flat pp256, other paths unchanged](./cuda_optimization_steps/170-q80-b4slots-cross-cell.md)
 
 # Sampling and Chat Templates
 
