@@ -14,7 +14,7 @@
 > `pp2048` ≥ +3 % over 24 216 (84.6 ms); `pp512` / `pp1024` / 7B Q8_0 not regressing, K-quant
 > unchanged. **MET** — 25 561 tok/s, 666 passed / 0 failed / 21 ignored in the engine lib (880 passed
 > in all test targets), cross-cell table in §5.
-> **Commit**: `14e2803`. **Date**: 2026-12-16. **Box**: `dgxspark`, default configuration, idle.
+> **Commit**: `73947b8`. **Date**: 2026-12-16. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. Background — where things stood
 
