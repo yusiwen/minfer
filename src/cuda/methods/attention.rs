@@ -5,6 +5,14 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+struct AttnQ8Out {
+    yq: *mut u8,
+    ys: *mut u32,
+    nktile: i32,
+    kdr: i32,
+}
+
 extern "C" {
     pub(crate) fn launch_gqa_attn_f32(
         q: *const f32,
@@ -59,9 +67,7 @@ extern "C" {
         row_bytes: usize,
         stream: *mut std::ffi::c_void,
     ) -> i32;
-    /// #1005 stage-1 probe: causal f16 FA prefill that also writes the record-174
-    /// qa8/sda image. Only tests call it until the graph/MmqCache integration lands.
-    #[cfg(test)]
+    /// #1005: causal f16 FA prefill that also writes the record-174 qa8/sda image.
     pub(crate) fn launch_fa_prefill_kv_q8(
         q: *const f32,
         k: *const std::ffi::c_void,
@@ -343,8 +349,9 @@ impl CudaState {
         // #189's mutation seam: 1 unless `MINFER_S4_AB_MAP_REPS=2` doubles the
         // map arm's work (`s4_ab_map_reps`).
         for _ in 0..s4_ab_map_reps(mode) {
-            self.gqa_attn_kv_prefill_once(
+            let _ = self.gqa_attn_kv_prefill_once(
                 q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,
+                None,
             );
         }
         // The observation half of gate contract rule 3: the map instantiation
@@ -353,6 +360,105 @@ impl CudaState {
         if mode == AttnWindow::Map.code() {
             crate::testfail::note_checked("cuda_attn_map_window");
         }
+    }
+
+    /// #1005: q8_0 panel-aware prefill. It always runs the prefill — the fused
+    /// FA epilogue when the effective causal f16 route is reached, otherwise the
+    /// ordinary path — and returns true only when the fused kernel wrote the
+    /// `(qa8, sda)` plane and the MmqCache entry was recorded. A causal packed
+    /// cache that takes the once-per-layer f16 staging route is therefore fused
+    /// too; a packed per-tile or windowed route falls back without recording.
+    /// The caller owns the all-q8_0 consumer and MMQ policy gates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gqa_attn_kv_prefill_q8(
+        &self,
+        q: *mut std::ffi::c_void,
+        k: *mut std::ffi::c_void,
+        v: *mut std::ffi::c_void,
+        o: *mut std::ffi::c_void,
+        positions: *mut std::ffi::c_void,
+        mode: i32,
+        layout: i32,
+        nh: usize,
+        nk: usize,
+        hd: usize,
+        scale: f32,
+        row_bytes: usize,
+        nt: usize,
+        kv_rows: usize,
+    ) -> bool {
+        let dim = nh * hd;
+        let eligible = mode == AttnWindow::Causal.code()
+            && (layout == crate::cuda::KV_LAYOUT_F16 || layout == crate::cuda::KV_LAYOUT_Q8_0)
+            && nt > 16
+            && (hd == 64 || hd == 128)
+            && !Self::no_fa_prefill()
+            && dim % 256 == 0;
+        if !eligible {
+            let _ = self.gqa_attn_kv_prefill_once(
+                q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,
+                None,
+            );
+            return false;
+        }
+        let kdr = if self.mmq_kd <= 4 { 4i32 } else { 8i32 };
+        let ntb = nt.div_ceil(128);
+        let nchunk = dim / 32;
+        let nktile = nchunk.div_ceil(kdr as usize);
+        if nktile * kdr as usize != nchunk {
+            let _ = self.gqa_attn_kv_prefill_once(
+                q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,
+                None,
+            );
+            return false;
+        }
+        let qbytes = ntb * nktile * kdr as usize * 128 * 32;
+        let sbytes = ntb * nktile * kdr as usize * 128 * 8;
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        if qa8.is_null() || sda.is_null() {
+            let _ = self.gqa_attn_kv_prefill_once(
+                q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,
+                None,
+            );
+            return false;
+        }
+        let fused = self.gqa_attn_kv_prefill_once(
+            q,
+            k,
+            v,
+            o,
+            positions,
+            mode,
+            layout,
+            nh,
+            nk,
+            hd,
+            scale,
+            row_bytes,
+            nt,
+            kv_rows,
+            Some(AttnQ8Out {
+                yq: qa8 as *mut u8,
+                ys: sda as *mut u32,
+                nktile: nktile as i32,
+                kdr,
+            }),
+        );
+        if fused {
+            crate::testfail::note_checked("cuda_attn_q80_fused");
+            self.record_mmq_cache_swz(
+                o as usize,
+                nt,
+                dim,
+                kdr as usize,
+                ntb,
+                nktile,
+                qa8 as usize,
+                sda as usize,
+            );
+        }
+        fused
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -372,7 +478,8 @@ impl CudaState {
         row_bytes: usize,
         nt: usize,
         kv_rows: usize,
-    ) {
+        q8: Option<AttnQ8Out>,
+    ) -> bool {
         let stream = self.stream();
         // 8n: prefill (nt >= 64) runs the FA-style tiled attention. The legacy
         // kernel is one block per (token, head) — K re-read per token per head
@@ -493,23 +600,62 @@ impl CudaState {
                     row_bytes,
                 ),
             };
-            let rc = unsafe {
-                launch_fa_prefill_kv(
-                    q as *const f32,
-                    lk,
-                    lv,
-                    o as *mut f32,
-                    positions as *const i32,
-                    mode,
-                    nh as i32,
-                    nk as i32,
-                    hd as i32,
-                    scale,
-                    nt as i32,
-                    llayout,
-                    lrow,
-                    stream,
-                )
+            let mut fused = false;
+            let rc = if let Some(q8) = q8 {
+                if mode == AttnWindow::Causal.code() && llayout == crate::cuda::KV_LAYOUT_F16 {
+                    let rcf = unsafe {
+                        launch_fa_prefill_kv_q8(
+                            q as *const f32,
+                            lk,
+                            lv,
+                            o as *mut f32,
+                            positions as *const i32,
+                            mode,
+                            nh as i32,
+                            nk as i32,
+                            hd as i32,
+                            scale,
+                            nt as i32,
+                            llayout,
+                            lrow,
+                            q8.yq,
+                            q8.ys,
+                            q8.nktile,
+                            q8.kdr,
+                            stream,
+                        )
+                    };
+                    if rcf == 0 {
+                        fused = true;
+                    }
+                    rcf
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            };
+            let rc = if rc == 0 {
+                rc
+            } else {
+                unsafe {
+                    launch_fa_prefill_kv(
+                        q as *const f32,
+                        lk,
+                        lv,
+                        o as *mut f32,
+                        positions as *const i32,
+                        mode,
+                        nh as i32,
+                        nk as i32,
+                        hd as i32,
+                        scale,
+                        nt as i32,
+                        llayout,
+                        lrow,
+                        stream,
+                    )
+                }
             };
             if rc == 0 {
                 // The observation half (gate contract rule 3) — a gate that must
@@ -533,7 +679,7 @@ impl CudaState {
                     }
                     _ => {}
                 }
-                return;
+                return fused;
             }
         }
         if layout == crate::cuda::KV_LAYOUT_Q8_0 {
@@ -543,7 +689,7 @@ impl CudaState {
             self.gqa_attn_f32(
                 q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt,
             );
-            return;
+            return false;
         }
         unsafe {
             launch_gqa_attn_f32_f16kv(
@@ -561,6 +707,7 @@ impl CudaState {
                 stream,
             );
         }
+        false
     }
 
     /// C4 S2b: the decode (nt == 1) split-K path, layout-tagged. A packed cache

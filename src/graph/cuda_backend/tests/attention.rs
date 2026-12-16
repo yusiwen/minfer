@@ -248,6 +248,204 @@ fn fa_prefill_f16_parity(hd: usize) {
          kernel); this gate would otherwise pass on the old route"
     );
 }
+#[test]
+fn cuda_q80_attention_output_fuses_into_the_prefill() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    cb.set_kv_f16_for_test(true);
+    let (nh, nk_h, hd) = (4usize, 2usize, 128usize);
+    let nkt = nk_h * hd;
+    let (nt, n_ctx) = (200usize, 256usize);
+    let scale = 1.0f32 / (hd as f32).sqrt();
+    let pos: Vec<usize> = (0..nt).collect();
+
+    let mut b = GraphBuilder::new();
+    let q = b.input("q", [nh * hd, nt, 1, 1], DType::F32);
+    let k = b.input("k", [nkt, nt, 1, 1], DType::F32);
+    let v = b.input("v", [nkt, nt, 1, 1], DType::F32);
+    let pp = b.input("positions", [nt, 1, 1, 1], DType::I32);
+    let store = b.kvcache_store(0, k, v, n_ctx);
+    let load = b.kvcache_load(0, nkt, n_ctx, nk_h);
+    let at = b.attn(
+        q,
+        load,
+        pp,
+        AttnMode::Gqa,
+        AttnMeta {
+            layer: 0,
+            n_head: nh,
+            n_head_kv: nk_h,
+            hd,
+            hd_kv: hd,
+            nkt,
+            scale,
+        },
+    );
+    let mut w = Tensor::new(TensorType::Q8_0, &[(nh * hd) as i64, 32, 1, 1]);
+    w.name = "attn_wo_q8".to_string();
+    let m = b.matmul(at, &w, None);
+    b.output(m);
+    let g = b.build();
+    assert!(
+        g.fused_a_is_q80_only(at),
+        "the attention output's only consumer is a q8_0 MatMul"
+    );
+    cb.set_fused_a_map(&g);
+    assert!(
+        cb.fused_a_q80_ok(at),
+        "set_fused_a_map must carry the attention node"
+    );
+
+    let (xb_q, xb_k, xb_v) = (
+        cb.alloc_buffer(nh * hd * nt),
+        cb.alloc_buffer(nkt * nt),
+        cb.alloc_buffer(nkt * nt),
+    );
+    let xb_p = cb.alloc_buffer(nt);
+    let out = cb.alloc_buffer(nh * hd * nt);
+    let (kreg, vreg) = (cb.alloc_buffer(nkt * n_ctx), cb.alloc_buffer(nkt * n_ctx));
+    let qs: Vec<f32> = (0..nh * hd * nt)
+        .map(|i| ((i * 37) % 19) as f32 / 5.0 - 1.9)
+        .collect();
+    let ks: Vec<f32> = (0..nkt * nt)
+        .map(|i| ((i * 41) % 13) as f32 / 4.0 - 1.5)
+        .collect();
+    let vs: Vec<f32> = (0..nkt * nt)
+        .map(|i| ((i * 57) % 11) as f32 / 3.0 - 1.8)
+        .collect();
+    let pb: Vec<f32> = pos.iter().map(|&p| f32::from_bits(p as u32)).collect();
+    cb.write_host(xb_q, &qs).unwrap();
+    cb.write_host(xb_k, &ks).unwrap();
+    cb.write_host(xb_v, &vs).unwrap();
+    cb.write_host(xb_p, &pb).unwrap();
+    cb.write_host(kreg, &vec![0f32; nkt * n_ctx]).unwrap();
+    cb.write_host(vreg, &vec![0f32; nkt * n_ctx]).unwrap();
+
+    crate::testfail::reset_checked();
+    cb.exec_ids(
+        &g.nodes[store],
+        &[xb_k, xb_v, xb_p],
+        kreg,
+        Some((kreg, vreg)),
+    )
+    .unwrap();
+    cb.exec_ids(&g.nodes[at], &[xb_q, kreg, xb_p], out, Some((kreg, vreg)))
+        .unwrap();
+    assert!(
+        crate::testfail::checked("cuda_attn_q80_fused") > 0,
+        "an all-q8_0 consumer must take the fused attention q8 epilogue"
+    );
+    assert!(
+        crate::testfail::checked("cuda_fa_prefill_f16") > 0,
+        "the fused path must still land in the causal f16 FA instantiation"
+    );
+    cb.synchronize();
+    let _ = out;
+}
+
+/// #1005: a packed causal KV prefill takes the once-per-layer f16 staging route
+/// and still fuses the q8 output epilogue; the staged-route and fused counters
+/// both have to move.
+#[test]
+fn cuda_q80_attention_output_fuses_with_packed_kv() {
+    use crate::graph::kvformat::KvFormat;
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    cb.set_kv_q8_for_test();
+    let (nh, nk_h, hd) = (4usize, 2usize, 128usize);
+    let nkt = nk_h * hd;
+    let (nt, n_ctx) = (200usize, 256usize);
+    let row_words = KvFormat::Q8_0.row_elems(nkt);
+    let scale = 1.0f32 / (hd as f32).sqrt();
+    let pos: Vec<usize> = (0..nt).collect();
+
+    let mut b = GraphBuilder::new();
+    b.set_kv_format(KvFormat::Q8_0);
+    let q = b.input("q", [nh * hd, nt, 1, 1], DType::F32);
+    let k = b.input("k", [nkt, nt, 1, 1], DType::F32);
+    let v = b.input("v", [nkt, nt, 1, 1], DType::F32);
+    let pp = b.input("positions", [nt, 1, 1, 1], DType::I32);
+    let store = b.kvcache_store(0, k, v, n_ctx);
+    let load = b.kvcache_load(0, nkt, n_ctx, nk_h);
+    let at = b.attn(
+        q,
+        load,
+        pp,
+        AttnMode::Gqa,
+        AttnMeta {
+            layer: 0,
+            n_head: nh,
+            n_head_kv: nk_h,
+            hd,
+            hd_kv: hd,
+            nkt,
+            scale,
+        },
+    );
+    let mut w = Tensor::new(TensorType::Q8_0, &[(nh * hd) as i64, 32, 1, 1]);
+    w.name = "attn_wo_q8_packed".to_string();
+    let m = b.matmul(at, &w, None);
+    b.output(m);
+    let g = b.build();
+    assert!(g.fused_a_is_q80_only(at));
+    cb.set_fused_a_map(&g);
+    assert!(cb.fused_a_q80_ok(at));
+
+    let (xb_q, xb_k, xb_v) = (
+        cb.alloc_buffer(nh * hd * nt),
+        cb.alloc_buffer(nkt * nt),
+        cb.alloc_buffer(nkt * nt),
+    );
+    let xb_p = cb.alloc_buffer(nt);
+    let out = cb.alloc_buffer(nh * hd * nt);
+    let (kreg, vreg) = (
+        cb.alloc_buffer(n_ctx * row_words),
+        cb.alloc_buffer(n_ctx * row_words),
+    );
+    let qs: Vec<f32> = (0..nh * hd * nt)
+        .map(|i| ((i * 37) % 19) as f32 / 5.0 - 1.9)
+        .collect();
+    let ks: Vec<f32> = (0..nkt * nt)
+        .map(|i| ((i * 41) % 13) as f32 / 4.0 - 1.5)
+        .collect();
+    let vs: Vec<f32> = (0..nkt * nt)
+        .map(|i| ((i * 57) % 11) as f32 / 3.0 - 1.8)
+        .collect();
+    let pb: Vec<f32> = pos.iter().map(|&p| f32::from_bits(p as u32)).collect();
+    cb.write_host(xb_q, &qs).unwrap();
+    cb.write_host(xb_k, &ks).unwrap();
+    cb.write_host(xb_v, &vs).unwrap();
+    cb.write_host(xb_p, &pb).unwrap();
+    cb.write_host(kreg, &vec![0f32; n_ctx * row_words]).unwrap();
+    cb.write_host(vreg, &vec![0f32; n_ctx * row_words]).unwrap();
+
+    crate::testfail::reset_checked();
+    cb.exec_ids(
+        &g.nodes[store],
+        &[xb_k, xb_v, xb_p],
+        kreg,
+        Some((kreg, vreg)),
+    )
+    .unwrap();
+    cb.exec_ids(&g.nodes[at], &[xb_q, kreg, xb_p], out, Some((kreg, vreg)))
+        .unwrap();
+    assert!(
+        crate::testfail::checked("cuda_attn_q80_fused") > 0,
+        "a packed causal prefill must fuse when the staged f16 route is taken"
+    );
+    assert!(
+        crate::testfail::checked("cuda_fa_prefill_q8_0_staged") > 0,
+        "the packed causal prefill must take the once-per-layer f16 staging route"
+    );
+    cb.synchronize();
+    let _ = out;
+}
+
 /// #144 item 3: FA prefill over a **packed** cache. Same shape and reference as
 /// [`Self::cuda_fa_prefill_attention_parity`] — `nt = 100 > 16` at each head dim
 /// the dispatch sends to the FA prefill (128 and, since #845, 64) — but the

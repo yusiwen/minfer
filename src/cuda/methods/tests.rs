@@ -618,3 +618,102 @@ fn q80_swz_attention_fused_latency_probe() {
         CudaState::cuda_free(p);
     }
 }
+
+/// #1005: the host wrapper records the attention producer's plane under the
+/// output pointer and the next q8_0 panel prepass hits it instead of launching.
+#[test]
+fn q80_swz_attention_host_records_the_panel_cache() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let (nh, nk, hd) = (4usize, 2usize, 128usize);
+    let (nt, n_ctx) = (200usize, 256usize);
+    let nkt = nk * hd;
+    let dim = nh * hd;
+    let ntb = nt.div_ceil(128);
+    let kdr = if st.mmq_kd <= 4 { 4usize } else { 8 };
+    let nchunk = dim / 32;
+    let nktile = nchunk.div_ceil(kdr);
+    assert_eq!(nktile * kdr, nchunk);
+    let qs = gen_acts(nt * dim, 0x1005_2000);
+    let ks = gen_acts(nt * nkt, 0x1005_2100);
+    let vs = gen_acts(nt * nkt, 0x1005_2200);
+    let positions: Vec<i32> = (0..nt as i32).collect();
+    let dq = CudaState::cuda_malloc(nt * dim * 4);
+    let dk = CudaState::cuda_malloc(n_ctx * nkt * 2);
+    let dv = CudaState::cuda_malloc(n_ctx * nkt * 2);
+    let dpos = CudaState::cuda_malloc(nt * 4);
+    let do_ = CudaState::cuda_malloc(nt * dim * 4);
+    upload_f32(dq, &qs);
+    let mut kbytes = vec![0u8; n_ctx * nkt * 2];
+    kbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&ks));
+    upload_bytes(dk, &kbytes);
+    let mut vbytes = vec![0u8; n_ctx * nkt * 2];
+    vbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&vs));
+    upload_bytes(dv, &vbytes);
+    upload_i32(dpos, &positions);
+
+    st.clear_mmq_cache();
+    crate::testfail::reset_checked();
+    let fused = st.gqa_attn_kv_prefill_q8(
+        dq,
+        dk,
+        dv,
+        do_,
+        dpos,
+        0,
+        crate::cuda::KV_LAYOUT_F16,
+        nh,
+        nk,
+        hd,
+        1.0 / (hd as f32).sqrt(),
+        2 * nkt,
+        nt,
+        n_ctx,
+    );
+    assert!(fused, "the host wrapper must take the fused attention path");
+    assert!(
+        crate::testfail::checked("cuda_attn_q80_fused") > 0,
+        "the fused observation counter must move"
+    );
+    st.sync();
+    {
+        let map = st.mmq_cache.lock().unwrap();
+        let c = map
+            .get(&current_stream_key())
+            .expect("attention producer records a cache entry");
+        assert!(c.active && c.qa_swz && !c.transposed && !c.dead_write);
+        assert_eq!(c.key, (do_ as usize, nt, dim));
+        assert_eq!(c.key_swz, (do_ as usize, dim, nt, kdr));
+        assert_eq!(c.a_swz_key, (ntb, nktile));
+        assert_eq!(c.q8, 0);
+        assert_ne!(c.qa8, 0);
+        assert_ne!(c.sda, 0);
+    }
+    let (qptr, qsize) = st.buf_qa8_t.slot();
+    assert!(qsize > 0);
+    let sentinel = vec![0x5Au8; 16];
+    upload_bytes(qptr.0, &sentinel);
+    st.sync();
+    let hit = unsafe {
+        st.mmq_quantize_a_swz(
+            do_ as *const f32,
+            dim as i32,
+            nt as i32,
+            st.stream(),
+            kdr as i32,
+        )
+    };
+    assert_eq!(hit.0, qptr.0 as usize);
+    st.sync();
+    assert_bytes_eq(
+        &download_bytes(qptr.0, 16),
+        &sentinel,
+        "attention panel prepass must not have run on the producer's cache hit",
+    );
+    st.clear_mmq_cache();
+    for p in [dq, dk, dv, dpos, do_] {
+        CudaState::cuda_free(p);
+    }
+}

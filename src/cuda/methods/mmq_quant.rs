@@ -194,7 +194,7 @@ impl CudaState {
     /// the following q8_0 panel GEMM's `mmq_quantize_a_swz` hits this entry
     /// and skips its standalone prepass. The f32 output is still written
     /// (mode-1 semantics), so a fallback consumer can always re-quantize it.
-    fn record_mmq_cache_swz(
+    pub(super) fn record_mmq_cache_swz(
         &self,
         src: usize,
         nt: usize,
