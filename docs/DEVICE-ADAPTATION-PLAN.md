@@ -264,8 +264,11 @@ agree exactly on dgxspark; the only true data disagreement is #4.
 ## 9. Divergence rulings
 
 - **#4 sm_75 MMQ**: keep minfer's conservative `cc ≥ 800` for now — the
-  ruling is **provisional**, pending field measurement on an RTX 2080 Ti
-  (§9.1). The 75 tier row encodes `mmq_available = false` with a comment
+  ruling is **provisional**. The RTX 2080 Ti field data is now in (record
+  [186](./cuda_optimization_steps/186-cross-gpu-matrix.md), §9.1): f16 fallback
+  prefill is **0.0295–0.0947×** vs llama and tg128 is **0.4304×**, so the gap is
+  large; the remedy decision (§9.1 Phase B) and the provenance promotion are
+  still open. The 75 tier row encodes `mmq_available = false` with a comment
   citing this ruling.
 - #3/#5/#6/#7/#8: keep current values — each has minfer measurements behind it
   or is a competitive advantage with no llama.cpp counterpart.
@@ -307,6 +310,21 @@ exercises everything except BT.
 
 Either way the measurement promotes the 75 row from Adopted to Measured for
 the knobs it covers — the first exercise of the provenance workflow.
+
+**Field result (2026-12-17, `nuc11`, CUDA 12.8, record
+[186](./cuda_optimization_steps/186-cross-gpu-matrix.md)):** Step 1 **did not
+pass cleanly**: 13 lib-suite failures (5 generic: #1033/#1034/#1036 ×3; 8
+Turing capability-gating gaps: #1037), so "everything passes" and a provenance
+promotion are not yet warranted. The tier resolved Turing (`mmq=false`; no KDR
+line; batch 8 is the tier-table value, not independently logged); step 2 measured **pp512 0.0947×, pp1024 0.0480×, pp2048 0.0295×**, and
+**tg128 0.4304×** (150.8 vs 350.4 tok/s). The prefill gap is therefore large;
+Phase B's remedy choice (Turing MMA vs cuBLAS fallback) and any 75-row
+provenance flip are left to the owner once the correctness blockers are
+resolved. `nsys` confirmed no q8_0 panel, no #1002 fusion and no FA prefill on
+`sm_75`; fallback is `gemm_f16_nt_kernel_t<128,32,false>` with separate
+norm/SwiGLU/attention kernels. Default 7B could not be measured on the 2080 Ti
+because of the allocator false OOM (#1038); explicit planes-off + no-w16cache
+fallbacks are in record 186.
 
 ### 9.2 Field-measurement TODO — Jetson Orin Nano (sm_87)
 

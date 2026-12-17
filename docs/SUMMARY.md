@@ -347,6 +347,7 @@
         - [183 — #1022 phase 0: non-raw prefill baseline, attribution and route — Q5_K 0.266×, legacy 0.25–0.40×](./cuda_optimization_steps/183-nonraw-prefill-baseline.md)
         - [184 — #1022 phase 1: Q5_K raw-decode prefill — parity default-on (1.018× / 1.003×), W_dsc opt-in exceed (1.081× / 1.032×)](./cuda_optimization_steps/184-q5k-raw-decode.md)
         - [185 — #1022 phase 2: legacy prefill (Q4_0/Q4_1/Q5_0/Q5_1) — raw-NB decode + mode-2 producer skip, default-on (1.044–1.182×)](./cuda_optimization_steps/185-legacy-raw-decode.md)
+        - [186 — #1010 cross-GPU matrix on nuc11 (A2000 sm_86 / 2080 Ti sm_75) + #1022 non-raw prefill — A2000 1.080–1.107× vs llama, 2080 Ti fallback 0.029–0.095×; correctness blockers open](./cuda_optimization_steps/186-cross-gpu-matrix.md)
 
 # Sampling and Chat Templates
 
