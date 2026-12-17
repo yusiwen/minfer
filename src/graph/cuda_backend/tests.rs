@@ -16,6 +16,7 @@ mod attention;
 mod attn_window;
 mod capture;
 mod elementwise;
+mod kquant_skip;
 mod kv;
 mod matmul;
 mod mmvq;

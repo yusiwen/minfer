@@ -117,6 +117,13 @@ pub struct CudaBackend {
     /// #878 step 4: nodes whose fused A producer is safe (every consumer reads
     /// the transposed plane); computed per graph by `set_fused_a_map`.
     fused_a_transposed: std::collections::HashSet<usize>,
+    /// #1013: the strict skip-write subset of `fused_a_transposed`. Every
+    /// direct consumer must be a CUDA Q4_K/Q6_K MatMul (non-transposed B,
+    /// input dim multiple of 256, registered weight), the consumer group must
+    /// be the immediately following nodes, and the producer must not be a
+    /// graph output. Computed per graph by `set_fused_a_map` after weights are
+    /// registered; the dispatch's per-node mode uses it for mode 2.
+    fused_a_kquant_skip: std::collections::HashSet<usize>,
     /// #1002: nodes whose fused A producer may write the q8_0 panel's
     /// pre-swizzled plane (every consumer is a q8_0 MatMul); computed per
     /// graph by `set_fused_a_map`.
@@ -267,6 +274,27 @@ impl CudaBackend {
             .filter(|n| graph.fused_a_is_transposed_only(n.id))
             .map(|n| n.id)
             .collect();
+        // #1013: the strict K-quant mode-2 window. `fused_a_transposed` stays
+        // the loose mode-1 query; this subset is the only set allowed to skip
+        // the f32 output write. It reuses the direct/contiguous query added in
+        // #1006 and adds the consumer-readiness conditions the old proof
+        // omitted: same CUDA backend, plain non-transposed MatMul, NB-BT
+        // weight type, registered weight, and the producer not being a graph
+        // output. Producers outside it keep mode 1 (which writes the f32).
+        self.fused_a_kquant_skip = self
+            .fused_a_transposed
+            .iter()
+            .copied()
+            .filter(|&id| !graph.outputs.contains(&id))
+            .filter(|&id| {
+                let Some(consumers) = graph.direct_matmul_consumer_window(id) else {
+                    return false;
+                };
+                consumers
+                    .iter()
+                    .all(|&cid| self.kquant_skip_consumer_ready(graph, cid))
+            })
+            .collect();
         self.fused_a_q80 = graph
             .nodes
             .iter()
@@ -304,6 +332,34 @@ impl CudaBackend {
             })
             .map(|n| n.id)
             .collect();
+    }
+
+    /// #1013: is `cid` a CUDA Q4_K/Q6_K MatMul that will consume the fused
+    /// producer's transposed plane through the NB-BT path? Mirrors
+    /// [`Self::q80_panel_consumer_ready`]: a non-CUDA, transposed-B, wrong-type,
+    /// non-256-input or unregistered consumer forbids skipping the producer's
+    /// f32 output.
+    fn kquant_skip_consumer_ready(&self, graph: &crate::graph::ComputeGraph, cid: NodeId) -> bool {
+        let cn = graph.node(cid);
+        if cn.backend != Some(BackendTag::CUDA) {
+            return false;
+        }
+        if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+            return false;
+        }
+        let NodeMeta::MatMul(m) = &cn.meta else {
+            return false;
+        };
+        if !matches!(
+            m.weight_ttype,
+            crate::tensor::TensorType::Q4_K | crate::tensor::TensorType::Q6_K
+        ) {
+            return false;
+        }
+        if m.in_dim == 0 || m.in_dim % 256 != 0 {
+            return false;
+        }
+        self.state.get_weight_ptr(&m.weight_name).is_some()
     }
 
     /// #1006: is `cid` a CUDA q8_0 MatMul whose weight can take the panel
@@ -354,6 +410,29 @@ impl CudaBackend {
     pub(crate) fn fused_a_q80_panel_ok(&self, node: usize) -> bool {
         self.fused_a_q80_panel.contains(&node)
     }
+
+    /// #1013: whether `node`'s K-quant producer is in the strict mode-2
+    /// skip-write window (see [`Self::fused_a_kquant_skip`]).
+    #[inline]
+    pub(crate) fn fused_a_kquant_skip_ok(&self, node: usize) -> bool {
+        self.fused_a_kquant_skip.contains(&node)
+    }
+
+    /// #1013: effective K-quant producer mode for `node`: 0 = unfused,
+    /// 1 = fused + f32 output (mode 1), 2 = fused + skip-write (mode 2). The
+    /// global policy decides whether mode 2 is requested; the strict window is
+    /// required per node, so a mode-2 request outside it falls back to mode 1.
+    fn kquant_producer_mode(&self, node: usize) -> u8 {
+        let requested = self.state.mmq_a_fuse_mode();
+        if requested == 0 || !self.fused_a_ok(node) {
+            return 0;
+        }
+        if requested == 2 && self.fused_a_kquant_skip_ok(node) {
+            2
+        } else {
+            1
+        }
+    }
 }
 
 impl CudaBackend {
@@ -394,6 +473,7 @@ impl CudaBackend {
             graph_execs: Vec::new(),
             graph_runs: std::collections::HashMap::new(),
             fused_a_transposed: std::collections::HashSet::new(),
+            fused_a_kquant_skip: std::collections::HashSet::new(),
             fused_a_q80: std::collections::HashSet::new(),
             fused_a_q80_panel: std::collections::HashSet::new(),
             capturing: None,
@@ -1306,7 +1386,9 @@ impl CudaBackend {
                         return Ok(());
                     }
                 } else if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && fuse_ok {
-                    match self.state.mmq_a_fuse_mode() {
+                    // #1013: mode 2 skips only inside the strict window; outside
+                    // it the node falls back to mode 1, which writes the f32.
+                    match self.kquant_producer_mode(node.id) {
                         2 => {
                             if self
                                 .state
@@ -1418,7 +1500,8 @@ impl CudaBackend {
                         return Ok(());
                     }
                 } else if n >= 16 && d % 256 == 0 && fuse_ok {
-                    match self.state.mmq_a_fuse_mode() {
+                    // #1013: same per-node effective mode as the SwiGLU arm.
+                    match self.kquant_producer_mode(node.id) {
                         2 => {
                             if self
                                 .state

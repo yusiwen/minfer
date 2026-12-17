@@ -562,6 +562,139 @@ fn q80_swz_skip_write_hosts_record_dead_write_and_leave_f32() {
     }
 }
 
+/// #1013: the K-quant mode-2 host wrappers record a `dead_write` transposed
+/// entry while leaving the producer's f32 output untouched; the intended
+/// consumer hits the plane, and a cache miss on the same buffer refuses.
+#[test]
+fn kquant_skip_write_hosts_record_dead_write_and_leave_f32() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let (d, n) = (512usize, 128usize);
+    let eps = 1e-6f32;
+    let nchunk = (d / 32) as i32;
+    let ntb = n.div_ceil(64) as i32;
+    let x = gen_acts(n * d, 0x1013_1111);
+    let w = gen_acts(d, 0x1013_2222);
+    let gate = gen_acts(n * d, 0x1013_3333);
+    let up = gen_acts(n * d, 0x1013_4444);
+    let dx = CudaState::cuda_malloc(n * d * 4);
+    let dw = CudaState::cuda_malloc(d * 4);
+    let dy = CudaState::cuda_malloc(n * d * 4);
+    let dgate = CudaState::cuda_malloc(n * d * 4);
+    let dup = CudaState::cuda_malloc(n * d * 4);
+    let dsw = CudaState::cuda_malloc(n * d * 4);
+    upload_f32(dx, &x);
+    upload_f32(dw, &w);
+    upload_f32(dgate, &gate);
+    upload_f32(dup, &up);
+    let sentinel = vec![f32::from_bits(0x5A5A_5A5A); n * d];
+    upload_f32(dy, &sentinel);
+    upload_f32(dsw, &sentinel);
+
+    st.clear_mmq_cache();
+    st.rms_norm_quant_nw(dx, dw, dy, d, n, eps)
+        .expect("rms_norm_quant_nw");
+    st.sync();
+    assert_bits_eq(
+        &download_f32(dy, n * d),
+        &sentinel,
+        "K-quant RMSNorm skip host must leave f32 untouched",
+    );
+    {
+        let map = st.mmq_cache.lock().unwrap();
+        let c = map
+            .get(&current_stream_key())
+            .expect("RMSNorm mode-2 host records a cache entry");
+        assert!(c.active && c.transposed && c.dead_write);
+        assert_eq!(c.key, (dy as usize, n, d));
+    }
+    // The intended consumer hits the recorded plane; a different key on the
+    // same dead f32 source must refuse rather than re-read it.
+    let hit = unsafe {
+        st.mmq_quantize_transposed(
+            dy as *const f32,
+            d as i32,
+            n as i32,
+            nchunk,
+            ntb,
+            st.stream(),
+        )
+    };
+    assert_ne!(
+        (hit.0, hit.1),
+        (0, 0),
+        "the mode-2 producer's cache entry must serve its consumer"
+    );
+    let miss = unsafe {
+        st.mmq_quantize_transposed(
+            dy as *const f32,
+            d as i32,
+            (n + 1) as i32,
+            nchunk,
+            (n + 1).div_ceil(64) as i32,
+            st.stream(),
+        )
+    };
+    assert_eq!(miss, (0, 0), "a dead-write A miss must refuse");
+    let native = unsafe {
+        st.mmq_quantize_native(
+            dy as *const f32,
+            d as i32,
+            n as i32,
+            st.stream(),
+            false,
+            false,
+        )
+    };
+    assert_eq!(native, 0, "the native path must refuse a dead A");
+
+    st.clear_mmq_cache();
+    st.swiglu_quant_nw(dgate, dup, dsw, d, n)
+        .expect("swiglu_quant_nw");
+    st.sync();
+    assert_bits_eq(
+        &download_f32(dsw, n * d),
+        &sentinel,
+        "K-quant SwiGLU skip host must leave f32 untouched",
+    );
+    {
+        let map = st.mmq_cache.lock().unwrap();
+        let c = map
+            .get(&current_stream_key())
+            .expect("SwiGLU mode-2 host records a cache entry");
+        assert!(c.active && c.transposed && c.dead_write);
+        assert_eq!(c.key, (dsw as usize, n, d));
+    }
+    let hit = unsafe {
+        st.mmq_quantize_transposed(
+            dsw as *const f32,
+            d as i32,
+            n as i32,
+            nchunk,
+            ntb,
+            st.stream(),
+        )
+    };
+    assert_ne!((hit.0, hit.1), (0, 0));
+    let miss = unsafe {
+        st.mmq_quantize_transposed(
+            dsw as *const f32,
+            d as i32,
+            (n + 1) as i32,
+            nchunk,
+            (n + 1).div_ceil(64) as i32,
+            st.stream(),
+        )
+    };
+    assert_eq!(miss, (0, 0), "a dead-write A miss must refuse");
+    st.clear_mmq_cache();
+    for p in [dx, dw, dy, dgate, dup, dsw] {
+        CudaState::cuda_free(p);
+    }
+}
+
 /// #1005 stage-1 probe: the fused attention epilogue must write both the same
 /// f32 output and the standalone `quantize_q8_0_a_swz` plane. It runs the
 /// production causal f16 FA path and the Q8OUT instantiation over identical
