@@ -11,7 +11,7 @@
 > rounds for each claimed format, including 7B Q4_0; unclaimed formats get a dated retire verdict.
 > All four cleared it, so none is retired. The post-parity gain is produced by the existing mode-2
 > producer skip-write window extended to eligible legacy consumer groups.
-> **Commit**: `1b28f3c`. **Date**: 2026-12-17. **Box**: `dgxspark` (aarch64, GB10, sm_121), idle.
+> **Commit**: `962cd67`. **Date**: 2026-12-17. **Box**: `dgxspark` (aarch64, GB10, sm_121), idle.
 
 ## 1. Design
 
