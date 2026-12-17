@@ -11,6 +11,15 @@ struct AttnQ8Out {
     ys: *mut u32,
     nktile: i32,
     kdr: i32,
+    skip_f32: bool,
+}
+
+/// #1006: which variant of the fused q8_0 attention-output epilogue ran.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttnQ8Result {
+    NotFused,
+    Fused,
+    FusedSkip,
 }
 
 extern "C" {
@@ -70,6 +79,27 @@ extern "C" {
     /// #1005: causal f16 or packed q8_0 FA prefill that also writes the
     /// record-174 qa8/sda image.
     pub(crate) fn launch_fa_prefill_kv_q8(
+        q: *const f32,
+        k: *const std::ffi::c_void,
+        v: *const std::ffi::c_void,
+        o: *mut f32,
+        bound: *const i32,
+        mode: i32,
+        nh: i32,
+        nk: i32,
+        hd: i32,
+        scale: f32,
+        nt: i32,
+        layout: i32,
+        row_bytes: usize,
+        yq: *mut u8,
+        ys: *mut u32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    ) -> i32;
+    /// #1006: causal Q8OUT attention preview that does not write the f32 output.
+    pub(crate) fn launch_fa_prefill_kv_q8_skip(
         q: *const f32,
         k: *const std::ffi::c_void,
         v: *const std::ffi::c_void,
@@ -370,6 +400,10 @@ impl CudaState {
     /// cache fuses on its effective layout (f16 or q8_0) directly, or through
     /// the once-per-layer f16 staging route that keeps its staging cost. The
     /// caller owns the all-q8_0 consumer, causality and MMQ policy gates.
+    /// #1006: `skip_f32` asks for the no-f32-write epilogue; it is an advisory
+    /// preference (the launcher falls back to the mode-1 Q8OUT kernel, then to
+    /// ordinary attention), and the cache is marked `dead_write` only when the
+    /// skip kernel actually ran.
     #[allow(clippy::too_many_arguments)]
     pub fn gqa_attn_kv_prefill_q8(
         &self,
@@ -387,6 +421,7 @@ impl CudaState {
         row_bytes: usize,
         nt: usize,
         kv_rows: usize,
+        skip_f32: bool,
     ) -> bool {
         let dim = nh * hd;
         let eligible = mode == AttnWindow::Causal.code()
@@ -444,10 +479,14 @@ impl CudaState {
                 ys: sda as *mut u32,
                 nktile: nktile as i32,
                 kdr,
+                skip_f32,
             }),
         );
-        if fused {
+        if fused != AttnQ8Result::NotFused {
             crate::testfail::note_checked("cuda_attn_q80_fused");
+            if fused == AttnQ8Result::FusedSkip {
+                crate::testfail::note_checked("cuda_attn_q80_skip");
+            }
             self.record_mmq_cache_swz(
                 o as usize,
                 nt,
@@ -457,9 +496,10 @@ impl CudaState {
                 nktile,
                 qa8 as usize,
                 sda as usize,
+                fused == AttnQ8Result::FusedSkip,
             );
         }
-        fused
+        fused != AttnQ8Result::NotFused
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -480,7 +520,7 @@ impl CudaState {
         nt: usize,
         kv_rows: usize,
         q8: Option<AttnQ8Out>,
-    ) -> bool {
+    ) -> AttnQ8Result {
         let stream = self.stream();
         // 8n: prefill (nt >= 64) runs the FA-style tiled attention. The legacy
         // kernel is one block per (token, head) — K re-read per token per head
@@ -601,36 +641,66 @@ impl CudaState {
                     row_bytes,
                 ),
             };
-            let mut fused = false;
+            let mut fused = AttnQ8Result::NotFused;
             let rc = if let Some(q8) = q8 {
                 if mode == AttnWindow::Causal.code()
                     && (llayout == crate::cuda::KV_LAYOUT_F16
                         || llayout == crate::cuda::KV_LAYOUT_Q8_0)
                 {
-                    let rcf = unsafe {
-                        launch_fa_prefill_kv_q8(
-                            q as *const f32,
-                            lk,
-                            lv,
-                            o as *mut f32,
-                            positions as *const i32,
-                            mode,
-                            nh as i32,
-                            nk as i32,
-                            hd as i32,
-                            scale,
-                            nt as i32,
-                            llayout,
-                            lrow,
-                            q8.yq,
-                            q8.ys,
-                            q8.nktile,
-                            q8.kdr,
-                            stream,
-                        )
-                    };
-                    if rcf == 0 {
-                        fused = true;
+                    let mut rcf = -1;
+                    if q8.skip_f32 {
+                        rcf = unsafe {
+                            launch_fa_prefill_kv_q8_skip(
+                                q as *const f32,
+                                lk,
+                                lv,
+                                o as *mut f32,
+                                positions as *const i32,
+                                mode,
+                                nh as i32,
+                                nk as i32,
+                                hd as i32,
+                                scale,
+                                nt as i32,
+                                llayout,
+                                lrow,
+                                q8.yq,
+                                q8.ys,
+                                q8.nktile,
+                                q8.kdr,
+                                stream,
+                            )
+                        };
+                        if rcf == 0 {
+                            fused = AttnQ8Result::FusedSkip;
+                        }
+                    }
+                    if fused == AttnQ8Result::NotFused {
+                        rcf = unsafe {
+                            launch_fa_prefill_kv_q8(
+                                q as *const f32,
+                                lk,
+                                lv,
+                                o as *mut f32,
+                                positions as *const i32,
+                                mode,
+                                nh as i32,
+                                nk as i32,
+                                hd as i32,
+                                scale,
+                                nt as i32,
+                                llayout,
+                                lrow,
+                                q8.yq,
+                                q8.ys,
+                                q8.nktile,
+                                q8.kdr,
+                                stream,
+                            )
+                        };
+                        if rcf == 0 {
+                            fused = AttnQ8Result::Fused;
+                        }
                     }
                     rcf
                 } else {
@@ -693,7 +763,7 @@ impl CudaState {
             self.gqa_attn_f32(
                 q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt,
             );
-            return false;
+            return AttnQ8Result::NotFused;
         }
         unsafe {
             launch_gqa_attn_f32_f16kv(
@@ -711,7 +781,7 @@ impl CudaState {
                 stream,
             );
         }
-        false
+        AttnQ8Result::NotFused
     }
 
     /// C4 S2b: the decode (nt == 1) split-K path, layout-tagged. A packed cache

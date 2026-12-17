@@ -117,6 +117,8 @@ fn assert_bytes_eq(a: &[u8], b: &[u8], what: &str) {
 /// #1002: both fused q8_0 producers must write the standalone prepass's plane
 /// byte-for-byte (and the f32 producer output bit-for-bit). Tested at KDR 4
 /// and 8, with a partial 128-token tail so the padded rows are compared too.
+/// #1006: the skip-write kernels must emit the same planes while leaving their
+/// f32 output buffer at a bit-pattern sentinel.
 #[test]
 fn q80_swz_fused_producers_match_the_standalone_prepass() {
     let Some(st) = device() else {
@@ -138,10 +140,13 @@ fn q80_swz_fused_producers_match_the_standalone_prepass() {
     let dup = CudaState::cuda_malloc(n * d * 4);
     let dsw_plain = CudaState::cuda_malloc(n * d * 4);
     let dsw_fused = CudaState::cuda_malloc(n * d * 4);
+    let dy_skip = CudaState::cuda_malloc(n * d * 4);
+    let dsw_skip = CudaState::cuda_malloc(n * d * 4);
     upload_f32(dx, &x);
     upload_f32(dw, &w);
     upload_f32(dgate, &gate);
     upload_f32(dup, &up);
+    let f32_sentinel = vec![f32::from_bits(0x5A5A_5A5A); n * d];
 
     for kdr in [4i32, 8] {
         let ntb = n.div_ceil(128);
@@ -157,14 +162,20 @@ fn q80_swz_fused_producers_match_the_standalone_prepass() {
         let s_plain_sw = CudaState::cuda_malloc(sbytes);
         let q_fused_sw = CudaState::cuda_malloc(qbytes);
         let s_fused_sw = CudaState::cuda_malloc(sbytes);
+        let q_skip = CudaState::cuda_malloc(qbytes);
+        let s_skip = CudaState::cuda_malloc(sbytes);
+        let q_skip_sw = CudaState::cuda_malloc(qbytes);
+        let s_skip_sw = CudaState::cuda_malloc(sbytes);
         // The sda layout has unwritten padding words (the panel reader only
         // consumes the indexed words). Both kernels leave that padding alone,
         // so allocator reuse can make a whole-buffer comparison differ; zero
         // both arms before the launches.
         let zero_plane = vec![0u8; sbytes];
-        for p in [s_plain, s_fused, s_plain_sw, s_fused_sw] {
+        for p in [s_plain, s_fused, s_plain_sw, s_fused_sw, s_skip, s_skip_sw] {
             upload_bytes(p, &zero_plane);
         }
+        upload_f32(dy_skip, &f32_sentinel);
+        upload_f32(dsw_skip, &f32_sentinel);
         let stc = st.stream();
         unsafe {
             // RMSNorm: plain producer -> standalone prepass vs fused producer.
@@ -218,6 +229,30 @@ fn q80_swz_fused_producers_match_the_standalone_prepass() {
                 kdr,
                 stc,
             );
+            // #1006: skip-write arms.
+            launch_rms_norm_quant_swz_nw(
+                dx as *const f32,
+                dw as *const f32,
+                q_skip as *mut u8,
+                s_skip as *mut u32,
+                d as i32,
+                eps,
+                n as i32,
+                nktile as i32,
+                kdr,
+                stc,
+            );
+            launch_swiglu_quant_swz_nw(
+                dgate as *const f32,
+                dup as *const f32,
+                q_skip_sw as *mut u8,
+                s_skip_sw as *mut u32,
+                d as i32,
+                n as i32,
+                nktile as i32,
+                kdr,
+                stc,
+            );
         }
         st.sync();
 
@@ -251,13 +286,46 @@ fn q80_swz_fused_producers_match_the_standalone_prepass() {
             &download_bytes(s_fused_sw, sbytes),
             &format!("SwiGLU sda plane (kdr={kdr})"),
         );
+        assert_bits_eq(
+            &download_f32(dy_skip, n * d),
+            &f32_sentinel,
+            &format!("RMSNorm skip f32 sentinel (kdr={kdr})"),
+        );
+        assert_bytes_eq(
+            &download_bytes(q_skip, qbytes),
+            &download_bytes(q_plain, qbytes),
+            &format!("RMSNorm skip qs plane (kdr={kdr})"),
+        );
+        assert_bytes_eq(
+            &download_bytes(s_skip, sbytes),
+            &download_bytes(s_plain, sbytes),
+            &format!("RMSNorm skip sda plane (kdr={kdr})"),
+        );
+        assert_bits_eq(
+            &download_f32(dsw_skip, n * d),
+            &f32_sentinel,
+            &format!("SwiGLU skip f32 sentinel (kdr={kdr})"),
+        );
+        assert_bytes_eq(
+            &download_bytes(q_skip_sw, qbytes),
+            &download_bytes(q_plain_sw, qbytes),
+            &format!("SwiGLU skip qs plane (kdr={kdr})"),
+        );
+        assert_bytes_eq(
+            &download_bytes(s_skip_sw, sbytes),
+            &download_bytes(s_plain_sw, sbytes),
+            &format!("SwiGLU skip sda plane (kdr={kdr})"),
+        );
         for p in [
             q_plain, s_plain, q_fused, s_fused, q_plain_sw, s_plain_sw, q_fused_sw, s_fused_sw,
+            q_skip, s_skip, q_skip_sw, s_skip_sw,
         ] {
             CudaState::cuda_free(p);
         }
     }
-    for p in [dx, dw, dy_plain, dy_fused, dgate, dup, dsw_plain, dsw_fused] {
+    for p in [
+        dx, dw, dy_plain, dy_fused, dy_skip, dgate, dup, dsw_plain, dsw_fused, dsw_skip,
+    ] {
         CudaState::cuda_free(p);
     }
 }
@@ -371,6 +439,129 @@ fn q80_swz_fused_producers_record_the_panel_cache() {
     }
 }
 
+/// #1006: the skip-write host wrappers record `dead_write = true` for the
+/// immediately following panel consumer while leaving the producer's f32
+/// output buffer at its sentinel.
+#[test]
+fn q80_swz_skip_write_hosts_record_dead_write_and_leave_f32() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let (d, n) = (512usize, 131usize);
+    let eps = 1e-6f32;
+    let kdr = if st.mmq_kd <= 4 { 4usize } else { 8 };
+    let ntb = n.div_ceil(128);
+    let nktile = (d / 32).div_ceil(kdr);
+    let x = gen_acts(n * d, 0x1006_1111);
+    let w = gen_acts(d, 0x1006_2222);
+    let gate = gen_acts(n * d, 0x1006_3333);
+    let up = gen_acts(n * d, 0x1006_4444);
+    let dx = CudaState::cuda_malloc(n * d * 4);
+    let dw = CudaState::cuda_malloc(d * 4);
+    let dy = CudaState::cuda_malloc(n * d * 4);
+    let dgate = CudaState::cuda_malloc(n * d * 4);
+    let dup = CudaState::cuda_malloc(n * d * 4);
+    let dsw = CudaState::cuda_malloc(n * d * 4);
+    upload_f32(dx, &x);
+    upload_f32(dw, &w);
+    upload_f32(dgate, &gate);
+    upload_f32(dup, &up);
+    let sentinel = vec![f32::from_bits(0x5A5A_5A5A); n * d];
+    upload_f32(dy, &sentinel);
+    upload_f32(dsw, &sentinel);
+
+    st.clear_mmq_cache();
+    st.rms_norm_quant_swz_nw(dx, dw, dy, d, n, eps)
+        .expect("rms_norm_quant_swz_nw");
+    st.sync();
+    assert_bits_eq(
+        &download_f32(dy, n * d),
+        &sentinel,
+        "RMSNorm skip host must leave f32 untouched",
+    );
+    {
+        let map = st.mmq_cache.lock().unwrap();
+        let c = map
+            .get(&current_stream_key())
+            .expect("rms skip producer records a cache entry");
+        assert!(c.active && c.qa_swz && !c.transposed && c.dead_write);
+        assert_eq!(c.key, (dy as usize, n, d));
+        assert_eq!(c.key_swz, (dy as usize, d, n, kdr));
+        assert_eq!(c.a_swz_key, (ntb, nktile));
+    }
+    // The immediately following panel consumer must still hit the entry (the
+    // dead-write guard is only for a MISS, not for the intended window).
+    let hit = unsafe {
+        st.mmq_quantize_a_swz(
+            dy as *const f32,
+            d as i32,
+            n as i32,
+            st.stream(),
+            kdr as i32,
+        )
+    };
+    assert_ne!(
+        (hit.0, hit.1),
+        (0, 0),
+        "the skip producer's cache entry must serve its panel consumer"
+    );
+    // #1006: the dead_write entry is the loud backstop. Every quantize path
+    // must refuse a cache miss for the same dead f32 source, including the
+    // transposed and native routes that no q8 panel consumer may reach.
+    let other_kdr = if kdr == 4 { 8i32 } else { 4i32 };
+    let (q_t, s_t) = unsafe {
+        st.mmq_quantize_transposed(
+            dy as *const f32,
+            d as i32,
+            n as i32,
+            (d / 32) as i32,
+            ntb as i32,
+            st.stream(),
+        )
+    };
+    assert_eq!((q_t, s_t), (0, 0), "transposed path must refuse a dead A");
+    let q_n = unsafe {
+        st.mmq_quantize_native(
+            dy as *const f32,
+            d as i32,
+            n as i32,
+            st.stream(),
+            false,
+            false,
+        )
+    };
+    assert_eq!(q_n, 0, "native path must refuse a dead A");
+    let (q_a, s_a) = unsafe {
+        st.mmq_quantize_a_swz(dy as *const f32, d as i32, n as i32, st.stream(), other_kdr)
+    };
+    assert_eq!((q_a, s_a), (0, 0), "a_swz path must refuse a dead A");
+
+    st.clear_mmq_cache();
+    st.swiglu_quant_swz_nw(dgate, dup, dsw, d, n)
+        .expect("swiglu_quant_swz_nw");
+    st.sync();
+    assert_bits_eq(
+        &download_f32(dsw, n * d),
+        &sentinel,
+        "SwiGLU skip host must leave f32 untouched",
+    );
+    {
+        let map = st.mmq_cache.lock().unwrap();
+        let c = map
+            .get(&current_stream_key())
+            .expect("swiglu skip producer records a cache entry");
+        assert!(c.active && c.qa_swz && !c.transposed && c.dead_write);
+        assert_eq!(c.key, (dsw as usize, n, d));
+        assert_eq!(c.key_swz, (dsw as usize, d, n, kdr));
+        assert_eq!(c.a_swz_key, (ntb, nktile));
+    }
+    st.clear_mmq_cache();
+    for p in [dx, dw, dy, dgate, dup, dsw] {
+        CudaState::cuda_free(p);
+    }
+}
+
 /// #1005 stage-1 probe: the fused attention epilogue must write both the same
 /// f32 output and the standalone `quantize_q8_0_a_swz` plane. It runs the
 /// production causal f16 FA path and the Q8OUT instantiation over identical
@@ -403,10 +594,12 @@ fn q80_swz_attention_fused_kernel_matches_standalone() {
         let dpos = CudaState::cuda_malloc(nt * 4);
         let dplain = CudaState::cuda_malloc(nt * dim * 4);
         let dfused = CudaState::cuda_malloc(nt * dim * 4);
+        let dskip = CudaState::cuda_malloc(nt * dim * 4);
         upload_f32(dq, &qs);
         upload_bytes(dk, &kbytes);
         upload_bytes(dv, &vbytes);
         upload_i32(dpos, &positions);
+        let sentinel = vec![f32::from_bits(0x5A5A_5A5A); nt * dim];
 
         for kdr in [4i32, 8] {
             let nchunk = dim / 32;
@@ -418,12 +611,16 @@ fn q80_swz_attention_fused_kernel_matches_standalone() {
             let s_ref = CudaState::cuda_malloc(sbytes);
             let q_fused = CudaState::cuda_malloc(qbytes);
             let s_fused = CudaState::cuda_malloc(sbytes);
+            let q_skip = CudaState::cuda_malloc(qbytes);
+            let s_skip = CudaState::cuda_malloc(sbytes);
             // The sda layout has unwritten padding words; initialize both arms
             // so the whole-buffer comparison is deterministic under allocator
             // reuse (see the #1002 producer test for the same layout).
             let zero_plane = vec![0u8; sbytes];
             upload_bytes(s_ref, &zero_plane);
             upload_bytes(s_fused, &zero_plane);
+            upload_bytes(s_skip, &zero_plane);
+            upload_f32(dskip, &sentinel);
 
             let rc = unsafe {
                 launch_fa_prefill_kv(
@@ -467,6 +664,29 @@ fn q80_swz_attention_fused_kernel_matches_standalone() {
                 )
             };
             assert_eq!(rc, 0, "fused FA launch failed (hd {hd}, kdr {kdr})");
+            let rc = unsafe {
+                launch_fa_prefill_kv_q8_skip(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dskip as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    q_skip as *mut u8,
+                    s_skip as *mut u32,
+                    nktile as i32,
+                    kdr,
+                    st.stream(),
+                )
+            };
+            assert_eq!(rc, 0, "skip-f32 FA launch failed (hd {hd}, kdr {kdr})");
             st.sync();
 
             assert_bits_eq(
@@ -498,11 +718,26 @@ fn q80_swz_attention_fused_kernel_matches_standalone() {
                 &download_bytes(s_fused, sbytes),
                 &format!("fused FA sda plane (hd {hd}, kdr {kdr})"),
             );
-            for p in [q_ref, s_ref, q_fused, s_fused] {
+            assert_bits_eq(
+                &download_f32(dskip, nt * dim),
+                &sentinel,
+                &format!("skip-f32 FA f32 sentinel (hd {hd}, kdr {kdr})"),
+            );
+            assert_bytes_eq(
+                &download_bytes(q_ref, qbytes),
+                &download_bytes(q_skip, qbytes),
+                &format!("skip-f32 FA qs plane (hd {hd}, kdr {kdr})"),
+            );
+            assert_bytes_eq(
+                &download_bytes(s_ref, sbytes),
+                &download_bytes(s_skip, sbytes),
+                &format!("skip-f32 FA sda plane (hd {hd}, kdr {kdr})"),
+            );
+            for p in [q_ref, s_ref, q_fused, s_fused, q_skip, s_skip] {
                 CudaState::cuda_free(p);
             }
         }
-        for p in [dq, dk, dv, dpos, dplain, dfused] {
+        for p in [dq, dk, dv, dpos, dplain, dfused, dskip] {
             CudaState::cuda_free(p);
         }
     }
@@ -671,6 +906,7 @@ fn q80_swz_attention_host_records_the_panel_cache() {
         2 * nkt,
         nt,
         n_ctx,
+        false,
     );
     assert!(fused, "the host wrapper must take the fused attention path");
     assert!(
@@ -712,8 +948,59 @@ fn q80_swz_attention_host_records_the_panel_cache() {
         &sentinel,
         "attention panel prepass must not have run on the producer's cache hit",
     );
+
+    // #1006: the skip-f32 attention host variant must record dead_write and
+    // leave the f32 output at its sentinel while still writing the plane.
+    let do_skip = CudaState::cuda_malloc(nt * dim * 4);
+    let f32_sentinel = vec![f32::from_bits(0x5A5A_5A5A); nt * dim];
+    upload_f32(do_skip, &f32_sentinel);
     st.clear_mmq_cache();
-    for p in [dq, dk, dv, dpos, do_] {
+    crate::testfail::reset_checked();
+    let fused_skip = st.gqa_attn_kv_prefill_q8(
+        dq,
+        dk,
+        dv,
+        do_skip,
+        dpos,
+        0,
+        crate::cuda::KV_LAYOUT_F16,
+        nh,
+        nk,
+        hd,
+        1.0 / (hd as f32).sqrt(),
+        2 * nkt,
+        nt,
+        n_ctx,
+        true,
+    );
+    assert!(
+        fused_skip,
+        "the skip-f32 attention host variant must still fuse"
+    );
+    assert!(
+        crate::testfail::checked("cuda_attn_q80_skip") > 0,
+        "the skip-f32 observation counter must move"
+    );
+    st.sync();
+    assert_bits_eq(
+        &download_f32(do_skip, nt * dim),
+        &f32_sentinel,
+        "skip-f32 attention must leave the f32 output untouched",
+    );
+    {
+        let map = st.mmq_cache.lock().unwrap();
+        let c = map
+            .get(&current_stream_key())
+            .expect("skip-f32 attention records a cache entry");
+        assert!(
+            c.active && c.qa_swz && !c.transposed && c.dead_write,
+            "skip-f32 attention must mark the cache entry dead_write"
+        );
+        assert_eq!(c.key, (do_skip as usize, nt, dim));
+        assert_eq!(c.key_swz, (do_skip as usize, dim, nt, kdr));
+    }
+    st.clear_mmq_cache();
+    for p in [dq, dk, dv, dpos, do_, do_skip] {
         CudaState::cuda_free(p);
     }
 }

@@ -560,6 +560,89 @@ __global__ void rms_norm_quant_swz(
     }
 }
 
+// #1006: skip-write counterpart of rms_norm_quant_swz. The q8_0 plane math is
+// unchanged; the only removed work is the f32 global store. The f32 buffer
+// remains the caller's cache key and is never written by this kernel.
+__global__ void rms_norm_quant_swz_nw(
+    const float* __restrict__ x,
+    const float* __restrict__ w,
+    uint8_t* __restrict__ yq,
+    uint32_t* __restrict__ ys,
+    int d, float eps, int n, int nktile, int kdr
+) {
+    const int row = blockIdx.x * RMSQ_RPB + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & (WARP - 1);
+    const int nb = d >> 5;
+    const int r = row & 127;
+    const int tb = row >> 7;
+    if (row >= n) {
+        // Zero-fill this padded row exactly like quantize_q8_0_a_swz.
+        for (int c = lane; c < nb; c += WARP) {
+            const int kt = c / kdr, kd = c % kdr;
+            const size_t qbase = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32
+                               + (size_t)(kd * 128 + (r & ~3)) * 32;
+            const int sw0 = ((r & 3) << 1) ^ ((r >> 2) & 7);
+            *reinterpret_cast<uint4*>(yq + qbase + (size_t)sw0 * 16) =
+                make_uint4(0, 0, 0, 0);
+            *reinterpret_cast<uint4*>(yq + qbase + (size_t)(sw0 ^ 1) * 16) =
+                make_uint4(0, 0, 0, 0);
+            const size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
+                              + (size_t)(kd * 128 + (r >> 4) * 8 + (r & 7)) * 2
+                              + ((r >> 3) & 1);
+            ys[sidx] = 0;
+        }
+        return;
+    }
+    const int d4 = d / 4;
+    const float4* x4 = reinterpret_cast<const float4*>(x + (size_t)row * d);
+    float ss = 0.0f;
+    for (int i = lane; i < d4; i += WARP) {
+        float4 v = x4[i];
+        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+    }
+    ss = warp_reduce_sum(ss);
+    const float scale = rsqrtf(ss / (float)d + eps);
+    const float4* w4 = reinterpret_cast<const float4*>(w);
+    const int swizzle_x = (r >> 2) & 7;
+    for (int k = 0; k < d4 / WARP; k++) {
+        const int i = k * WARP + lane;
+        const float4 xv = x4[i];
+        const float4 wv = w4[i];
+        const float v0 = xv.x * scale * wv.x;
+        const float v1 = xv.y * scale * wv.y;
+        const float v2 = xv.z * scale * wv.z;
+        const float v3 = xv.w * scale * wv.w;
+        float am = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+        const float dsc = am / 127.0f;
+        const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
+        const int q0 = max(-128, min(127, int(rintf(v0 * di))));
+        const int q1 = max(-128, min(127, int(rintf(v1 * di))));
+        const int q2 = max(-128, min(127, int(rintf(v2 * di))));
+        const int q3 = max(-128, min(127, int(rintf(v3 * di))));
+        const uint32_t p = (uint32_t)(uint8_t)(int8_t)q0
+                         | ((uint32_t)(uint8_t)(int8_t)q1 << 8)
+                         | ((uint32_t)(uint8_t)(int8_t)q2 << 16)
+                         | ((uint32_t)(uint8_t)(int8_t)q3 << 24);
+        const int u = lane & 7;
+        const int c = k * 4 + (lane >> 3);
+        const int kt = c / kdr, kd = c % kdr;
+        const size_t qbase = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32
+                           + (size_t)(kd * 128 + (r & ~3)) * 32;
+        const int sw = ((((r & 3) << 1) + (u >> 2)) ^ swizzle_x);
+        *reinterpret_cast<uint32_t*>(yq + qbase + (size_t)sw * 16
+                                     + (size_t)(u & 3) * 4) = p;
+        if (u == 0) {
+            const size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
+                              + (size_t)(kd * 128 + (r >> 4) * 8 + (r & 7)) * 2
+                              + ((r >> 3) & 1);
+            ys[sidx] = __float_as_uint(__half2float(__float2half(dsc)));
+        }
+    }
+}
+
 // #1002: SwiGLU counterpart of rms_norm_quant_swz. One block per token row;
 // the 8-lane groups map one 32-element chunk, matching quantize_q8_0_a_swz's
 // per-chunk math and output layout. Padded rows get all-zero chunks.
@@ -593,6 +676,68 @@ __global__ void swiglu_quant_swz(
             v3 = (gv.w / (1.0f + expf(-gv.w))) * uv.w;
             float4* o4 = reinterpret_cast<float4*>(dst + (size_t)t * dim);
             o4[f] = make_float4(v0, v1, v2, v3);
+        }
+        float am = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+        const float dsc = am / 127.0f;
+        const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
+        const int q0 = max(-128, min(127, int(rintf(v0 * di))));
+        const int q1 = max(-128, min(127, int(rintf(v1 * di))));
+        const int q2 = max(-128, min(127, int(rintf(v2 * di))));
+        const int q3 = max(-128, min(127, int(rintf(v3 * di))));
+        if (f < n4) {
+            const uint32_t p = (uint32_t)(uint8_t)(int8_t)q0
+                             | ((uint32_t)(uint8_t)(int8_t)q1 << 8)
+                             | ((uint32_t)(uint8_t)(int8_t)q2 << 16)
+                             | ((uint32_t)(uint8_t)(int8_t)q3 << 24);
+            const int u = f & 7;
+            const int c = f >> 3;
+            const int kt = c / kdr, kd = c % kdr;
+            const size_t qbase = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32
+                               + (size_t)(kd * 128 + (r & ~3)) * 32;
+            const int sw = ((((r & 3) << 1) + (u >> 2)) ^ swizzle_x);
+            *reinterpret_cast<uint32_t*>(yq + qbase + (size_t)sw * 16
+                                         + (size_t)(u & 3) * 4) = p;
+            if (u == 0) {
+                const size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
+                                  + (size_t)(kd * 128 + (r >> 4) * 8 + (r & 7)) * 2
+                                  + ((r >> 3) & 1);
+                ys[sidx] = __float_as_uint(__half2float(__float2half(dsc)));
+            }
+        }
+    }
+}
+
+// #1006: skip-write counterpart of swiglu_quant_swz; see rms_norm_quant_swz_nw.
+__global__ void swiglu_quant_swz_nw(
+    const float* __restrict__ gate,
+    const float* __restrict__ up,
+    uint8_t* __restrict__ yq,
+    uint32_t* __restrict__ ys,
+    int dim, int nt, int nktile, int kdr
+) {
+    const int t = blockIdx.x;
+    const int r = t & 127, tb = t >> 7;
+    const int n4 = dim / 4;
+    const int rounds = (n4 + blockDim.x - 1) / blockDim.x;
+    const int swizzle_x = (r >> 2) & 7;
+    for (int rd = 0; rd < rounds; rd++) {
+        const int f = rd * blockDim.x + threadIdx.x;
+        const bool active = t < nt && f < n4;
+        float v0 = 0.0f, v1 = 0.0f, v2 = 0.0f, v3 = 0.0f;
+        if (active) {
+            const float4* g4 = reinterpret_cast<const float4*>(
+                gate + (size_t)t * dim);
+            const float4* u4 = reinterpret_cast<const float4*>(
+                up + (size_t)t * dim);
+            float4 gv = g4[f];
+            float4 uv = u4[f];
+            v0 = (gv.x / (1.0f + expf(-gv.x))) * uv.x;
+            v1 = (gv.y / (1.0f + expf(-gv.y))) * uv.y;
+            v2 = (gv.z / (1.0f + expf(-gv.z))) * uv.z;
+            v3 = (gv.w / (1.0f + expf(-gv.w))) * uv.w;
         }
         float am = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
         am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4));
@@ -732,6 +877,32 @@ void launch_swiglu_quant_swz(
         gate, up, dst, yq, ys, dim, nt, nktile, kdr);
     minfer_launch_ok("launch:swiglu_quant_swz", "swiglu_quant_swz");
 }
+
+// #1006: skip-write launchers for the q8_0 panel producers.
+void launch_rms_norm_quant_swz_nw(
+    const float* x, const float* w,
+    uint8_t* yq, uint32_t* ys,
+    int d, float eps, int n, int nktile, int kdr, cudaStream_t stream
+) {
+    int ntb = (n + 127) / 128;
+    int grid = ntb * (128 / RMSQ_RPB);
+    minfer_launch_prelude("launch:rms_norm_quant_swz_nw", "rms_norm_quant_swz_nw");
+    rms_norm_quant_swz_nw<<<grid, minfer_launch_block("launch:rms_norm_quant_swz_nw", RMSQ_RPB * WARP), 0, stream>>>(
+        x, w, yq, ys, d, eps, n, nktile, kdr);
+    minfer_launch_ok("launch:rms_norm_quant_swz_nw", "rms_norm_quant_swz_nw");
+}
+
+void launch_swiglu_quant_swz_nw(
+    const float* gate, const float* up,
+    uint8_t* yq, uint32_t* ys,
+    int dim, int nt, int nktile, int kdr, cudaStream_t stream
+) {
+    int ntb = (nt + 127) / 128;
+    minfer_launch_prelude("launch:swiglu_quant_swz_nw", "swiglu_quant_swz_nw");
+    swiglu_quant_swz_nw<<<ntb * 128, minfer_launch_block("launch:swiglu_quant_swz_nw", 256), 0, stream>>>(
+        gate, up, yq, ys, dim, nt, nktile, kdr);
+    minfer_launch_ok("launch:swiglu_quant_swz_nw", "swiglu_quant_swz_nw");
+}
 }
 
 
@@ -742,4 +913,6 @@ extern "C" void minfer_prewarm_mmvq_aquant_kernels(void) {
     cudaFuncAttributes a;
     MINFER_PREWARM_ONE(a, quantize_q8_0_pad40);
     MINFER_PREWARM_ONE(a, quantize_q8_0_pad40_t);
+    MINFER_PREWARM_ONE(a, rms_norm_quant_swz_nw);
+    MINFER_PREWARM_ONE(a, swiglu_quant_swz_nw);
 }

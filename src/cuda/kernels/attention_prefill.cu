@@ -137,7 +137,7 @@ __device__ __forceinline__ void fa_stage_kv_async(
 // have been a way for the two to disagree. hd 64 and hd 128 are the two shapes
 // the supported models use — the same pair Metal's `prefill_flash_enabled`
 // accepts — and the launcher refuses anything else.
-template <bool CAUSAL, bool MAP, int LAYOUT, int HD, bool Q8OUT = false>
+template <bool CAUSAL, bool MAP, int LAYOUT, int HD, bool Q8OUT = false, bool SKIP_F32 = false>
 __global__ void fa_prefill_kv(
     const float* __restrict__ q,
     const void* __restrict__ k,
@@ -153,6 +153,7 @@ __global__ void fa_prefill_kv(
     int nktile,
     int kdr
 ) {
+    static_assert(!SKIP_F32 || Q8OUT, "SKIP_F32 requires the Q8OUT epilogue");
     extern __shared__ __align__(256) uint8_t smem[];
     constexpr int hd = HD;
     constexpr int NOB = HD / 16; // O fragments: 4 at hd 64, 8 at hd 128
@@ -498,6 +499,8 @@ __global__ void fa_prefill_kv(
     // write out: acc / l — rows with l == 0 stay 0 (fully masked). Full tiles
     // store the fragments straight to global o; the tail tile writes per element
     // with a row predicate (record 119 — it used to stage through shared memory).
+    // SKIP_F32 (#1006) compiles out both global-o paths; the Q8OUT stage below
+    // still receives every value it needs.
     if (tile_full) {
         float i0 = (l0 > 0.0f) ? 1.0f / l0 : 0.0f;
         float i1 = (l1 > 0.0f) ? 1.0f / l1 : 0.0f;
@@ -507,9 +510,11 @@ __global__ void fa_prefill_kv(
             acc[ob].x[2] *= i1; acc[ob].x[3] *= i1;
             acc[ob].x[4] *= i0; acc[ob].x[5] *= i0;
             acc[ob].x[6] *= i1; acc[ob].x[7] *= i1;
-            wmma::store_matrix_sync(
-                &o[(size_t)(tq0 + wm * 16) * ne_q + h * hd + ob * 16],
-                acc[ob], ne_q, wmma::mem_row_major);
+            if constexpr (!SKIP_F32) {
+                wmma::store_matrix_sync(
+                    &o[(size_t)(tq0 + wm * 16) * ne_q + h * hd + ob * 16],
+                    acc[ob], ne_q, wmma::mem_row_major);
+            }
             if constexpr (Q8OUT) {
                 wmma::store_matrix_sync(
                     &reinterpret_cast<float*>(smem)[(size_t)(wm * 16) * OSTR + ob * 16],
@@ -536,10 +541,12 @@ __global__ void fa_prefill_kv(
         for (int ob = 0; ob < NOB; ob++) {
             const int base = ob * 16 + c0;
             if (t0r < nt) {
-                orow0[base] = acc[ob].x[0] * i0;
-                orow0[base + 1] = acc[ob].x[1] * i0;
-                orow0[base + 8] = acc[ob].x[4] * i0;
-                orow0[base + 9] = acc[ob].x[5] * i0;
+                if constexpr (!SKIP_F32) {
+                    orow0[base] = acc[ob].x[0] * i0;
+                    orow0[base + 1] = acc[ob].x[1] * i0;
+                    orow0[base + 8] = acc[ob].x[4] * i0;
+                    orow0[base + 9] = acc[ob].x[5] * i0;
+                }
                 if constexpr (Q8OUT) {
                     float* sg = reinterpret_cast<float*>(smem) + (size_t)row0 * OSTR + base;
                     sg[0] = acc[ob].x[0] * i0;
@@ -549,10 +556,12 @@ __global__ void fa_prefill_kv(
                 }
             }
             if (t1r < nt) {
-                orow1[base] = acc[ob].x[2] * i1;
-                orow1[base + 1] = acc[ob].x[3] * i1;
-                orow1[base + 8] = acc[ob].x[6] * i1;
-                orow1[base + 9] = acc[ob].x[7] * i1;
+                if constexpr (!SKIP_F32) {
+                    orow1[base] = acc[ob].x[2] * i1;
+                    orow1[base + 1] = acc[ob].x[3] * i1;
+                    orow1[base + 8] = acc[ob].x[6] * i1;
+                    orow1[base + 9] = acc[ob].x[7] * i1;
+                }
                 if constexpr (Q8OUT) {
                     float* sg = reinterpret_cast<float*>(smem) + (size_t)row1 * OSTR + base;
                     sg[0] = acc[ob].x[2] * i1;
@@ -699,6 +708,11 @@ static bool fa_optin_hd128(void) {
                       "fa_prefill_kv<" #C "," #M "," #L ",128,true>",                        \
                       (const void*)&fa_prefill_kv<C, M, L, 128, true>,                       \
                       (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
+#define FA_OPTIN_Q8_SKIP(C, M, L)                                                            \
+    minfer_smem_optin("attr:fa_prefill_kv_q8_skip",                                          \
+                      "fa_prefill_kv<" #C "," #M "," #L ",128,true,true>",                   \
+                      (const void*)&fa_prefill_kv<C, M, L, 128, true, true>,                 \
+                      (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
     bool ok = FA_OPTIN(true, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_F16);
@@ -707,8 +721,11 @@ static bool fa_optin_hd128(void) {
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_Q8_0);
     ok = ok && FA_OPTIN_Q8(true, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN_Q8(true, false, KV_LAYOUT_Q8_0);
+    ok = ok && FA_OPTIN_Q8_SKIP(true, false, KV_LAYOUT_F16);
+    ok = ok && FA_OPTIN_Q8_SKIP(true, false, KV_LAYOUT_Q8_0);
 #undef FA_OPTIN
 #undef FA_OPTIN_Q8
+#undef FA_OPTIN_Q8_SKIP
     return ok;
 }
 
@@ -909,6 +926,71 @@ int launch_fa_prefill_kv_q8(
     }
     return launched ? 0 : -1;
 }
+
+// #1006: skip-write counterpart of launch_fa_prefill_kv_q8. The causal fused
+// kernels still build the qa8/sda plane from the f32 shared stage, but they do
+// not write the f32 output `o`; the host records the plane with
+// `dead_write = true`. The skip path is only selected after the backend has
+// proved the consumer window is direct, contiguous, and panel-ready.
+int launch_fa_prefill_kv_q8_skip(
+    const float* q, const void* k, const void* v, float* o,
+    const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
+    int layout, size_t row_bytes,
+    uint8_t* yq, uint32_t* ys, int nktile, int kdr,
+    cudaStream_t stream
+) {
+    if ((hd != 64 && hd != 128) || mode != ATTN_WIN_CAUSAL
+        || (layout != KV_LAYOUT_F16 && layout != KV_LAYOUT_Q8_0)) {
+        return -1;
+    }
+    if (yq == nullptr || ys == nullptr || kdr <= 0 || nktile <= 0 || nt <= 0
+        || nh <= 0 || nk <= 0 || (long long)nh * hd / 32 != (long long)nktile * kdr) {
+        return -1;
+    }
+    const size_t nbuf = layout == KV_LAYOUT_F16
+                            ? (hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64)
+                            : 1;
+    size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
+    const size_t stage = (size_t)FA_TQ * (hd + 4) * 4;
+    if (stage > smem) smem = stage;
+    if (hd == 128) {
+        static bool opted_in = false;
+        if (!opted_in) {
+            if (!fa_optin_hd128()) return -1;
+            opted_in = true;
+        }
+    }
+    dim3 grid((nt + FA_TQ - 1) / FA_TQ, nh, 1);
+    bool launched = false;
+    if (layout == KV_LAYOUT_F16) {
+        if (hd == 64) {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_q8_skip",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_q8_skip", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_q8_skip",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,true>");
+        } else {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_q8_skip",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__f16_causal_q8_skip", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_q8_skip",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,true>");
+        }
+    } else if (hd == 64) {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_hd64_q8_skip",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64_q8_skip", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_hd64_q8_skip",
+                                        "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,true>");
+    } else {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_q8_skip",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, true><<<grid, minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_q8_skip", FA_NT), smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes, yq, ys, nktile, kdr);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_q8_skip",
+                                        "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,true>");
+    }
+    return launched ? 0 : -1;
+}
 }
 
 
@@ -920,8 +1002,9 @@ extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     cudaFuncAttributes a;
     // #845: twelve production instantiations — (hd 64, hd 128) x (f16, packed
     // q8_0) x (causal, span, map). The four #1005 fused instantiations are the
-    // causal f16 and packed q8_0 variants with Q8OUT. Load-time pre-warm, so the
-    // first forward of each shape does not pay the module load (#223).
+    // causal f16 and packed q8_0 variants with Q8OUT; #1006 adds their four
+    // skip-f32 siblings. Load-time pre-warm, so the first forward of each shape
+    // does not pay the module load (#223).
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, false, KV_LAYOUT_F16, 64>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<false, true, KV_LAYOUT_F16, 64>));
@@ -938,6 +1021,11 @@ extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true>));
+    // #1006: the four skip-f32 Q8OUT instantiations.
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, true>));
     // #858: the once-per-layer packed staging pass.
     MINFER_PREWARM_ONE(a, (dequant_kv_q8_0_f16));
     // #865: every hd-128 instantiation is now above the 48 KiB default dynamic-smem

@@ -302,6 +302,41 @@ impl ComputeGraph {
             && c.iter()
                 .all(|(_, t)| matches!(t, Some(crate::tensor::TensorType::Q8_0)))
     }
+
+    /// #1006: the strict consumer window required before a fused q8_0
+    /// producer may skip its f32 output write.
+    ///
+    /// Unlike [`Self::matmul_consumers`] / [`Self::fused_a_is_q80_only`], this
+    /// does not walk through view-like nodes and does not ignore a second
+    /// consumer: **every** direct consumer must be a plain `MatMul`, and those
+    /// MatMul nodes must be the immediately following nodes in build/execution
+    /// order (the `MmqCache` window). `None` if there is no consumer, any direct
+    /// consumer is not a MatMul, or the group is not contiguous.
+    ///
+    /// Mode-1 fusion only writes the f32 output, so it can tolerate the looser
+    /// traversal; skip-write cannot. A direct non-MatMul consumer would read
+    /// the unwritten f32, and an intervening non-MatMul node would clear the
+    /// cache entry (and its `dead_write` refusal) before the MatMuls run.
+    pub fn direct_matmul_consumer_window(&self, id: NodeId) -> Option<Vec<NodeId>> {
+        let pos = self.nodes.iter().position(|n| n.id == id)?;
+        let mut consumers = Vec::new();
+        for n in &self.nodes {
+            if n.src.contains(&id) {
+                match &n.meta {
+                    NodeMeta::MatMul(_) => consumers.push(n.id),
+                    _ => return None,
+                }
+            }
+        }
+        if consumers.is_empty() {
+            return None;
+        }
+        let next = self.nodes.get(pos + 1..pos + 1 + consumers.len())?;
+        if next.iter().map(|n| n.id).ne(consumers.iter().copied()) {
+            return None;
+        }
+        Some(consumers)
+    }
     pub fn n_nodes(&self) -> usize {
         self.nodes.len()
     }
