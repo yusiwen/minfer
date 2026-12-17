@@ -156,7 +156,8 @@ CLI package; `cargo build --release --features cuda --examples`;
   regression evidence.
 - While auditing, a separate gate gap was found and filed as
   [#1017](https://github.com/yusiwen/minfer/issues/1017): with `MINFER_MMQ_RAW_KD=4` the mode-2
-  global gate remains enabled while the Q4_K NB consumer path drops to native quantize, which the
-  `dead_write` guard refuses loudly. It is independent of this window work and is not fixed here.
+  global gate remained enabled while the Q4_K NB consumer path dropped to native quantize, which
+  the `dead_write` guard refused loudly. It was fixed separately by gating mode 2 on
+  `mmq_raw_kd == 8` (the Q4_K NB consumer prerequisite); that fix is independent of this window.
 
 <- [181 · #1006: the q8_0 producers skip the f32 output](./181-q80-skip-f32.md) · [Index](./index.md)

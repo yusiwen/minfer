@@ -677,7 +677,9 @@ mode-2 window is hardened in record
 producer not to be a graph output, the direct/contiguous MatMul group, and every consumer to be a
 CUDA, non-transposed Q4_K/Q6_K MatMul with `in_dim % 256 == 0` and a registered weight. The
 per-node effective mode falls back to mode 1 outside that set; the `dead_write` guards stay as the
-backstop. The adjacent `mmq_raw_kd` gap is [#1017](https://github.com/yusiwen/minfer/issues/1017).
+backstop. Mode 2 also requires `mmq_raw_kd == 8` ([#1017](https://github.com/yusiwen/minfer/issues/1017)):
+at any other `MINFER_MMQ_RAW_KD` the Q4_K NB consumer path drops to native requantize, so the
+global gate degrades to mode 1.
 
 ### 4.5 Allocator and scheduler integration
 
