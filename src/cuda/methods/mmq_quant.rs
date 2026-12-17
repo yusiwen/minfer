@@ -164,6 +164,22 @@ impl CudaState {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// #1013 test seam: read/save the process-wide NB-BT-only flag so mode-2
+    /// dispatch tests are independent of what earlier tests registered.
+    /// Production code reaches the flag only through
+    /// [`Self::clear_mmq_nb_bt_only`] and [`Self::mmq_a_fuse_mode`].
+    #[cfg(test)]
+    pub(crate) fn mmq_nb_bt_only_for_test(&self) -> bool {
+        self.nb_bt_only.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// #1013 test seam: restore/force the process-wide NB-BT-only flag.
+    #[cfg(test)]
+    pub(crate) fn set_mmq_nb_bt_only_for_test(&self, value: bool) {
+        self.nb_bt_only
+            .store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// r49: invalidate the MMQ A-quantize memoization. Called by the CUDA
     /// backend between non-MMQ nodes (conservative consecutive-window rule)
     /// and at split boundaries (cross-execution staleness).

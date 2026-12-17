@@ -61,6 +61,13 @@ impl CudaState {
     /// consecutive MatMul group via the MmqCache plane; any dead-write cache
     /// miss REFUSES loudly) is enforced structurally — see MmqCache::dead_write
     /// and docs/CUDA_OPTIMIZATION.md P6 r52 for the full proof.
+    ///
+    /// #1013: that structural guarantee is now a per-node gate, not just a
+    /// global mode. The backend's strict `fused_a_kquant_skip` map requires
+    /// direct/contiguous, same-CUDA, Q4_K/Q6_K MatMul consumers and a
+    /// non-output producer; a node outside it falls back to mode 1 (which
+    /// writes the f32 output) even when this method returns 2. The dead-write
+    /// guards remain the loud backstop for any residual window violation.
     pub fn mmq_a_fuse_mode(&self) -> u8 {
         let cfg = crate::config::get();
         if !(self.mmq_active()

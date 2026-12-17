@@ -213,9 +213,11 @@ fn fused_a_query_reads_the_matmul_consumers_weight_types() {
     assert!(!g.fused_a_is_q80_only(n));
 }
 
-/// #1006: skip-write needs a stricter window than the mode-1 consumer query:
-/// every direct consumer must be a plain MatMul, and the group must be the
-/// immediately following nodes so no non-MatMul clears the MmqCache entry.
+/// #1006/#1013: skip-write needs a stricter window than the mode-1 consumer
+/// query: every direct consumer must be a plain MatMul, and the group must be
+/// the immediately following nodes so no non-MatMul clears the MmqCache entry.
+/// The K-quant mode-2 gate shares this query, so the same shapes are covered
+/// for Q4_K consumers and a direct View.
 #[test]
 fn direct_matmul_consumer_window_requires_a_contiguous_matmul_group() {
     use crate::tensor::{Tensor, TensorType};
@@ -264,5 +266,36 @@ fn direct_matmul_consumer_window_requires_a_contiguous_matmul_group() {
     assert!(
         g.fused_a_is_q80_only(n),
         "the mode-1 query only sees the q8_0 MatMul and ignores the interleaved node"
+    );
+
+    // The same contiguous shape with Q4_K consumers is the K-quant mode-2
+    // candidate. The strict query returns the group; the loose #878 query also
+    // accepts it (mode 1).
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let m1 = b.matmul(n, &weight(TensorType::Q4_K, "w4k1"), None);
+    let m2 = b.matmul(n, &weight(TensorType::Q6_K, "w6k2"), None);
+    b.output(m1);
+    b.output(m2);
+    let g = b.build();
+    assert_eq!(g.direct_matmul_consumer_window(n), Some(vec![m1, m2]));
+    assert!(g.fused_a_is_transposed_only(n));
+
+    // A direct View consumer is invisible to the loose #878 query (it walks
+    // through the view to the Q4_K MatMul) but is not a plain-MatMul window:
+    // the view itself is a direct consumer and clears the MmqCache entry when
+    // it executes. That is the #1013 gap the strict K-quant map closes.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let view = b.split_parts(n, &[8])[0];
+    let m = b.matmul(view, &weight(TensorType::Q4_K, "w4k_view"), None);
+    b.output(m);
+    let g = b.build();
+    assert_eq!(g.direct_matmul_consumer_window(n), None);
+    assert!(
+        g.fused_a_is_transposed_only(n),
+        "the loose query walked through the view to the Q4_K MatMul"
     );
 }
