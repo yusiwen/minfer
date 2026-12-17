@@ -91,6 +91,9 @@ pub struct EngineConfig {
     /// (2 bits/weight, the Q4_K r59 pattern) for the raw-NB kernel. Opt-in
     /// while the post-parity value/memory trade is measured.
     pub mmq_q5k_dsc: bool,
+    /// `MINFER_MMQ_LEGACY_NB` — Q4_0/Q4_1/Q5_0/Q5_1 raw-decode NB prefill
+    /// (#1022 phase 2). On unless `0` after the phase-2 parity promotion.
+    pub mmq_legacy_nb: bool,
     /// `MINFER_MMQ_Q80_KMAJOR` — register q8_0 weights in chunk-major order and
     /// read the prefill GEMM's B staging from that plane (records 126/127),
     /// plus the chunk-major A scratch. **On unless `0`**: measured 1.0613x at
@@ -251,6 +254,7 @@ impl Default for EngineConfig {
             mmq_q6k_nb: true,
             mmq_q5k_nb: true,
             mmq_q5k_dsc: false,
+            mmq_legacy_nb: true,
             mmq_q80_kmajor: false,
             mmq_q80_pad48: true,
             q6k_dpl: true,
@@ -354,6 +358,7 @@ impl EngineConfig {
             mmq_q6k_nb: std::env::var("MINFER_MMQ_Q6K_NB").map_or(true, |v| v != "0"),
             mmq_q5k_nb: std::env::var("MINFER_MMQ_Q5K_NB").map_or(true, |v| v != "0"),
             mmq_q5k_dsc: std::env::var("MINFER_MMQ_Q5K_DSC").map_or(false, |v| v != "0"),
+            mmq_legacy_nb: std::env::var("MINFER_MMQ_LEGACY_NB").map_or(true, |v| v != "0"),
             mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").map_or(true, |v| v != "0"),
             mmq_q80_pad48: std::env::var("MINFER_MMQ_Q80_PAD48").map_or(true, |v| v != "0"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),

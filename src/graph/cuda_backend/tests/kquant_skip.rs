@@ -61,6 +61,10 @@ fn kweight(name: &str, id: usize, od: usize, ttype: TensorType) -> Tensor {
 
 fn kquant_block_bytes(ttype: TensorType) -> usize {
     match ttype {
+        TensorType::Q4_0 => 18,
+        TensorType::Q4_1 => 20,
+        TensorType::Q5_0 => 22,
+        TensorType::Q5_1 => 24,
         TensorType::Q4_K => 144,
         TensorType::Q5_K => 176,
         TensorType::Q6_K => 210,
@@ -69,7 +73,15 @@ fn kquant_block_bytes(ttype: TensorType) -> usize {
 }
 
 fn register_kweight(cb: &CudaBackend, name: &str, id: usize, od: usize, ttype: TensorType) {
-    let raw = vec![0u8; od * (id / 256) * kquant_block_bytes(ttype)];
+    let per_row = if matches!(
+        ttype,
+        TensorType::Q4_0 | TensorType::Q4_1 | TensorType::Q5_0 | TensorType::Q5_1
+    ) {
+        id / 32
+    } else {
+        id / 256
+    };
+    let raw = vec![0u8; od * per_row * kquant_block_bytes(ttype)];
     cb.state.register_weight(name, &raw);
 }
 
@@ -580,4 +592,151 @@ fn kquant_kd4_prefill_falls_back_to_mode1_without_dead_write_refusal() {
         !same_bits(&mid4, &e),
         "kd=4 mode 1 must write the producer f32 output"
     );
+}
+
+/// #1022 phase 2: the legacy formats (Q4_0/Q4_1/Q5_0/Q5_1) join the same
+/// mode-2 skip-write window as the K-quants once their raw-NB gate is on. A
+/// pure legacy RMSNorm -> MatMul graph must select mode 2, leave the producer
+/// f32 output untouched, run the legacy raw kernel with a bit-identical
+/// result to the mode-1 control, and reject ineligible shapes/flag-off.
+#[test]
+fn legacy_skip_map_and_mode2_execution_match_mode1() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    if !cb.state.mmq_active() {
+        eprintln!("skipping: device tier has no MMQ");
+        return;
+    }
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let _nbt = NbBtGuard::mode2();
+    let d = 512usize;
+    let nt = 16usize;
+    let od = 32usize;
+    let mut cfg = kquant_base_cfg();
+    cfg.mmq_legacy_nb = true;
+
+    register_kweight(&cb, "leg_skip_q40", d, od, TensorType::Q4_0);
+    let nw = norm_tensor("leg_skip_norm", d);
+    register_norm_weight(&cb, &nw.name, d);
+    let mut b = GraphBuilder::new();
+    let x = b.input("leg_skip_x", [d, nt, 1, 1], DType::F32);
+    let rn = b.rms_norm(x, Some(&nw), 1e-6);
+    let m = b.matmul(rn, &kweight("leg_skip_q40", d, od, TensorType::Q4_0), None);
+    b.output(m);
+    let mut g = b.build();
+    cuda_nodes(&mut g, &[rn, m]);
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g));
+    assert!(
+        cb.fused_a_ok(rn),
+        "legacy raw-NB consumer group is mode-1 fused"
+    );
+    assert!(
+        cb.fused_a_kquant_skip_ok(rn),
+        "eligible legacy consumer group is in the skip window"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg.clone(), || cb.kquant_producer_mode(rn)),
+        2,
+        "legacy mode 2 is selected inside the strict window"
+    );
+
+    // Flag off: the legacy producer is not fused and the consumer falls back
+    // to the generic path; the map must not include it.
+    let mut off = cfg.clone();
+    off.mmq_legacy_nb = false;
+    crate::config::with_config(off.clone(), || cb.set_fused_a_map(&g));
+    assert!(
+        !cb.fused_a_ok(rn),
+        "flag-off must not fuse legacy producers"
+    );
+    assert!(!cb.fused_a_kquant_skip_ok(rn));
+    assert_eq!(
+        crate::config::with_config(off, || cb.kquant_producer_mode(rn)),
+        0,
+        "flag-off falls back to the unfused producer"
+    );
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g));
+
+    let xb = cb.alloc_buffer(d * nt);
+    let mid = cb.alloc_buffer(d * nt);
+    let out = cb.alloc_buffer(od * nt);
+    let e = sentinel(d * nt);
+    let out_e = sentinel(od * nt);
+    cb.write_host(xb, &vec![1.0f32; d * nt]).unwrap();
+
+    let mut cfg2 = cfg.clone();
+    cfg2.mmq_a_fuse = 2;
+    let mut cfg1 = cfg.clone();
+    cfg1.mmq_a_fuse = 1;
+
+    cb.write_host(mid, &e).unwrap();
+    cb.write_host(out, &out_e).unwrap();
+    cb.state.clear_mmq_cache();
+    crate::testfail::reset_checked();
+    crate::config::with_config(cfg2, || {
+        cb.exec_ids(&g.nodes[rn], &[xb], mid, None)?;
+        cb.exec_ids(&g.nodes[m], &[mid], out, None)
+    })
+    .unwrap();
+    cb.synchronize();
+    let mid2 = cb.copy_to_host(mid).unwrap();
+    let out2 = cb.copy_to_host(out).unwrap();
+    assert!(
+        same_bits(&mid2, &e),
+        "legacy mode 2 must skip the producer f32 output write"
+    );
+    assert!(
+        !same_bits(&out2, &out_e),
+        "the legacy raw-NB consumer must write the output"
+    );
+    assert!(
+        crate::testfail::checked("cuda_mmq_raw_nb_bt_legacy") > 0,
+        "the legacy raw-NB kernel did not run"
+    );
+
+    // Mode-1 control: f32 output written, raw consumer hits the same plane,
+    // and the result is bit-identical.
+    cb.write_host(mid, &e).unwrap();
+    cb.write_host(out, &out_e).unwrap();
+    cb.state.clear_mmq_cache();
+    crate::config::with_config(cfg1, || {
+        cb.exec_ids(&g.nodes[rn], &[xb], mid, None)?;
+        cb.exec_ids(&g.nodes[m], &[mid], out, None)
+    })
+    .unwrap();
+    cb.synchronize();
+    let mid1 = cb.copy_to_host(mid).unwrap();
+    let out1 = cb.copy_to_host(out).unwrap();
+    assert!(
+        !same_bits(&mid1, &e),
+        "legacy mode 1 must write the producer f32 output"
+    );
+    assert!(
+        same_bits(&out1, &out2),
+        "legacy mode 1 and mode 2 must produce bit-identical output"
+    );
+
+    // Ineligible input dimension: the raw-NB gate requires whole 256-k rows.
+    register_kweight(&cb, "leg_skip_bad", 128, od, TensorType::Q4_0);
+    let nw2 = norm_tensor("leg_skip_bad_norm", 128);
+    register_norm_weight(&cb, &nw2.name, 128);
+    let mut b = GraphBuilder::new();
+    let xb2 = b.input("leg_skip_bad_x", [128, nt, 1, 1], DType::F32);
+    let rn2 = b.rms_norm(xb2, Some(&nw2), 1e-6);
+    let m2 = b.matmul(
+        rn2,
+        &kweight("leg_skip_bad", 128, od, TensorType::Q4_0),
+        None,
+    );
+    b.output(m2);
+    let mut g2 = b.build();
+    cuda_nodes(&mut g2, &[rn2, m2]);
+    crate::config::with_config(cfg, || cb.set_fused_a_map(&g2));
+    assert!(
+        !cb.fused_a_ok(rn2),
+        "id=128 must not enter the raw-NB window"
+    );
+    assert!(!cb.fused_a_kquant_skip_ok(rn2));
 }

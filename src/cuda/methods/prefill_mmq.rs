@@ -294,14 +294,16 @@ impl CudaState {
                 }
             }
         }
-        // #1022 phase 1: Q5_K raw-byte NB-BT prefill (default-on after the
-        // parity gate; `MINFER_MMQ_Q5K_NB=0` opts out). Q5_K is 176 B/256
-        // values (8x32 sub-blocks, 5-bit q = qs low
-        // nibble + qh high bit, 6-bit scales/mins); the raw kernel decodes the
-        // same per-32 int8 B fragments the Q4_K raw-NB arm uses, with qh
-        // high bits folded into the fragments. Requires whole 256-k blocks.
-        if type_id == 6
-            && crate::config::get().mmq_q5k_nb
+        // #1022 phase 1/2: raw-byte NB-BT prefill. Q5_K is 176 B/256 values
+        // (8x32 sub-blocks, 5-bit q = qs low nibble + qh high bit, 6-bit
+        // scales/mins) and is default-on after its parity gate; the legacy
+        // types are 32-value blocks (Q4_0/Q4_1/Q5_0/Q5_1), also default-on
+        // after their phase-2 gate. Both use the same transposed-A prepass and
+        // tuned raw-NB skeleton; the kernel selects the block decode from
+        // `type_id`. Requires whole 256-k blocks.
+        let q5k_raw = type_id == 6 && crate::config::get().mmq_q5k_nb;
+        let legacy_raw = matches!(type_id, 1..=4) && crate::config::get().mmq_legacy_nb;
+        if (q5k_raw || legacy_raw)
             && crate::config::get().mmq_raw
             && crate::config::get().mmq_raw_nb
             && crate::config::get().mmq_a_transpose
@@ -358,20 +360,37 @@ impl CudaState {
                         ksplit as i32,
                     ) == 1
                 {
-                    crate::testfail::note_checked("cuda_mmq_raw_nb_bt_q5k");
-                    if !w_dsc.is_null() {
-                        crate::testfail::note_checked("cuda_mmq_raw_nb_bt_q5k_dsc");
+                    if q5k_raw {
+                        crate::testfail::note_checked("cuda_mmq_raw_nb_bt_q5k");
+                        if !w_dsc.is_null() {
+                            crate::testfail::note_checked("cuda_mmq_raw_nb_bt_q5k_dsc");
+                        }
+                    } else {
+                        crate::testfail::note_checked("cuda_mmq_raw_nb_bt_legacy");
                     }
                     if crate::config::get().mmq_raw_nb_debug {
-                        let d = if !w_dsc.is_null() {
-                            "DSC=f32-plane"
+                        if q5k_raw {
+                            let d = if !w_dsc.is_null() {
+                                "DSC=f32-plane"
+                            } else {
+                                "DSC=scalar"
+                            };
+                            eprintln!(
+                                "minfer/cuda: mmq raw NB-BT q5_K kernel active \
+                                 (KD=8, A-transpose, {d}, qh high-bit decode)"
+                            );
                         } else {
-                            "DSC=scalar"
-                        };
-                        eprintln!(
-                            "minfer/cuda: mmq raw NB-BT q5_K kernel active \
-                             (KD=8, A-transpose, {d}, qh high-bit decode)"
-                        );
+                            let name = match type_id {
+                                1 => "q4_0",
+                                2 => "q4_1",
+                                3 => "q5_0",
+                                _ => "q5_1",
+                            };
+                            eprintln!(
+                                "minfer/cuda: mmq raw NB-BT {name} kernel active \
+                                 (KD=8, A-transpose, raw 32-value block decode)"
+                            );
+                        }
                     }
                     return Ok(());
                 }

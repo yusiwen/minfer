@@ -271,7 +271,9 @@ impl CudaBackend {
                     crate::graph::ops::Op::RmsNorm { .. } | crate::graph::ops::Op::SwiGLU
                 )
             })
-            .filter(|n| graph.fused_a_is_transposed_only(n.id))
+            .filter(|n| {
+                graph.fused_a_is_transposed_only(n.id) || self.legacy_raw_group_ready(graph, n.id)
+            })
             .map(|n| n.id)
             .collect();
         // #1013: the strict K-quant mode-2 window. `fused_a_transposed` stays
@@ -334,8 +336,8 @@ impl CudaBackend {
             .collect();
     }
 
-    /// #1013: is `cid` a CUDA Q4_K/Q6_K MatMul that will consume the fused
-    /// producer's transposed plane through the NB-BT path? Mirrors
+    /// #1013/#1022: is `cid` a CUDA K-quant or legacy MatMul that will consume
+    /// the fused producer's transposed plane through the NB-BT path? Mirrors
     /// [`Self::q80_panel_consumer_ready`]: a non-CUDA, transposed-B, wrong-type,
     /// non-256-input or unregistered consumer forbids skipping the producer's
     /// f32 output.
@@ -350,16 +352,79 @@ impl CudaBackend {
         let NodeMeta::MatMul(m) = &cn.meta else {
             return false;
         };
-        if !matches!(
+        let is_kquant = matches!(
             m.weight_ttype,
             crate::tensor::TensorType::Q4_K | crate::tensor::TensorType::Q6_K
-        ) {
+        );
+        let is_legacy = matches!(
+            m.weight_ttype,
+            crate::tensor::TensorType::Q4_0
+                | crate::tensor::TensorType::Q4_1
+                | crate::tensor::TensorType::Q5_0
+                | crate::tensor::TensorType::Q5_1
+        );
+        if !is_kquant && !is_legacy {
             return false;
+        }
+        if is_legacy {
+            let cfg = crate::config::get();
+            if !(cfg.mmq_legacy_nb
+                && cfg.mmq_raw
+                && cfg.mmq_raw_nb
+                && cfg.mmq_a_transpose
+                && cfg.mmq_raw_kd == 8)
+            {
+                return false;
+            }
         }
         if m.in_dim == 0 || m.in_dim % 256 != 0 {
             return false;
         }
         self.state.get_weight_ptr(&m.weight_name).is_some()
+    }
+
+    /// #1022 phase 2: is `id` a producer whose MatMul consumers all take the
+    /// legacy raw-NB path (Q4_0/Q4_1/Q5_0/Q5_1)? Mode-1 producer fusion writes
+    /// the transposed q8_0 A plane beside the f32 output, so the following
+    /// legacy NB-BT GEMM skips its own `quantize_q8_0_pad40_t` prepass.
+    /// Consumers that fall back to the generic/native path ignore the plane;
+    /// the f32 output is still written in mode 1. The map is only widened when
+    /// the legacy raw gate is on and every consumer is an eligible CUDA
+    /// MatMul, so mixed or Q8_0 groups keep their existing producer choice.
+    fn legacy_raw_group_ready(&self, graph: &crate::graph::ComputeGraph, id: NodeId) -> bool {
+        let cfg = crate::config::get();
+        if !(cfg.mmq_legacy_nb
+            && cfg.mmq_raw
+            && cfg.mmq_raw_nb
+            && cfg.mmq_a_transpose
+            && cfg.mmq_raw_kd == 8)
+        {
+            return false;
+        }
+        let consumers = graph.matmul_consumers(id);
+        !consumers.is_empty()
+            && consumers.iter().all(|&(cid, ttype)| {
+                matches!(
+                    ttype,
+                    Some(
+                        crate::tensor::TensorType::Q4_0
+                            | crate::tensor::TensorType::Q4_1
+                            | crate::tensor::TensorType::Q5_0
+                            | crate::tensor::TensorType::Q5_1
+                    )
+                ) && {
+                    let cn = graph.node(cid);
+                    cn.backend == Some(BackendTag::CUDA)
+                        && matches!(&cn.op, Op::MatMul { transpose_b: false })
+                        && matches!(
+                            &cn.meta,
+                            NodeMeta::MatMul(m)
+                                if m.in_dim > 0
+                                    && m.in_dim % 256 == 0
+                                    && self.state.get_weight_ptr(&m.weight_name).is_some()
+                        )
+                }
+            })
     }
 
     /// #1006: is `cid` a CUDA q8_0 MatMul whose weight can take the panel

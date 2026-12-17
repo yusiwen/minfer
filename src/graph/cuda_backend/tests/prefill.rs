@@ -160,9 +160,9 @@ fn cuda_prefill_mmq_parity() {
         return;
     };
     let state = cb.state;
-    // #1022 phase 1: run Q5_K three ways — generic (`Q5K_NB=0`), the default
-    // raw-NB arm and the optional W_dsc plane — and require all to match the
-    // same host reference.
+    // #1022 phase 1/2: run Q5_K three ways — generic (`Q5K_NB=0`), the default
+    // raw-NB arm and the optional W_dsc plane — and the legacy types two ways
+    // (generic + raw-NB). All compare against the same host reference.
     let mut raw5k_cfg = crate::config::get().clone();
     raw5k_cfg.mmq_q5k_nb = true;
     raw5k_cfg.mmq_q5k_dsc = false;
@@ -172,6 +172,11 @@ fn cuda_prefill_mmq_parity() {
     raw5k_cfg.mmq_raw_kd = 8;
     let mut generic5k_cfg = raw5k_cfg.clone();
     generic5k_cfg.mmq_q5k_nb = false;
+    let mut raw_legacy_cfg = raw5k_cfg.clone();
+    raw_legacy_cfg.mmq_q5k_dsc = false;
+    raw_legacy_cfg.mmq_legacy_nb = true;
+    let mut generic_legacy_cfg = raw_legacy_cfg.clone();
+    generic_legacy_cfg.mmq_legacy_nb = false;
     let mut seed = 0x1234_5678u32;
     let mut rnd = move || {
         seed ^= seed << 13;
@@ -453,10 +458,22 @@ fn cuda_prefill_mmq_parity() {
                 _ => &wq6k,
             };
             let wptr = state.get_weight_ptr(name).unwrap();
+            let is_legacy = matches!(
+                ttype,
+                TensorType::Q4_0 | TensorType::Q4_1 | TensorType::Q5_0 | TensorType::Q5_1
+            );
             if ttype == TensorType::Q5_K {
                 // The promoted default is the raw arm; keep the generic arm
                 // covered explicitly (existing #1022 parity requirement).
                 crate::config::with_config(generic5k_cfg.clone(), || {
+                    state
+                        .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
+                        .unwrap();
+                });
+            } else if is_legacy {
+                // Phase 2 is the promoted default now; keep the generic arm
+                // explicit so promotion does not drop its coverage.
+                crate::config::with_config(generic_legacy_cfg.clone(), || {
                     state
                         .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
                         .unwrap();
@@ -501,6 +518,20 @@ fn cuda_prefill_mmq_parity() {
                 assert!(
                     crate::testfail::checked("cuda_mmq_raw_nb_bt_q5k_dsc") > 0,
                     "Q5_K raw-NB W_dsc path did not run"
+                );
+            } else if is_legacy {
+                crate::testfail::reset_checked();
+                let got_raw = crate::config::with_config(raw_legacy_cfg.clone(), || {
+                    state
+                        .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
+                        .unwrap();
+                    cb.synchronize();
+                    cb.copy_to_host(out).unwrap()
+                });
+                assert_close(&format!("{name}_raw_nb_legacy"), &got_raw, &want, 1e-3);
+                assert!(
+                    crate::testfail::checked("cuda_mmq_raw_nb_bt_legacy") > 0,
+                    "legacy raw-NB path did not run"
                 );
             }
             // record 126: the chunk-major staging path must be bit-identical to the
