@@ -156,8 +156,24 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
     go!(&["launch:quantize_q8_0_pad40"], || unsafe {
         launch_quantize_q8_0_pad40(ctx.cf(0), ctx.mu(1), 256, 2, st, 0);
     });
+    go!(&["launch:quantize_q8_0_pad36"], || unsafe {
+        launch_quantize_q8_0_pad36(ctx.cf(0), ctx.mu(1), 256, 2, st, 0);
+    });
     go!(&["launch:quantize_q8_0_pad40_t"], || unsafe {
         launch_quantize_q8_0_pad40_t(ctx.cf(0), ctx.mu(1), ctx.mu(2), 256, 2, 8, 1, st);
+    });
+    go!(&["launch:quantize_q8_0_a_swz"], || unsafe {
+        launch_quantize_q8_0_a_swz(
+            ctx.cf(0),
+            ctx.mu(1),
+            ctx.i32(2) as *mut u32,
+            256,
+            2,
+            1,
+            1,
+            8,
+            st,
+        );
     });
     go!(&["launch:quantize_q8_0"], || unsafe {
         launch_quantize_q8_0(ctx.cf(0), ctx.mu(1), 256, 2, st);
@@ -344,6 +360,45 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             ctx.p(5),
             ctx.p(6),
             ctx.p(7),
+            2,
+            4,
+            64,
+            10000.0,
+            1.0,
+            crate::vec_ops::RopeFreqs::none(),
+            ctx.ci32(8),
+            ctx.ci32(9),
+            68,
+            st,
+        );
+    });
+    // #200: the Qwen3 no-bias epilogue arms.
+    go!(&["launch:attn_rope_store"], || unsafe {
+        launch_attn_rope_store(
+            ctx.f(0),
+            ctx.f(1),
+            ctx.f(2),
+            ctx.p(3),
+            ctx.p(4),
+            2,
+            4,
+            64,
+            10000.0,
+            1.0,
+            crate::vec_ops::RopeFreqs::none(),
+            ctx.ci32(8),
+            ctx.ci32(9),
+            0,
+            st,
+        );
+    });
+    go!(&["launch:attn_rope_store_q8_0"], || unsafe {
+        launch_attn_rope_store_q8_0(
+            ctx.f(0),
+            ctx.cf(1),
+            ctx.cf(2),
+            ctx.p(3),
+            ctx.p(4),
             2,
             4,
             64,
@@ -789,10 +844,9 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
     go!(&["launch:mmq_raw_nb"], || unsafe {
         launch_mmq_raw_nb_nt(5, ctx.u(0), ctx.u(1), ctx.f(2), 1, 8, 64, st, 8);
     });
-    for (kd, token) in [
-        (4, "launch:mmq_raw_wide_kd4"),
-        (8, "launch:mmq_raw_wide_kd8"),
-    ] {
+    // #1007: the four wide-arm runtime tokens are literal now; the non-q8
+    // arms use type_id 5, the q8_0 arms type_id 0 on the padded plane.
+    for (kd, token) in [(4, "launch:mmq_raw_wide_4"), (8, "launch:mmq_raw_wide_8")] {
         go!(&[token], || unsafe {
             launch_mmq_raw_wide_nt(
                 5,
@@ -806,6 +860,26 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                 st,
                 kd,
                 std::ptr::null(),
+            );
+        });
+    }
+    for (kd, token) in [
+        (4, "launch:mmq_raw_wide_4_q8"),
+        (8, "launch:mmq_raw_wide_8_q8"),
+    ] {
+        go!(&[token], || unsafe {
+            launch_mmq_raw_wide_nt(
+                0,
+                ctx.u(0),
+                ctx.u(1),
+                ctx.u(2),
+                ctx.f(4),
+                2,
+                8,
+                64,
+                st,
+                kd,
+                ctx.u(3),
             );
         });
     }

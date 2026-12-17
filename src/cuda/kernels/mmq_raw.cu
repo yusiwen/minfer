@@ -650,33 +650,75 @@ extern "C" int launch_mmq_raw_wide_nt(
     // SILENTLY (r7 phantom 2124). #147 routes both through the shared named
     // helpers, so a failure says which call and which instantiation.
     dim3 grid((nt + 127) / 128, (od + 127) / 128);
-#define MMQ_WIDE_LAUNCH(kdr, flag, tag, slots)                                 \
-    do {                                                                       \
-        const int smem = (kdr) * MMQ_WBI * 32 + (kdr) * MMQ_WBI * 8            \
-                       + (slots) * MMQ_WBJ * MMQ_WBQ + 2 * (kdr) * MMQ_WBJ * 4; \
-        const char* const kname = "mmq_raw_wide_nt_kernel<" #kdr tag ">";      \
-        const char* const attr = "attr:mmq_raw_wide_" #kdr tag;                \
-        const char* const lname = "launch:mmq_raw_wide_" #kdr tag;             \
-        if (!minfer_smem_optin(                                                 \
-                attr, kname,                                                    \
-                reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<kdr, flag>), \
-                smem))                                                          \
-            return 0;                                                           \
-        minfer_launch_prelude(lname, kname);                                    \
-        mmq_raw_wide_nt_kernel<kdr, flag>                                       \
-            <<<grid, 256, minfer_launch_smem(lname, smem), stream>>>(           \
-                w, q8, q8s, wpad, c, nt, od, id);                              \
-        if (!minfer_launch_ok_opt(lname, kname)) return 0;                      \
-    } while (0)
-
+    // #1007: a literal site token per instantiation. The old shared macro
+    // concatenated `#kdr tag` into `lname`, so the #162 audit could only see
+    // the `launch:mmq_raw_wide_` prefix and the union driver armed the stale
+    // pre-P2 names. Each branch keeps the macro's smem/opt-in/read sequence.
+    const int smem4 = 4 * MMQ_WBI * 32 + 4 * MMQ_WBI * 8
+                    + 4 * MMQ_WBJ * MMQ_WBQ + 2 * 4 * MMQ_WBJ * 4;
+    const int smem8 = 8 * MMQ_WBI * 32 + 8 * MMQ_WBI * 8
+                    + 8 * MMQ_WBJ * MMQ_WBQ + 2 * 8 * MMQ_WBJ * 4;
     if (kd <= 4) {
-        if (q80) { MMQ_WIDE_LAUNCH(4, true, "_q8", 4); }
-        else { MMQ_WIDE_LAUNCH(4, false, "", 4); }
+        if (q80) {
+            if (!minfer_smem_optin(
+                    "attr:mmq_raw_wide_4_q8", "mmq_raw_wide_nt_kernel<4,true>",
+                    reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<4, true>),
+                    smem4))
+                return 0;
+            minfer_launch_prelude("launch:mmq_raw_wide_4_q8",
+                                  "mmq_raw_wide_nt_kernel<4,true>");
+            mmq_raw_wide_nt_kernel<4, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_wide_4_q8", smem4), stream>>>(
+                w, q8, q8s, wpad, c, nt, od, id);
+            if (!minfer_launch_ok_opt("launch:mmq_raw_wide_4_q8",
+                                      "mmq_raw_wide_nt_kernel<4,true>"))
+                return 0;
+        } else {
+            if (!minfer_smem_optin(
+                    "attr:mmq_raw_wide_4", "mmq_raw_wide_nt_kernel<4>",
+                    reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<4, false>),
+                    smem4))
+                return 0;
+            minfer_launch_prelude("launch:mmq_raw_wide_4",
+                                  "mmq_raw_wide_nt_kernel<4>");
+            mmq_raw_wide_nt_kernel<4, false><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_wide_4", smem4), stream>>>(
+                w, q8, q8s, wpad, c, nt, od, id);
+            if (!minfer_launch_ok_opt("launch:mmq_raw_wide_4",
+                                      "mmq_raw_wide_nt_kernel<4>"))
+                return 0;
+        }
     } else {
-        if (q80) { MMQ_WIDE_LAUNCH(8, true, "_q8", 8); }
-        else { MMQ_WIDE_LAUNCH(8, false, "", 8); }
+        if (q80) {
+            if (!minfer_smem_optin(
+                    "attr:mmq_raw_wide_8_q8", "mmq_raw_wide_nt_kernel<8,true>",
+                    reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<8, true>),
+                    smem8))
+                return 0;
+            minfer_launch_prelude("launch:mmq_raw_wide_8_q8",
+                                  "mmq_raw_wide_nt_kernel<8,true>");
+            mmq_raw_wide_nt_kernel<8, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_wide_8_q8", smem8), stream>>>(
+                w, q8, q8s, wpad, c, nt, od, id);
+            if (!minfer_launch_ok_opt("launch:mmq_raw_wide_8_q8",
+                                      "mmq_raw_wide_nt_kernel<8,true>"))
+                return 0;
+        } else {
+            if (!minfer_smem_optin(
+                    "attr:mmq_raw_wide_8", "mmq_raw_wide_nt_kernel<8>",
+                    reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<8, false>),
+                    smem8))
+                return 0;
+            minfer_launch_prelude("launch:mmq_raw_wide_8",
+                                  "mmq_raw_wide_nt_kernel<8>");
+            mmq_raw_wide_nt_kernel<8, false><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_wide_8", smem8), stream>>>(
+                w, q8, q8s, wpad, c, nt, od, id);
+            if (!minfer_launch_ok_opt("launch:mmq_raw_wide_8",
+                                      "mmq_raw_wide_nt_kernel<8>"))
+                return 0;
+        }
     }
-#undef MMQ_WIDE_LAUNCH
     return 1;
 }
 
