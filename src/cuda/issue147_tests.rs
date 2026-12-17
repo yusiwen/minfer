@@ -380,7 +380,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
     // launch_mmq_raw_wide_nt: both kd branches.
     assert_attr_failure(
         s,
-        "attr:mmq_raw_wide_kd4",
+        "attr:mmq_raw_wide_4",
         "mmq_raw_wide_nt_kernel<4>",
         || unsafe {
             launch_mmq_raw_wide_nt(
@@ -400,7 +400,7 @@ fn cuda_issue147_attribute_sites_name_the_call_and_refuse_the_launch() {
     );
     assert_attr_failure(
         s,
-        "attr:mmq_raw_wide_kd8",
+        "attr:mmq_raw_wide_8",
         "mmq_raw_wide_nt_kernel<8>",
         || unsafe {
             launch_mmq_raw_wide_nt(
@@ -620,7 +620,7 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
     );
     assert_launch_failure(
         s,
-        "launch:mmq_raw_wide_kd4",
+        "launch:mmq_raw_wide_4",
         "mmq_raw_wide_nt_kernel<4>",
         || unsafe {
             launch_mmq_raw_wide_nt(
@@ -640,7 +640,7 @@ fn cuda_issue147_launch_sites_name_the_call_and_refuse_the_launch() {
     );
     assert_launch_failure(
         s,
-        "launch:mmq_raw_wide_kd8",
+        "launch:mmq_raw_wide_8",
         "mmq_raw_wide_nt_kernel<8>",
         || unsafe {
             launch_mmq_raw_wide_nt(
