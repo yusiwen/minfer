@@ -6,8 +6,9 @@
 >
 > Tickets: **[#871](https://github.com/yusiwen/minfer/issues/871)** (umbrella, open) →
 > [#882](https://github.com/yusiwen/minfer/issues/882) (closed, premise falsified) →
-> **[#894](https://github.com/yusiwen/minfer/issues/894)** (the structural scope, open). Sub-steps that
-> landed: [#878](https://github.com/yusiwen/minfer/issues/878) (fusion gating),
+> **[#894](https://github.com/yusiwen/minfer/issues/894)** (the structural scope, closed — the "no countable
+> lever" verdict). Sub-steps that landed:
+> [#878](https://github.com/yusiwen/minfer/issues/878) (fusion gating),
 > [#884](https://github.com/yusiwen/minfer/issues/884) (device-chosen staging depth).
 >
 > **Measurement stamp**: every number here is from the records listed in §8, taken on `dgxspark`
@@ -317,7 +318,17 @@ transport's unit is the alignment the block already has.
 The pattern: **only the intervention that improved the request *shape*** (contiguity) moved the wall; the
 ones that changed a *count* did not.
 
-## 6. Where the gap stands — **1.04× faster than llama** at the end of the rewrite project
+## 6. Where the gap stands — **1.19× faster than llama on current master** (1.04× at the end of the rewrite project)
+
+**Current status (2026-12-17, master `8a3577f`).** A fresh CUDA build (SHA-256 `31001e19…`, byte-identical to
+the `#1017` validation binary) was measured against llama.cpp (`184f65360`, build `ca3d5a3e1`) in a strict
+alternating same-session `pp2048` run on Qwen3-0.6B Q8_0: **minfer 27 491.5 tok/s** (median of 5 rounds, range
+27 388.1–27 763.4) against **llama.cpp 23 053.3 tok/s** (5 rounds, range 22 965.0–23 172.7) → **minfer is
+1.193× faster (+19.3 %)**. No Q8_0 prefill kernel change landed after #1006; the `nsys` kernel census for this
+build matches record 181's skip-f32 set — 110 `rms_norm_quant_swz_nw`, 54 `swiglu_quant_swz_nw`, 56
+`fa_prefill_kv<…, Q8OUT=true, SKIP_F32=true>`, and 0 standalone `quantize_q8_0_a_swz`. Protocol:
+`minfer bench -p 2048 -n 8 -r 3 --n-ctx 4096` against
+`llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`, five strict alternating rounds, idle `dgxspark`.
 
 The candidates this section used to carry are all closed — the list is in §5 and in the record table below.
 What happened since: **the padded plane + the panel kernel** (records
@@ -395,19 +406,22 @@ The ticket's P0–P4 phases and their records:
 | [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) | follow-up fusion | attention output writes the plane: **pp2048 +1.7 % same-session → 25 390 tok/s**, prepass launches 28 → 0 per pass; skip-f32 landed in 181 |
 | [181](./cuda_optimization_steps/181-q80-skip-f32.md) | follow-up fusion | q8_0 producers skip the f32 output: **pp2048 +7.8 % same-session → 27 387 tok/s**, ~1.50 GiB/pass dead f32 write removed; RMSNorm/SwiGLU/attention all skip |
 
-Final same-session comparison (`pp2048`, 0.6B Q8_0): **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM
-is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cycles 562 887 against llama's
-552 276, instructions 20.2 M against 20.6 M — the instruction gap is closed. The first follow-up,
-[#1002](https://github.com/yusiwen/minfer/issues/1002), fused the activation prepass into RMSNorm and
-SwiGLU (record [179](./cuda_optimization_steps/179-q80-a-fuse-producers.md)): same-session `pp2048`
-**24 170 → 25 561 tok/s** (+5.8 %), with attention and the skip-f32 write handed off to #1005/#1006.
-Both follow-ups have now landed: attention in record 180 and skip-f32 in record 181.
-The attention follow-up landed in [record 180](./cuda_optimization_steps/180-q80-attn-output-fusion.md):
-same-session `pp2048` **24 970 → 25 390 tok/s** (+1.7 %), and the last 28
-`quantize_q8_0_a_swz` launches per pass are gone. The skip-f32 follow-up landed in
-[record 181](./cuda_optimization_steps/181-q80-skip-f32.md): same-session `pp2048`
-**25 413 → 27 387 tok/s** (+7.77 %), with RMSNorm/SwiGLU/attention producer kernels saving 10.91 ms
-over two passes (nsys) and the f32 output buffers no longer written.
+At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
+**minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
+(campaign start: 2.41× slower). `attn_q` cycles 562 887 against llama's 552 276, instructions 20.2 M
+against 20.6 M — the instruction gap is closed.
+
+The three follow-ups then took the remaining prepass and dead f32 write out of the prefill:
+[#1002](https://github.com/yusiwen/minfer/issues/1002) fused the activation prepass into
+RMSNorm/SwiGLU (record [179](./cuda_optimization_steps/179-q80-a-fuse-producers.md); same-session
+`24 170 → 25 561 tok/s`, +5.8 %), [#1005](https://github.com/yusiwen/minfer/issues/1005) fused the
+attention-output prepass into the FA prefill (record
+[180](./cuda_optimization_steps/180-q80-attn-output-fusion.md); `24 970 → 25 390 tok/s`, +1.7 %,
+removing the last 28 `quantize_q8_0_a_swz` launches per pass), and
+[#1006](https://github.com/yusiwen/minfer/issues/1006) skipped the fused producers' f32 output write
+(record [181](./cuda_optimization_steps/181-q80-skip-f32.md); `25 413 → 27 387 tok/s`, +7.77 %,
+saving 10.91 ms over two passes in `nsys`). The current-master same-session measurement at the top of
+this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
 
 ## 7. Tickets and records
 
@@ -429,7 +443,10 @@ over two passes (nsys) and the f32 output buffers no longer written.
   record 180; +1.7 % same-session pp2048**) and
   [#1006](https://github.com/yusiwen/minfer/issues/1006) (**closed — f32 skip landed, record 181;
   +7.77 % same-session pp2048**), with the K-quant mode-2 window audit in
-  [#1013](https://github.com/yusiwen/minfer/issues/1013).
+  [#1013](https://github.com/yusiwen/minfer/issues/1013) (closed) and its `kd == 8` follow-up
+  [#1017](https://github.com/yusiwen/minfer/issues/1017) (closed).
+- Cross-GPU validation: [#1010](https://github.com/yusiwen/minfer/issues/1010) (open — validate the
+  #977/#1002 campaign on other CUDA GPU families).
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
   [#865](https://github.com/yusiwen/minfer/issues/865).
@@ -452,6 +469,10 @@ over two passes (nsys) and the f32 output buffers no longer written.
   shape reproduces 1.6–3.3× different numbers). Only *within-run* ratios and the wall are compared.
 - **Wall numbers** come from `bench -p 2048 -n 8 -r 3` on an idle device, as medians of alternating rounds,
   and a change lands only if it clears its pre-registered bar with a same-binary A/B.
+- **Current-master check (2026-12-17)**: §6's 1.193× comparison used the wall protocol above in five
+  strict alternating rounds (`minfer bench -p 2048 -n 8 -r 3 --n-ctx 4096`, its `pp2048` row, against
+  `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`). A prefill-only `bench -p 2048 -n 0
+  -r 3` run on the same binary gave the same ratio within noise (1.19×).
 - **Bit identity** is a gate, not a nicety: every landed step in this line passed
   `cuda_prefill_mmq_parity` and a 65/65 dump comparison; every reverted one was bit-exact too, which is why
   the verdicts are about performance and never about correctness.
