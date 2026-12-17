@@ -92,6 +92,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
         "MINFER_MMQ_A_FUSE",
         "MINFER_MMQ_Q5K_NB",
         "MINFER_MMQ_Q5K_DSC",
+        "MINFER_MMQ_LEGACY_NB",
         "MINFER_Q6K_PF",
         "MINFER_NO_FLASH",
         "MINFER_NO_RMS_256",
@@ -127,6 +128,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
     assert_eq!(d.mmq_a_fuse, 2);
     assert_eq!(d.mmq_raw_kd, 8);
     assert!(!d.mmq_q5k_dsc);
+    assert!(d.mmq_legacy_nb);
     assert_eq!(d.mmq_ksplit_target, None);
     assert!(!d.mv_mma && d.mv_mma_nsg.is_none() && d.mv_mma_nt.is_none());
     assert!(!d.weight_copy && !d.disable_mps && !d.disable_cuda);
@@ -139,6 +141,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
     std::env::set_var("MINFER_MMQ_A_TRANSPOSE", "0");
     std::env::set_var("MINFER_MMQ_Q6K_NB", "0");
     std::env::set_var("MINFER_MMQ_Q5K_NB", "0");
+    std::env::set_var("MINFER_MMQ_LEGACY_NB", "0");
     std::env::set_var("MINFER_Q6K_DPL", "0");
     std::env::set_var("MINFER_Q6K_PF", "0");
     std::env::set_var("MINFER_MMQ_A_FUSE", "1");
@@ -152,6 +155,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
             && !c.mmq_a_transpose
             && !c.mmq_q6k_nb
             && !c.mmq_q5k_nb
+            && !c.mmq_legacy_nb
             && !c.q6k_dpl
             && !c.q6k_prefetch,
         "each on-unless-0 gate opts out on \"0\""

@@ -222,7 +222,21 @@ pub(crate) fn register_cuda_weight(
             {
                 cuda.register_weight_q5k_dsc(reg_name, data, od, id);
             }
-            if clear_nb_bt_only {
+            // #1022 phase 2: a pure legacy model can also request the
+            // mode-2 skip-write producer window when every consumer is on the
+            // legacy raw-NB path; the strict consumer map decides per node, so
+            // mixed or ineligible models fall back to mode 1. Keep the old
+            // clear for every other type/flag combination.
+            let legacy_raw_nb = matches!(
+                ttype,
+                TensorType::Q4_0 | TensorType::Q4_1 | TensorType::Q5_0 | TensorType::Q5_1
+            ) && crate::config::get().mmq_legacy_nb
+                && crate::config::get().mmq_raw
+                && crate::config::get().mmq_raw_nb
+                && crate::config::get().mmq_a_transpose
+                && crate::config::get().mmq_raw_kd == 8
+                && id % 256 == 0;
+            if clear_nb_bt_only && !legacy_raw_nb {
                 cuda.clear_mmq_nb_bt_only();
             }
         }
