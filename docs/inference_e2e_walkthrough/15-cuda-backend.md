@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `bfa4c20` (2026-12-17).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `51eacdf` (2026-12-17).
 
 ## 1. Background — where this stage sits
 
@@ -715,7 +715,7 @@ picks the Q6_K block stride (224 padded vs 210 raw), and then walks a
 first and each failure falls through cleanly:
 
 ```rust
-// src/cuda/methods/prefill_mmq.rs:300 (the q4_K raw-byte branch, abridged)
+// src/cuda/methods/prefill_mmq.rs:383 (the q4_K raw-byte branch, abridged)
 // P6: raw-byte staging variant (q4_K, whole super-blocks only).
 // Same quantized activations; the GEMM stages RAW weight bytes via
 // cp.async and dequants in registers (docs/CUDA_OPTIMIZATION.md).

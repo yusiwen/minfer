@@ -595,8 +595,10 @@ Two layers of checks are deliberately *not* in `supports_op`:
 
 - **Prefill GEMM** when `(nt >= 9 || MINFER_SMALL_M_GEMM=1) && id % 32 == 0 && !MINFER_NO_PREFILL_GEMM`
   and the type is quantized: the promoted int8 **MMQ** path (`MINFER_MMQ`, default on) — pad40
-  pre-transposed A planes, fused producers, raw-byte NB-BT tensor-core kernels for q4_K/q6_K; else
-  the f16 **wmma** GEMM (or the persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).
+  pre-transposed A planes, fused producers, raw-byte NB-BT tensor-core kernels for q4_K/q6_K/q5_K
+  (Q5_K's raw-decode B arm is default-on since #1022 phase 1 on whole 256-k blocks; the optional
+  `MINFER_MMQ_Q5K_DSC` plane selects the DSC=true arm); else the f16 **wmma** GEMM (or the
+  persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).
 - **Decode / small batch**: per-type **MMVQ** (dp4a over q8_0 activations) for `nt == 1` with
   shape gates, `_multi` variants for `nt 2..8`, and f32-activation kernels otherwise. Q4_1/Q5_0/Q5_1
   have f32 kernels only; F32 weights use `f32_f32_matmul_vec`/`_scalar`.
@@ -638,17 +640,20 @@ Two layers of checks are deliberately *not* in `supports_op`:
 - **Bias** is applied by `add_bias_f32` after the GEMM; its last argument is the **row count** `nt`
   (the kernel maps one block row per token).
 
-**The MMQ gate family.** Six flags decide whether the promoted MMQ path is taken, each **on unless
+**The MMQ gate family.** Seven flags decide whether the promoted MMQ path is taken, each **on unless
 set to `0`**: `MINFER_MMQ` (the path itself), `MINFER_MMQ_RAW` (the raw-byte tensor-core kernels),
 `MINFER_MMQ_RAW_NB` (their NB-transposed variant), `MINFER_MMQ_A_TRANSPOSE` (the transposed-A
-quantize prepass), `MINFER_MMQ_Q6K_NB` (the Q6_K NB kernel) and `MINFER_Q6K_DPL` (the dual-plane Q6_K
-decode kernel). `MINFER_MMQ_A_FUSE` picks the producer-fused A quantize: `0` off, `1` fused, `2`
+quantize prepass), `MINFER_MMQ_Q6K_NB` (the Q6_K NB kernel), `MINFER_MMQ_Q5K_NB` (the Q5_K
+raw-decode NB kernel, #1022 phase 1) and `MINFER_Q6K_DPL` (the dual-plane Q6_K decode kernel).
+`MINFER_MMQ_Q5K_DSC` is an explicit opt-in (default off): it registers the Q5_K `W_dsc` f32-pair
+plane (the Q4_K r59 mechanism) and selects the DSC=true Q5_K raw arm; without it the default
+raw-decode path adds no resident plane. `MINFER_MMQ_A_FUSE` picks the producer-fused A quantize: `0` off, `1` fused, `2`
 (the default) fused *and* skipping the f32 output write for the K-quant transposed producers,
 degrading to `1` while any window reader
 (`MINFER_GRAPH_DUMP`, `MINFER_DUMP_DIR`, `MINFER_TRACE`, live viz) is active. The r28–r60 measurements
 behind the defaults are in `CUDA_OPTIMIZATION.md`; since [#769](https://github.com/yusiwen/minfer/issues/769)
 the flags are `EngineConfig` fields (`src/config.rs`), not environment reads at the dispatch sites, so
-a library consumer can set them from code and the six are no longer invisible to
+a library consumer can set them from code and the seven are no longer invisible to
 `scripts/check_env_vars.py` — the dynamic `mmq_gate_on(name)` helper was the one place a `MINFER_*`
 read could hide from the ledger.
 

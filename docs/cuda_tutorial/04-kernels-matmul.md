@@ -59,7 +59,7 @@ Of those 101, **47 are matmul-family kernels** (names matching
 | f32-activation matvec | `f32_f32_matmul_vec` (`ops_misc.cu:314`), `f32_f32_matmul_scalar` (`:370`), `q4_0_f32_matmul` (`matmul_f32act.cu:103`), `q6_k_f32_matmul_padded` (`ops_misc.cu:16`) | dot products against f32 activations, per weight type | **this chapter** (§3.1–3.2) |
 | Decode MMVQ (int8 dots) | `q4_k_q8_mmvq` (`mmvq_skipwrite.cu:201`), `q6_k_q8_mmvq` (`:268`), `q4_0_q8_mmvq` (`mmvq_multi.cu:446`), `q8_0_p32_q8_mmvq` (`:655`) (+ `_v2`/`_multi`/`_pf` variants) | one weight row per 256-thread block, `__dp4a` over quantized activations | **this chapter** (§3.3–3.4) |
 | Prefill GEMM (f16) | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `gemm_qb_nt_kernel` (`gemm_fused_dequant.cu:218`) | tiled tensor-core GEMM over dequantized f16 weights | **this chapter** (§3.5) |
-| Prefill MMQ (int8) | `mmq_nt_kernel` (`mmq_int8.cu:272`), `mmq_raw_nb_kernel` (`mmq_nb.cu:9`), `mmq_raw_nb_bt_kernel` (`:289`), `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`), `mmq_ksplit_reduce_kernel` (`mmq_nb.cu:589`) | tiled int8 tensor-core GEMM, raw weight bytes | **this chapter** (§3.6 — pointer only) |
+| Prefill MMQ (int8) | `mmq_nt_kernel` (`mmq_int8.cu:272`), `mmq_raw_nb_kernel` (`mmq_nb.cu:9`), `mmq_raw_nb_bt_kernel` (`:289`), `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`), `mmq_ksplit_reduce_kernel` (`mmq_nb.cu:655`) | tiled int8 tensor-core GEMM, raw weight bytes | **this chapter** (§3.6 — pointer only) |
 | Activation quantize | `quantize_q8_0_pad40` (`mmvq_aquant.cu:27`), `quantize_q8_0_pad40_t` (`:204`), `quantize_q8_0` (`ops_elementwise.cu:12`) | f32 activations → 40-byte q8 blocks for the quantized paths | **this chapter** (§3.3–3.6) |
 
 Three things the table does not show:
@@ -440,7 +440,7 @@ The one-line answer to "which kernel does decode's Matmul dispatch to?":
 - **prefill (`nt ≥ 9`)**: the same arm → `mmq_active()` →
   `prefill_mmq` (`src/cuda/methods/prefill_mmq.rs:146`) → for Q4_K: transposed-A prepass
   `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:204`) then
-  `launch_mmq_raw_nb_bt_nt` (`mmq_nb.cu:601`) →
+  `launch_mmq_raw_nb_bt_nt` (`mmq_nb.cu:667`) →
   **`mmq_raw_nb_bt_kernel`** (`mmq_nb.cu:289`); Q6_K has its own BT kernel
   `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`); fallback shapes land on `mmq_nt_kernel` (`mmq_int8.cu:272`).
 
@@ -735,12 +735,12 @@ its pieces in a profile:
   quantized weight bytes staged per tile, decoded in registers next to the
   `mma.m16n8k32.s8` instruction, per-k-block scale rescale, f32
   accumulation. The q4_K route enters at `launch_mmq_raw_nb_bt_nt`
-  (`src/cuda/methods/prefill_mmq.rs:67` / `mmq_nb.cu:601`); Q6_K has its own BT
+  (`src/cuda/methods/prefill_mmq.rs:67` / `mmq_nb.cu:667`); Q6_K has its own BT
   kernel `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`);
   non-BT-consumable shapes fall back to `mmq_nt_kernel` (`mmq_int8.cu:272`).
 - **Split-K**: when the grid is M-starved (small `nt`), doc 92's auto
   ksplit (`prefill_mmq.rs:`, `auto_ksplit`) slices the k-range across `grid.z` and
-  `mmq_ksplit_reduce_kernel` (`mmq_nb.cu:589`) adds the partials — the same split-K
+  `mmq_ksplit_reduce_kernel` (`mmq_nb.cu:655`) adds the partials — the same split-K
   family as decode attention (chapter 05 §2.4).
 
 ```c
