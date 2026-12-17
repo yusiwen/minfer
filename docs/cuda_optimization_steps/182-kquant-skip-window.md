@@ -14,7 +14,7 @@
 > non-MatMul node; dispatch falls back to mode 1 (f32 written) in those cases; normal K-quant
 > `pp512` / 7B Q4_K_M remains green; no q8_0 regression. The existing `dead_write` refusal tests and
 > mutation evidence stay in place. No performance bar is claimed.
-> **Commit**: `698dbd8`. **Date**: 2026-12-17. **Box**: `dgxspark` (aarch64, GB10, sm_121), idle.
+> **Commit**: `bfa4c20`. **Date**: 2026-12-17. **Box**: `dgxspark` (aarch64, GB10, sm_121), idle.
 
 ## 1. Why the old proof was too loose
 
