@@ -13,6 +13,9 @@
 >
 > **Measurement stamp**: every number here is from the records listed in §8, taken on `dgxspark`
 > (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), on an idle device where the record says so.
+> The cross-GPU matrix in record [186](./cuda_optimization_steps/186-cross-gpu-matrix.md) is the
+> separately labelled exception: `nuc11` (x86_64, RTX A2000 sm_86 + RTX 2080 Ti sm_75, driver
+> 595.112.07, CUDA 12.8), with llama.cpp aligned to the spark binary build `ca3d5a3e1`.
 
 ## 1. Where the gap is
 
@@ -446,7 +449,15 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   [#1013](https://github.com/yusiwen/minfer/issues/1013) (closed) and its `kd == 8` follow-up
   [#1017](https://github.com/yusiwen/minfer/issues/1017) (closed).
 - Cross-GPU validation: [#1010](https://github.com/yusiwen/minfer/issues/1010) (open — validate the
-  #977/#1002 campaign on other CUDA GPU families).
+  #977/#1002 campaign on other CUDA GPU families). First matrix on nuc11 (RTX A2000 `sm_86`, RTX
+  2080 Ti `sm_75`, CUDA 12.8): record [186](./cuda_optimization_steps/186-cross-gpu-matrix.md).
+  A2000 beats llama on 0.6B Q8_0 (**1.0801× / 1.0968× / 1.1068×** at pp512/1024/2048); its
+  same-session bars read #1002 +2.03 %, #1005 +0.87 %, #1006 +3.46 % (first two below their GB10
+  bars, recorded). 2080 Ti resolves Turing (`mmq=false`), uses no panel/fusion/FA, and its f16
+  fallback is **0.0295–0.0947×** vs llama prefill and **0.4304×** at tg128. The matrix found
+  correctness blockers #1033–#1040 (q8_0 KV bytes, epilogue bitwise, A2000 split decode, Qwen3
+  full-context OOM, Turing test gating, 7B false OOM, Q4_0 raw-NB greedy divergence, partial-offload
+  long-prompt corruption), so #1010 is **not green**.
 - Non-raw prefill follow-up: [#1022](https://github.com/yusiwen/minfer/issues/1022) (phase 0 record
   [183](./cuda_optimization_steps/183-nonraw-prefill-baseline.md): Q5_K 0.266×, legacy 0.25–0.40×;
   phase 1 record [184](./cuda_optimization_steps/184-q5k-raw-decode.md): Q5_K raw-decode default-on
@@ -456,7 +467,11 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   [#1023](https://github.com/yusiwen/minfer/issues/1023) closed,
   [#1024](https://github.com/yusiwen/minfer/issues/1024) and
   [#1025](https://github.com/yusiwen/minfer/issues/1025) landed; [#1022](https://github.com/yusiwen/minfer/issues/1022)
-  complete).
+  complete). On A2000 (record [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)) the
+  default-on raw-NB cells are **Q5_K_M 0.9550×** (W_dsc 0.9763×, +2.23 %), **Q4_0 0.9899×, Q4_1
+  1.0250×, Q5_0 0.9556×, Q5_1 0.9626×**; measured only, no default change. Q4_0 raw-NB greedy
+  diverges on A2000 (#1039), 7B is blocked by the allocator false OOM (#1038), and the 2080 Ti
+  fallback is ~0.03× vs llama.
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
   [#865](https://github.com/yusiwen/minfer/issues/865).

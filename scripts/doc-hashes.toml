@@ -48,6 +48,13 @@ reason = "the CUDA backend port's reference build: the port record, the MMQ anal
 
 [[exempt]]
 
+hash = "ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc"
+kind = "foreign"
+source = "llama.cpp"
+reason = "full hash of the llama.cpp binary build the CUDA campaign compared against; record 186 names it to distinguish the measured binary from the later 184f65360 source HEAD"
+
+[[exempt]]
+
 hash = "c479922ac"
 kind = "foreign"
 source = "llama.cpp"
