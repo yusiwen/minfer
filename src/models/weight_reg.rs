@@ -207,6 +207,21 @@ pub(crate) fn register_cuda_weight(
             if q4k_dsc {
                 cuda.register_weight_q4k_dsc(reg_name, data, od, id);
             }
+            // #1022 phase 1: the same r59 W_dsc plane for raw Q5_K weights
+            // (Q5_K raw-NB kernel, opt-in `MINFER_MMQ_Q5K_DSC`). The plane is
+            // useful only when the Q5_K raw arm is enabled; its payload is
+            // exactly od * (id/256) * 176 bytes (the 176-byte Q5_K block).
+            if ttype == TensorType::Q5_K
+                && crate::config::get().mmq_q5k_nb
+                && crate::config::get().mmq_q5k_dsc
+                && crate::config::get().mmq_raw_nb
+                && crate::config::get().mmq_a_transpose
+                && od % 2 == 0
+                && id % 256 == 0
+                && data.len() == od * (id / 256) * 176
+            {
+                cuda.register_weight_q5k_dsc(reg_name, data, od, id);
+            }
             if clear_nb_bt_only {
                 cuda.clear_mmq_nb_bt_only();
             }

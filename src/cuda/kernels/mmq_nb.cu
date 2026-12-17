@@ -285,7 +285,7 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_kernel(
 // (chunk-major, 16-B cp.async stream) instead of decoding them in-staging
 // (get_scale_min_k4 + 2 h2f per (chunk, od-row) — the r58 spec's one real
 // q4_K staging-ALU residual). DSC=false keeps the scalar decode verbatim.
-template <int KDR, bool DSC>
+template <int KDR, bool DSC, bool Q5K = false>
 __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ W_dsc,
     const uint8_t* __restrict__ qa8g,
@@ -303,13 +303,23 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     // restructure: fragments, operand values and accumulation order are
     // unchanged, so results are bitwise identical to the single-buffer
     // kernel.
+    // #1022 phase 1: Q5K=true decodes the 176-byte Q5_K block: the 4-bit qs
+    // plane is the same 128 B/row raw layout, qh adds one 32 B/row high-bit
+    // plane, and the B-fragment decode ORs the high bit into the int8 q
+    // before the same m16n8k32 MMA. Scales/mins stay the 6-bit K-quant
+    // encoding read by get_scale_min_k4; no extra resident weight plane.
+    constexpr int BBLK = Q5K ? 176 : 144;
+    constexpr int QSOFF = Q5K ? 48 : 16;
+    constexpr int QHB = Q5K ? MMQ_NBJ * 32 : 0;
     constexpr size_t BUF = (size_t)KDR * MMQ_NBI * 32      // qa8
                          + (size_t)KDR * MMQ_NBI * 4       // sda_q
                          + (size_t)MMQ_NBJ * 128           // qb_raw
+                         + (size_t)QHB                     // qh_raw (Q5_K only)
                          + (size_t)8 * MMQ_NBJ * 8;        // sds
     uint8_t* qa8;
     uint32_t* sda_q;
     uint8_t* qb_raw;
+    uint8_t* qh_raw;
     float2* sds;
 
     const int warp = threadIdx.x >> 5;
@@ -353,8 +363,8 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                 const int j = j0 + jj;                                         \
                 uint4 v = make_uint4(0, 0, 0, 0);                              \
                 if (j < od && sb < nsb)                                        \
-                    v = *(const uint4*)(W + (size_t)j * ((size_t)nsb * 144)    \
-                        + (size_t)sb * 144 + 16 + (size_t)c8 * 16);            \
+                    v = *(const uint4*)(W + (size_t)j * ((size_t)nsb * BBLK)   \
+                        + (size_t)sb * BBLK + QSOFF + (size_t)c8 * 16);        \
                 /* doc 99 P1 XOR swizzle (the A-plane r22 trick applied to  */\
                 /* B): rows are 128 B = the full 32-bank span, so unswizzled*/\
                 /* rows alias the same banks and the compute's 8-row reads  */\
@@ -363,6 +373,21 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                 /* read applies the same XOR, so the bytes are unchanged.   */\
                 *(uint4*)(qb_raw + (size_t)jj * 128                            \
                           + (size_t)(c8 ^ (jj & 7)) * 16) = v;                 \
+            }                                                                  \
+            if (Q5K) {                                                         \
+                for (int off = threadIdx.x; off < MMQ_NBJ * 2;                 \
+                     off += blockDim.x) {                                      \
+                    const int jj = off >> 1, c16 = off & 1;                    \
+                    const int j = j0 + jj;                                     \
+                    uint4 v = make_uint4(0, 0, 0, 0);                          \
+                    if (j < od && sb < nsb)                                    \
+                        v = *(const uint4*)(W + (size_t)j                        \
+                                            * ((size_t)nsb * BBLK)               \
+                                            + (size_t)sb * BBLK + 16            \
+                                            + (size_t)c16 * 16);                \
+                    *(uint4*)(qh_raw + (size_t)jj * 32                         \
+                              + (size_t)c16 * 16) = v;                         \
+                }                                                              \
             }                                                                  \
         }                                                                      \
         /* ---- B: SDS per-(chunk, od-row) rank-1 rescale terms ---- */        \
@@ -389,14 +414,39 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                     full);                                                     \
             }                                                                  \
             gemm_cp_commit();                                                  \
+        } else if (Q5K) {                                                      \
+        /* #1022: 256 threads cover 128 rows x 8 chunks; thread t owns row     \
+         * r = t & 127 and chunks kd = (t >> 7) + 2i. All of them share the    \
+         * same 256-k super-block, so load d/dmin and the 12-byte scale header \
+         * once per row instead of once per (chunk, row). */                   \
+        const int r = threadIdx.x & (MMQ_NBJ - 1);                             \
+        const int kg = threadIdx.x / MMQ_NBJ;                                  \
+        const int j = j0 + r;                                                  \
+        const int sb = ((kt) * KDR) >> 3;                                      \
+        if (j < od && sb < nsb) {                                              \
+            const uint8_t* blk = W + (size_t)j * ((size_t)nsb * BBLK)         \
+                + (size_t)sb * BBLK;                                           \
+            const float d = h2f(*(const uint16_t*)blk);                        \
+            const float dmin = h2f(*(const uint16_t*)(blk + 2));               \
+            const uint8_t* scp = blk + 4;                                      \
+            for (int kd = kg; kd < KDR; kd += 2) {                             \
+                uint8_t sc, m;                                                 \
+                get_scale_min_k4(kd, scp, &sc, &m);                            \
+                sds[(size_t)kd * MMQ_NBJ + r] =                                \
+                    make_float2(d * (float)sc, -(dmin * (float)m));            \
+            }                                                                  \
+        } else {                                                               \
+            for (int kd = kg; kd < KDR; kd += 2)                               \
+                sds[(size_t)kd * MMQ_NBJ + r] = make_float2(0.0f, 0.0f);       \
+        }                                                                      \
         } else {                                                               \
         for (int x = threadIdx.x; x < MMQ_NBJ * KDR; x += blockDim.x) {        \
             const int r = x % MMQ_NBJ, kd = x / MMQ_NBJ;                       \
             const int j = j0 + r, c = (kt) * KDR + kd;                         \
             float dv = 0.0f, mv = 0.0f;                                        \
             if (j < od && c < nchunk) {                                        \
-                const uint8_t* blk = W + (size_t)j * ((size_t)nsb * 144)       \
-                    + (size_t)(c >> 3) * 144;                                  \
+                const uint8_t* blk = W + (size_t)j * ((size_t)nsb * BBLK)      \
+                    + (size_t)(c >> 3) * BBLK;                                 \
                 const float d = h2f(*(const uint16_t*)blk);                    \
                 const float dmin = h2f(*(const uint16_t*)(blk + 2));           \
                 uint8_t sc, m;                                                 \
@@ -432,7 +482,8 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     qa8 = dbuf ? mmq_nb_sh + (size_t)(kt_lo & 1) * BUF : mmq_nb_sh;
     sda_q = reinterpret_cast<uint32_t*>(qa8 + KDR * MMQ_NBI * 32);
     qb_raw = reinterpret_cast<uint8_t*>(sda_q + KDR * MMQ_NBI);
-    sds = reinterpret_cast<float2*>(qb_raw + MMQ_NBJ * 128);
+    qh_raw = qb_raw + MMQ_NBJ * 128;
+    sds = reinterpret_cast<float2*>(qh_raw + QHB);
     RAW_STAGE_NB_BT(kt_lo);
 
     for (int kt = kt_lo; kt < kt_hi; ++kt) {
@@ -443,7 +494,8 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                 qa8 = nb;
                 sda_q = reinterpret_cast<uint32_t*>(qa8 + KDR * MMQ_NBI * 32);
                 qb_raw = reinterpret_cast<uint8_t*>(sda_q + KDR * MMQ_NBI);
-                sds = reinterpret_cast<float2*>(qb_raw + MMQ_NBJ * 128);
+                qh_raw = qb_raw + MMQ_NBJ * 128;
+                sds = reinterpret_cast<float2*>(qh_raw + QHB);
                 RAW_STAGE_NB_BT(kt + 1);
             }
         } else if (kt > kt_lo) {
@@ -458,7 +510,8 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
         qa8 = dbuf ? mmq_nb_sh + (size_t)(kt & 1) * BUF : mmq_nb_sh;
         sda_q = reinterpret_cast<uint32_t*>(qa8 + KDR * MMQ_NBI * 32);
         qb_raw = reinterpret_cast<uint8_t*>(sda_q + KDR * MMQ_NBI);
-        sds = reinterpret_cast<float2*>(qb_raw + MMQ_NBJ * 128);
+        qh_raw = qb_raw + MMQ_NBJ * 128;
+        sds = reinterpret_cast<float2*>(qh_raw + QHB);
         if (DSC) {
             if (dbuf && kt + 1 < kt_hi) gemm_cp_wait1(); else gemm_cp_wait0();
         }
@@ -504,8 +557,21 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                     const uint32_t* q0 = (const uint32_t*)(qs0 + lm3 * 4);
                     const uint32_t* q1 = (const uint32_t*)(qs1 + lm3 * 4);
                     uint32_t v0 = *q0, v1 = *q1;
-                    b[nh][0] = (int)(is_hi ? ((v0 >> 4) & M) : (v0 & M));
-                    b[nh][1] = (int)(is_hi ? ((v1 >> 4) & M) : (v1 & M));
+                    uint32_t hm0 = 0, hm1 = 0;
+                    if (Q5K) {
+                        // Q5_K qh byte l carries the high bit for subblock sg
+                        // at bit sg; the qs0/qs1 byte positions are the same
+                        // l offsets as in the qs plane, so fold the bit into
+                        // the per-byte int8 q (0..15 | 16) before the MMA.
+                        const uint32_t qh0 = *(const uint32_t*)(qh_raw
+                            + (size_t)jj * 32 + (size_t)lm3 * 4);
+                        const uint32_t qh1 = *(const uint32_t*)(qh_raw
+                            + (size_t)jj * 32 + 16 + (size_t)lm3 * 4);
+                        hm0 = ((qh0 >> sg) & 0x01010101u) << 4;
+                        hm1 = ((qh1 >> sg) & 0x01010101u) << 4;
+                    }
+                    b[nh][0] = (int)((is_hi ? ((v0 >> 4) & M) : (v0 & M)) | hm0);
+                    b[nh][1] = (int)((is_hi ? ((v1 >> 4) & M) : (v1 & M)) | hm1);
                 }
             }
             int clow[4][2][4];
@@ -603,7 +669,9 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     const uint8_t* sdag, float* c, int nt, int od, int id, int nchunk,
     cudaStream_t stream, int kd, float* cpart, int ksplit
 ) {
-    (void)type_id;
+    // #1022 phase 1: type_id 6 selects the Q5_K raw-decode arm; type 5 keeps
+    // the original Q4_K arm (and its W_dsc plane). Other ids never enter here.
+    const bool q5k = (type_id == 6);
     if (kd != 8) return 0;
     if (qa8g == 0 || sdag == 0) return 0;
     // doc 91: the second staging buffer set only for the M-starved regime
@@ -624,6 +692,7 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     const int smem = (dbuf_smem ? 2 : 1) * (8 * MMQ_NBI * 32   // qa8
                    + 8 * MMQ_NBI * 4    // sda_q (one uint32 per token)
                    + MMQ_NBJ * 128      // qb_raw
+                   + (q5k ? MMQ_NBJ * 32 : 0)  // qh_raw (Q5_K only)
                    + 8 * MMQ_NBJ * 8);  // sds (float2 = 8B)
     dim3 grid((nt + MMQ_NBI - 1) / MMQ_NBI, (od + MMQ_NBJ - 1) / MMQ_NBJ, ks);
     // r59: DSC is a template constant, so each instantiation keeps only its
@@ -634,12 +703,27 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     // `cudaGetLastError()` here, which treated ANY latch (from anywhere) as
     // "smem/reg cap" and discarded the error code and its origin.
     const char* const kname =
-        dsc ? "mmq_raw_nb_bt_kernel<8,true>" : "mmq_raw_nb_bt_kernel<8,false>";
-    const void* kfn = dsc ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, true>)
-                          : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false>);
+        q5k ? (dsc ? "mmq_raw_nb_bt_kernel<8,true,true>"
+                   : "mmq_raw_nb_bt_kernel<8,false,true>")
+            : (dsc ? "mmq_raw_nb_bt_kernel<8,true>" : "mmq_raw_nb_bt_kernel<8,false>");
+    const void* kfn =
+        q5k ? (dsc ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, true, true>)
+                   : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, true>))
+            : (dsc ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, true>)
+                   : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false>));
     if (!minfer_smem_optin("attr:mmq_raw_nb_bt", kname, kfn, smem)) return 0;
     minfer_launch_prelude("launch:mmq_raw_nb_bt", kname);
-    if (dsc) {
+    if (q5k && dsc) {
+        mmq_raw_nb_bt_kernel<8, true, true><<<grid, 256,
+                                              minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
+                                              stream>>>(w, w_dsc, qa8g, sdag, c, nt, od, id,
+                                                        nchunk, cpart, ks);
+    } else if (q5k) {
+        mmq_raw_nb_bt_kernel<8, false, true><<<grid, 256,
+                                               minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
+                                               stream>>>(w, w_dsc, qa8g, sdag, c, nt, od, id,
+                                                         nchunk, cpart, ks);
+    } else if (dsc) {
         mmq_raw_nb_bt_kernel<8, true><<<grid, 256,
                                         minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
                                         stream>>>(w, w_dsc, qa8g, sdag, c, nt, od, id, nchunk,
@@ -704,5 +788,7 @@ extern "C" void minfer_prewarm_mmq_nb_kernels(void) {
     cudaFuncAttributes a;
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, true>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false>));
+    MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, true>));
+    MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, true, true>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_kernel<8>));
 }

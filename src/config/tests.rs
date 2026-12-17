@@ -90,6 +90,8 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
         "MINFER_MMQ_Q6K_NB",
         "MINFER_Q6K_DPL",
         "MINFER_MMQ_A_FUSE",
+        "MINFER_MMQ_Q5K_NB",
+        "MINFER_MMQ_Q5K_DSC",
         "MINFER_Q6K_PF",
         "MINFER_NO_FLASH",
         "MINFER_NO_RMS_256",
@@ -116,6 +118,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
             && d.mmq_raw_nb
             && d.mmq_a_transpose
             && d.mmq_q6k_nb
+            && d.mmq_q5k_nb
             && d.q6k_dpl
             && d.q6k_prefetch
             && d.flash_attn
@@ -123,6 +126,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
     );
     assert_eq!(d.mmq_a_fuse, 2);
     assert_eq!(d.mmq_raw_kd, 8);
+    assert!(!d.mmq_q5k_dsc);
     assert_eq!(d.mmq_ksplit_target, None);
     assert!(!d.mv_mma && d.mv_mma_nsg.is_none() && d.mv_mma_nt.is_none());
     assert!(!d.weight_copy && !d.disable_mps && !d.disable_cuda);
@@ -134,6 +138,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
     std::env::set_var("MINFER_MMQ_RAW_NB", "0");
     std::env::set_var("MINFER_MMQ_A_TRANSPOSE", "0");
     std::env::set_var("MINFER_MMQ_Q6K_NB", "0");
+    std::env::set_var("MINFER_MMQ_Q5K_NB", "0");
     std::env::set_var("MINFER_Q6K_DPL", "0");
     std::env::set_var("MINFER_Q6K_PF", "0");
     std::env::set_var("MINFER_MMQ_A_FUSE", "1");
@@ -146,6 +151,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
             && !c.mmq_raw_nb
             && !c.mmq_a_transpose
             && !c.mmq_q6k_nb
+            && !c.mmq_q5k_nb
             && !c.q6k_dpl
             && !c.q6k_prefetch,
         "each on-unless-0 gate opts out on \"0\""
@@ -153,6 +159,10 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
     assert_eq!(c.mmq_a_fuse, 1);
     assert_eq!(c.mmq_raw_kd, 12);
     assert_eq!(c.mmq_ksplit_target, Some(512));
+    std::env::set_var("MINFER_MMQ_Q5K_DSC", "1");
+    let c_dsc = EngineConfig::from_env();
+    assert!(c_dsc.mmq_q5k_dsc, "Q5_K W_dsc plane is an explicit opt-in");
+    std::env::remove_var("MINFER_MMQ_Q5K_DSC");
 
     // The inverted flags: the `NO_*` spelling turns the optimisation off.
     std::env::set_var("MINFER_NO_FLASH", "1");
