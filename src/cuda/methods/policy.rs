@@ -68,6 +68,12 @@ impl CudaState {
     /// non-output producer; a node outside it falls back to mode 1 (which
     /// writes the f32 output) even when this method returns 2. The dead-write
     /// guards remain the loud backstop for any residual window violation.
+    ///
+    /// #1017: the Q4_K NB transposed consumer path exists only at
+    /// `mmq_raw_kd == 8`; at any other `MINFER_MMQ_RAW_KD` the Q4_K consumer
+    /// drops to native requantize and would hit the `dead_write` refusal, so
+    /// mode 2 degrades to mode 1 globally. The Q6_K path does not read that
+    /// knob; this conservative gate also covers it when the override is set.
     pub fn mmq_a_fuse_mode(&self) -> u8 {
         let cfg = crate::config::get();
         if !(self.mmq_active()
@@ -86,7 +92,11 @@ impl CudaState {
         // r60: mode 2 additionally requires the NB-BT-only weight mix (see
         // `nb_bt_only`) — a mixed-quant model degrades to mode 1 regardless
         // of how mode 2 was requested (default or explicit "2").
+        // #1017: Q4_K's NB transposed consumer path requires kd == 8; any other
+        // raw kd sends the consumer to native requantize, which the dead_write
+        // guard refuses, so the skip-write mode must degrade up front.
         let mode2_possible = requested == 2
+            && cfg.mmq_raw_kd == 8
             && !Self::no_prefill_gemm()
             && self.nb_bt_only.load(std::sync::atomic::Ordering::Relaxed);
         match requested {

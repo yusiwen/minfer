@@ -6,6 +6,9 @@
 //! weights, and a producer that is not a graph output. These gates exercise
 //! the backend map and the dispatch sentinel: only the strict window skips the
 //! f32 write; every rejected shape falls back to mode 1, which writes it.
+//! #1017 adds the Q4_K NB consumer-path prerequisite: mode 2 also requires
+//! `mmq_raw_kd == 8`, and a kd=4 prefill must fall back to mode 1 instead of
+//! hitting the dead-write refusal.
 
 use super::*;
 use crate::config::EngineConfig;
@@ -464,4 +467,117 @@ fn kquant_dispatch_falls_back_to_mode1_outside_the_strict_window() {
             "{shape:?}: SwiGLU f32 output is untouched only on the skip window"
         );
     }
+}
+
+/// #1017: mode 2's Q4_K NB consumer path exists only at `mmq_raw_kd == 8`.
+/// Any other `MINFER_MMQ_RAW_KD` must degrade the global mode to 1 so the
+/// producer writes the f32 output the native Q4_K fallback re-quantizes.
+#[test]
+fn kquant_mode2_requires_raw_kd_8() {
+    let Some(cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    if !cb.state.mmq_active() {
+        eprintln!("skipping: device tier has no MMQ");
+        return;
+    }
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let _nbt = NbBtGuard::mode2();
+    let base = kquant_base_cfg();
+    for (kd, want) in [(8i32, 2u8), (4, 1), (12, 1)] {
+        let mut cfg = base.clone();
+        cfg.mmq_raw_kd = kd;
+        assert_eq!(
+            crate::config::with_config(cfg, || cb.state.mmq_a_fuse_mode()),
+            want,
+            "MINFER_MMQ_RAW_KD={kd}"
+        );
+    }
+}
+
+/// #1017: execute the actual producer + Q4_K consumer pair at kd=4. Before the
+/// gate fix the producer skips the f32 write while the consumer falls to
+/// native requantize, which the dead-write guard refuses; after the fix the
+/// producer falls back to mode 1 and the pair succeeds. The kd=8 control keeps
+/// the mode-2 skip path and the NB consumer.
+#[test]
+fn kquant_kd4_prefill_falls_back_to_mode1_without_dead_write_refusal() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    if !cb.state.mmq_active() {
+        eprintln!("skipping: device tier has no MMQ");
+        return;
+    }
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let _nbt = NbBtGuard::mode2();
+    let d = 512usize;
+    let nt = 16usize;
+    let od = 32usize;
+    let e = sentinel(d * nt);
+    let out_e = sentinel(od * nt);
+    let (g, rn) = build_rms(&mut cb, Shape::Good, "kq_kd_pair", d, nt, od);
+    let m = g
+        .nodes
+        .iter()
+        .find(|n| n.src.contains(&rn) && matches!(n.op, crate::graph::ops::Op::MatMul { .. }))
+        .expect("the good window has a MatMul consumer")
+        .id;
+    assert!(cb.fused_a_kquant_skip_ok(rn));
+
+    let xb = cb.alloc_buffer(d * nt);
+    let mid = cb.alloc_buffer(d * nt);
+    let out = cb.alloc_buffer(od * nt);
+    let mut cfg8 = kquant_base_cfg();
+    cfg8.mmq_raw_kd = 8;
+    let mut cfg4 = kquant_base_cfg();
+    cfg4.mmq_raw_kd = 4;
+
+    assert_eq!(
+        crate::config::with_config(cfg8.clone(), || cb.kquant_producer_mode(rn)),
+        2,
+        "kd=8 keeps the strict-window mode 2"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg4.clone(), || cb.kquant_producer_mode(rn)),
+        1,
+        "kd=4 must decline mode 2 for the kd==8 consumer path"
+    );
+
+    // Control: kd=8 keeps the skip; the Q4_K NB consumer hits the mode-2 cache.
+    cb.write_host(xb, &vec![1.0f32; d * nt]).unwrap();
+    cb.write_host(mid, &e).unwrap();
+    cb.write_host(out, &out_e).unwrap();
+    cb.state.clear_mmq_cache();
+    let r8 = crate::config::with_config(cfg8, || {
+        cb.exec_ids(&g.nodes[rn], &[xb], mid, None)?;
+        cb.exec_ids(&g.nodes[m], &[mid], out, None)
+    });
+    assert!(r8.is_ok(), "kd=8 mode-2 pair failed: {r8:?}");
+    cb.synchronize();
+    let mid8 = cb.copy_to_host(mid).unwrap();
+    assert!(
+        same_bits(&mid8, &e),
+        "kd=8 mode 2 must leave the producer f32 output untouched"
+    );
+
+    // Regression: kd=4 must fall back to mode 1, write the f32 output, and let
+    // the Q4_K consumer take the native requantize path without a dead-write
+    // refusal.
+    cb.write_host(mid, &e).unwrap();
+    cb.write_host(out, &out_e).unwrap();
+    cb.state.clear_mmq_cache();
+    let r4 = crate::config::with_config(cfg4, || {
+        cb.exec_ids(&g.nodes[rn], &[xb], mid, None)?;
+        cb.exec_ids(&g.nodes[m], &[mid], out, None)
+    });
+    assert!(r4.is_ok(), "kd=4 mode-1 fallback pair failed: {r4:?}");
+    cb.synchronize();
+    let mid4 = cb.copy_to_host(mid).unwrap();
+    assert!(
+        !same_bits(&mid4, &e),
+        "kd=4 mode 1 must write the producer f32 output"
+    );
 }
