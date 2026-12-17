@@ -166,9 +166,10 @@ call `record_mmq_cache_swz`. The new cache record sets `qa_swz`, `key_swz`, `a_s
 - **The launch-site audit sees every new `<<<`.** The two new kernels add two sites to
   `tests/fixtures/cuda_launch_sites.tsv`; the static audit, the fixture check and the driver entries
   cover both, and no header gained a launch site. The optional `#162` forced-failure device gate is
-  currently red on a pre-existing wide-arm site-token mismatch
+  red at this record on a pre-existing wide-arm site-token mismatch
   ([#1007](https://github.com/yusiwen/minfer/issues/1007)), independent of this change; the claim
-  here is the source audit plus fixture check, not that device gate.
+  here is the source audit plus fixture check, not that device gate. #1007 later fixed it; both the
+  #162 and #147 wide-token gates are green on current master.
 
 ## 4. Verification
 
@@ -199,9 +200,9 @@ call `record_mmq_cache_swz`. The new cache record sets `qa_swz`, `key_swz`, `a_s
   removed prepass launches.
 - **Launch-site and layout gates**: `scripts/check_cuda_launch_returns.py --check-fixture` reports all
   146 sites; `cargo fmt`, `cargo check --features cuda --lib --tests` and the doc gates are run in the
-  PR. The optional `#162` device gate remains red on the pre-existing
-  [#1007](https://github.com/yusiwen/minfer/issues/1007) (it fails before reaching the two new
-  sites), so this record does not claim that gate.
+  PR. The optional `#162` device gate was red at this record on the pre-existing
+  [#1007](https://github.com/yusiwen/minfer/issues/1007), so this record does not claim that gate;
+  #1007 later fixed it (the two new sites were reached and passed before the stale wide-arm site).
 
 ## 5. Results
 
