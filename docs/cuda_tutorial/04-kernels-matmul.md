@@ -372,7 +372,7 @@ gain class, same ceiling.
 
 Here is the section to bookmark: every MatMul-shaped node reaches the same
 match arm, and the arm hands everything to one function. The
-`Op::MatMul` arm (`src/graph/cuda_backend.rs:1901`), abridged to the calls that matter:
+`Op::MatMul` arm (`src/graph/cuda_backend.rs:1984`), abridged to the calls that matter:
 
 ```rust
 Op::MatMul { transpose_b } => {
@@ -721,7 +721,7 @@ diverge.
 
 The default prefill path (`nt ≥ 9`, `mmq_active()`, `MINFER_MMQ` unset) is
 the campaign's flagship: the int8 MMQ GEMM, promoted default-on at r60 after
-measuring **1.080× vs llama.cpp on 7B Q4_K_M** (`docs/CUDA_OPTIMIZATION.md:150`, the r60 promotion row;
+measuring **1.080× vs llama.cpp on 7B Q4_K_M** (`docs/CUDA_OPTIMIZATION.md:151`, the r60 promotion row;
 P6). Its anatomy is a whole reference doc, and
 the tutorial's policy is to link, not re-explain — but you should recognize
 its pieces in a profile:

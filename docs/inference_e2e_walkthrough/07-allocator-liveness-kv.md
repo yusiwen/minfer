@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `7693bbb` (2026-12-17).
+> Lines verified at `698dbd8` (2026-12-17).
 
 ## 1. Background — where this stage sits
 
@@ -946,7 +946,7 @@ logits off by **21.79** (`COMPUTE-GRAPH-DESIGN.md` deviation 22). The fix is
 excerpt 2: call `topo_order()?` purely to reject cycles, then compute
 liveness over `0..n_nodes` — the order the scheduler actually runs. (Small
 forensics note: the doc comment on `topo_order` still says "used by the
-allocator" (`graph/mod.rs:346`) — a stale leftover; `GraphAllocator` (`alloc.rs:107`) is
+allocator" (`graph/mod.rs:349`) — a stale leftover; `GraphAllocator` (`alloc.rs:107`) is
 authoritative.)
 
 **Bug 2b — input buffers are never freed.** Same fix series, complementary

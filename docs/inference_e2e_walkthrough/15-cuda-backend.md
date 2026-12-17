@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `7693bbb` (2026-12-17).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `698dbd8` (2026-12-17).
 
 ## 1. Background — where this stage sits
 
@@ -901,7 +901,7 @@ counter per key), and `capturing` (an open capture window, closed by
 `synchronize`):
 
 ```rust
-// src/graph/cuda_backend.rs:663 (`graph_replay_step`) (abridged)
+// src/graph/cuda_backend.rs:743 (`graph_replay_step`) (abridged)
 let key = (uid, range);
 if let Some(pos) = self.graph_execs
     .iter().position(|g| g.uid == uid && g.range == range)
@@ -965,11 +965,11 @@ Every line answers a "what could go wrong":
   stream and capture runs in `cudaStreamCaptureModeThreadLocal`, so another
   backend's stream work (the CPU-side fills of a mixed split boundary, another
   model slot's launches) cannot be recorded into this graph. `stream_guard`
-  survives as a `None`-returning shim (`cuda_backend.rs:760`) so the historical
+  survives as a `None`-returning shim (`cuda_backend.rs:840`) so the historical
   call sites read as the no-ops they now are.
 
 Closing the window happens in `synchronize` → `close_capture_or_sync`
-(`cuda_backend.rs:764`): end capture, **instantiate**, launch once so the
+(`cuda_backend.rs:844`): end capture, **instantiate**, launch once so the
 step still produces output, and cache the exec. If instantiate/launch fails, the
 recorded launches never executed —
 this step's outputs are undefined, and the code says so out loud (graphs
@@ -989,7 +989,7 @@ The pool mirrors Metal's (doc 14): a `Vec<CudaBuf>` plus a byte-length-matched
 free list. Two details are CUDA-specific:
 
 ```rust
-// src/graph/cuda_backend.rs:2669 (`alloc_buffer`) (alloc_buffer)
+// src/graph/cuda_backend.rs:2752 (`alloc_buffer`) (alloc_buffer)
 fn alloc_buffer(&mut self, size: usize) -> usize {
     let _sg = self.stream_guard(); // cudaMalloc syncs the device
     let bytes = size * 4;
@@ -1151,7 +1151,11 @@ story of §3.2.1.
   record says the guard "turns any window violation into a loud error
   instead of reading the unwritten buffer". The `nb_bt_only` flag
   (§3.2.2) degrades mode 2 to mode 1 *at load time* when the model's quant
-  mix makes skip-write unsound at all.
+  mix makes skip-write unsound at all. Since #1013 the skip decision is
+  also gated per node: `fused_a_kquant_skip` requires a non-output
+  producer, the direct/contiguous MatMul group, and CUDA Q4_K/Q6_K
+  consumers with registered weights; a node outside it falls back to
+  mode 1 and writes the f32 output (record 182).
 - **Positions and ids cross the host boundary as bit patterns.** The
   allocator fills I32 inputs as `f32::from_bits` (doc 07); the GPU never
   converts them on the host — `positions_i32` runs a tiny device kernel

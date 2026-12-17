@@ -578,8 +578,8 @@ Two layers of checks are deliberately *not* in `supports_op`:
 | `GetRows` + no meta | `gather_rows_f32_on_gpu` | the G3 tail-row gather |
 | `Add` / `Mul` | `add_f32` / `mul_f32` | input element counts must match |
 | `Silu` | `copy_d2d` if not aliased, then `silu_f32` in place | in-place alias rule |
-| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant transposed consumers the existing arm; plane OOM degrades mode 2 → 1 → unfused |
-| `RmsNorm` | prefill producer-fused `rms_norm_quant_swz` (q8_0 panel, mode 1) or `rms_norm_quant_nw`/`rms_norm_quant` (K-quant) → decode `rms_norm_quant_on_gpu` → `rms_norm` | prefill `n >= 16 && d % 256 == 0`; decode `n == 1 && d % 32 == 0 && !MINFER_NO_DECODE_A_FUSE`; all-q8_0 consumers use `fused_a_q80` |
+| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant transposed consumers the existing arm with mode 2 only inside `fused_a_kquant_skip`; plane OOM degrades mode 2 → 1 → unfused |
+| `RmsNorm` | prefill producer-fused `rms_norm_quant_swz` (q8_0 panel, mode 1) or `rms_norm_quant_nw`/`rms_norm_quant` (K-quant) → decode `rms_norm_quant_on_gpu` → `rms_norm` | prefill `n >= 16 && d % 256 == 0`; decode `n == 1 && d % 32 == 0 && !MINFER_NO_DECODE_A_FUSE`; all-q8_0 consumers use `fused_a_q80`, K-quant consumers take mode 2 only inside `fused_a_kquant_skip` |
 | `QkNorm` | `rms_norm` with `d = hd` over the flat `[nt*nh, hd]` view | `hd % 4 == 0`, nonzero, divides the element count |
 | `MatMul` | `matmul_f32_ptr_layout` + optional `add_bias_f32` | see the family table below |
 | `RoPE` | `copy_d2d` if not aliased, then `rope_f32` (neox) or `rope_f32_interleaved` (#735, selected by the node's `style`) | `hd` even |
@@ -672,7 +672,12 @@ it requires mode 2, no legacy prefill and no debug/trace/dump/live readers. The 
 MatMul in the immediately following nodes), and requires each consumer to be on CUDA with a q8_0
 weight and a registered pad48 plane, and the producer not to be a graph output. Any miss falls back
 to mode 1; the `dead_write` cache guards remain the same-window backstop. The analogous K-quant
-mode-2 window is audited in [#1013](https://github.com/yusiwen/minfer/issues/1013).
+mode-2 window is hardened in record
+[182](./cuda_optimization_steps/182-kquant-skip-window.md): `fused_a_kquant_skip` requires the
+producer not to be a graph output, the direct/contiguous MatMul group, and every consumer to be a
+CUDA, non-transposed Q4_K/Q6_K MatMul with `in_dim % 256 == 0` and a registered weight. The
+per-node effective mode falls back to mode 1 outside that set; the `dead_write` guards stay as the
+backstop. The adjacent `mmq_raw_kd` gap is [#1017](https://github.com/yusiwen/minfer/issues/1017).
 
 ### 4.5 Allocator and scheduler integration
 

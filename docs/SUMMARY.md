@@ -343,6 +343,7 @@
         - [179 — #1002: the q8_0 activation prepass fuses into RMSNorm and SwiGLU — pp2048 +5.8 %, prepass launches −75 %](./cuda_optimization_steps/179-q80-a-fuse-producers.md)
         - [180 — #1005: the q8_0 attention-output prepass fuses into the FA prefill — pp2048 +1.7 %, prepass launches 28 → 0 per pass](./cuda_optimization_steps/180-q80-attn-output-fusion.md)
         - [181 — #1006: the q8_0 producers skip the f32 output — pp2048 +7.8 %, the dead write is gone](./cuda_optimization_steps/181-q80-skip-f32.md)
+        - [182 — #1013: K-quant mode-2 skip-write window hardened — strict per-node gate, defensive](./cuda_optimization_steps/182-kquant-skip-window.md)
 
 # Sampling and Chat Templates
 

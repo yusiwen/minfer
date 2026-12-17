@@ -49,6 +49,8 @@ The f32 output buffer becomes memory **promised unread**. The promise is justifi
 
 Runtime degradation conditions stack on top of the static proof: any debug/trace reader present (`MINFER_GRAPH_DUMP` layer-0 node dump / `MINFER_DUMP_DIR` / `MINFER_TRACE` / viz live capture) or the legacy prefill GEMM enabled (its kernels read the f32 A directly under `MINFER_NO_PREFILL_GEMM=1`) → mode 2 **degrades to mode 1** (still taking r51's gains, just not skipping the write).
 
+> **Follow-up (#1013, landed after this record):** the §2.3 window conditions are now enforced per node by the backend's `fused_a_kquant_skip` map — direct/contiguous, same-CUDA Q4_K/Q6_K consumers with registered weights and a non-output producer — and mode 2 outside it falls back to mode 1. Record [182](./182-kquant-skip-window.md) carries the audit (no current model shape violates the window), tests and mutation evidence; the `dead_write` guards above remain the backstop.
+
 ## 3. Implementation
 
 ### 3.1 Design choices (why this shape and not another)
