@@ -146,7 +146,10 @@ raw-decode arm matches Q4_K/Q6_K's existing design and is the user-preferred dir
 
 **Phase 1 outcome**: record [184](./184-q5k-raw-decode.md) implemented the Q5_K raw-decode arm and
 reached the parity gate default-on (0.6B 1.0177×, 7B 1.0030×); the optional W_dsc plane exceeds
-(1.0813× / 1.0317×). Legacy formats remain phase 2 ([#1025](https://github.com/yusiwen/minfer/issues/1025)).
+(1.0813× / 1.0317×). **Phase 2 outcome**: record [185](./185-legacy-raw-decode.md) implemented the
+legacy raw-NB arm plus producer fusion/mode-2 skip; all four formats and 7B Q4_0 clear parity
+default-on (1.1707× / 1.1822× / 1.1351× / 1.1342× on 0.6B, 1.0444× on 7B Q4_0), closing
+[#1025](https://github.com/yusiwen/minfer/issues/1025).
 
 <- [182 · #1013: K-quant mode-2 skip-write window](./182-kquant-skip-window.md) · [Index](./index.md) ·
 [#1022](https://github.com/yusiwen/minfer/issues/1022) · [#1023](https://github.com/yusiwen/minfer/issues/1023)
