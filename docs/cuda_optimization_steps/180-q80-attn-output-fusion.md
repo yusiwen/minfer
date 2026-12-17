@@ -11,7 +11,7 @@
 > session, so the box was slower than its 25 561 session. Over two prefill passes
 > `quantize_q8_0_a_swz` fell **56 → 0**; the fused attention kernel reads 383.2 µs against the
 > 367.3 µs attention plus 52.0 µs prepass it replaces. The epilogue's own +15.9 µs is less than the
-> prepass it removes. The skip-f32 write remains [#1006](https://github.com/yusiwen/minfer/issues/1006).
+> prepass it removes. The skip-f32 write landed in [record 181](./181-q80-skip-f32.md).
 > **Bar**: [#1005](https://github.com/yusiwen/minfer/issues/1005) (opened 2026-12-16): bit-identical
 > (`cuda_prefill_mmq_parity` + the 134-token/40-token greedy check), full CUDA lib suite green;
 > `pp2048` ≥ +1 % over the record-179 binary on the same box/session, with the `attn_o` prepass
@@ -64,7 +64,7 @@ After the K/V loop a barrier guards the stage; the block's 256 threads walk the 
 chunks for each of the 128 token rows. A 32-value chunk computes its maximum, scale and packed q8
 bytes with the standalone prepass's exact arithmetic, then writes the payload and the scale at
 record 174's swizzled addresses for the `(128-token block, k-tile)` plane. The f32 output remains
-(mode 1); removing it is [#1006](https://github.com/yusiwen/minfer/issues/1006).
+(mode 1); removing it landed in [record 181](./181-q80-skip-f32.md).
 
 ### 2.2 The bank-padded f32 stage
 
@@ -240,8 +240,8 @@ and register inputs above are the resources the issue asked to report.
 - Windowed (map/span) attention: the fused epilogue is causal-only by construction, matching the
   gate. F32 KV is not the FA route. Mixed consumer groups and the MMQ q8_0-off policy keep the
   ordinary producer and prepass.
-- The f32 output is still written (mode 1); skipping it is
-  [#1006](https://github.com/yusiwen/minfer/issues/1006). The packed direct route and the staged
+- The f32 output was still written in #1005 (mode 1); skipping it landed in
+  [record 181](./181-q80-skip-f32.md). The packed direct route and the staged
   f16 route both keep the output.
 - No second GPU was measured; [#1010](https://github.com/yusiwen/minfer/issues/1010) tracks the
   cross-GPU validation of the q8_0 panel work. The kernel is plain CUDA (sm_121 measured here).
@@ -285,4 +285,4 @@ python3 scripts/check_doc_pins.py
    while short/window-refused prefills take the direct packed kernel. Both are fused; a launch
    census must name which instantiation ran, not just that the prepass is gone.
 
-<- [179 · #1002: the prepass fuses into RMSNorm and SwiGLU](./179-q80-a-fuse-producers.md) · [Index](./index.md)
+<- [179 · #1002: the prepass fuses into RMSNorm and SwiGLU](./179-q80-a-fuse-producers.md) · [Index](./index.md) · [181 · #1006: the q8_0 producers skip the f32 output](./181-q80-skip-f32.md) ->

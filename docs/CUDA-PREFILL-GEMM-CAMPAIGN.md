@@ -391,8 +391,9 @@ The ticket's P0–P4 phases and their records:
 | [176](./cuda_optimization_steps/176-q80-a-swz-portability.md) | portability | not GB10-specific (plain CUDA, sm_80+ floor, per-device KDR) |
 | [177](./cuda_optimization_steps/177-q80-remaining-room.md) | remaining room | GEMM at parity in instructions (0.982×); the rest is stalls; no GEMM lever left |
 | [178](./cuda_optimization_steps/178-q80-prepass-cost.md) | follow-up | the activation prepass is 12.06 ms per pass = **14.3 %** of the wall → **#1002** |
-| [179](./cuda_optimization_steps/179-q80-a-fuse-producers.md) | follow-up fusion | RMSNorm/SwiGLU write the plane: **pp2048 +5.8 % → 25 561 tok/s**, prepass launches 110 → 28 per pass; attention/skip-f32 are #1005/#1006 |
-| [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) | follow-up fusion | attention output writes the plane: **pp2048 +1.7 % same-session → 25 390 tok/s**, prepass launches 28 → 0 per pass; skip-f32 is #1006 |
+| [179](./cuda_optimization_steps/179-q80-a-fuse-producers.md) | follow-up fusion | RMSNorm/SwiGLU write the plane: **pp2048 +5.8 % → 25 561 tok/s**, prepass launches 110 → 28 per pass; attention landed in 180, skip-f32 in 181 |
+| [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) | follow-up fusion | attention output writes the plane: **pp2048 +1.7 % same-session → 25 390 tok/s**, prepass launches 28 → 0 per pass; skip-f32 landed in 181 |
+| [181](./cuda_optimization_steps/181-q80-skip-f32.md) | follow-up fusion | q8_0 producers skip the f32 output: **pp2048 +7.8 % same-session → 27 387 tok/s**, ~1.50 GiB/pass dead f32 write removed; RMSNorm/SwiGLU/attention all skip |
 
 Final same-session comparison (`pp2048`, 0.6B Q8_0): **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM
 is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cycles 562 887 against llama's
@@ -400,10 +401,13 @@ is **1.04× faster** than llama.cpp (campaign start: 2.41× slower). `attn_q` cy
 [#1002](https://github.com/yusiwen/minfer/issues/1002), fused the activation prepass into RMSNorm and
 SwiGLU (record [179](./cuda_optimization_steps/179-q80-a-fuse-producers.md)): same-session `pp2048`
 **24 170 → 25 561 tok/s** (+5.8 %), with attention and the skip-f32 write handed off to #1005/#1006.
+Both follow-ups have now landed: attention in record 180 and skip-f32 in record 181.
 The attention follow-up landed in [record 180](./cuda_optimization_steps/180-q80-attn-output-fusion.md):
 same-session `pp2048` **24 970 → 25 390 tok/s** (+1.7 %), and the last 28
-`quantize_q8_0_a_swz` launches per pass are gone; the skip-f32 write remains
-[#1006](https://github.com/yusiwen/minfer/issues/1006).
+`quantize_q8_0_a_swz` launches per pass are gone. The skip-f32 follow-up landed in
+[record 181](./cuda_optimization_steps/181-q80-skip-f32.md): same-session `pp2048`
+**25 413 → 27 387 tok/s** (+7.77 %), with RMSNorm/SwiGLU/attention producer kernels saving 10.91 ms
+over two passes (nsys) and the f32 output buffers no longer written.
 
 ## 7. Tickets and records
 
@@ -423,7 +427,9 @@ same-session `pp2048` **24 970 → 25 390 tok/s** (+1.7 %), and the last 28
   record 179; +5.8 % pp2048**), with the remaining attention and skip-f32 work in
   [#1005](https://github.com/yusiwen/minfer/issues/1005) (**closed — attention-output fusion landed,
   record 180; +1.7 % same-session pp2048**) and
-  [#1006](https://github.com/yusiwen/minfer/issues/1006) (skip-f32, open).
+  [#1006](https://github.com/yusiwen/minfer/issues/1006) (**closed — f32 skip landed, record 181;
+  +7.77 % same-session pp2048**), with the K-quant mode-2 window audit in
+  [#1013](https://github.com/yusiwen/minfer/issues/1013).
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
   [#865](https://github.com/yusiwen/minfer/issues/865).
@@ -435,7 +441,7 @@ same-session `pp2048` **24 970 → 25 390 tok/s** (+1.7 %), and the last 28
   → 131 → 132 → 133 → 134 → 135 → 136 → 137 → 138 → 139 → 140 → [141](./cuda_optimization_steps/141-loop-step0-anchor.md)
   → 142 → 143 → [144](./cuda_optimization_steps/144-gemm-instruction-mix.md) → 145 → 146 → 147 → 148 → 149 →
   150 → 151 → 152 → 153 → 154 → 155 → 156 → 157 → 158 → 159 → 160 → 161 → 162 → 163 → 164 → 165 → 166 →
-  167 → 168 → 169 → 170 → 171 → 172 → 173 → 174 → 175 → 176 → 177 → 178 → 179 → 180.
+  167 → 168 → 169 → 170 → 171 → 172 → 173 → 174 → 175 → 176 → 177 → 178 → 179 → 180 → 181.
 
 ## 8. How these numbers were taken
 
