@@ -655,14 +655,24 @@ read could hide from the ledger.
 The q8_0 panel producers are a separate arm (#1002): `ComputeGraph::fused_a_is_q80_only` allows
 `rms_norm_quant_swz` / `swiglu_quant_swz` and, since [#1005](https://github.com/yusiwen/minfer/issues/1005),
 the causal attention prefill's `Q8OUT` epilogue only when every consumer is a Q8_0 MatMul. They
-write record 174's `qa8`/`sda` plane while keeping the f32 output (mode 1), and the following panel
-GEMM consumes the plane through the `MmqCache`; a mixed consumer group stays unfused. The attention
-epilogue adds the plane from a bank-padded f32 stage in the freed K/V shared memory: causal f16 KV
-runs it directly, and causal packed q8_0 KV runs it directly on the per-tile route or after the
-once-per-layer f16 staging route; windowed prefill keeps the ordinary path. The no-f32 variant is
-[#1006](https://github.com/yusiwen/minfer/issues/1006). Record
+write record 174's `qa8`/`sda` plane, and the following panel GEMM consumes the plane through the
+`MmqCache`; a mixed consumer group stays unfused. The attention epilogue adds the plane from a
+bank-padded f32 stage in the freed K/V shared memory: causal f16 KV runs it directly, and causal
+packed q8_0 KV runs it directly on the per-tile route or after the once-per-layer f16 staging route;
+windowed prefill keeps the ordinary path. Record
 [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) carries the bank-conflict and
 shared-memory measurements.
+
+Since [#1006](https://github.com/yusiwen/minfer/issues/1006), the same producers can also skip their
+f32 output write (record [181](./cuda_optimization_steps/181-q80-skip-f32.md)): `_nw` q8 kernels and
+a `SKIP_F32` `Q8OUT` template remove only the f32 global stores. The runtime skip gate is separate
+from the K-quant `mmq_a_fuse_mode` (whose `nb_bt_only` condition an all-q8_0 model does not satisfy);
+it requires mode 2, no legacy prefill and no debug/trace/dump/live readers. The backend's
+`fused_a_q80_panel` map is built from `direct_matmul_consumer_window` (every direct consumer a plain
+MatMul in the immediately following nodes), and requires each consumer to be on CUDA with a q8_0
+weight and a registered pad48 plane, and the producer not to be a graph output. Any miss falls back
+to mode 1; the `dead_write` cache guards remain the same-window backstop. The analogous K-quant
+mode-2 window is audited in [#1013](https://github.com/yusiwen/minfer/issues/1013).
 
 ### 4.5 Allocator and scheduler integration
 
