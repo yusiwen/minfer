@@ -21,7 +21,7 @@
 > same-session `pp2048` is **+1.68 %** (25 390 vs 24 970 tok/s);
 > engine lib `671 passed / 0 failed / 22 ignored` (`885 passed / 0 failed / 63 ignored` in all test targets), cross-cells §3.4,
 > latency §3.2, resources §3.6.
-> **Commit**: `c044f7e`. **Date**: 2026-12-17. **Box**: `dgxspark`, default configuration, idle.
+> **Commit**: `40d3038`. **Date**: 2026-12-17. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. Background — where things stood
 
