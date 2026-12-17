@@ -12,7 +12,7 @@
 > Q5_K_M + 7B Q5_K_M cross-cell), intermediate ≥0.75×. Met by raw-only default; W_dsc is a
 > post-parity candidate with a registered memory trade, measured after parity. Q8_0/Q4_K/Q6_K must
 > not regress — they do not.
-> **Commit**: `51eacdf`. **Date**: 2026-12-17. **Box**: `dgxspark` (aarch64, GB10, sm_121), idle.
+> **Commit**: `04ec6fb`. **Date**: 2026-12-17. **Box**: `dgxspark` (aarch64, GB10, sm_121), idle.
 
 ## 1. Design
 
@@ -47,7 +47,7 @@ value), 6-bit scales/mins in the same 12-byte header as Q4_K (`d`/`dmin` at byte
 
 Protocol: same-session, 5 strict alternating rounds; llama.cpp `184f65360` (build
 `ca3d5a3e1`), `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`; minfer
-`bench -p 2048 -n 8 -r 3 --n-ctx 4096`; code `51eacdf`; `Q5_K_M` (0.6B same-cell variant from
+`bench -p 2048 -n 8 -r 3 --n-ctx 4096`; code `04ec6fb`; `Q5_K_M` (0.6B same-cell variant from
 record 183; 7B generated from Qwen2.5-7B Q8_0, SHA-256
 `c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732`).
 
