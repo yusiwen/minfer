@@ -144,6 +144,10 @@ raw-decode arm matches Q4_K/Q6_K's existing design and is the user-preferred dir
   0.5B cells are the cross-checks. The 7B Q5_K_M cross-cell is itself generated from Qwen2.5-7B Q8_0 and
   recorded with its hash.
 
+**Phase 1 outcome**: record [184](./184-q5k-raw-decode.md) implemented the Q5_K raw-decode arm and
+reached the parity gate default-on (0.6B 1.0177×, 7B 1.0030×); the optional W_dsc plane exceeds
+(1.0813× / 1.0317×). Legacy formats remain phase 2 ([#1025](https://github.com/yusiwen/minfer/issues/1025)).
+
 <- [182 · #1013: K-quant mode-2 skip-write window](./182-kquant-skip-window.md) · [Index](./index.md) ·
 [#1022](https://github.com/yusiwen/minfer/issues/1022) · [#1023](https://github.com/yusiwen/minfer/issues/1023)
 · [#1024](https://github.com/yusiwen/minfer/issues/1024) · [#1025](https://github.com/yusiwen/minfer/issues/1025)

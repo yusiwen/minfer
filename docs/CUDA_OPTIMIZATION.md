@@ -529,6 +529,8 @@ Appendix B points at the cross-cutting methodology.
 | C5 q8_0 producer fusion | 179: **#1002 — the prepass fuses into RMSNorm and SwiGLU** — the fused producers write record 174's `qa8`/`sda` plane beside the f32 output; `pp2048` **24 170 → 25 561 tok/s (1.0575×)**, `quantize_q8_0_a_swz` **220 → 56 launches over two passes** (110 → 28 per pass; the rest is attention). Bit-identical; attention landed in record 180, skip-f32 in record 181 | 🟢 |
 | C5 q8_0 attention-output fusion | 180: **#1005 — the attention-output prepass fuses into the FA prefill** — the `Q8OUT` epilogue writes record 174's `qa8`/`sda` plane from a bank-padded f32 stage in the freed K/V shared memory; causal f16 and packed q8_0 (direct, or via staged f16) fuse. Same-session `pp2048` **24 970 → 25 390 tok/s (1.0168×)**, `quantize_q8_0_a_swz` **56 → 0 launches over two passes**; the attention kernel reads 383.2 µs vs 367.3 µs + 52.0 µs prepass removed. Bit-identical; skip-f32 landed in record 181 | 🟢 |
 | C5 q8_0 f32 skip | 181: **#1006 — the fused q8_0 producers skip their f32 output** — RMSNorm/SwiGLU `_nw` kernels and the causal attention Q8OUT `SKIP_F32` epilogue remove only the f32 global stores; a strict direct/contiguous, same-CUDA, pad48-ready consumer map plus mode-2 policy gates skip, with mode-1 fallback and dead-write cache guards. Same-session `pp2048` **25 413 → 27 387 tok/s (1.0777×)**; RMSNorm 55.9 → 20.0 µs, SwiGLU 344.3 → 231.3 µs, attention 396.9 → 381.6 µs per launch (nsys); 134/40 greedy identity. Cross: 0.6B pp512 +5.2 %, pp1024 +8.4 %, 7B Q8_0 pp512 +4.3 %, 7B Q4_K_M flat/noise | 🟢 |
+| C5 non-raw prefill baseline | 183: **#1022 phase 0 — Q5_K/legacy prefill baseline and route** — Q5_K_M 0.266×, Q4_0 0.397×, Q4_1 0.249× (0.6B); 7B Q5_K_M 0.136×, 7B Q4_0 0.209×. Generic `mmq_nt_kernel` 77–86 % of GPU time; `ncu` raw Q5_K 1.93 ms / 63.5M instr / 45.1M load sectors vs llama 264 µs / 28.1M / 2.62M. Route: shared raw-decode B arm, parity-first (≥1.00× over 5 rounds) | 🟢 |
+| C5 q5_K raw prefill | 184: **#1022 phase 1 — Q5_K raw-decode prefill: parity default-on** — Q5K arm on the raw-NB kernel: 176 B/256 blocks, 32 B/row qh staged and folded into B fragments, hoisted per-row scalar dsc; default `pp2048` **0.6B 22 649 vs 22 256 = 1.0177×**, **7B 3 374 vs 3 364 = 1.0030×** (was 0.266×/0.136×), Q5_K share 83.8 % → 43.4 %; optional `MINFER_MMQ_Q5K_DSC` f32-plane **1.0813× / 1.0317×** at +91 MiB / +1.42 GiB (opt-in). Greedy identity; three mutations; 0.5B id=896 stays generic | 🟢 |
 
 ### Methodology
 
@@ -550,6 +552,7 @@ single-sourced in `CudaState::mmq_gate_on`.
 | `MINFER_MMQ_RAW_NB` | on | NB kernels off → wide raw kernel | r28, r60 |
 | `MINFER_MMQ_A_TRANSPOSE` | on | pre-transposed prepass off → native quantize + NB kernel | r34, r60 |
 | `MINFER_MMQ_Q6K_NB` | on | q6_K BT kernel off → generic q6_K path | r38, r60 |
+| `MINFER_MMQ_Q5K_NB` | on | Q5_K raw-NB kernel off → generic Q5_K path | #1022 phase 1 |
 | `MINFER_MMQ_A_FUSE` | absent = mode 2 (skip-write) | off (mode 1 = "1": fused producers write plane AND f32; "2" = skip-write override) | r51/r52, r60 |
 | `MINFER_MMQ_Q6K_EXP` | on | q6_K W_exp plane not built (−1.52 GB, ~−5% prefill) → EXP=false r41 path | r54 |
 | `MINFER_MMQ_Q4K_DSC` | on | q4_K/q6_K W_dsc planes not built (−1.46 GB) → in-kernel decode | r59 |
@@ -560,7 +563,10 @@ non-8 value disables mode-2 skip-write because the Q4_K NB consumer path
 requires kd=8 — #1017),
 `MINFER_MMQ_RAW_WIDE` (wide 128×128 kernel), `MINFER_MMQ_RAW_NB_DEBUG`
 (prints the dispatch label — `B=W_exp-cp.async` / `DSC=f32-plane` /
-`exp=off` / `fallback!` — the liveness instrument from r53/r54).
+`exp=off` / `fallback!` — the liveness instrument from r53/r54),
+`MINFER_MMQ_Q5K_DSC=1` (register the Q5_K `W_dsc` f32-pair plane and select
+the DSC=true Q5_K raw arm; **opt-in**, +91 MiB on 0.6B / +1.42 GiB on 7B,
+#1022 phase 1).
 
 **Legacy f16-path A/B gates (unchanged):** `MINFER_NO_PREFILL_GEMM`,
 `MINFER_NO_W16CACHE`, `MINFER_NO_FA_PREFILL`, `MINFER_NO_CUDA_GRAPH`,

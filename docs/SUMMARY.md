@@ -345,6 +345,7 @@
         - [181 — #1006: the q8_0 producers skip the f32 output — pp2048 +7.8 %, the dead write is gone](./cuda_optimization_steps/181-q80-skip-f32.md)
         - [182 — #1013: K-quant mode-2 skip-write window hardened — strict per-node gate, defensive](./cuda_optimization_steps/182-kquant-skip-window.md)
         - [183 — #1022 phase 0: non-raw prefill baseline, attribution and route — Q5_K 0.266×, legacy 0.25–0.40×](./cuda_optimization_steps/183-nonraw-prefill-baseline.md)
+        - [184 — #1022 phase 1: Q5_K raw-decode prefill — parity default-on (1.018× / 1.003×), W_dsc opt-in exceed (1.081× / 1.032×)](./cuda_optimization_steps/184-q5k-raw-decode.md)
 
 # Sampling and Chat Templates
 
