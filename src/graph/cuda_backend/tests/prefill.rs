@@ -160,6 +160,18 @@ fn cuda_prefill_mmq_parity() {
         return;
     };
     let state = cb.state;
+    // #1022 phase 1: run Q5_K three ways — generic (`Q5K_NB=0`), the default
+    // raw-NB arm and the optional W_dsc plane — and require all to match the
+    // same host reference.
+    let mut raw5k_cfg = crate::config::get().clone();
+    raw5k_cfg.mmq_q5k_nb = true;
+    raw5k_cfg.mmq_q5k_dsc = false;
+    raw5k_cfg.mmq_raw = true;
+    raw5k_cfg.mmq_raw_nb = true;
+    raw5k_cfg.mmq_a_transpose = true;
+    raw5k_cfg.mmq_raw_kd = 8;
+    let mut generic5k_cfg = raw5k_cfg.clone();
+    generic5k_cfg.mmq_q5k_nb = false;
     let mut seed = 0x1234_5678u32;
     let mut rnd = move || {
         seed ^= seed << 13;
@@ -441,13 +453,56 @@ fn cuda_prefill_mmq_parity() {
                 _ => &wq6k,
             };
             let wptr = state.get_weight_ptr(name).unwrap();
-            state
-                .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
-                .unwrap();
+            if ttype == TensorType::Q5_K {
+                // The promoted default is the raw arm; keep the generic arm
+                // covered explicitly (existing #1022 parity requirement).
+                crate::config::with_config(generic5k_cfg.clone(), || {
+                    state
+                        .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
+                        .unwrap();
+                });
+            } else {
+                state
+                    .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
+                    .unwrap();
+            }
             cb.synchronize();
             let got = cb.copy_to_host(out).unwrap();
             let want = reference(ttype, wbytes, &xs, od, id, nt, padded);
             assert_close(name, &got, &want, 1e-3);
+            if ttype == TensorType::Q5_K {
+                crate::testfail::reset_checked();
+                let got_raw = crate::config::with_config(raw5k_cfg.clone(), || {
+                    state
+                        .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
+                        .unwrap();
+                    cb.synchronize();
+                    cb.copy_to_host(out).unwrap()
+                });
+                assert_close("mmq_w5k_raw_nb", &got_raw, &want, 1e-3);
+                assert!(
+                    crate::testfail::checked("cuda_mmq_raw_nb_bt_q5k") > 0,
+                    "Q5_K raw-NB path did not run"
+                );
+                // Register the optional Q5_K W_dsc plane and exercise the
+                // DSC=true instantiation on the same shapes/reference.
+                state.register_weight_q5k_dsc("mmq_w5k", &wq5k, od, id);
+                crate::testfail::reset_checked();
+                let mut raw5k_dsc_cfg = raw5k_cfg.clone();
+                raw5k_dsc_cfg.mmq_q5k_dsc = true;
+                let got_raw_dsc = crate::config::with_config(raw5k_dsc_cfg, || {
+                    state
+                        .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
+                        .unwrap();
+                    cb.synchronize();
+                    cb.copy_to_host(out).unwrap()
+                });
+                assert_close("mmq_w5k_raw_nb_dsc", &got_raw_dsc, &want, 1e-3);
+                assert!(
+                    crate::testfail::checked("cuda_mmq_raw_nb_bt_q5k_dsc") > 0,
+                    "Q5_K raw-NB W_dsc path did not run"
+                );
+            }
             // record 126: the chunk-major staging path must be bit-identical to the
             // row-major one (only the global read order differs).
             if name == "mmq_w80" {

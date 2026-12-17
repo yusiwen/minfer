@@ -294,6 +294,89 @@ impl CudaState {
                 }
             }
         }
+        // #1022 phase 1: Q5_K raw-byte NB-BT prefill (default-on after the
+        // parity gate; `MINFER_MMQ_Q5K_NB=0` opts out). Q5_K is 176 B/256
+        // values (8x32 sub-blocks, 5-bit q = qs low
+        // nibble + qh high bit, 6-bit scales/mins); the raw kernel decodes the
+        // same per-32 int8 B fragments the Q4_K raw-NB arm uses, with qh
+        // high bits folded into the fragments. Requires whole 256-k blocks.
+        if type_id == 6
+            && crate::config::get().mmq_q5k_nb
+            && crate::config::get().mmq_raw
+            && crate::config::get().mmq_raw_nb
+            && crate::config::get().mmq_a_transpose
+            && crate::config::get().mmq_raw_kd == 8
+            && (id / 32) % 8 == 0
+        {
+            unsafe {
+                let nchunk = (id / 32) as i32;
+                let ntb = ((nt as i64 + 63) / 64) as i32;
+                let (qa8g, sdag) = self.mmq_quantize_transposed(
+                    x as *const f32,
+                    id as i32,
+                    nt as i32,
+                    nchunk,
+                    ntb,
+                    stream,
+                );
+                let ksplit: usize = if ksplit_req < 0 {
+                    self.auto_ksplit(nt, (od + 127) / 128, (nchunk as usize + 7) / 8)
+                } else {
+                    ksplit_req.max(1) as usize
+                };
+                let cpart = if ksplit > 1 {
+                    Self::get_or_grow(&self.buf_mmq_ksplit, ksplit * nt * od * 4) as *mut f32
+                } else {
+                    std::ptr::null_mut()
+                };
+                // #1022 phase 1: optional Q5_K W_dsc plane (same map as Q4_K;
+                // null selects the kernel's scalar dsc decode).
+                let w_dsc = self
+                    .q4k_dsc
+                    .lock()
+                    .unwrap()
+                    .get(&(wptr as usize))
+                    .map(|cp| cp.0)
+                    .unwrap_or(std::ptr::null_mut());
+                if qa8g != 0
+                    && sdag != 0
+                    && (ksplit == 1 || !cpart.is_null())
+                    && launch_mmq_raw_nb_bt_nt(
+                        type_id,
+                        wptr as *const u8,
+                        w_dsc as *const u8,
+                        qa8g as *const u8,
+                        sdag as *const u8,
+                        out as *mut f32,
+                        nt as i32,
+                        od as i32,
+                        id as i32,
+                        nchunk,
+                        stream,
+                        8,
+                        cpart,
+                        ksplit as i32,
+                    ) == 1
+                {
+                    crate::testfail::note_checked("cuda_mmq_raw_nb_bt_q5k");
+                    if !w_dsc.is_null() {
+                        crate::testfail::note_checked("cuda_mmq_raw_nb_bt_q5k_dsc");
+                    }
+                    if crate::config::get().mmq_raw_nb_debug {
+                        let d = if !w_dsc.is_null() {
+                            "DSC=f32-plane"
+                        } else {
+                            "DSC=scalar"
+                        };
+                        eprintln!(
+                            "minfer/cuda: mmq raw NB-BT q5_K kernel active \
+                             (KD=8, A-transpose, {d}, qh high-bit decode)"
+                        );
+                    }
+                    return Ok(());
+                }
+            }
+        }
         // P6: raw-byte staging variant (q4_K, whole super-blocks only).
         // Same quantized activations; the GEMM stages RAW weight bytes via
         // cp.async and dequants in registers (docs/CUDA_OPTIMIZATION.md).

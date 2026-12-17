@@ -707,33 +707,63 @@ impl CudaState {
         }
     }
 
-    /// r59 (Session F item 1): precomputed dsc pairs of one RAW q4_K tensor.
-    /// Output: `(id / 32) * od * 8` bytes, `out[(c*od + j)*8..+8]` =
-    /// float2(d*sc[c&7], -(dmin*m[c&7])) — chunk-major so the kernel's
-    /// per-kt staging (rows j0..j0+MMQ_NBJ of chunk c0+kd contiguous) is a
-    /// pure 16-B cp.async stream. Bit-identical to the in-kernel scalar
-    /// computation: exact f16->f32 (half::f16 = __half2float), exact
-    /// u8->f32, ONE IEEE f32 multiply, exact negation, no FMA contraction
-    /// on either side.
-    ///
-    /// #165: **`None` when `raw` is not exactly [`crate::q4k_dsc::q4k_dsc_payload_bytes`] for the
-    /// geometry** — `raw`'s rows are then not 144-byte q4_K super-block rows, and the
-    /// indexing below (`raw[j * row_len..(j + 1) * row_len]`) would either misread
-    /// another type's bytes or run past the slice. The caller
-    /// ([`Self::register_weight_q4k_dsc`]) registers nothing in that case.
-    pub fn expand_q4k_dsc(raw: &[u8], od: usize, id: usize) -> Option<Vec<u8>> {
-        if !q4k_dsc_payload_ok(raw.len(), od, id) {
+    /// #1022 phase 1 (post-parity experiment): build + upload the same
+    /// chunk-major `W_dsc` f32-pair plane for a RAW Q5_K tensor and map it
+    /// from the raw weight's device pointer. The Q5_K raw-NB kernel reads the
+    /// same `(d*sc, -(dmin*m))` pair and uses the same map, so this is the r59
+    /// mechanism applied to the 176-byte Q5_K block. Opt-in behind
+    /// `MINFER_MMQ_Q5K_DSC`; the caller passes the raw-weight pointer map key.
+    pub fn register_weight_q5k_dsc(&self, name: &str, raw: &[u8], od: usize, id: usize) {
+        if od == 0 || id == 0 || id % 256 != 0 || raw.len() != od * (id / 256) * 176 {
+            return;
+        }
+        let dsc_name = format!("{name}__q5dsc{od}x{id}");
+        if !self.plane_budget_ok((id / 32) * od * 8) {
+            return;
+        }
+        let Some(dsc) = Self::expand_q5k_dsc(raw, od, id) else {
+            return;
+        };
+        debug_assert_eq!(dsc.len(), (id / 32) * od * 8);
+        self.register_weight(&dsc_name, &dsc);
+        if let Some(wp) = self.get_weight_ptr(name) {
+            if let Some(dp) = self.get_weight_ptr(&dsc_name) {
+                if !wp.is_null() && !dp.is_null() {
+                    self.q4k_dsc
+                        .lock()
+                        .unwrap()
+                        .insert(wp as usize, CudaPtr(dp));
+                    return;
+                }
+            }
+        }
+        if !self
+            .q4k_dsc_warned
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            eprintln!(
+                "minfer/cuda: Q5_K W_dsc plane unavailable for '{name}' \
+                 (alloc/upload failed) - mmq_raw_nb_bt keeps the in-kernel \
+                 scalar dsc decode"
+            );
+        }
+    }
+
+    /// Shared Q4_K/Q5_K `W_dsc` expansion: `block_bytes` selects the raw
+    /// super-block layout (144 for Q4_K, 176 for Q5_K); the d/dmin and 12-byte
+    /// 6-bit scale/min header is identical at bytes 0..16 in both.
+    fn expand_kquant_dsc(raw: &[u8], od: usize, id: usize, block_bytes: usize) -> Option<Vec<u8>> {
+        if od == 0 || id == 0 || id % 256 != 0 || raw.len() != od * (id / 256) * block_bytes {
             return None;
         }
-        const Q4KB: usize = 144;
         let nsb = id / 256;
         let nchunk = id / 32;
-        let row_len = nsb * Q4KB;
+        let row_len = nsb * block_bytes;
         let mut out = vec![0u8; nchunk * od * 8];
         for j in 0..od {
             let prow = &raw[j * row_len..(j + 1) * row_len];
             for sb in 0..nsb {
-                let blk = &prow[sb * Q4KB..sb * Q4KB + Q4KB];
+                let blk = &prow[sb * block_bytes..sb * block_bytes + block_bytes];
                 let d = half::f16::from_bits(u16::from_le_bytes([blk[0], blk[1]])).to_f32();
                 let dmin = half::f16::from_bits(u16::from_le_bytes([blk[2], blk[3]])).to_f32();
                 let sc = &blk[4..16]; // 12 packed 6-bit scales+mins
@@ -755,6 +785,33 @@ impl CudaState {
             }
         }
         Some(out)
+    }
+
+    /// Q5_K `W_dsc` expansion for a raw 176-byte-block tensor; see
+    /// [`Self::expand_kquant_dsc`].
+    pub fn expand_q5k_dsc(raw: &[u8], od: usize, id: usize) -> Option<Vec<u8>> {
+        Self::expand_kquant_dsc(raw, od, id, 176)
+    }
+
+    /// r59 (Session F item 1): precomputed dsc pairs of one RAW q4_K tensor.
+    /// Output: `(id / 32) * od * 8` bytes, `out[(c*od + j)*8..+8]` =
+    /// float2(d*sc[c&7], -(dmin*m[c&7])) — chunk-major so the kernel's
+    /// per-kt staging (rows j0..j0+MMQ_NBJ of chunk c0+kd contiguous) is a
+    /// pure 16-B cp.async stream. Bit-identical to the in-kernel scalar
+    /// computation: exact f16->f32 (half::f16 = __half2float), exact
+    /// u8->f32, ONE IEEE f32 multiply, exact negation, no FMA contraction
+    /// on either side.
+    ///
+    /// #165: **`None` when `raw` is not exactly [`crate::q4k_dsc::q4k_dsc_payload_bytes`] for the
+    /// geometry** — `raw`'s rows are then not 144-byte q4_K super-block rows, and the
+    /// indexing below (`raw[j * row_len..(j + 1) * row_len]`) would either misread
+    /// another type's bytes or run past the slice. The caller
+    /// ([`Self::register_weight_q4k_dsc`]) registers nothing in that case.
+    pub fn expand_q4k_dsc(raw: &[u8], od: usize, id: usize) -> Option<Vec<u8>> {
+        if !q4k_dsc_payload_ok(raw.len(), od, id) {
+            return None;
+        }
+        Self::expand_kquant_dsc(raw, od, id, 144)
     }
 
     /// r59 (Session F riders, r57 items 4+5): move the one-time first-launch

@@ -83,6 +83,14 @@ pub struct EngineConfig {
     pub mmq_a_transpose: bool,
     /// `MINFER_MMQ_Q6K_NB`; on unless `0`.
     pub mmq_q6k_nb: bool,
+    /// `MINFER_MMQ_Q5K_NB` — Q5_K raw-NB prefill (#1022 phase 1).
+    /// On unless `0` after the phase-1 parity promotion; the kernel covers
+    /// whole 256-k blocks (id % 256 == 0) with the raw-decode B arm.
+    pub mmq_q5k_nb: bool,
+    /// `MINFER_MMQ_Q5K_DSC` — precompute the Q5_K `W_dsc` f32-pair plane
+    /// (2 bits/weight, the Q4_K r59 pattern) for the raw-NB kernel. Opt-in
+    /// while the post-parity value/memory trade is measured.
+    pub mmq_q5k_dsc: bool,
     /// `MINFER_MMQ_Q80_KMAJOR` — register q8_0 weights in chunk-major order and
     /// read the prefill GEMM's B staging from that plane (records 126/127),
     /// plus the chunk-major A scratch. **On unless `0`**: measured 1.0613x at
@@ -241,6 +249,8 @@ impl Default for EngineConfig {
             mmq_raw_nb: true,
             mmq_a_transpose: true,
             mmq_q6k_nb: true,
+            mmq_q5k_nb: true,
+            mmq_q5k_dsc: false,
             mmq_q80_kmajor: false,
             mmq_q80_pad48: true,
             q6k_dpl: true,
@@ -342,6 +352,8 @@ impl EngineConfig {
             mmq_raw_nb: std::env::var("MINFER_MMQ_RAW_NB").map_or(true, |v| v != "0"),
             mmq_a_transpose: std::env::var("MINFER_MMQ_A_TRANSPOSE").map_or(true, |v| v != "0"),
             mmq_q6k_nb: std::env::var("MINFER_MMQ_Q6K_NB").map_or(true, |v| v != "0"),
+            mmq_q5k_nb: std::env::var("MINFER_MMQ_Q5K_NB").map_or(true, |v| v != "0"),
+            mmq_q5k_dsc: std::env::var("MINFER_MMQ_Q5K_DSC").map_or(false, |v| v != "0"),
             mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").map_or(true, |v| v != "0"),
             mmq_q80_pad48: std::env::var("MINFER_MMQ_Q80_PAD48").map_or(true, |v| v != "0"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),
