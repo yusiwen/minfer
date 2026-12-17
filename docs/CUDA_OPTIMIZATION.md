@@ -139,7 +139,7 @@ Chapters in §2 follow this table row by row.
 | r50 | FA_TKV 32→16 occupancy trial | `9128468` | −0.5% / −0.01% (3 blocks/SM reached); greedy identity lost | ~0 | 1.18× | REVERTED | occupancy gain cancelled by doubled per-tile sync/softmax overhead — FA_TKV reduction is a dead lever that also breaks byte-identity |
 | r51 | producer-fused A-quantize, mode 1 (rms/swiglu emit pad40_t) | `cf1ed4b` (+`bf0c986` docs) | 2803.4 → 2856.4; prepass 110 → 28 launches, 83.0 → 10.1 ms | +1.89% | 1.16× | LANDED | the quantize input is L2-hot in the producer; register-resident swiglu quantize was rejected (uncoalesced f32 stores) |
 | r52 | fused-producer phase 2: skip-write mode (`MINFER_MMQ_A_FUSE=2`) | `910d967` (+`fb659f7` docs) | 2855.7 → 3011.3; fused producers 151.9 → 86.5 ms | +5.45% | 1.09× | LANDED | f32 output is provably dead under the window enumeration; dead-write backstop turns violations into loud errors |
-| r52h | K-quant mode-2 strict window (defensive #1013) | `bfa4c20` | no mode-2 regression: 7B Q4_K_M census unchanged (54 SwiGLU + 110 RMSNorm over two passes full; 28 + 56 at 14 layers) | — | 1.080× (unchanged) | LANDED | per-node `fused_a_kquant_skip`: direct/contiguous, same-CUDA Q4_K/Q6_K consumers with registered weights, non-output producer; outside it mode 2 falls back to mode 1 |
+| r52h | K-quant mode-2 strict window (defensive #1013) | `bfa4c20` | no mode-2 regression: 7B Q4_K_M census unchanged (54 SwiGLU + 110 RMSNorm over two passes full; 28 + 56 at 14 layers) | — | 1.080× (unchanged) | LANDED | per-node `fused_a_kquant_skip`: direct/contiguous, same-CUDA Q4_K/Q6_K consumers with registered weights, non-output producer; outside it mode 2 falls back to mode 1; #1017 also gates mode 2 on `mmq_raw_kd == 8` |
 | r53 | q6_K bundle: pre-expanded-B dense W_exp + cp.async B staging | `83fee77` (+`4907d9f` docs) | 3024.7 → 3176.9; ffn_down kernel −20.5%; +1.52 GB device | +5.03% | 1.05× | LANDED | r44 (removes WORK) + r45 (removes WAIT) are individually wall-neutral and compose — the basket thesis |
 | r54 | `MINFER_MMQ_Q6K_EXP` opt-out of the W_exp plane | `3252e96` (+`b860b7e` docs) | default 3181 (unchanged) / EXP=0 3020.7; 7636 vs 6182 MiB | −5.04% for 1.52 GB | 1.04× | LANDED (gate) | memory-for-speed knob with a three-way liveness label (exp=off vs fallback!) |
 | r55 | fused-swiglu roofline audit + one-shot prefill CUDA-Graph decision | `83c3c67` | swiglu at 242 GB/s = 89% roofline (cap +0.74%); capture ≤ +0.1% + capture-illegal malloc | — | 1.05× | MEAS-ONLY (both documented skips; campaign CONVERGED) | bound the roofline before coding — no implementation of this kernel can clear the bar |
@@ -555,7 +555,9 @@ single-sourced in `CudaState::mmq_gate_on`.
 | `MINFER_MMQ_Q4K_DSC` | on | q4_K/q6_K W_dsc planes not built (−1.46 GB) → in-kernel decode | r59 |
 | `MINFER_Q6K_DPL` | on | dense split-plane q6_K decode planes not built (−2.0 GB 14B / −0.9 GB 7B) → padded-224B MMVQ path (bitwise) | D4-4 |
 
-**Overrides / debug (opt-in "1"):** `MINFER_MMQ_RAW_KD` (default 8),
+**Overrides / debug (opt-in "1"):** `MINFER_MMQ_RAW_KD` (default 8; any
+non-8 value disables mode-2 skip-write because the Q4_K NB consumer path
+requires kd=8 — #1017),
 `MINFER_MMQ_RAW_WIDE` (wide 128×128 kernel), `MINFER_MMQ_RAW_NB_DEBUG`
 (prints the dispatch label — `B=W_exp-cp.async` / `DSC=f32-plane` /
 `exp=off` / `fallback!` — the liveness instrument from r53/r54).
