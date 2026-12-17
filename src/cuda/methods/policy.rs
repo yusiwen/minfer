@@ -112,6 +112,24 @@ impl CudaState {
             && cfg.mmq_q80_pad48
             && std::env::var("MINFER_MMQ_Q80_PANEL").map_or(true, |v| v != "0")
     }
+
+    /// #1006: may a fused q8_0 producer skip its f32 output write? This is a
+    /// separate gate from the K-quant [`Self::mmq_a_fuse_mode`]: that one also
+    /// requires `nb_bt_only`, which an all-q8_0 model does not satisfy. Here
+    /// the frontier is panel readiness of every consumer instead (the backend's
+    /// strict `fused_a_q80_panel` map), and this method carries the runtime
+    /// conditions: explicit/default mode 2, MMQ + q8 panel on, no legacy
+    /// prefill, and no debug/trace/dump/live reader of the f32 output.
+    pub fn mmq_q80_swz_skip_f32_enabled(&self) -> bool {
+        let cfg = crate::config::get();
+        self.mmq_q80_swz_fusion_enabled()
+            && cfg.mmq_a_fuse == 2
+            && !Self::no_prefill_gemm()
+            && cfg.graph_dump.is_none()
+            && cfg.dump_dir.is_none()
+            && !crate::trace::enabled()
+            && !live_enabled()
+    }
 }
 
 /// #763 S2: `live` is the `observe` feature; without it nothing is being

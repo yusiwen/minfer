@@ -121,6 +121,12 @@ pub struct CudaBackend {
     /// pre-swizzled plane (every consumer is a q8_0 MatMul); computed per
     /// graph by `set_fused_a_map`.
     fused_a_q80: std::collections::HashSet<usize>,
+    /// #1006: the strict skip-write subset of `fused_a_q80`. Every direct
+    /// consumer must be a CUDA q8_0 MatMul with a registered q8 pad48 plane,
+    /// and the consumer group must be the immediately following nodes so the
+    /// MmqCache `dead_write` window holds. Computed per graph by
+    /// `set_fused_a_map` after weights are registered.
+    fused_a_q80_panel: std::collections::HashSet<usize>,
     /// Open capture window (armed by `graph_replay`, closed by `synchronize`).
     capturing: Option<(u64, (usize, usize))>,
     /// `MINFER_NO_CUDA_GRAPH=1` (at construction) or a capture failure
@@ -275,6 +281,56 @@ impl CudaBackend {
             .filter(|n| graph.fused_a_is_q80_only(n.id))
             .map(|n| n.id)
             .collect();
+        // #1006: the skip-write subset. This is stricter than the q8 mode-1
+        // query above: direct MatMul-only contiguous consumer group, every
+        // consumer assigned to CUDA, and every consumer weight q8_0 with its
+        // pad48 plane already registered. The runtime gate (mode 2, window
+        // readers off, legacy prefill off) is applied at dispatch.
+        self.fused_a_q80_panel = graph
+            .nodes
+            .iter()
+            .filter(|n| self.fused_a_q80.contains(&n.id))
+            // A producer whose f32 output is a graph output has an external
+            // reader; skip-write would hand that caller an unwritten buffer.
+            // Mode 1 writes it, so this restriction belongs only here.
+            .filter(|n| !graph.outputs.contains(&n.id))
+            .filter(|n| {
+                let Some(consumers) = graph.direct_matmul_consumer_window(n.id) else {
+                    return false;
+                };
+                consumers
+                    .iter()
+                    .all(|&cid| self.q80_panel_consumer_ready(graph, cid))
+            })
+            .map(|n| n.id)
+            .collect();
+    }
+
+    /// #1006: is `cid` a CUDA q8_0 MatMul whose weight can take the panel
+    /// route (registered 48-byte padded plane)? A consumer that would fall
+    /// back to the native q8 or f32 path forbids skipping the producer's f32
+    /// output.
+    fn q80_panel_consumer_ready(&self, graph: &crate::graph::ComputeGraph, cid: NodeId) -> bool {
+        let cn = graph.node(cid);
+        if cn.backend != Some(BackendTag::CUDA) {
+            return false;
+        }
+        if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+            return false;
+        }
+        let NodeMeta::MatMul(m) = &cn.meta else {
+            return false;
+        };
+        if m.weight_ttype != crate::tensor::TensorType::Q8_0 || m.in_dim == 0 || m.in_dim % 256 != 0
+        {
+            return false;
+        }
+        let Some(wptr) = self.state.get_weight_ptr(&m.weight_name) else {
+            return false;
+        };
+        self.state
+            .q80_pad48_plane(wptr as usize, m.out_dim, m.in_dim)
+            .is_some()
     }
 
     /// Whether the fused A producer may run for `node` (only when every consumer
@@ -289,6 +345,14 @@ impl CudaBackend {
     #[inline]
     pub(crate) fn fused_a_q80_ok(&self, node: usize) -> bool {
         self.fused_a_q80.contains(&node)
+    }
+
+    /// #1006: whether the strict skip-write window holds for `node` (see
+    /// [`Self::fused_a_q80_panel`]). The runtime mode/window-reader gate is
+    /// separate (`mmq_q80_swz_skip_f32_enabled`).
+    #[inline]
+    pub(crate) fn fused_a_q80_panel_ok(&self, node: usize) -> bool {
+        self.fused_a_q80_panel.contains(&node)
     }
 }
 
@@ -331,6 +395,7 @@ impl CudaBackend {
             graph_runs: std::collections::HashMap::new(),
             fused_a_transposed: std::collections::HashSet::new(),
             fused_a_q80: std::collections::HashSet::new(),
+            fused_a_q80_panel: std::collections::HashSet::new(),
             capturing: None,
             graphs_mode,
             prefill_capture,
@@ -1206,7 +1271,27 @@ impl CudaBackend {
                 // output, mode 1), so the panel GEMM's prepass is a cache hit.
                 let q80_fuse_ok =
                     self.fused_a_q80_ok(node.id) && self.state.mmq_q80_swz_fusion_enabled();
+                // #1006: only the strict direct/contiguous panel-ready window
+                // may skip the f32 output write; mode 2 and the reader/legacy
+                // gates are in `mmq_q80_swz_skip_f32_enabled`.
+                let q80_skip_ok = q80_fuse_ok
+                    && self.fused_a_q80_panel_ok(node.id)
+                    && self.state.mmq_q80_swz_skip_f32_enabled();
                 if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && q80_fuse_ok {
+                    if q80_skip_ok
+                        && self
+                            .state
+                            .swiglu_quant_swz_nw(
+                                self.ptr_of_ref(in_bufs[0])?,
+                                self.ptr_of_ref(in_bufs[1])?,
+                                self.ptr_of_ref(out_buf)?,
+                                dim,
+                                rows,
+                            )
+                            .is_ok()
+                    {
+                        return Ok(());
+                    }
                     if self
                         .state
                         .swiglu_quant_swz(
@@ -1299,7 +1384,25 @@ impl CudaBackend {
                 let fuse_ok = self.fused_a_ok(node.id);
                 let q80_fuse_ok =
                     self.fused_a_q80_ok(node.id) && self.state.mmq_q80_swz_fusion_enabled();
+                let q80_skip_ok = q80_fuse_ok
+                    && self.fused_a_q80_panel_ok(node.id)
+                    && self.state.mmq_q80_swz_skip_f32_enabled();
                 if n >= 16 && d % 256 == 0 && q80_fuse_ok {
+                    if q80_skip_ok
+                        && self
+                            .state
+                            .rms_norm_quant_swz_nw(
+                                self.ptr_of_ref(in_bufs[0])?,
+                                wptr,
+                                self.ptr_of_ref(out_buf)?,
+                                d,
+                                n,
+                                *eps,
+                            )
+                            .is_ok()
+                    {
+                        return Ok(());
+                    }
                     if self
                         .state
                         .rms_norm_quant_swz(
@@ -2103,6 +2206,9 @@ impl CudaBackend {
                         && self.fused_a_q80_ok(node.id)
                         && self.state.mmq_q80_swz_fusion_enabled()
                         && (meta.n_head * meta.hd) % 256 == 0;
+                    let q80_skip_ok = q80_fuse_ok
+                        && self.fused_a_q80_panel_ok(node.id)
+                        && self.state.mmq_q80_swz_skip_f32_enabled();
                     // #858: the packed causal staging plane is sized from the KV
                     // region's row capacity. `kv_row_bytes` is one cell's byte
                     // width, so the division is exact for all three layouts; a
@@ -2144,6 +2250,7 @@ impl CudaBackend {
                             self.kv_row_bytes(meta.nkt),
                             nt,
                             kv_rows,
+                            q80_skip_ok,
                         );
                     } else {
                         self.state.gqa_attn_kv_prefill(

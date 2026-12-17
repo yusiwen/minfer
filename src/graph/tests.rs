@@ -212,3 +212,57 @@ fn fused_a_query_reads_the_matmul_consumers_weight_types() {
     assert!(!g.fused_a_is_transposed_only(n));
     assert!(!g.fused_a_is_q80_only(n));
 }
+
+/// #1006: skip-write needs a stricter window than the mode-1 consumer query:
+/// every direct consumer must be a plain MatMul, and the group must be the
+/// immediately following nodes so no non-MatMul clears the MmqCache entry.
+#[test]
+fn direct_matmul_consumer_window_requires_a_contiguous_matmul_group() {
+    use crate::tensor::{Tensor, TensorType};
+
+    fn weight(ttype: TensorType, name: &str) -> Tensor {
+        let mut t = Tensor::new(ttype, &[8, 4, 1, 1]);
+        t.name = name.to_string();
+        t
+    }
+
+    // A contiguous group of two q8_0 MatMuls is the safe skip-write window.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let m1 = b.matmul(n, &weight(TensorType::Q8_0, "w1"), None);
+    let m2 = b.matmul(n, &weight(TensorType::Q8_0, "w2"), None);
+    b.output(m1);
+    b.output(m2);
+    let g = b.build();
+    assert_eq!(g.direct_matmul_consumer_window(n), Some(vec![m1, m2]));
+    assert!(g.fused_a_is_q80_only(n));
+
+    // A direct non-MatMul consumer is not skip-safe.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let m = b.matmul(n, &weight(TensorType::Q8_0, "w3"), None);
+    let s = b.add(n, x);
+    b.output(m);
+    b.output(s);
+    let g = b.build();
+    assert_eq!(g.direct_matmul_consumer_window(n), None);
+
+    // A non-MatMul node between the producer and its MatMul consumers clears
+    // the MmqCache entry. The loose mode-1 query would still accept the group;
+    // the strict skip query must not.
+    let mut b = GraphBuilder::new();
+    let x = b.input("x", [8, 2, 1, 1], DType::F32);
+    let n = b.rms_norm(x, None, 1e-6);
+    let unrelated = b.add(x, x);
+    let m = b.matmul(n, &weight(TensorType::Q8_0, "w4"), None);
+    b.output(m);
+    b.output(unrelated);
+    let g = b.build();
+    assert_eq!(g.direct_matmul_consumer_window(n), None);
+    assert!(
+        g.fused_a_is_q80_only(n),
+        "the mode-1 query only sees the q8_0 MatMul and ignores the interleaved node"
+    );
+}

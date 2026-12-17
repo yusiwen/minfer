@@ -84,6 +84,30 @@ extern "C" {
         kdr: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1006: skip-write q8_0 panel producers (no f32 output write).
+    pub(crate) fn launch_rms_norm_quant_swz_nw(
+        x: *const f32,
+        w: *const f32,
+        yq: *mut u8,
+        ys: *mut u32,
+        d: i32,
+        eps: f32,
+        n: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
+    pub(crate) fn launch_swiglu_quant_swz_nw(
+        gate: *const f32,
+        up: *const f32,
+        yq: *mut u8,
+        ys: *mut u32,
+        dim: i32,
+        nt: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_quantize_q8_0_pad40(
         x: *const f32,
         y: *mut u8,
@@ -192,8 +216,9 @@ impl CudaState {
     /// The fused producer wrote the same `(qa8, sda)` planes as
     /// `mmq_quantize_a_swz` (128-token blocks, KDR k-tiles, f32 scale plane);
     /// the following q8_0 panel GEMM's `mmq_quantize_a_swz` hits this entry
-    /// and skips its standalone prepass. The f32 output is still written
-    /// (mode-1 semantics), so a fallback consumer can always re-quantize it.
+    /// and skips its standalone prepass. Mode 1 leaves `dead_write` false
+    /// because the f32 output was written; the #1006 skip variants pass true
+    /// so a cache miss refuses instead of re-reading an unwritten buffer.
     pub(super) fn record_mmq_cache_swz(
         &self,
         src: usize,
@@ -204,6 +229,7 @@ impl CudaState {
         nktile: usize,
         qa8: usize,
         sda: usize,
+        dead_write: bool,
     ) {
         let mut map = self.mmq_cache.lock().unwrap();
         let c = map.entry(current_stream_key()).or_default();
@@ -215,7 +241,7 @@ impl CudaState {
         c.qa_swz = true;
         c.key_swz = (src, id, nt, kdr);
         c.a_swz_key = (ntb, nktile);
-        c.dead_write = false;
+        c.dead_write = dead_write;
         c.qa8 = qa8;
         c.sda = sda;
         c.q8 = 0;
@@ -439,6 +465,7 @@ impl CudaState {
             nktile,
             qa8 as usize,
             sda as usize,
+            false,
         );
         Ok(())
     }
@@ -489,6 +516,110 @@ impl CudaState {
             nktile,
             qa8 as usize,
             sda as usize,
+            false,
+        );
+        Ok(())
+    }
+
+    /// #1006: skip-write variant of [`Self::rms_norm_quant_swz`]. `y` is not
+    /// written; it remains the MmqCache key for the immediately following
+    /// q8_0 panel consumers. The cache entry is marked `dead_write`, so any
+    /// quantize path that misses this window refuses instead of reading the
+    /// unwritten buffer.
+    pub fn rms_norm_quant_swz_nw(
+        &self,
+        x: *mut std::ffi::c_void,
+        w: *mut std::ffi::c_void,
+        y: *mut std::ffi::c_void,
+        d: usize,
+        n: usize,
+        eps: f32,
+    ) -> Result<(), String> {
+        let kdr = if self.mmq_kd <= 4 { 4 } else { 8 };
+        let ntb = n.div_ceil(128);
+        let nchunk = d / 32;
+        let nktile = nchunk.div_ceil(kdr as usize);
+        let qbytes = ntb * nktile * (kdr as usize) * 128 * 32;
+        let sbytes = ntb * nktile * (kdr as usize) * 128 * 8;
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        if qa8.is_null() || sda.is_null() {
+            return Err("cuda: rms_norm_quant_swz_nw plane OOM".to_string());
+        }
+        let stream = self.stream();
+        unsafe {
+            launch_rms_norm_quant_swz_nw(
+                x as *const f32,
+                w as *const f32,
+                qa8 as *mut u8,
+                sda as *mut u32,
+                d as i32,
+                eps,
+                n as i32,
+                nktile as i32,
+                kdr,
+                stream,
+            );
+        }
+        self.record_mmq_cache_swz(
+            y as usize,
+            n,
+            d,
+            kdr as usize,
+            ntb,
+            nktile,
+            qa8 as usize,
+            sda as usize,
+            true,
+        );
+        Ok(())
+    }
+
+    /// #1006: skip-write variant of [`Self::swiglu_quant_swz`]; see
+    /// [`Self::rms_norm_quant_swz_nw`].
+    pub fn swiglu_quant_swz_nw(
+        &self,
+        gate: *mut std::ffi::c_void,
+        up: *mut std::ffi::c_void,
+        dst: *mut std::ffi::c_void,
+        dim: usize,
+        nt: usize,
+    ) -> Result<(), String> {
+        let kdr = if self.mmq_kd <= 4 { 4 } else { 8 };
+        let ntb = nt.div_ceil(128);
+        let nchunk = dim / 32;
+        let nktile = nchunk.div_ceil(kdr as usize);
+        let qbytes = ntb * nktile * (kdr as usize) * 128 * 32;
+        let sbytes = ntb * nktile * (kdr as usize) * 128 * 8;
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        if qa8.is_null() || sda.is_null() {
+            return Err("cuda: swiglu_quant_swz_nw plane OOM".to_string());
+        }
+        let stream = self.stream();
+        unsafe {
+            launch_swiglu_quant_swz_nw(
+                gate as *const f32,
+                up as *const f32,
+                qa8 as *mut u8,
+                sda as *mut u32,
+                dim as i32,
+                nt as i32,
+                nktile as i32,
+                kdr,
+                stream,
+            );
+        }
+        self.record_mmq_cache_swz(
+            dst as usize,
+            nt,
+            dim,
+            kdr as usize,
+            ntb,
+            nktile,
+            qa8 as usize,
+            sda as usize,
+            true,
         );
         Ok(())
     }

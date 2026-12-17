@@ -258,6 +258,33 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             st,
         );
     });
+    go!(&["launch:rms_norm_quant_swz_nw"], || unsafe {
+        launch_rms_norm_quant_swz_nw(
+            ctx.cf(0),
+            ctx.cf(1),
+            ctx.mu(2),
+            ctx.i32(3) as *mut u32,
+            256,
+            1e-6,
+            8,
+            1,
+            8,
+            st,
+        );
+    });
+    go!(&["launch:swiglu_quant_swz_nw"], || unsafe {
+        launch_swiglu_quant_swz_nw(
+            ctx.cf(0),
+            ctx.cf(1),
+            ctx.mu(2),
+            ctx.i32(3) as *mut u32,
+            256,
+            2,
+            1,
+            8,
+            st,
+        );
+    });
     go!(&["launch:f32_bits_to_i32"], || unsafe {
         launch_f32_bits_to_i32(ctx.cf(0), ctx.i32(1), 64, st);
     });
@@ -656,6 +683,61 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         };
         go!(&[token], || unsafe {
             launch_fa_prefill_kv_q8(
+                ctx.cf(0),
+                ctx.p(1),
+                ctx.p(2),
+                ctx.f(3),
+                ctx.ci32(4),
+                CAUSAL,
+                4,
+                2,
+                hd as i32,
+                0.125,
+                2,
+                layout,
+                row_bytes,
+                ctx.mu(5),
+                ctx.i32(6) as *mut u32,
+                nktile,
+                8,
+                st,
+            );
+        });
+    }
+    // #1006: the four skip-f32 Q8OUT instantiations.
+    for (hd, layout, nktile, token) in [
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_F16,
+            1,
+            "launch:fa_prefill_kv__f16_causal_hd64_q8_skip",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_F16,
+            2,
+            "launch:fa_prefill_kv__f16_causal_q8_skip",
+        ),
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            1,
+            "launch:fa_prefill_kv__q8_0_causal_hd64_q8_skip",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            2,
+            "launch:fa_prefill_kv__q8_0_causal_q8_skip",
+        ),
+    ] {
+        let row_bytes = if layout == crate::cuda::KV_LAYOUT_Q8_0 {
+            (2 * hd / 32) * 34
+        } else {
+            2 * 2 * hd
+        };
+        go!(&[token], || unsafe {
+            launch_fa_prefill_kv_q8_skip(
                 ctx.cf(0),
                 ctx.p(1),
                 ctx.p(2),
