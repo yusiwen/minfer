@@ -127,12 +127,14 @@ kernel; NEON is folded into CPU as in every other row.
 **CUDA notes**: prefill (`nt ≥ 9`) runs the default int8 tensor-core MMQ path
 for the quantized types: Q8_0 on the pad48 panel, Q4_K/Q6_K on the raw-NB
 kernels, and **Q5_K on the raw-decode NB kernel (default-on since #1022
-phase 1; whole 256-k rows, optional `MINFER_MMQ_Q5K_DSC` W_dsc plane)**;
-Q4_0/Q4_1/Q5_0/Q5_1 still take the generic MMQ arms (#1022 phase 2). The
+phase 1; whole 256-k rows, optional `MINFER_MMQ_Q5K_DSC` W_dsc plane)**, and
+**Q4_0/Q4_1/Q5_0/Q5_1 on the raw-NB legacy decode arm (default-on since #1022
+phase 2; whole 256-k rows, coalesced raw k-tile staging, Q5_1 compact sds for
+two blocks/SM, mode-1/mode-2 producer fusion and skip-write)**. The
 f32-activation kernels cover every type, and decode (nt==1) uses the dp4a MMVQ
-kernels (Q4_K/Q5_K/Q6_K with shape gates). Q5_K requires `id % 32 == 0` for
-the generic/MMVQ path and `id % 256 == 0` for the raw-decode prefills; smaller
-rows fall back.
+kernels (Q4_K/Q5_K/Q6_K with shape gates). Q5_K/legacy require `id % 32 == 0`
+for the generic/MMVQ path and `id % 256 == 0` for the raw-decode prefills;
+smaller rows (e.g. the 0.5B hidden dim 896) fall back to the generic path.
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell

@@ -117,8 +117,9 @@ cover the on-unless-0 `Q5K_NB` gate and the opt-in `Q5K_DSC` gate.
   token-embedding plane if not skipped) is why it is not default-on; if we want it as default, the
   next step is to skip non-MatMul embeddings and re-measure the budget. This is the "继续优化的方向"
   after parity.
-- Not covered: 0.5B (id 896) remains generic; phase 2 legacy formats are
-  [#1025](https://github.com/yusiwen/minfer/issues/1025); cross-GPU validation is
+- Not covered: 0.5B (id 896) remains generic; phase 2 legacy formats landed in
+  [record 185](./185-legacy-raw-decode.md) (all four formats + 7B Q4_0 at parity default-on);
+  cross-GPU validation is
   [#1010](https://github.com/yusiwen/minfer/issues/1010).
 
 <- [183 · #1022 phase 0: baseline, attribution and route](./183-nonraw-prefill-baseline.md) ·

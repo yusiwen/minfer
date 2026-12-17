@@ -596,7 +596,8 @@ Two layers of checks are deliberately *not* in `supports_op`:
 - **Prefill GEMM** when `(nt >= 9 || MINFER_SMALL_M_GEMM=1) && id % 32 == 0 && !MINFER_NO_PREFILL_GEMM`
   and the type is quantized: the promoted int8 **MMQ** path (`MINFER_MMQ`, default on) — pad40
   pre-transposed A planes, fused producers, raw-byte NB-BT tensor-core kernels for q4_K/q6_K/q5_K
-  (Q5_K's raw-decode B arm is default-on since #1022 phase 1 on whole 256-k blocks; the optional
+  and the 32-value legacy formats q4_0/q4_1/q5_0/q5_1 (Q5_K's raw-decode B arm is default-on since
+  #1022 phase 1 and the legacy raw-NB arm since phase 2, both on whole 256-k blocks; the optional
   `MINFER_MMQ_Q5K_DSC` plane selects the DSC=true arm); else the f16 **wmma** GEMM (or the
   persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).
 - **Decode / small batch**: per-type **MMVQ** (dp4a over q8_0 activations) for `nt == 1` with
@@ -640,11 +641,13 @@ Two layers of checks are deliberately *not* in `supports_op`:
 - **Bias** is applied by `add_bias_f32` after the GEMM; its last argument is the **row count** `nt`
   (the kernel maps one block row per token).
 
-**The MMQ gate family.** Seven flags decide whether the promoted MMQ path is taken, each **on unless
+**The MMQ gate family.** Eight flags decide whether the promoted MMQ path is taken, each **on unless
 set to `0`**: `MINFER_MMQ` (the path itself), `MINFER_MMQ_RAW` (the raw-byte tensor-core kernels),
 `MINFER_MMQ_RAW_NB` (their NB-transposed variant), `MINFER_MMQ_A_TRANSPOSE` (the transposed-A
 quantize prepass), `MINFER_MMQ_Q6K_NB` (the Q6_K NB kernel), `MINFER_MMQ_Q5K_NB` (the Q5_K
-raw-decode NB kernel, #1022 phase 1) and `MINFER_Q6K_DPL` (the dual-plane Q6_K decode kernel).
+raw-decode NB kernel, #1022 phase 1), `MINFER_MMQ_LEGACY_NB` (the Q4_0/Q4_1/Q5_0/Q5_1 raw-decode
+NB kernel and its mode-1/mode-2 producer map, #1022 phase 2) and `MINFER_Q6K_DPL` (the dual-plane
+Q6_K decode kernel).
 `MINFER_MMQ_Q5K_DSC` is an explicit opt-in (default off): it registers the Q5_K `W_dsc` f32-pair
 plane (the Q4_K r59 mechanism) and selects the DSC=true Q5_K raw arm; without it the default
 raw-decode path adds no resident plane. `MINFER_MMQ_A_FUSE` picks the producer-fused A quantize: `0` off, `1` fused, `2`
@@ -653,7 +656,7 @@ degrading to `1` while any window reader
 (`MINFER_GRAPH_DUMP`, `MINFER_DUMP_DIR`, `MINFER_TRACE`, live viz) is active. The r28–r60 measurements
 behind the defaults are in `CUDA_OPTIMIZATION.md`; since [#769](https://github.com/yusiwen/minfer/issues/769)
 the flags are `EngineConfig` fields (`src/config.rs`), not environment reads at the dispatch sites, so
-a library consumer can set them from code and the seven are no longer invisible to
+a library consumer can set them from code and the eight are no longer invisible to
 `scripts/check_env_vars.py` — the dynamic `mmq_gate_on(name)` helper was the one place a `MINFER_*`
 read could hide from the ledger.
 
@@ -680,11 +683,22 @@ to mode 1; the `dead_write` cache guards remain the same-window backstop. The an
 mode-2 window is hardened in record
 [182](./cuda_optimization_steps/182-kquant-skip-window.md): `fused_a_kquant_skip` requires the
 producer not to be a graph output, the direct/contiguous MatMul group, and every consumer to be a
-CUDA, non-transposed Q4_K/Q6_K MatMul with `in_dim % 256 == 0` and a registered weight. The
-per-node effective mode falls back to mode 1 outside that set; the `dead_write` guards stay as the
-backstop. Mode 2 also requires `mmq_raw_kd == 8` ([#1017](https://github.com/yusiwen/minfer/issues/1017)):
-at any other `MINFER_MMQ_RAW_KD` the Q4_K NB consumer path drops to native requantize, so the
-global gate degrades to mode 1.
+CUDA, non-transposed Q4_K/Q6_K MatMul with `in_dim % 256 == 0` and a registered weight, or an
+eligible legacy Q4_0/Q4_1/Q5_0/Q5_1 MatMul when `MINFER_MMQ_LEGACY_NB` is on (record
+[185](./cuda_optimization_steps/185-legacy-raw-decode.md)). The per-node effective mode falls back
+to mode 1 outside that set; the `dead_write` guards stay as the backstop. Mode 2 also requires
+`mmq_raw_kd == 8` ([#1017](https://github.com/yusiwen/minfer/issues/1017)): at any other
+`MINFER_MMQ_RAW_KD` the Q4_K NB consumer path drops to native requantize, so the global gate
+degrades to mode 1.
+
+The mode-1 transposed-A map is widened for legacy consumers by
+`legacy_raw_group_ready` (all consumers eligible legacy CUDA MatMuls when
+`MINFER_MMQ_LEGACY_NB` is on), so a legacy producer writes the q8_0 plane and
+the following raw-NB GEMM skips its own prepass; producers outside the strict
+legacy window keep mode 1 and still write the f32 output. The Q5_K phase-1 and
+legacy phase-2 staging/decode shapes are recorded in
+[184](./cuda_optimization_steps/184-q5k-raw-decode.md) and
+[185](./cuda_optimization_steps/185-legacy-raw-decode.md).
 
 ### 4.5 Allocator and scheduler integration
 

@@ -450,10 +450,13 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
 - Non-raw prefill follow-up: [#1022](https://github.com/yusiwen/minfer/issues/1022) (phase 0 record
   [183](./cuda_optimization_steps/183-nonraw-prefill-baseline.md): Q5_K 0.266×, legacy 0.25–0.40×;
   phase 1 record [184](./cuda_optimization_steps/184-q5k-raw-decode.md): Q5_K raw-decode default-on
-  **1.0177×** on 0.6B / **1.0030×** on 7B, opt-in W_dsc 1.0813× / 1.0317×; legacy remains phase 2
-  [#1025](https://github.com/yusiwen/minfer/issues/1025); phases
+  **1.0177×** on 0.6B / **1.0030×** on 7B, opt-in W_dsc 1.0813× / 1.0317×; phase 2 record
+  [185](./cuda_optimization_steps/185-legacy-raw-decode.md): legacy raw-NB + mode-2 skip default-on,
+  Q4_0/Q4_1/Q5_0/Q5_1 **1.1707×/1.1822×/1.1351×/1.1342×** and 7B Q4_0 **1.0444×**; phases
   [#1023](https://github.com/yusiwen/minfer/issues/1023) closed,
-  [#1024](https://github.com/yusiwen/minfer/issues/1024) landed).
+  [#1024](https://github.com/yusiwen/minfer/issues/1024) and
+  [#1025](https://github.com/yusiwen/minfer/issues/1025) landed; [#1022](https://github.com/yusiwen/minfer/issues/1022)
+  complete).
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
   [#865](https://github.com/yusiwen/minfer/issues/865).
