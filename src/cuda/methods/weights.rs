@@ -480,32 +480,39 @@ impl CudaState {
         if crate::config::get().q6k_dpl && id % 256 == 0 {
             let nbe = id / 256;
             let dpl_row = (nbe * 210 + 15) & !15usize;
-            let raw_row = nbe * 210;
-            let mut dpl = vec![0u8; od * dpl_row];
-            for r in 0..od {
-                let src = &data[r * raw_row..(r + 1) * raw_row];
-                let dst = &mut dpl[r * dpl_row..(r + 1) * dpl_row];
-                let (ql, rest) = dst.split_at_mut(nbe * 128);
-                let (qh, rest) = rest.split_at_mut(nbe * 64);
-                let (sc, dd) = rest.split_at_mut(nbe * 16);
-                for ib in 0..nbe {
-                    let blk = &src[ib * 210..(ib + 1) * 210];
-                    ql[ib * 128..(ib + 1) * 128].copy_from_slice(&blk[..128]);
-                    qh[ib * 64..(ib + 1) * 64].copy_from_slice(&blk[128..192]);
-                    sc[ib * 16..(ib + 1) * 16].copy_from_slice(&blk[192..208]);
-                    dd[ib * 2..(ib + 1) * 2].copy_from_slice(&blk[208..210]);
+            // #1038: the dpl plane is optional too and was the one ungated
+            // expansion; gate it like the others before building its host copy.
+            if !self.plane_budget_ok("q6k_dpl", name, od * dpl_row) {
+                // Raw/padded kernels serve the tensor; fall through to the
+                // remaining plane gates below.
+            } else {
+                let raw_row = nbe * 210;
+                let mut dpl = vec![0u8; od * dpl_row];
+                for r in 0..od {
+                    let src = &data[r * raw_row..(r + 1) * raw_row];
+                    let dst = &mut dpl[r * dpl_row..(r + 1) * dpl_row];
+                    let (ql, rest) = dst.split_at_mut(nbe * 128);
+                    let (qh, rest) = rest.split_at_mut(nbe * 64);
+                    let (sc, dd) = rest.split_at_mut(nbe * 16);
+                    for ib in 0..nbe {
+                        let blk = &src[ib * 210..(ib + 1) * 210];
+                        ql[ib * 128..(ib + 1) * 128].copy_from_slice(&blk[..128]);
+                        qh[ib * 64..(ib + 1) * 64].copy_from_slice(&blk[128..192]);
+                        sc[ib * 16..(ib + 1) * 16].copy_from_slice(&blk[192..208]);
+                        dd[ib * 2..(ib + 1) * 2].copy_from_slice(&blk[208..210]);
+                    }
                 }
-            }
-            let dpl_name = format!("{name}__dpl");
-            self.register_weight(&dpl_name, &dpl);
-            if let (Some(wp), Some(ep)) =
-                (self.get_weight_ptr(name), self.get_weight_ptr(&dpl_name))
-            {
-                if !wp.is_null() && !ep.is_null() {
-                    self.q6k_dpl
-                        .lock()
-                        .unwrap()
-                        .insert(wp as usize, CudaPtr(ep));
+                let dpl_name = format!("{name}__dpl");
+                self.register_weight(&dpl_name, &dpl);
+                if let (Some(wp), Some(ep)) =
+                    (self.get_weight_ptr(name), self.get_weight_ptr(&dpl_name))
+                {
+                    if !wp.is_null() && !ep.is_null() {
+                        self.q6k_dpl
+                            .lock()
+                            .unwrap()
+                            .insert(wp as usize, CudaPtr(ep));
+                    }
                 }
             }
         }
@@ -551,7 +558,7 @@ impl CudaState {
         // T2: budget-gate BEFORE the host expansion (review NIT #6) — the
         // dense plane is od*id bytes; a tripped device must not pay the
         // full host build only to discard it.
-        if !self.plane_budget_ok(od * id) {
+        if !self.plane_budget_ok("q6k_exp", name, od * id) {
             return;
         }
         let exp = Self::expand_q6k_dense(padded, od, id);
@@ -593,7 +600,7 @@ impl CudaState {
         let dsc_name = format!("{name}__dsc{od}x{id}");
         // T2: budget-gate BEFORE the host expansion (review NIT #6) — the
         // dsc plane is (id/32)*od*8 bytes.
-        if !self.plane_budget_ok((id / 32) * od * 8) {
+        if !self.plane_budget_ok("q6k_dsc", name, (id / 32) * od * 8) {
             return;
         }
         let dsc = Self::expand_q6k_dsc(padded, od, id);
@@ -676,7 +683,7 @@ impl CudaState {
         let dsc_name = format!("{name}__q4dsc{od}x{id}");
         // T2: budget-gate BEFORE the host expansion (review NIT #6) — the
         // dsc plane is (id/32)*od*8 bytes.
-        if !self.plane_budget_ok((id / 32) * od * 8) {
+        if !self.plane_budget_ok("q4k_dsc", name, (id / 32) * od * 8) {
             return;
         }
         let Some(dsc) = Self::expand_q4k_dsc(raw, od, id) else {
@@ -718,7 +725,7 @@ impl CudaState {
             return;
         }
         let dsc_name = format!("{name}__q5dsc{od}x{id}");
-        if !self.plane_budget_ok((id / 32) * od * 8) {
+        if !self.plane_budget_ok("q5k_dsc", name, (id / 32) * od * 8) {
             return;
         }
         let Some(dsc) = Self::expand_q5k_dsc(raw, od, id) else {
@@ -1009,7 +1016,7 @@ impl CudaState {
     /// map miss — so a failed query keeps the planes **off** (the conservative
     /// branch, unchanged) but no longer silently (issue #122): the discarded
     /// return code used to make a broken query look like "not enough memory".
-    fn plane_budget_ok(&self, extra_bytes: usize) -> bool {
+    fn plane_budget_ok(&self, kind: &'static str, name: &str, extra_bytes: usize) -> bool {
         let mut free: usize = 0;
         let mut total: usize = 0;
         let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };
@@ -1025,7 +1032,34 @@ impl CudaState {
             }
             return false;
         }
-        free > extra_bytes + extra_bytes / 4
+        let reserve = total / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR;
+        if crate::graph::allocplan::optional_plane_admitted(free, total, extra_bytes) {
+            return true;
+        }
+        // #1038: record why the optional plane was skipped (once per family, so a
+        // 7B load does not print a line per tensor). The raw path serves the
+        // tensor; the reserve is what keeps KV and activations fitting.
+        static SKIP_LOGGED: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashSet<&'static str>>,
+        > = std::sync::OnceLock::new();
+        if SKIP_LOGGED
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap()
+            .insert(kind)
+        {
+            eprintln!(
+                "CUDA: optional weight plane '{kind}' for '{name}' skipped: needs {} MiB \
+                 (+{} MiB headroom), free {} MiB, keeping {} MiB of {} MiB total as the \
+                 KV/activation reserve; raw paths serve the rest",
+                extra_bytes / (1024 * 1024),
+                extra_bytes / 4 / (1024 * 1024),
+                free / (1024 * 1024),
+                reserve / (1024 * 1024),
+                total / (1024 * 1024)
+            );
+        }
+        false
     }
 
     pub fn register_weight_q80_p32(&self, name: &str, data: &[u8], od: usize, id: usize) {
@@ -1038,7 +1072,7 @@ impl CudaState {
         }
         // T2: the p32 pair adds od*nb*34 B (pp 32 + pd 2) = +100% of the raw
         // weight — budget-gate before building/uploading (plan §6.3).
-        if !self.plane_budget_ok(od * nb * 34) {
+        if !self.plane_budget_ok("q80_p32", name, od * nb * 34) {
             return;
         }
         let mut pp = vec![0u8; od * nb * 32];
@@ -1086,7 +1120,7 @@ impl CudaState {
         if data.len() < od * nb * 34 {
             return;
         }
-        if !self.plane_budget_ok(od * nb * 34) {
+        if !self.plane_budget_ok("q80_kmajor", name, od * nb * 34) {
             return;
         }
         let mut km = vec![0u8; od * nb * 34];
@@ -1127,7 +1161,7 @@ impl CudaState {
         // The plane is +41 % over the raw bytes but still *below* today's raw +
         // chunk-major holding (record 148's measurement), so the budget is asked for
         // the padded size and the replacement is what keeps the net footprint down.
-        if !self.plane_budget_ok(od * nb * 48) {
+        if !self.plane_budget_ok("q80_pad48", name, od * nb * 48) {
             return;
         }
         let pad = crate::cuda::q80_pad48::pack(&data[..od * nb * 34], od, nb);
