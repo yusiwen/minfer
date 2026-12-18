@@ -363,6 +363,20 @@ pub fn load(
             .to_string()
     })?;
 
+    // #1036: the real-model graph tests build two GraphCaches at `max_seq_len`.
+    // Qwen3-0.6B's two f32 KV caches need ~18.8 GiB at 40960 tokens, which cannot
+    // fit on a 12 GB or 22 GB card; a 4096-token context still crosses 128-token
+    // blocks and covers prefill plus decode. Cap only the **non-macOS test build**:
+    // Metal's tests already pass at full context and are intentionally left
+    // byte-identical to the base tree. Production builds always keep the GGUF value.
+    #[cfg(all(test, not(target_os = "macos")))]
+    {
+        const TEST_MAX_SEQ_LEN: i64 = 4096;
+        if hparams.max_seq_len > TEST_MAX_SEQ_LEN {
+            hparams.max_seq_len = TEST_MAX_SEQ_LEN;
+        }
+    }
+
     // E5: resolve the offload plan before the first weight is registered (see qwen2's twin).
     let n_layer = hparams.n_layer as usize;
     let env_request = crate::config::get().gpu_layers.clone();

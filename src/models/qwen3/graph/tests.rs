@@ -56,20 +56,6 @@ fn compare(tag: &str, a: &[f32], b: &[f32]) {
     );
 }
 
-/// #1036: the real-model graph tests used `hparams.max_seq_len` (40960) as `n_ctx`.
-/// Two f32 KV caches at that length need about 18.8 GiB for Qwen3-0.6B alone, which
-/// cannot fit on a 12 GB or 22 GB card, so a genuine memory limit looked like a
-/// spurious allocator failure. This 4096-token context still crosses the 128-token
-/// blocks and covers prefill plus decode while leaving room for weights and the
-/// activation pool on 12 GB. The real-model consistency/isolation properties are
-/// independent of `max_seq_len`; full-context KV sizing stays covered by the
-/// dedicated graph/KV tests on devices with enough memory.
-const REAL_MODEL_TEST_N_CTX: usize = 4096;
-
-fn test_n_ctx(q3: &Qwen3Model) -> usize {
-    (q3.hparams.max_seq_len as usize).min(REAL_MODEL_TEST_N_CTX)
-}
-
 /// Qwen3 hermetic CPU verification (the model's forward IS the graph path,
 /// so two independent GraphCache runs — prefill + decode — must agree
 /// bit-for-bit: deterministic build/execute, params-only reuse).
@@ -93,7 +79,7 @@ fn graph_cpu_self_consistency_real_model() {
     // Keep the weight registry stable for this whole test (see qwen2 tests).
     #[cfg(feature = "cuda")]
     let _model_load_guard = crate::cuda::CudaState::model_load_guard();
-    let n_ctx = test_n_ctx(&q3);
+    let n_ctx = q3.hparams.max_seq_len as usize;
     let nt = ids.len();
 
     let mut cache_a = GraphCache::new();
@@ -128,7 +114,7 @@ fn forward_cached_isolates_kv_between_caches() {
     #[cfg(feature = "cuda")]
     let _model_load_guard = crate::cuda::CudaState::model_load_guard();
     let nt = ids.len();
-    let n_ctx = test_n_ctx(&q3);
+    let n_ctx = q3.hparams.max_seq_len as usize;
 
     let mut cache_a = GraphCache::new();
     let mut cache_b = GraphCache::new();
