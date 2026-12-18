@@ -402,13 +402,13 @@ version, which is worth knowing because it explains *when* you will see these
 kernels in a profile:
 
 - The **persistent f16 weight cache** (Phase 8p) is warmed **at load time**
-  by the model loaders: `enable_w16_cache` (`src/models/qwen2/loader.rs:752`) + `warm_w16`
+  by the model loaders: `enable_w16_cache` (`src/models/qwen2/loader.rs:768`) + `warm_w16`
   (`:690`) per weight. `warm_w16` (`src/cuda/methods/prefill_f16.rs:89`) maps
   `TensorType` → the same type ids and calls
   `w16_get`, which launches the dequant). But only for models whose matmul
   weights total ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:736`) = 2 GiB **and**
   when the int8 MMQ prefill path is not active
-  (`mmq_active` (`qwen2/loader.rs:750`)). A 0.5B Q4_0 model is far below that bar (its
+  (`mmq_active` (`qwen2/loader.rs:766`)). A 0.5B Q4_0 model is far below that bar (its
   largest tensor, `tok_embd`, is 76.6 MB in Q4_0 — §4.1) and therefore runs
   **no** dequant at load today.
 - Otherwise `launch_dequant_f16` runs **per call** into a scratch buffer,
@@ -493,7 +493,7 @@ what is new is the *gather* around it:
 
 - **`int id = __float_as_int(ids[t]);`** — the graph convention that integer
   inputs (token ids, positions) ride through f32 buffers as **bit patterns**
-  (`f32::from_bits(v)` at fill time — `fill_input_i32` (`src/graph/alloc.rs:1935`)).
+  (`f32::from_bits(v)` at fill time — `fill_input_i32` (`src/graph/alloc.rs:1946`)).
   `__float_as_int` is a *bit reinterpretation*, not a
   numeric conversion: it hands back the exact i32 that was stored. A reading
   note in the forensics spirit: the family comment above still says "read

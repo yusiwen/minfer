@@ -348,6 +348,7 @@
         - [184 — #1022 phase 1: Q5_K raw-decode prefill — parity default-on (1.018× / 1.003×), W_dsc opt-in exceed (1.081× / 1.032×)](./cuda_optimization_steps/184-q5k-raw-decode.md)
         - [185 — #1022 phase 2: legacy prefill (Q4_0/Q4_1/Q5_0/Q5_1) — raw-NB decode + mode-2 producer skip, default-on (1.044–1.182×)](./cuda_optimization_steps/185-legacy-raw-decode.md)
         - [186 — #1010 cross-GPU matrix on nuc11 (A2000 sm_86 / 2080 Ti sm_75) + #1022 non-raw prefill — A2000 1.080–1.107× vs llama, 2080 Ti fallback 0.029–0.095×; correctness blockers open](./cuda_optimization_steps/186-cross-gpu-matrix.md)
+        - [187 — #1038/#1036: E4 memory accounting + bounded Qwen3 tests — 7B default unblocked (A2000 Q4_K_M 0.911×, Q8_0 fits at 0.291×; 2080 Ti defaults; GB10 A/B unchanged; suites 683/3/23 and 676/10/23)](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)
 
 # Sampling and Chat Templates
 

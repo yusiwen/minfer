@@ -1,0 +1,99 @@
+# GB10 non-regression A/B for #1038/#1036: the pre-fix binary (base 009526d,
+# production code identical to the pre-#1038 tree) against the fix binary.
+# A/B only — no llama arm; both labels are minfer binaries supplied with
+# --binary:
+#   python3 scripts/bench_matrix.py run --config scripts/bench_cells/1038-gb10.toml \
+#     --out /tmp/bench-1038-gb10 --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/path/to/minfer-base-009526d \
+#     --binary minfer_current=/path/to/minfer-1038
+
+[run]
+name = "dgxspark-1038-nonregression"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 3
+timeout = 900
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_current = "./target/release/minfer"
+
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+[[cell]]
+name = "gb10-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-7b-q8_0-pp512"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 1
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
