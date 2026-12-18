@@ -19,12 +19,17 @@
 >   x86_64-only test does not compile there and its scalar quantizer already matched CUDA.
 > - **x86_64 CI CPU unit row**: 735 → **736** (the new `cfg(all(test, target_arch = "x86_64"))`
 >   gate); aarch64 CPU, macOS, GPU and sanitizer rows are unchanged.
-> - **#1010 remains open** for #1034 and #1039. No CUDA kernel, layout, default, gate or format
->   changed; this is a one-operation numeric-order fix in the x86_64 CPU quantizer.
+> - **#1010 remains open** for #1034 and #1039 at this record's measurement (see the 2026-12-19
+>   update below). No CUDA kernel, layout, default, gate or format changed; this is a
+>   one-operation numeric-order fix in the x86_64 CPU quantizer.
 > **Date**: 2026-12-19. **Boxes**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB RAM; A2000 12 GB + 2080 Ti
 > 22 GB; driver 595.112.07; CUDA 12.8.93) and `dgxspark` (aarch64, GB10 sm_121; driver 580.196.07;
 > CUDA 13.0.88). **Code**: pre-fix production tree `374ea32`; the PR carries the test and fix
 > commits. **Issues**: #1033, #1010.
+>
+> **Update 2026-12-19 (record 190)**: #1034 is fixed (fused/unfused RoPE FMA contraction);
+> remaining blocker is **#1039**. Current rows: A2000 **688 / 0 / 23**, 2080 Ti **688 / 0 / 23**,
+> GB10 **686 / 0 / 22**.
 
 ## 1. Root cause and first-difference evidence
 
@@ -124,8 +129,9 @@ the new x86_64-only test passes. GB10 stays 686/0/22. CPU-only x86_64 CI is expe
 
 ## 5. Honest scope and follow-ups
 
-- **Not fixed**: #1034 (fused QKV epilogue bitwise), #1039 (Q4_0 raw-NB greedy). #1010 stays open
-  for those two.
+- **Not fixed at this record**: #1034 (fixed after this record by
+  [190](190-fused-rope-contraction-parity.md)), #1039 (Q4_0 raw-NB greedy). #1010 stays open for
+  #1039.
 - The change can move an x86_64 CPU activation quant by one step **only** at exact round-ties-even
   boundaries where `127/amax` and `1/(amax/127)` straddle a tie; it now agrees with scalar and
   CUDA, which is the documented contract. No benchmark was taken: this is a one-operation order
