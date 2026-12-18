@@ -349,6 +349,7 @@
         - [185 — #1022 phase 2: legacy prefill (Q4_0/Q4_1/Q5_0/Q5_1) — raw-NB decode + mode-2 producer skip, default-on (1.044–1.182×)](./cuda_optimization_steps/185-legacy-raw-decode.md)
         - [186 — #1010 cross-GPU matrix on nuc11 (A2000 sm_86 / 2080 Ti sm_75) + #1022 non-raw prefill — A2000 1.080–1.107× vs llama, 2080 Ti fallback 0.029–0.095×; correctness blockers open](./cuda_optimization_steps/186-cross-gpu-matrix.md)
         - [187 — #1038/#1036: E4 memory accounting + bounded Qwen3 tests — 7B default unblocked (A2000 Q4_K_M 0.911×, Q8_0 fits at 0.291×; 2080 Ti defaults; GB10 A/B unchanged; suites 683/3/23 and 676/10/23)](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)
+        - [188 — #1040/#1035: stream-ordered oversized H2D fills — mixed-offload long prefill fixed, 14B split-decode parity passes; A2000/2080 Ti 685/2/23, GB10 686/0/22](./cuda_optimization_steps/188-stream-ordered-h2d-fill.md)
 
 # Sampling and Chat Templates
 

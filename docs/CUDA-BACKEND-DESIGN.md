@@ -823,8 +823,9 @@ and [ADR-0006](adr/0006-kv-format-is-a-per-engine-gate.md), and the Metal detail
 
 - **H2D fills** go through a lazy ring of 8 × 2 MiB pinned slots (`write_input_async`): the Rust slice
   is copied into a slot and the `cudaMemcpyAsync` is queued; same-stream ordering guarantees the
-  consumer kernels see the data. A ring wrap retires in-flight copies with one stream sync; oversized
-  inputs or a failed `cudaHostAlloc` fall back to a blocking copy.
+  consumer kernels see the data. A ring wrap retires in-flight copies with one stream sync; an
+  oversized input is chunked through the ring slots, and a failed `cudaHostAlloc` keeps a stream-ordered
+  pageable `cudaMemcpyAsync` (never a blocking legacy-default-stream copy; #1040).
 - **D2H readbacks** use a single grow-on-demand pinned buffer (`PinnedBuf`), pre-grown to 4 MiB at
   first prefill because the lazy `cudaHostAlloc` showed up as a 0.78 ms tail malloc at the logits
   readback. `MINFER_NO_PINNED_READBACK=1` reverts to pageable copies.

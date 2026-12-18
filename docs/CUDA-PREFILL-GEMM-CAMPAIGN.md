@@ -456,16 +456,18 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   same-session bars read #1002 +2.03 %, #1005 +0.87 %, #1006 +3.46 % (first two below their GB10
   bars, recorded). 2080 Ti resolves Turing (`mmq=false`), uses no panel/fusion/FA, and its f16
   fallback is **0.0295–0.0947×** vs llama prefill and **0.4304×** at tg128. The matrix found
-  correctness blockers #1033–#1040 (q8_0 KV bytes, epilogue bitwise, A2000 split decode, Qwen3
-  full-context OOM, Turing test gating, 7B false OOM, Q4_0 raw-NB greedy divergence, partial-offload
-  long-prompt corruption), so #1010 is **not green**. The memory-accounting and Qwen3-test
-  follow-up is record [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md):
-  #1038 and #1036 are fixed (CUDA E4 counts resident weights/KV once; optional planes get a
-  raw-aware per-load cap; Qwen3 tests use a 4096-token context), so 7B default now runs on A2000
-  (**Q4_K_M 0.9112×**, Q5_K_M 0.8454×, Q4_0 0.8399×, Q8_0 0.2908×) and 2080 Ti (**Q4_K_M 0.2269×**,
-  Q8_0 0.1913×); GB10's 0.6B/7B Q4_K_M A/B is unchanged (1.0099× / 0.9982×) and its 7B Q8_0 false
-  OOM is fixed (3 657.61 tok/s). Suites drop to A2000 683/3/23 and 2080 Ti 676/10/23; #1033,
-  #1034, #1035, #1037, #1039, #1040 remain, so #1010 stays open.
+  eight blockers (#1033–#1040). Six are closed: #1036/#1038 by record
+  [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md) (CUDA E4 counts
+  resident weights/KV once; optional planes get a raw-aware per-load cap; Qwen3 tests use a
+  4096-token context; 7B default now runs on A2000 **Q4_K_M 0.9112×**, Q5_K_M 0.8454×, Q4_0
+  0.8399×, Q8_0 0.2908× and 2080 Ti **Q4_K_M 0.2269×**, Q8_0 0.1913×; GB10's 0.6B/7B Q4_K_M A/B
+  is unchanged at 1.0099× / 0.9982× and its 7B Q8_0 false OOM is fixed at 3 657.61 tok/s),
+  #1032/#1037 by PRs #1049/#1051, and **#1035/#1040 by record
+  [188](./cuda_optimization_steps/188-stream-ordered-h2d-fill.md)**: oversized H2D fills are
+  stream-ordered through the pinned ring, so mixed-offload long prefills are coherent and the
+  A2000 14B split-decode parity passes. Remaining blockers are #1033 (q8_0 KV bytes), #1034
+  (fused QKV epilogue bitwise) and #1039 (Q4_0 raw-NB greedy); #1010 stays open. Current suites:
+  A2000 **685 / 2 / 23**, 2080 Ti **685 / 2 / 23**, GB10 **686 / 0 / 22** (record 188).
 - Non-raw prefill follow-up: [#1022](https://github.com/yusiwen/minfer/issues/1022) (phase 0 record
   [183](./cuda_optimization_steps/183-nonraw-prefill-baseline.md): Q5_K 0.266×, legacy 0.25–0.40×;
   phase 1 record [184](./cuda_optimization_steps/184-q5k-raw-decode.md): Q5_K raw-decode default-on
