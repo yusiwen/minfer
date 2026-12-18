@@ -152,6 +152,13 @@ FEATURES=cuda scripts/real_model_gates.sh    # device gate set (serial, one GPU)
 scripts/cuda_test.sh                         # the whole CUDA suite on a real GPU, serial
 ```
 
+Both device wrappers resolve the toolkit from `CUDA_HOME` first, then `nvcc` on `PATH`,
+then the historical `/usr/local/cuda-13.0` default, and print the resolved `CUDA_HOME`
+and `nvcc --version` before running. A CUDA-required run fails early when no usable
+toolkit is found; CPU-only runs tolerate its absence. Cargo-level flags can be passed as
+`--no-fail-fast` or repeatable `--cargo-arg ARG`; remaining arguments reach the test
+harness after `--`.
+
 The `--no-default-features --lib` line is the configuration a **consumer** gets
 (`default-features = false`): it compiles the core without `cli`/`server`/Metal and runs its unit
 tests, so a test that reaches into an application module fails there instead of in a consumer's

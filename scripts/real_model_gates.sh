@@ -35,7 +35,7 @@
 # exercised, so the default CPU command runs it.
 #
 # Usage:
-#   scripts/real_model_gates.sh [extra cargo test args...]
+#   scripts/real_model_gates.sh [--no-fail-fast] [--cargo-arg ARG]... [extra test-harness args...]
 #
 #   scripts/real_model_gates.sh                    # CPU-only: parallel, one gate set
 #   PARALLEL=0 scripts/real_model_gates.sh         # CPU-only: serial, the same set
@@ -63,10 +63,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The CUDA toolkit path the CUDA suite already pins (scripts/cuda_test.sh). Harmless
-# on a CPU-only run: no CUDA code is compiled without `--features cuda`.
-export PATH="/usr/local/cuda-13.0/bin:$PATH"
-export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-13.0}"
+# Resolve the same toolkit as scripts/cuda_test.sh: explicit CUDA_HOME, then nvcc on
+# PATH, then /usr/local/cuda-13.0. A CPU-only run tolerates no toolkit; a FEATURES=cuda
+# run requires a working nvcc.
+. scripts/cuda_toolkit.sh
+cuda_toolkit_init
+case ",${FEATURES:-}," in
+    *cuda*)
+        if [ "$cuda_toolkit_found" -ne 1 ]; then
+            echo "real_model_gates.sh: FEATURES includes cuda but no usable CUDA toolkit" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        if [ "$cuda_toolkit_found" -ne 1 ]; then
+            echo "real_model_gates.sh: no CUDA toolkit; continuing with the CPU-only gate set"
+        fi
+        ;;
+esac
 
 # #205: the F6 gates compare against fixtures under `~/.cache/minfer/f6-src/` that
 # they do not produce. Verify the cache against the checked-in manifest
@@ -75,8 +89,36 @@ export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-13.0}"
 # fine: `--verify` says so and exits 0, and the F6 gates skip themselves.
 python3 scripts/check_f6_fixtures.py --verify
 
+cargo_extra=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --no-fail-fast)
+            cargo_extra+=("$1")
+            shift
+            ;;
+        --cargo-arg)
+            if [ "$#" -lt 2 ]; then
+                echo "real_model_gates.sh: --cargo-arg needs a value" >&2
+                exit 2
+            fi
+            cargo_extra+=("$2")
+            shift 2
+            ;;
+        --cargo-arg=*)
+            cargo_extra+=("${1#--cargo-arg=}")
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 cargo_args=(--release --bin minfer)
 [ -n "${FEATURES:-}" ] && cargo_args+=(--features "$FEATURES")
+if [ "${#cargo_extra[@]}" -gt 0 ]; then
+    cargo_args+=("${cargo_extra[@]}")
+fi
 cargo_args+=(-- --ignored)
 
 # Serial on a device build (the process-wide `CudaState`, issue #64); parallel on a
