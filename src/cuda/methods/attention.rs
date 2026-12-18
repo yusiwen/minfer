@@ -231,7 +231,8 @@ fn warn_kv_stage_refused(need: usize, mem: &crate::graph::allocplan::DeviceMemor
         "the `cuda_kv_stage_budget` injection seam is armed".to_string()
     } else {
         match mem {
-            crate::graph::allocplan::DeviceMemory::Reported { free, .. } => format!(
+            crate::graph::allocplan::DeviceMemory::Reported { free, .. }
+            | crate::graph::allocplan::DeviceMemory::ReportedRemaining { free, .. } => format!(
                 "free device memory is {free} B, and the plane may take at most 1/{} of it",
                 crate::graph::allocplan::KV_STAGE_FREE_DIVISOR
             ),

@@ -788,7 +788,10 @@ fn an_auto_offload_plan_fits_the_budget() {
     // *unsetting* `MINFER_GPU_MEM`: the explicit argument neither reads nor mutates the
     // process-global (#185).
     let free_mib = match crate::models::device_memory() {
-        crate::graph::allocplan::DeviceMemory::Reported { free, .. } => free / (1024 * 1024),
+        crate::graph::allocplan::DeviceMemory::Reported { free, .. }
+        | crate::graph::allocplan::DeviceMemory::ReportedRemaining { free, .. } => {
+            free / (1024 * 1024)
+        }
         other => panic!("`auto` needs a device that reports free bytes, got {other:?}"),
     };
     assert!(free_mib > 0, "the device must report free bytes");
