@@ -523,7 +523,8 @@ fn a_cuda_reload_frees_the_first_models_device_weights() {
     };
     const TOL: usize = 128 << 20;
     let free = |state: &crate::cuda::CudaState| match state.device_memory() {
-        crate::graph::allocplan::DeviceMemory::Reported { free, total } => (free, total),
+        crate::graph::allocplan::DeviceMemory::Reported { free, total }
+        | crate::graph::allocplan::DeviceMemory::ReportedRemaining { free, total } => (free, total),
         other => panic!("cudaMemGetInfo must answer; got {other:?}"),
     };
     let b_path = cuda_copy_with_flipped_weight(&path, "758-cuda-reload-b");
@@ -653,7 +654,8 @@ fn a_cuda_release_is_retained_while_a_capture_is_live() {
     };
     const TOL: usize = 128 << 20;
     let free = |state: &crate::cuda::CudaState| match state.device_memory() {
-        crate::graph::allocplan::DeviceMemory::Reported { free, total } => (free, total),
+        crate::graph::allocplan::DeviceMemory::Reported { free, total }
+        | crate::graph::allocplan::DeviceMemory::ReportedRemaining { free, total } => (free, total),
         other => panic!("cudaMemGetInfo must answer; got {other:?}"),
     };
     let load = || {

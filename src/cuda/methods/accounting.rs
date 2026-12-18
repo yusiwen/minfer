@@ -44,6 +44,9 @@ impl CudaState {
                 name: cuda_error_name(rc).to_string(),
             };
         }
-        crate::graph::allocplan::DeviceMemory::Reported { free, total }
+        // `cudaMemGetInfo`: `free` is what remains after the resident weights,
+        // persistent KV regions and pooled buffers; `ReportedRemaining` carries that
+        // meaning so the E4 gate does not charge them a second time.
+        crate::graph::allocplan::DeviceMemory::ReportedRemaining { free, total }
     }
 }

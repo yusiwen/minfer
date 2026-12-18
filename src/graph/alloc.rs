@@ -828,9 +828,9 @@ impl GraphAllocator {
         crate::testfail::note_checked("alloc_in_pool");
         crate::testfail::guard("alloc_in_pool")?;
         let want = allocplan::class_bytes(allocplan::class_size(size));
-        if let Some(budget) = self.memory_budget(backend) {
-            let pool = self.pool_bytes.get(&backend).copied().unwrap_or(0);
-            let weights = self.weights_bytes(backend);
+        let pool = self.pool_bytes.get(&backend).copied().unwrap_or(0);
+        let weights = self.weights_bytes(backend);
+        if let Some(budget) = self.memory_budget(backend, weights, pool) {
             if pool + weights + want > budget {
                 return Err(format!(
                     "out of {backend:?} memory: {} MiB of weights + {} MiB of pooled buffers +                      {} MiB for this activation exceeds the {budget} byte budget ({} MiB);                      reduce --n-ctx/--n-batch, use a smaller quant, or free a session",
@@ -901,8 +901,12 @@ impl GraphAllocator {
 
     /// The memory budget for a backend (E4): an explicit one if it was set, else the
     /// device's own answer with a quarter held back, else unbounded. The default is the
-    /// device's own answer, not a guess: the query already reports what is left after
-    /// every weight and KV region is resident.
+    /// device's own answer, not a guess. CUDA's `cudaMemGetInfo` reports what is left
+    /// after every weight and KV region is resident, so its envelope adds the resident
+    /// weights once and three quarters of `free + pooled` (see
+    /// [`allocplan::budget_decision`]); Metal's `recommendedMaxWorkingSetSize` is a cap
+    /// and keeps charging weights against it. The persistent KV is part of CUDA's
+    /// already-deducted `free` and is never added back, so it is counted once too.
     ///
     /// The device's answer is an explicit [`allocplan::DeviceMemory`], so a **failed**
     /// query can no longer arrive here as `free = 0`. It resolves through the pure
@@ -915,7 +919,12 @@ impl GraphAllocator {
     /// `auto` fit reads — so the feasibility gate and the offload fit cannot disagree
     /// about the device's number, and Metal answers it too since
     /// [#53](https://github.com/yusiwen/minfer/issues/53).
-    fn memory_budget(&self, backend: Backend) -> Option<usize> {
+    fn memory_budget(
+        &self,
+        backend: Backend,
+        resident_weights: usize,
+        pooled_bytes: usize,
+    ) -> Option<usize> {
         let explicit = self.budget.get(&backend).copied();
         // CPU has no device state to ask. A device backend with no state (the assignment
         // pass catches a graph on an unavailable device) resolves to `NoDevice` inside.
@@ -924,7 +933,7 @@ impl GraphAllocator {
         } else {
             crate::models::device_memory()
         };
-        let decision = allocplan::budget_decision(explicit, &mem);
+        let decision = allocplan::budget_decision(explicit, &mem, resident_weights, pooled_bytes);
         if let Some(note) = &decision.note {
             unaccounted_budget_note(note);
         }
@@ -942,12 +951,14 @@ impl GraphAllocator {
             idle_slots += ids.len();
             reserved_classes += 1;
         }
+        let weights_bytes = self.weights_bytes(backend);
+        let pool_bytes = self.pool_bytes.get(&backend).copied().unwrap_or(0);
         MemoryReport {
-            weights_bytes: self.weights_bytes(backend),
-            pool_bytes: self.pool_bytes.get(&backend).copied().unwrap_or(0),
+            weights_bytes,
+            pool_bytes,
             live_bytes: self.live_bytes.get(&backend).copied().unwrap_or(0),
             peak_live_bytes: self.peak_bytes.get(&backend).copied().unwrap_or(0),
-            budget: self.memory_budget(backend),
+            budget: self.memory_budget(backend, weights_bytes, pool_bytes),
             idle_slots,
             reserved_classes,
         }

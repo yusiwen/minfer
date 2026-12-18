@@ -318,7 +318,9 @@ pub fn weight_budget(mem: &DeviceMemory, cap_mib: Option<&str>) -> Result<usize,
             .map(|mib| mib * 1024 * 1024)
             .map_err(|_| format!("MINFER_GPU_MEM='{v}' is not a size in MiB (a decimal number)")),
         _ => match mem {
-            DeviceMemory::Reported { free, .. } => Ok(free / 4 * 3),
+            DeviceMemory::Reported { free, .. } | DeviceMemory::ReportedRemaining { free, .. } => {
+                Ok(free / 4 * 3)
+            }
             DeviceMemory::QueryFailed { .. } => Err(format!(
                 "MINFER_GPU_LAYERS=auto needs the device's free bytes, but {}; \
                  set MINFER_GPU_MEM=<MiB> to plan against a number you choose",
@@ -368,10 +370,12 @@ pub fn auto_source(
         // A failed query never reaches here (the loader refuses first), but it must not
         // read as a measured "0 MiB" if it ever does: say it was not measured (#122).
         _ => match mem {
-            DeviceMemory::Reported { free, .. } => format!(
-                "device free {} (three quarters of it, the E4 default budget)",
-                mib(*free)
-            ),
+            DeviceMemory::Reported { free, .. } | DeviceMemory::ReportedRemaining { free, .. } => {
+                format!(
+                    "device free {} (three quarters of it, the E4 default budget)",
+                    mib(*free)
+                )
+            }
             DeviceMemory::QueryFailed { .. } => {
                 "device free unmeasured (the device free-memory query failed)".to_string()
             }
