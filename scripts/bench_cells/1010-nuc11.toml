@@ -1,0 +1,677 @@
+# First user of scripts/bench_matrix.py: the record-186 (#1010 + #1022) nuc11 primary
+# cells, controls, representative 7B fallbacks, identity and nsys cases.
+# Run from the repository root; pass --models-root and the pre1005 binary explicitly:
+#   python3 scripts/bench_matrix.py run --config scripts/bench_cells/1010-nuc11.toml \
+#     --out /tmp/bench-186 --gpu GPU-<A2000-or-2080Ti-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary llama=/path/to/llama-bench \
+#     --binary minfer_pre1005=/path/to/minfer-pre1005 --nsys /usr/local/bin/nsys
+# Cells marked -ctrl carry the pre-registered #1002/#1005/#1006 bars; a bar miss is
+# recorded in summary.md/json and only fails the process under --strict-bars.
+
+[run]
+name = "nuc11-1010-1022"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+# minfer_pre1005 has no host-neutral default; supply
+#   --binary minfer_pre1005=/path/to/minfer-pre1005-73947b8
+
+
+# --- models (hashes are the exact cells used in record 186) ---
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+[models."qwen3-0.6b-q4_1"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_1.gguf"
+sha256 = "de32bd651026aa74374d098a642146e353f608b4b0c124ddcb8611cb2086d9ef"
+
+[models."qwen3-0.6b-q5_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_0.gguf"
+sha256 = "c1e8ed1bc60b24e4468fc275bdfffd85351bc124cc13f052445aafa3d0b38252"
+
+[models."qwen3-0.6b-q5_1"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_1.gguf"
+sha256 = "65245c9d155d171f19fef1adc4157df46b1a425b909fe2dae78aeae488f4c4a8"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[models."qwen2.5-0.5b-q4_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf"
+sha256 = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+
+[models."qwen2.5-0.5b-q5_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q5_k_m.gguf"
+sha256 = "041474553fcabfc2a2d67903f9d2c2e50bd92528e670da4f33b5d0ce6e59fd55"
+
+# --- A2000 (sm_86): Q8_0 cells and same-session controls ---
+
+[[cell]]
+name = "a2000-06b-q80-pp512"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q80-pp1024"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 1024
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q80-pp2048-ctrl"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = 'pre1005', base = 'a_fuse0', min_pct = 3.0, issue = '#1002' },
+  { arm = 'a_fuse1', base = 'pre1005', min_pct = 1.0, issue = '#1005' },
+  { arm = 'default', base = 'a_fuse1', min_pct = 1.5, issue = '#1006' },
+  { arm = 'default', base = 'a_fuse0', min_pct = 3.0, issue = '#1010' },
+]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "a_fuse0"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_A_FUSE = "0"
+
+[[cell.arm]]
+label = "a_fuse1"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_A_FUSE = "1"
+
+[[cell.arm]]
+label = "pre1005"
+kind = "minfer"
+binary = "minfer_pre1005"
+
+[[cell]]
+name = "a2000-7b-q4km-pp512-fallback"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 1
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "fallback"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q4K_DSC = "0"
+MINFER_Q6K_DPL = "0"
+MINFER_MMQ_Q6K_NB = "0"
+MINFER_MMQ_Q6K_EXP = "0"
+MINFER_GPU_LAYERS = "24"
+
+# --- 2080 Ti (sm_75): pre-sm_80 row ---
+
+[[cell]]
+name = "ti-06b-q80-pp512"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-06b-q80-pp1024"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 1024
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-06b-q80-pp2048-ctrl"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 2
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "a_fuse0"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_A_FUSE = "0"
+
+[[cell.arm]]
+label = "a_fuse1"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_A_FUSE = "1"
+
+[[cell.arm]]
+label = "pre1005"
+kind = "minfer"
+binary = "minfer_pre1005"
+
+[[cell]]
+name = "ti-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+minfer_n = 128
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q4km-pp512-nocache"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "nocache"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q4K_DSC = "0"
+MINFER_Q6K_DPL = "0"
+MINFER_MMQ_Q6K_NB = "0"
+MINFER_MMQ_Q6K_EXP = "0"
+MINFER_NO_W16CACHE = "1"
+
+[[cell]]
+name = "ti-7b-q80-pp512-nocache"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "nocache"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_NO_Q80_P32 = "1"
+MINFER_MMQ_Q80_PAD48 = "0"
+MINFER_MMQ_Q80_KMAJOR = "0"
+MINFER_NO_W16CACHE = "1"
+
+# --- A2000: #1022 non-raw prefill (measured only; no default change) ---
+
+[[cell]]
+name = "a2000-06b-q5km-pp2048-dsc"
+model = "qwen3-0.6b-q5_k_m"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "dsc"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q5K_DSC = "1"
+
+[[cell]]
+name = "a2000-06b-q4_0-pp2048"
+model = "qwen3-0.6b-q4_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q4_1-pp2048"
+model = "qwen3-0.6b-q4_1"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q5_0-pp2048"
+model = "qwen3-0.6b-q5_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q5_1-pp2048"
+model = "qwen3-0.6b-q5_1"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-05b-q4_0-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "a2000-05b-q5_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q5_k_m"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+# --- greedy identity (134-token prompt; Qwen3 tokenizes it to 134 tokens) ---
+
+[[identity]]
+name = "a2000-06b-q80-134x40"
+model = "qwen3-0.6b-q8_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 40
+
+[[identity.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[identity.arm]]
+label = "pre1005"
+kind = "minfer"
+binary = "minfer_pre1005"
+
+[[identity.arm]]
+label = "a_fuse0"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_A_FUSE = "0"
+
+[[identity.arm]]
+label = "a_fuse1"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity]]
+name = "ti-06b-q80-134x40"
+model = "qwen3-0.6b-q8_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 40
+
+[[identity.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[identity.arm]]
+label = "pre1005"
+kind = "minfer"
+binary = "minfer_pre1005"
+
+[[identity.arm]]
+label = "a_fuse0"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_A_FUSE = "0"
+
+[[identity.arm]]
+label = "a_fuse1"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity]]
+name = "a2000-06b-q5km-20"
+model = "qwen3-0.6b-q5_k_m"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+
+[[identity.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[identity.arm]]
+label = "q5k_nb0"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_Q5K_NB = "0"
+
+[[identity.arm]]
+label = "dsc"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_Q5K_DSC = "1"
+
+# --- nsys launch census (two prefill passes: 1 warmup + 1 measured) ---
+
+[[nsys]]
+name = "a2000-q80-default"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_current"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_swz_nw = 54, fa_prefill_kv = 56 }
+
+[[nsys]]
+name = "a2000-q80-pre1005"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_pre1005"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 56, rms_norm_quant_swz_nw = 0, rms_norm_quant_swz = 110, swiglu_quant_swz_nw = 0, swiglu_quant_swz = 54, fa_prefill_kv = 56 }
+
+[[nsys]]
+name = "a2000-q80-afuse0"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_current"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 220, rms_norm_quant_swz_nw = 0, swiglu_quant_swz_nw = 0, fa_prefill_kv = 56 }
+[nsys.env]
+MINFER_MMQ_A_FUSE = "0"
+
+[[nsys]]
+name = "a2000-q80-afuse1"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_current"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 0, rms_norm_quant_swz = 110, swiglu_quant_swz_nw = 0, swiglu_quant_swz = 54, fa_prefill_kv = 56 }
+[nsys.env]
+MINFER_MMQ_A_FUSE = "1"
+
+[[nsys]]
+name = "a2000-q5km-default"
+model = "qwen3-0.6b-q5_k_m"
+binary = "minfer_current"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 0, quantize_q8_0_pad40 = 56, mmq_raw_nb_bt = 386, fa_prefill_kv = 56 }
+
+[[nsys]]
+name = "ti-q80-default"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_current"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 0, swiglu_quant_swz_nw = 0, fa_prefill_kv = 0, gemm_f16_nt = 386, gqa_attn_f32_f16kv = 56 }
+
+[[nsys]]
+name = "ti-q5km-default"
+model = "qwen3-0.6b-q5_k_m"
+binary = "minfer_current"
+pp = 2048
+n_ctx = 4096
+expect = { quantize_q8_0_a_swz = 0, quantize_q8_0_pad40 = 0, mmq_raw_nb_bt = 0, fa_prefill_kv = 0, gemm_f16_nt = 386 }

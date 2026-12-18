@@ -372,6 +372,7 @@
 
 - [The gate contract](./GATE-CONTRACT.md)
 - [Test baselines — the recorded suite measurements](./TEST-BASELINES.md)
+- [Benchmark harness — one fixture for engine-vs-engine measurements](./BENCHMARK-HARNESS.md)
 
 # Reference
 

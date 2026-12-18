@@ -453,6 +453,10 @@ jobs:
         run: python3 scripts/check_baselines.py --check
       - name: The suite-baseline checker's own pass/fail cases
         run: python3 scripts/check_baselines.py --selftest
+      # The measurement fixture's parsers/runner are pure Python and need no GPU;
+      # this is the only executable coverage a hosted runner can give it.
+      - name: The benchmark fixture's offline selftests
+        run: python3 scripts/bench_matrix.py --selftest
       # #162: every `<<<>>>` in src/cuda/kernels/*.cu must read its own launch
       # error through minfer_launch_ok/_opt and carry a real-failure injection
       # lever. A source audit needs no GPU, and the CUDA container's python3 is
