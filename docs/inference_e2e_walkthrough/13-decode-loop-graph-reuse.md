@@ -17,7 +17,7 @@
 > `BackendScheduler::execute` (:137); and the multi-turn session
 > `src/conversation.rs` (`user_turn` :803, `generate_assistant_with_logits`
 > :1379). The CLI's own half is the call and the presentation:
-> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `295c895`
+> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `c66cd23`
 > (2026-12-18).
 
 ## 1. Background — where this stage sits
@@ -419,7 +419,7 @@ Two details of this table deserve unpacking.
 every node reads and writes `f32` slices, whatever its logical type. Token
 ids and positions are integers. Rather than special-case integer buffers,
 `fill_input_i32` stores each `u32` *bit pattern* reinterpreted as an `f32`
-value `fill_input_i32` (`alloc.rs:1946`), and the kernels that consume these inputs
+value `fill_input_i32` (`alloc.rs:1955`), and the kernels that consume these inputs
 (attention, KV store) convert back with `f32::to_bits() as usize`
 (`cpu_backend.rs:`, the store's position decode; `:919-920`, attention's). This is exact for values below 2²⁴ —
 vocabulary ids and positions never come close — and it keeps one uniform

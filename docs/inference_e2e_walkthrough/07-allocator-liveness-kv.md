@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `295c895` (2026-12-18).
+> Lines verified at `c66cd23` (2026-12-18).
 
 ## 1. Background — where this stage sits
 
@@ -91,7 +91,7 @@ keeps its size; nothing ever moves. That stability is what lets a GPU record
 raw pointers into a captured kernel launch (CUDA Graph replay, doc 15) and
 replay them later — the backend trait says it outright: "Implementations must
 keep captured pointers stable (pool ids never move memory)"
-`execute_node` (`backend.rs:80`).
+`execute_node` (`backend.rs:89`).
 
 ### 2.2 Liveness: when a buffer's contents are precious
 
@@ -294,7 +294,7 @@ phrase) means deciding *how big* that notepad is before anything is written.
 minfer's allocator owns it as **persistent regions**: each layer gets two
 buffers, K and V, each sized `row_elems × n_ctx` words, allocated the first
 time any node of that layer mentions the layer and then **never freed and
-never recycled** (`ensure_kv`, `src/graph/alloc.rs:1014`). `row_elems` comes
+never recycled** (`ensure_kv`, `src/graph/alloc.rs:1023`). `row_elems` comes
 from the engine's `KvFormat`: equal to `n_kv_embd` for f32/f16, and narrower
 for packed `q8_0` (34 bytes per 32 elements). `n_kv_embd` is the KV width —
 128 for Qwen2.5-0.5B (2 KV heads × head-dim 64), 1024 for Qwen3-4B — and
@@ -350,7 +350,7 @@ resolved `cells` (the KV rows) and `attn_span` (E1/E2’s explicit window; a
 are filled by `fill_input_i32`; the window and sequence ids are resolved by
 `fill_batch_inputs` from the cell store. Yet
 every pool buffer is f32 (§2.1). The bridge is `fill_input_i32`
-`fill_input_i32` (`alloc.rs:1946`): each u32 is packaged as `f32::from_bits(v)` — a pure
+`fill_input_i32` (`alloc.rs:1955`): each u32 is packaged as `f32::from_bits(v)` — a pure
 bit reinterpretation, *not* a numeric conversion — and written into the input
 node's buffer via the backend's `write_host`. On the consumer side the
 kernels run the inverse, `x.to_bits()`, recovering the exact integer:
@@ -639,7 +639,7 @@ The `else` branch matters as much as the `if`: a cross-backend or
 multi-consumer input silently falls back to a normal buffer. Aliasing is an
 optimization with strict preconditions, never an assumption.
 
-**Excerpt 5 — persistent region creation** `ensure_kv` (`alloc.rs:1014`).
+**Excerpt 5 — persistent region creation** `ensure_kv` (`alloc.rs:1023`).
 
 ```rust
 /// Per-layer KV persistent regions (K and V), created on first use on the
@@ -686,8 +686,8 @@ different element count, backend or packed/unpacked layout gets a loud `Err`,
 not the old buffer — one reason `n_ctx` (and the KV format) must stay
 consistent across a live `GraphCache` (§3.3, question 3).
 
-**Excerpt 6 — I32 input filling** `fill_input_i32` (`alloc.rs:1946`) plus the routing tail
-of `fill_input_impl`, `alloc.rs:2148`).
+**Excerpt 6 — I32 input filling** `fill_input_i32` (`alloc.rs:1955`) plus the routing tail
+of `fill_input_impl`, `alloc.rs:2157`).
 
 ```rust
 /// Fill an I32 input (token ids / positions). Stored as `f32::from_bits`
@@ -731,7 +731,7 @@ let data = self
     .ok_or_else(|| format!("node {node_id} host read failed"))?;
 self.write_cross_staging(dst, &data)
 
-// `write_cross_staging` (`alloc.rs:2701`) → `write_pool` (`alloc.rs:2881`): one
+// `write_cross_staging` (`alloc.rs:2710`) → `write_pool` (`alloc.rs:2890`): one
 // registry lookup through the handle, never a `match` on a backend variant.
 match self.pool_mut(dst.backend) {
     Some(pool) => pool.write_host(dst.id, data),
@@ -773,7 +773,7 @@ let kv_pair = match &node.op {
 ```
 
 `execute_node` takes `kv_pair: Option<(usize, usize)>` alongside the ordinary
-input ids `execute_node` (`backend.rs:80`) — the K/V regions are *not* the node's `src`
+input ids `execute_node` (`backend.rs:89`) — the K/V regions are *not* the node's `src`
 inputs; they are process-lifetime siblings only KV-aware ops know about. The
 CPU store kernel shows the split-brain clearly `execute_node` (`cpu_backend.rs:`):
 K is written through `out_buf` (which the allocator guaranteed is the K

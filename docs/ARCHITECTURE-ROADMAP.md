@@ -460,7 +460,7 @@ priority, capability matrix and pool hooks; consumers read it instead of matchin
 Before F4, adding a backend meant teaching nine `#[cfg]`-laden match sites
 about it: `GraphAllocator::supports` (`alloc.rs:`),
 `alloc_in_pool`/`alloc_fresh_in`/`free_in_pool` (`:819`, `:955`, `:959`),
-`sync_backend` (`alloc.rs:2471`), `copy_across` (`alloc.rs:2520`), and the
+`sync_backend` (`alloc.rs:2480`), `copy_across` (`alloc.rs:2529`), and the
 scheduler's execute match (`scheduler.rs:`); the functions are registry-driven now.
 
 GPU participation is decided by an all-or-nothing model-level gate: every weight
@@ -844,7 +844,7 @@ behavioural defects found while executing the plan, already fixed.
 9. ~~**Single-entry cross-backend staging** (`GraphAllocator::cross_staging`), mitigated by
    the consumer-side filter at `scheduler::cross_input_ready`.~~ **Fixed in A5** — keyed
    by `(graph uid, node, dst_backend)`; two foreign consumers can now be served.
-10. **`read_host` returns `None` on CUDA** (`cuda_backend.rs:2964`), so the
+10. **`read_host` returns `None` on CUDA** (`cuda_backend.rs:2968`), so the
     trait's host-read contract is backend-dependent; the allocator compensates
     with `copy_to_host` (`alloc.rs:`).
 11. **CUDA pool never releases device memory** (`cuda_backend.rs:`),
