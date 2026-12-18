@@ -19,16 +19,26 @@ impl CudaState {
         }
     }
 
-    /// 7e⑥: async H2D input fill through a pinned staging slot. The data
-    /// is copied into pinned host memory (cheap, CPU-side), then
-    /// `cudaMemcpyAsync` queues the transfer on the stream — the call
-    /// returns before the copy lands; same-stream ordering guarantees the
-    /// fill completes before the kernels that read the buffer. Falls back
-    /// to a synchronous pageable copy for oversized inputs or if pinned
-    /// allocation failed.
+    /// 7e⑥ + #1040: async H2D input fill through the pinned staging ring.
+    /// The data is copied into pinned host memory (cheap, CPU-side), then
+    /// `cudaMemcpyAsync` queues the transfer on the stream — the call returns
+    /// before the copy lands; same-stream ordering guarantees the fill completes
+    /// before the kernels that read the buffer.
+    ///
+    /// An input larger than one 2 MiB slot is chunked through the ring rather
+    /// than falling back to a blocking `cudaMemcpy` on the legacy default
+    /// stream: that stream is not ordered with the backend's non-blocking
+    /// stream, so a GPU split could read a partially written hidden state
+    /// (#1040). The ring wrap sync stays the only host block in this path. If
+    /// pinned allocation failed entirely, the fill is still issued with a
+    /// stream-ordered `cudaMemcpyAsync` (pageable host memory), never the
+    /// legacy-default-stream blocking copy.
     pub fn write_input_async(&self, data: &[u8], dst: *mut std::ffi::c_void) {
         const STAGING_SLOTS: usize = 8;
         const STAGING_SLOT_BYTES: usize = 2 * 1024 * 1024;
+        if data.is_empty() {
+            return;
+        }
         // #188: the ring is keyed on the bound stream — its slots are the
         // source of a `cudaMemcpyAsync` on that stream, so two engines must not
         // share one.
@@ -49,7 +59,7 @@ impl CudaState {
             // `ptrs.len()` fills — surface it (Phase 8 review)
             if ptrs.len() != STAGING_SLOTS {
                 eprintln!(
-                    "CUDA: pinned staging ring shrunk to {}/{} slots (cudaHostAlloc err {});                      fills beyond the ring fall back to sync copies",
+                    "CUDA: pinned staging ring shrunk to {}/{} slots (cudaHostAlloc err {});                      a full ring syncs before reuse",
                     ptrs.len(),
                     STAGING_SLOTS,
                     alloc_err
@@ -66,38 +76,57 @@ impl CudaState {
                 );
             }
         }
-        let fits = map.get(&key).is_some_and(|p| data.len() <= p.slot_bytes);
-        if !fits {
+        // No pinned slot at all (cudaHostAlloc failed): keep the copy ordered
+        // on the bound stream. A pageable `cudaMemcpyAsync` is staged by the
+        // runtime before it returns, so the source slice is safe to drop.
+        if map.get(&key).map_or(true, |p| p.ptrs.is_empty()) {
             drop(map);
-            self.copy_to_device(data, dst);
+            unsafe {
+                cudaMemcpyAsync(
+                    dst,
+                    data.as_ptr() as *const std::ffi::c_void,
+                    data.len(),
+                    CUDA_MEMCPY_HOST_TO_DEVICE,
+                    self.stream(),
+                );
+            }
             return;
         }
-        // ring wrap: retire all in-flight copies before reusing slot 0. The
-        // reset is re-checked under the re-lock so two threads that both
-        // observed the full ring cannot both take slot 0 (Phase 8 review).
-        if map.get(&key).is_some_and(|p| p.next == p.ptrs.len()) {
-            drop(map);
-            self.sync();
-            map = self.staging.lock().unwrap();
-        }
-        let slot = {
-            let pool = map.get_mut(&key).expect("the ring exists (checked above)");
-            if pool.next >= pool.ptrs.len() {
-                pool.next = 0;
+        let stream = self.stream();
+        let mut offset = 0usize;
+        while offset < data.len() {
+            // ring wrap: retire all in-flight copies before reusing slot 0. The
+            // reset is re-checked under the re-lock so two threads that both
+            // observed the full ring cannot both take slot 0 (Phase 8 review).
+            if map.get(&key).is_some_and(|p| p.next >= p.ptrs.len()) {
+                drop(map);
+                self.sync();
+                map = self.staging.lock().unwrap();
+                if let Some(pool) = map.get_mut(&key) {
+                    pool.next = 0;
+                }
             }
-            let p = pool.ptrs[pool.next];
-            pool.next += 1;
-            p
-        };
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), slot, data.len());
-            cudaMemcpyAsync(
-                dst,
-                slot as *const std::ffi::c_void,
-                data.len(),
-                CUDA_MEMCPY_HOST_TO_DEVICE,
-                self.stream(),
-            );
+            let (slot, slot_bytes) = {
+                let pool = map.get_mut(&key).expect("the ring exists (checked above)");
+                if pool.next >= pool.ptrs.len() {
+                    pool.next = 0;
+                }
+                let p = pool.ptrs[pool.next];
+                pool.next += 1;
+                (p, pool.slot_bytes)
+            };
+            let chunk = (data.len() - offset).min(slot_bytes);
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr().add(offset), slot, chunk);
+                cudaMemcpyAsync(
+                    (dst as *mut u8).add(offset) as *mut std::ffi::c_void,
+                    slot as *const std::ffi::c_void,
+                    chunk,
+                    CUDA_MEMCPY_HOST_TO_DEVICE,
+                    stream,
+                );
+            }
+            offset += chunk;
         }
     }
 
