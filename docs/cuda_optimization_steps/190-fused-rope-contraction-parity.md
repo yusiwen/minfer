@@ -28,6 +28,9 @@
 > 595.112.07; CUDA 12.8.93) and `dgxspark` (aarch64, GB10 sm_121; driver 580.196.07; CUDA 13.0.88).
 > **Issues**: #1034, #1010. Pre-fix production tree `374ea32` plus the diagnostic test; the PR
 > carries the fix commit (rebased over #1033's master).
+>
+> **Update 2026-12-19 (record 191)**: #1039 is fixed (Q4_0/Q5_0 raw-NB centered like generic);
+> all #1010 blockers are closed.
 
 ## 1. First-difference evidence
 

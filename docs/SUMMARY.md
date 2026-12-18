@@ -352,6 +352,7 @@
         - [188 — #1040/#1035: stream-ordered oversized H2D fills — mixed-offload long prefill fixed, 14B split-decode parity passes; A2000/2080 Ti 685/2/23, GB10 686/0/22](./cuda_optimization_steps/188-stream-ordered-h2d-fill.md)
         - [189 — #1033: AVX2 Q8_0 quantizer byte parity — one round-ties-even byte from 127/amax vs 1/d; A2000/2080 Ti 687/1/23, GB10 686/0/22](./cuda_optimization_steps/189-avx2-q8-quant-parity.md)
         - [190 — #1034: fused QKV epilogue RoPE contraction parity — one explicit FMA order for fused and unfused kernels; A2000/2080 Ti 688/0/23, GB10 686/0/22](./cuda_optimization_steps/190-fused-rope-contraction-parity.md)
+        - [191 — #1039: legacy raw-NB Q4_0/Q5_0 centering — bitwise parity with generic, A2000 greedy identity, 2.5× prefill; all suites green](./cuda_optimization_steps/191-legacy-raw-centered-nibbles.md)
 
 # Sampling and Chat Templates
 

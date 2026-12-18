@@ -21,13 +21,14 @@
 > and #1040 (Qwen2.5-7B partial offload corrupts a 155-token prompt; a 93-token prompt is
 > coherent). **#1010 is therefore not closed as a green validation**; this record is the full matrix
 > and the evidence for those blockers.
-> **Update 2026-12-19 (records 187, 188, 189, 190)**: #1032/#1037 landed in PR #1049/#1051; #1036/#1038 are fixed by
+> **Update 2026-12-19 (records 187–191)**: #1032/#1037 landed in PR #1049/#1051; #1036/#1038 are fixed by
 > record [187](187-memory-accounting-and-7b-default.md); #1035/#1040 by record
 > [188](188-stream-ordered-h2d-fill.md); #1033 by record
-> [189](189-avx2-q8-quant-parity.md); and #1034 by record
-> [190](190-fused-rope-contraction-parity.md). The remaining blocker is **#1039**;
-> #1010 stays open. The suite rows in §5 are the 2026-12-17 pre-fix measurement; current rows are
-> A2000 688/0/23, 2080 Ti 688/0/23, GB10 686/0/22 (record 190).
+> [189](189-avx2-q8-quant-parity.md); #1034 by record
+> [190](190-fused-rope-contraction-parity.md); and #1039 by record
+> [191](191-legacy-raw-centered-nibbles.md). **All eight blockers are closed; #1010's validation
+> is complete.** Current rows are A2000 688/0/23, 2080 Ti 688/0/23, GB10 686/0/22 (record 191);
+> the §5 rows stay the 2026-12-17 pre-fix measurement.
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
@@ -311,7 +312,7 @@ the first full run.
 | #1036 | Qwen3 real-model tests OOM at full 40960 context on A2000 (12 GB) and 2080 Ti (22 GB) | **fixed** — bounded test context; record [187](187-memory-accounting-and-7b-default.md) |
 | #1037 | Turing suite: 8 sm80+/smem-gated tests fail instead of skipping | **fixed** — PR #1051 / `78cce67` |
 | #1038 | A2000/2080 Ti 7B default false OOM: resident weights (+ optional planes / w16_cache) re-checked against 3/4 of remaining free; all default 7B cells blocked | **fixed** — E4 accounting + plane cap; record [187](187-memory-accounting-and-7b-default.md) |
-| #1039 | Q4_0 raw-NB greedy output diverges from generic on A2000 (0.6B, 0.5B f16-KV); Q4_1/Q5_0/Q5_1/Q5_K_M match | blocker; isolation in issue |
+| #1039 | Q4_0 raw-NB greedy output diverges from generic on A2000 (0.6B, 0.5B f16-KV); Q4_1/Q5_0/Q5_1/Q5_K_M match | **fixed** — center Q4_0/Q5_0 nibbles like generic; record [191](191-legacy-raw-centered-nibbles.md) |
 | #1040 | Qwen2.5-7B partial offload corrupts a 155-token prompt on A2000 (24/27 layers; 93-token prompt coherent; threshold not bisected); full GPU/CPU coherent | **fixed** — threshold is the 2 MiB H2D fill; record [188](188-stream-ordered-h2d-fill.md) |
 
 Consequences for #1010 acceptance:
