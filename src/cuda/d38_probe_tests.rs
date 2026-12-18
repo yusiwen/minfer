@@ -61,6 +61,63 @@ fn bits_eq(a: &[f32], b: &[f32]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
+/// First differing f32 plus the total number of differing elements (#1034).
+fn first_f32_diff(got: &[f32], want: &[f32]) -> Option<(usize, usize, f32, f32)> {
+    if got.len() != want.len() {
+        return Some((usize::MAX, 0, f32::NAN, f32::NAN));
+    }
+    let mut count = 0usize;
+    let mut first = None;
+    for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        if a.to_bits() != b.to_bits() {
+            count += 1;
+            if first.is_none() {
+                first = Some((i, *a, *b));
+            }
+        }
+    }
+    first.map(|(i, a, b)| (count, i, a, b))
+}
+
+fn check_f32(label: &str, got: &[f32], want: &[f32], failures: &mut Vec<String>) {
+    if let Some((count, i, a, b)) = first_f32_diff(got, want) {
+        failures.push(format!(
+            "{label}: {count}/{} differ; first index {i}: fused {a:?} (0x{:08x}) vs unfused {b:?} (0x{:08x}), delta {:e}",
+            got.len(),
+            a.to_bits(),
+            b.to_bits(),
+            a - b
+        ));
+    }
+}
+
+fn check_bytes(label: &str, got: &[u8], want: &[u8], failures: &mut Vec<String>) {
+    if got == want {
+        return;
+    }
+    let mut count = 0usize;
+    let mut first = None;
+    for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        if a != b {
+            count += 1;
+            if first.is_none() {
+                first = Some((i, *a, *b));
+            }
+        }
+    }
+    match first {
+        Some((i, a, b)) => failures.push(format!(
+            "{label}: {count}/{} bytes differ; first offset {i}: fused 0x{a:02x} vs unfused 0x{b:02x}",
+            got.len()
+        )),
+        None => failures.push(format!(
+            "{label}: lengths differ (fused {} vs unfused {})",
+            got.len(),
+            want.len()
+        )),
+    }
+}
+
 /// Deterministic activation with real-model spread (same generator class
 /// as the D3-5 probes).
 fn gen_acts(n: usize, seed: u64) -> Vec<f32> {
@@ -121,6 +178,7 @@ fn cuda_fused_qkv_epilogue_bitwise() {
     h2d(dpos, &pos0.to_le_bytes());
 
     // (nh, nk, hd, tag): 14B GQA 40:8, 7B GQA 28:4 — hd 128 both
+    let mut failures: Vec<String> = Vec::new();
     for &(nh, nk, hd, tag) in &[(40usize, 8usize, 128usize, "14B"), (28, 4, 128, "7B")] {
         let (nqt, nkt) = (nh * hd, nk * hd);
         let total = nqt + 2 * nkt;
@@ -252,23 +310,42 @@ fn cuda_fused_qkv_epilogue_bitwise() {
                 &f1[nqt..nqt + nkt],
                 &f1[nqt + nkt..nqt + 2 * nkt],
             );
-            assert!(
-                bits_eq(qf, &rq),
-                "{tag} f16={kv_f16}: concat q section diverged"
+            let before = failures.len();
+            check_f32(
+                &format!("{tag} f16={kv_f16}: concat q"),
+                qf,
+                &rq,
+                &mut failures,
             );
-            assert!(
-                bits_eq(kf, &rk),
-                "{tag} f16={kv_f16}: concat k section diverged"
+            check_f32(
+                &format!("{tag} f16={kv_f16}: concat k"),
+                kf,
+                &rk,
+                &mut failures,
             );
-            assert!(
-                bits_eq(vf, &rv),
-                "{tag} f16={kv_f16}: concat v section diverged"
+            check_f32(
+                &format!("{tag} f16={kv_f16}: concat v"),
+                vf,
+                &rv,
+                &mut failures,
             );
-            assert!(
-                bits_eq(&d2h_f32(d_q2, nqt), &rq)
-                    && bits_eq(&d2h_f32(d_k2, nkt), &rk)
-                    && bits_eq(&d2h_f32(d_v2, nkt), &rv),
-                "{tag} f16={kv_f16}: separate-buffer form diverged"
+            check_f32(
+                &format!("{tag} f16={kv_f16}: separate q"),
+                &d2h_f32(d_q2, nqt),
+                &rq,
+                &mut failures,
+            );
+            check_f32(
+                &format!("{tag} f16={kv_f16}: separate k"),
+                &d2h_f32(d_k2, nkt),
+                &rk,
+                &mut failures,
+            );
+            check_f32(
+                &format!("{tag} f16={kv_f16}: separate v"),
+                &d2h_f32(d_v2, nkt),
+                &rv,
+                &mut failures,
             );
             let row = (pos0 as usize) * nkt;
             if kv_f16 {
@@ -280,10 +357,11 @@ fn cuda_fused_qkv_epilogue_bitwise() {
                 ] {
                     let fh = d2h(f, ctx_elems * 2);
                     let uh = d2h(u, ctx_elems * 2);
-                    assert_eq!(
-                        fh[row * 2..(row + nkt) * 2],
-                        uh[row * 2..(row + nkt) * 2],
-                        "{tag}: f16 {what} region diverged"
+                    check_bytes(
+                        &format!("{tag} f16={kv_f16}: f16 {what} region"),
+                        &fh[row * 2..(row + nkt) * 2],
+                        &uh[row * 2..(row + nkt) * 2],
+                        &mut failures,
                     );
                 }
             } else {
@@ -293,18 +371,25 @@ fn cuda_fused_qkv_epilogue_bitwise() {
                     (dk_f2, dk_u, "K form2"),
                     (dv_f2, dv_u, "V form2"),
                 ] {
-                    assert!(
-                        bits_eq(
-                            &d2h_f32(f, ctx_elems)[row..row + nkt],
-                            &d2h_f32(u, ctx_elems)[row..row + nkt],
-                        ),
-                        "{tag}: f32 {what} region diverged"
+                    check_f32(
+                        &format!("{tag} f16={kv_f16}: f32 {what} region"),
+                        &d2h_f32(f, ctx_elems)[row..row + nkt],
+                        &d2h_f32(u, ctx_elems)[row..row + nkt],
+                        &mut failures,
                     );
                 }
             }
-            eprintln!("{tag} kv_f16={kv_f16}: epilogue bitwise OK (both pointer forms)");
+            if failures.len() == before {
+                eprintln!("{tag} kv_f16={kv_f16}: epilogue bitwise OK (both pointer forms)");
+            }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "fused QKV epilogue bitwise probe: {} failure(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// D3-8 probe B: the concat matmul (one launch over wq|wk|wv rows) is
