@@ -1077,12 +1077,14 @@ impl CudaState {
             }
             detail = format!(
                 "optional-plane budget used {} of {} MiB (raw weights {} MiB, reserve {} \
-                 MiB, free now {} MiB)",
+                 MiB, free now {} MiB; load started with {} MiB free of {} MiB total)",
                 plan.used_bytes / (1024 * 1024),
                 plan.cap_bytes / (1024 * 1024),
                 plan.raw_bytes / (1024 * 1024),
                 plan.reserve_bytes / (1024 * 1024),
-                free / (1024 * 1024)
+                free / (1024 * 1024),
+                plan.free_start_bytes / (1024 * 1024),
+                plan.total_bytes / (1024 * 1024)
             );
         } else if crate::graph::allocplan::optional_plane_admitted(free, total, extra_bytes) {
             return true;
