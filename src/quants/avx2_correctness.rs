@@ -198,6 +198,62 @@ fn dispatch_q8k_dots_match_scalar_bitwise() {
     }
 }
 
+/// #1033: the AVX2 Q8_0 quantizer must be byte-identical to the scalar one.
+///
+/// The first fixture row reproduces the A2000/2080 Ti `cuda_q8_0_store`
+/// mismatch: block 0 has `amax = 2.4752476`, `d = amax / 127 = 0.0194901396`
+/// (`id = 1 / d = 51.3079948`), and element 15 is `1.2376238`. Scalar
+/// `x * id = 63.499996` rounds to 63; the old `127 / amax` shortcut gave
+/// `x * id = 63.5` and rounded to 64, so the CUDA store (which computes
+/// `1 / d`) disagreed with the x86 expected bytes. The explicit witness below
+/// pins the tie byte, and the full-row comparison covers all blocks.
+#[test]
+fn q8_0_avx2_quantizer_matches_scalar_bitwise() {
+    if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")) {
+        eprintln!("skipping: no AVX2+FMA");
+        return;
+    }
+    const NKT: usize = 64;
+    const NT: usize = 5;
+    let mut x: Vec<f32> = (0..NT * NKT)
+        .map(|i| {
+            let b = (i % NKT) / 32;
+            let sign = if (i / 7) % 2 == 0 { 1.0 } else { -1.0 };
+            sign * (((i * 37 % 101) as f32) / 101.0) * (b as f32 + 1.0) * 2.5
+        })
+        .collect();
+    // A second, LCG-generated sweep gives the parity check more scales than
+    // the single #1033 row; values stay well inside i8 range after scaling.
+    let mut st = rng_state();
+    for _ in 0..(8 * NKT) {
+        let u = ((next(&mut st) >> 40) as f32) / 16_777_216.0 - 0.5;
+        x.push(u * 7.0);
+    }
+    let k = x.len();
+    assert_eq!(k % 32, 0);
+    let mut avx = vec![0u8; (k / 32) * Q8B];
+    let mut scalar = vec![0u8; (k / 32) * Q8B];
+    unsafe { avx2::quantize_avx2(&x, &mut avx, k) };
+    avx2::quantize_scalar(&x, &mut scalar, k);
+    if avx != scalar {
+        let i = avx.iter().zip(&scalar).position(|(a, b)| a != b).unwrap();
+        panic!(
+            "#1033: AVX2 Q8_0 quantizer != scalar at byte {i} (block {}, offset {}): \
+             avx=0x{:02x} scalar=0x{:02x}",
+            i / Q8B,
+            i % Q8B,
+            avx[i],
+            scalar[i]
+        );
+    }
+    // The exact tie witness: block 0, quant element 15 (byte 2 + 15).
+    assert_eq!(
+        avx[2 + 15],
+        63,
+        "#1033: the 63.499996 tie must round down to 63 (old 127/amax gave 64)"
+    );
+}
+
 /// Timing harness (not a correctness gate): `cargo test --release -- --ignored
 /// kquant_simd_dot_speedup --nocapture` prints ns/call for the scalar, AVX2 and
 /// AVX-512 K-quant dots on a 4096-element row (16 superblocks). Neighbouring 4
