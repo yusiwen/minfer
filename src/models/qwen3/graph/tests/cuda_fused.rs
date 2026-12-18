@@ -70,7 +70,7 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
                 "[{tag}] the engine must carry the format it was asked for"
             );
         }
-        let n_ctx = q3.hparams.max_seq_len as usize;
+        let n_ctx = super::test_n_ctx(q3);
         let nt = ids.len();
 
         // --- node presence (build only, no execute) ---
