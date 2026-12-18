@@ -45,9 +45,9 @@ value), 6-bit scales/mins in the same 12-byte header as Q4_K (`d`/`dmin` at byte
 
 ## 2. Results
 
-Protocol: same-session, 5 strict alternating rounds; llama.cpp `184f65360` (build
-`ca3d5a3e1`), `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`; minfer
-`bench -p 2048 -n 8 -r 3 --n-ctx 4096`; code `04ec6fb`; `Q5_K_M` (0.6B same-cell variant from
+Protocol: same-session, 5 strict alternating rounds; llama.cpp build
+`ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`, `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`;
+minfer `bench -p 2048 -n 8 -r 3 --n-ctx 4096`; code `04ec6fb`; `Q5_K_M` (0.6B same-cell variant from
 record 183; 7B generated from Qwen2.5-7B Q8_0, SHA-256
 `c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732`).
 

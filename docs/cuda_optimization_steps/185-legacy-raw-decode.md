@@ -52,7 +52,7 @@ The phase-1 Q5_K template mechanism was generalised with `LEG = 1..4` on
 ## 2. Results
 
 Protocol: 5 strict alternating rounds, default binary (no `MINFER_MMQ_LEGACY_NB` env); llama.cpp
-`184f65360` (build `ca3d5a3e1`), `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`;
+build `ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`, `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`;
 minfer `bench -p 2048 -n 0 -r 3 --n-ctx 4096`; 0.6B models are the same-cell Q5_K_M-style synthetic
 variants from record 183; 7B Q4_0 is the native cached split model (first part passed to both
 engines).

@@ -26,8 +26,8 @@
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
 > against it. `41b189c1` was kept only as `minfer-post1005-partial-41b189c1`.
 > **llama.cpp**: aligned to the **actual spark binary build commit `ca3d5a3e1`**
-> (`ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`), not the later source HEAD `184f65360`; prior
-> measured-reference citations are tracked in #1032.
+> (`ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`), not the later source HEAD `184f65360`; the older
+> campaign records' measured-reference citations were corrected to this build in #1032.
 > **Date**: 2026-12-17. **Box**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB RAM; A2000 12 GB + 2080 Ti
 > 22 GB; driver 595.112.07; CUDA 12.8.93), idle. Code: `f5718c9` (minfer current), `73947b8`
 > (pre-#1005 baseline), `ca3d5a3e1` (llama.cpp build).
@@ -53,7 +53,9 @@ totals.
 `ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc` with the spark CMake options
 (`Release`, `GGML_CUDA=ON`, `GGML_CUDA_FA=ON`, `GGML_CUDA_GRAPHS=ON`,
 `GGML_CUDA_COMPRESSION_MODE=size`, `GGML_NATIVE=ON`, `GGML_OPENMP=ON`, `BUILD_SHARED_LIBS=ON`,
-GCC 13.3.0). Unavoidable differences: CUDA 13.0 vs 12.8; target `sm_121a` vs `sm_75+sm_86`;
+GCC 13.3.0). The #1032 audit corrected the earlier campaign records' measured-reference citations
+to this build commit; `184f65360` remains only the later source-checkout HEAD, not the measured
+binary. Unavoidable differences: CUDA 13.0 vs 12.8; target `sm_121a` vs `sm_75+sm_86`;
 `GGML_CUDA_NCCL=ON` vs `OFF` (no libnccl on nuc11, not installed); driver 580.196.07 vs
 595.112.07; GB10 aarch64 vs x86_64. Benchmark flags were identical on both engines:
 `llama-bench -p N -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`; `minfer bench -p N -n 8 -r 3
@@ -331,9 +333,12 @@ Consequences for #1010 acceptance:
   are open. See `docs/DEVICE-ADAPTATION-PLAN.md` §9.1.
 - **#1022**: A2000 raw-NB defaults are measured only; they do not change defaults or #1031. Q4_0
   raw-NB greedy divergence (#1039) and 7B blockers mean no cross-GPU promotion claim.
-- **#1032**: old measured-reference citations of llama.cpp `184f65360` still need the separate docs
-  audit; this record cites the actual build commit `ca3d5a3e1` and distinguishes source HEAD
-  `184f65360`.
+- **#1032**: audit complete. The measured-reference citations in records 158, 159, 166, 172, 177
+  and 183–185, `CUDA-PREFILL-GEMM-CAMPAIGN.md` and `LLAMA-CPP-MMQ-ANALYSIS.md` now name the
+  measured spark binary build `ca3d5a3e1` (`ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`), not
+  `184f65360`. `184f65360` remains only where the source tree is meant: record 161's source
+  reading, this record's source-checkout HEAD, and ADR-0074's separate 2026-11-05 measurement
+  against the later b11829 build. No measured number changed.
 
 ## 7. Reproduction and artifacts
 

@@ -7,7 +7,7 @@
 > instructions — is at its scalar minimum (I2FP + FMUL + FFMA per element, no reuse of the products, and sm_121
 > has no packed FP32: `fma.rn.f32x2` lowers to two scalar FFMAs). The staging band is down to 11.8 % of the
 > kernel (record 172: 24.1 %). `KDR = 8` (fewer barriers) loses to 2 blocks/SM: 22 053 vs 24 495 tok/s.
-> **Date**: 2025-12-16. **Box**: `dgxspark`, llama.cpp `184f65360`.
+> **Date**: 2025-12-16. **Box**: `dgxspark`, llama.cpp build `ca3d5a3e1`.
 
 ## 1. Same-cell state (`attn_q`, 0.6B Q8_0)
 

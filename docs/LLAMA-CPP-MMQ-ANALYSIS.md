@@ -437,7 +437,7 @@ schedule requires a **separate fixup pass** (+34 μs) to reorder fp partial sums
 
 ## The q8_0 MMQ launch schedule on Blackwell: stream-K
 
-Measured on `184f65360` at our cell (records
+Measured on `ca3d5a3e1` at our cell (records
 [158](./cuda_optimization_steps/158-llama-inner-loop-counters.md),
 [159](./cuda_optimization_steps/159-llama-memory-profile.md)): for q8_0 the ampere config table applies
 (`mmq-config-ampere.cuh`, `I = 128`, `J = 128`, `K_vram = 256`, `nthreads = 256`, `occupancy = 1`,
