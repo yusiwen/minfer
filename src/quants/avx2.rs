@@ -1,5 +1,11 @@
 //! x86_64 AVX2/FMA helpers: the Q8_0 activation quantizer's fast path and
 //! the `hsum_float_8` horizontal reduce the AVX2 dot kernels share.
+//!
+//! The Q8_0 quantizer is bitwise-identical to [`quantize_scalar`] (and to the
+//! CUDA `q8_0_quantize_block`): it keeps the scalar's `d = amax / 127`,
+//! `id = 1 / d` order. Using `127 / amax` for `id` looks algebraically equal
+//! but differs by one ULP for some scales and flips round-ties-even boundaries
+//! (#1033), which breaks the byte-for-byte Q8_0 store contract.
 use super::*;
 
 #[cfg(target_arch = "x86_64")]
@@ -26,7 +32,11 @@ pub(super) unsafe fn quantize_avx2(x: &[f32], y: &mut [u8], k: usize) {
         let yo = i * Q8B;
         y[yo] = db[0];
         y[yo + 1] = db[1];
-        let id = if ms != 0.0 { 127.0f32 / ms } else { 0.0f32 };
+        // #1033: compute `1 / d` from the rounded `d`, exactly as the scalar
+        // path and the CUDA kernel do; `127 / ms` differs by one ULP on some
+        // scales and turns a tie like `x * id` into the other round-ties-even
+        // neighbour.
+        let id = if d != 0.0 { 1.0f32 / d } else { 0.0f32 };
         let mul = _mm256_set1_ps(id);
         let i0 = _mm256_cvtps_epi32(_mm256_round_ps(
             _mm256_mul_ps(v0, mul),
