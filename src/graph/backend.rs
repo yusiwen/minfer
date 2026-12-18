@@ -45,6 +45,15 @@ pub trait Backend: Send + Sync {
         0
     }
 
+    /// Whether `models::device_memory()`'s reported `free` is bytes **remaining**
+    /// after this backend's resident allocations (CUDA's `cudaMemGetInfo`) rather
+    /// than a working-set cap resident weights are charged against (Metal's
+    /// `recommendedMaxWorkingSetSize`). Defaults to `false`; the E4 gate uses this
+    /// to count resident weights once (#1038).
+    fn reported_free_is_remaining(&self) -> bool {
+        false
+    }
+
     /// Buffer pool: allocate / release a buffer of `size` f32 elements.
     fn alloc_buffer(&mut self, size: usize) -> usize;
     fn free_buffer(&mut self, id: usize);

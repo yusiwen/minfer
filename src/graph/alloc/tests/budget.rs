@@ -450,9 +450,6 @@ fn metal_memory_report_carries_the_device_budget() {
         crate::graph::allocplan::DeviceMemory::Reported { free, .. } => {
             assert_eq!(budget, free / 4 * 3)
         }
-        crate::graph::allocplan::DeviceMemory::ReportedRemaining { .. } => {
-            panic!("Metal must answer Reported, not ReportedRemaining")
-        }
         other => panic!("Metal must answer Reported, got {other:?}"),
     }
 
