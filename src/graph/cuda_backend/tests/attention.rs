@@ -134,6 +134,8 @@ fn cuda_fa_prefill_attention_parity() {
     // #845: both head dims the FA prefill is instantiated for, each against the
     // CPU reference — 128 was the only shape this gate covered while the
     // dispatch admitted hd 128 alone.
+    // #1037: the hd-128 route assertion is gated on the queried opt-in
+    // shared-memory limit; the hd-128 parity check still runs on the fallback.
     for hd in [64usize, 128usize] {
         fa_prefill_f16_parity(hd);
     }
@@ -142,11 +144,19 @@ fn cuda_fa_prefill_attention_parity() {
 /// One head dim of [`cuda_fa_prefill_attention_parity`]'s loop. `hd` is a
 /// template shape on the kernel side, so a regression at either shape is this
 /// gate's to catch.
+///
+/// #1037: when the queried `cudaDevAttrMaxSharedMemoryPerBlockOptin` is below
+/// the hd-128 FA need (`FA_PREFILL_HD128_SMEM_NEED`), the hd-128 arm's parity
+/// assertion still runs on the legacy fallback, but the "FA launch ran" route
+/// assertion is skipped with the device fact (and the fallback is required to
+/// leave the FA counter at zero).
 fn fa_prefill_f16_parity(hd: usize) {
     let Some(mut cb) = pool() else {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    let smem_limit = cb.state.optin_smem_limit();
+    let hd128_fa = smem_limit >= crate::cuda::FA_PREFILL_HD128_SMEM_NEED;
     cb.set_kv_f16_for_test(true);
     let (nh, nk_h) = (4usize, 2usize);
     let nkt = nk_h * hd;
@@ -242,18 +252,65 @@ fn fa_prefill_f16_parity(hd: usize) {
     }
     println!("fa prefill attention: max err {maxe:.6} (hd {hd})");
     assert_close("fa_prefill_kv", &agot, &aref, 5e-3);
+    if hd == 128 && !hd128_fa {
+        let fa = crate::testfail::checked("cuda_fa_prefill_f16");
+        eprintln!(
+            "skipping the hd-128 FA route assertion: the hd-128 FA prefill needs {} B of \
+             opt-in shared memory (`attention_prefill.cu`), but this device's queried \
+             cudaDevAttrMaxSharedMemoryPerBlockOptin is {smem_limit} B, so the parity check \
+             above ran on the legacy fallback (cuda_fa_prefill_f16={fa})",
+            crate::cuda::FA_PREFILL_HD128_SMEM_NEED
+        );
+        assert_eq!(
+            fa, 0,
+            "a device below the hd-128 FA shared-memory need must take the legacy fallback; \
+             the FA counter moving here would mean the device-fact gate misjudged it"
+        );
+        return;
+    }
     assert!(
         crate::testfail::checked("cuda_fa_prefill_f16") > 0,
         "the f16 prefill at hd {hd} did not reach the FA launch (it fell back to the legacy \
          kernel); this gate would otherwise pass on the old route"
     );
 }
+
+/// #1037: the hd-128 q8_0 attention-output fusion needs both the production
+/// q8_0 panel route (`mmq_active` and the panel/fusion gates) and a launchable
+/// hd-128 FA prefill. Returns the concrete device fact when either is missing,
+/// so each fusion gate skips instead of failing on a capability it does not
+/// have; `None` means the real assertions must run.
+fn hd128_q80_fusion_missing(cb: &CudaBackend) -> Option<String> {
+    let limit = cb.state.optin_smem_limit();
+    let panel_route = cb.state.mmq_q80_swz_fusion_enabled();
+    let hd128_fa = limit >= crate::cuda::FA_PREFILL_HD128_SMEM_NEED;
+    if panel_route && hd128_fa {
+        return None;
+    }
+    let cc = cb.state.cc();
+    Some(format!(
+        "hd-128 q8_0 attention-output fusion needs the q8_0 panel route and an hd-128 FA \
+         prefill: mmq_active={}, q8_panel_fusion={}, sm={}.{} (cc={cc}), \
+         cudaDevAttrMaxSharedMemoryPerBlockOptin={limit} B (the hd-128 FA need is {} B, \
+         `attention_prefill.cu`)",
+        cb.state.mmq_active(),
+        panel_route,
+        cc / 100,
+        cc % 100,
+        crate::cuda::FA_PREFILL_HD128_SMEM_NEED,
+    ))
+}
+
 #[test]
 fn cuda_q80_attention_output_fuses_into_the_prefill() {
     let Some(mut cb) = pool() else {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    if let Some(why) = hd128_q80_fusion_missing(&cb) {
+        eprintln!("skipping: {why}");
+        return;
+    }
     cb.set_kv_f16_for_test(true);
     let (nh, nk_h, hd) = (4usize, 2usize, 128usize);
     let nkt = nk_h * hd;
@@ -355,6 +412,10 @@ fn cuda_q80_attention_output_fuses_with_packed_kv() {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    if let Some(why) = hd128_q80_fusion_missing(&cb) {
+        eprintln!("skipping: {why}");
+        return;
+    }
     let _guard = crate::cuda::CudaState::model_load_guard();
     cb.set_kv_q8_for_test();
     let (nh, nk_h, hd) = (4usize, 2usize, 128usize);
@@ -455,6 +516,10 @@ fn cuda_q80_attention_output_fuses_with_packed_kv_per_tile() {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    if let Some(why) = hd128_q80_fusion_missing(&cb) {
+        eprintln!("skipping: {why}");
+        return;
+    }
     let _guard = crate::cuda::CudaState::model_load_guard();
     cb.set_kv_q8_for_test();
     let (nh, nk_h, hd) = (4usize, 2usize, 128usize);
@@ -566,6 +631,9 @@ fn cuda_q80_attention_output_fuses_with_packed_kv_per_tile() {
 #[test]
 fn cuda_q8_0_fa_prefill_attention_parity() {
     // #845: both head dims, same reason as the f16 twin above.
+    // #1037: the hd-128 route/staged assertions are gated on the queried
+    // opt-in shared-memory limit; the hd-128 parity check still runs on the
+    // general layout-tagged fallback.
     for hd in [64usize, 128usize] {
         fa_prefill_q8_0_parity(hd);
     }
@@ -578,6 +646,8 @@ fn fa_prefill_q8_0_parity(hd: usize) {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    let smem_limit = cb.state.optin_smem_limit();
+    let hd128_fa = smem_limit >= crate::cuda::FA_PREFILL_HD128_SMEM_NEED;
     let _guard = crate::cuda::CudaState::model_load_guard();
     cb.set_kv_q8_for_test();
     let (nh, nk_h) = (4usize, 2usize);
@@ -696,6 +766,29 @@ fn fa_prefill_q8_0_parity(hd: usize) {
     }
     println!("q8_0 fa prefill attention: max err {maxe:.6}");
     assert_close("fa_prefill_q8kv", &agot, &aref, 5e-3);
+
+    if hd == 128 && !hd128_fa {
+        let fa = crate::testfail::checked("cuda_fa_prefill_q8_0");
+        let staged = crate::testfail::checked("cuda_fa_prefill_q8_0_staged");
+        eprintln!(
+            "skipping the hd-128 packed FA route/staged assertions: the hd-128 FA prefill \
+             needs {} B of opt-in shared memory (`attention_prefill.cu`), but this device's \
+             queried cudaDevAttrMaxSharedMemoryPerBlockOptin is {smem_limit} B, so the \
+             parity check above ran on the general layout-tagged fallback \
+             (cuda_fa_prefill_q8_0={fa}, cuda_fa_prefill_q8_0_staged={staged})",
+            crate::cuda::FA_PREFILL_HD128_SMEM_NEED
+        );
+        assert_eq!(
+            fa, 0,
+            "a device below the hd-128 FA shared-memory need must take the general fallback; \
+             the packed FA counter moving here would mean the device-fact gate misjudged it"
+        );
+        assert_eq!(
+            staged, 0,
+            "a fallback packed prefill must not report the once-per-layer staging plane"
+        );
+        return;
+    }
 
     // Observation arm: the dispatch must have taken the FA launch, not the
     // general layout-tagged fallback.

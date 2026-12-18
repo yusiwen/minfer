@@ -66,6 +66,14 @@ fn the_gemm_smem_formula_matches_the_kernel_layout() {
 /// over the device limit must be skipped, never called, and must not read back
 /// opted in. Device gate.
 ///
+/// #1037: the expected coverage is derived from the queried opt-in limit, never
+/// a fixed number: the >48 KiB set has six instantiations, and the device admits
+/// `launchable` of them (2 at a 64 KiB opt-in limit, 5 at 101,376 B). Every
+/// launchable one must read back opted in (`covered == launchable`, and
+/// `launchable` itself is asserted non-zero), so Turing's 64 KiB limit is a
+/// covered case rather than a false failure while GB10's 5/5 coverage is
+/// unchanged.
+///
 /// #218: the pre-#218 version called `gemm_prefill_smem_init`, the **eager
 /// sweep** #188 had orphaned (no production caller). The sweep is gone; this
 /// gate drives the lazy path production actually uses, and its name and claim
@@ -103,8 +111,9 @@ fn coverage_child() {
     }
     let s = device().unwrap();
     let _ = s.take_last_error(); // this gate must not inherit a latch
-    let limit = unsafe { gemm_prefill_smem_limit() };
+    let limit = s.optin_smem_limit();
     assert!(limit >= 48 * 1024, "queried opt-in limit {limit} B");
+    let mut launchable = 0usize;
     let mut covered = 0usize;
     for tm in [64, 128, 256] {
         for ks in [32, 64] {
@@ -120,8 +129,11 @@ fn coverage_child() {
                     admitted, -1,
                     "gemm_f16_nt_kernel_t<{tm},{ks},{af32}> must be compiled in"
                 );
+                if need <= limit {
+                    launchable += 1;
+                }
                 let opted = unsafe { gemm_smem_opted_in(tm, ks, af32 as i32) } == 1;
-                if need > limit as usize {
+                if need > limit {
                     assert_eq!(
                         admitted, 0,
                         "gemm_f16_nt_kernel_t<{tm},{ks},{af32}> needs {need} B > the \
@@ -151,8 +163,19 @@ fn coverage_child() {
         }
     }
     assert!(
-        covered >= 5,
-        "expected the launchable >48 KiB instantiations to be opted in, got {covered}"
+        launchable > 0,
+        "no >48 KiB prewarm instantiation is launchable at the queried opt-in limit \
+         {limit} B; the coverage claim would be vacuous"
+    );
+    assert_eq!(
+        covered, launchable,
+        "every launchable >48 KiB instantiation must be opted in: the device admits {limit} B, \
+         so {launchable} of the >48 KiB prewarm set are launchable, but {covered} read back \
+         opted in"
+    );
+    eprintln!(
+        "issue145 smem coverage: {covered}/{launchable} launchable >48 KiB instantiations \
+         opted in at the queried opt-in limit {limit} B"
     );
     assert_eq!(
         s.take_last_error(),
