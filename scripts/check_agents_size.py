@@ -45,7 +45,11 @@ from pathlib import Path
 # a paragraph at a time, which is how it reached 72,692 B — but a cap that fails
 # on *listing a new document* would just push authors to compress prose instead of
 # letting the index do its job.
-CAP = 25_088
+# It was raised 25,088 -> 25,472 B when the measurement fixture landed (#1042): the
+# always-loaded index needs the one-line route to scripts/bench_matrix.py and
+# docs/BENCHMARK-HARNESS.md ("extend the fixture, do not add one-off bench scripts");
+# the guide itself stays in docs/.
+CAP = 25_472
 
 HEADING = re.compile(r"^## (?!#)")
 

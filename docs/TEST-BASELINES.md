@@ -4,6 +4,11 @@
 small, but these records are long and every device run makes them longer. They live here;
 `AGENTS.md` links to them. How to run each command is in `AGENTS.md` ("Build & Run").
 
+**Performance A/B measurements are not suite baselines.** Use the
+[benchmark harness](./BENCHMARK-HARNESS.md) for minfer-vs-llama or current-vs-baseline timing
+cells; this page and [`scripts/test-baselines.toml`](https://github.com/yusiwen/minfer/blob/master/scripts/test-baselines.toml)
+remain the suite counts.
+
 **Machine-checked.** [`scripts/test-baselines.toml`](https://github.com/yusiwen/minfer/blob/master/scripts/test-baselines.toml)
 is the source of truth for every number on this page, and `scripts/check_baselines.py --check`
 (CI job `check-docs`) fails when this prose disagrees with it — naming the file, the line and both
