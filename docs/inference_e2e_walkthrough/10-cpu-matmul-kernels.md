@@ -1,7 +1,7 @@
 # 10 · CPU matmul: quantized weights × Q8_0 activations
 
 > **Stage**: prefill invoked (doc 09) → **this stage: inside a CPU `MatMul` node** → attention and vec ops (doc 11).
-> **Code**: `src/kernel/` (`dispatch.rs`'s `cpu_quant_matmul_f32`, `pool.rs`'s `mm_rows` and thread pool, `embed.rs`'s `embed_tokens`), `src/quants/` (`quantize_row_q8_0`, `quantize_row_q8_k_buf`, the `dot_*` kernels), `src/block.rs` (block layouts). Lines verified at `2eb0c7f` (2026-12-19).
+> **Code**: `src/kernel/` (`dispatch.rs`'s `cpu_quant_matmul_f32`, `pool.rs`'s `mm_rows` and thread pool, `embed.rs`'s `embed_tokens`), `src/quants/` (`quantize_row_q8_0`, `quantize_row_q8_k_buf`, the `dot_*` kernels), `src/block.rs` (block layouts). Lines verified at `2f8e680` (2026-12-19).
 
 ## 1. Background — where this stage sits
 
