@@ -8,7 +8,7 @@
 > block means storing the sum in f16 (lossy), or keeping an int32 sum — which costs back the 4 bytes the change
 > was meant to save (pad40 already is the smallest 4-byte-aligned block carrying scale + exact sum: 2 + 4 = 6 B
 > header rounds to 8).
-> **Date**: 2025-12-15. **Box**: `dgxspark`, llama.cpp `184f65360`.
+> **Date**: 2025-12-15. **Box**: `dgxspark`, llama.cpp source `184f65360`.
 
 ## 1. What llama's activation side really is (`mmq.cuh:27-56`)
 

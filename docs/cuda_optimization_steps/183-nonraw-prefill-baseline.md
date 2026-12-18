@@ -15,11 +15,11 @@
 
 ## 1. Frozen baseline
 
-Protocol: same-session, 3 strict alternating rounds; llama.cpp `184f65360` (build `ca3d5a3e1`),
-`llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`; minfer code `8a3577f`,
-`bench -p 2048 -n 8 -r 3 --n-ctx 4096`. Same-cell Qwen3-0.6B variants are requantized from the cached
-`Qwen3-0.6B-Q8_0.gguf` with `llama-quantize --allow-requantize` (same file for both engines); KV is the
-auto f16 for this cell. Final campaign gates use 5 rounds (see §4).
+Protocol: same-session, 3 strict alternating rounds; llama.cpp build
+`ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`, `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`;
+minfer code `8a3577f`, `bench -p 2048 -n 8 -r 3 --n-ctx 4096`. Same-cell Qwen3-0.6B variants are
+requantized from the cached `Qwen3-0.6B-Q8_0.gguf` with `llama-quantize --allow-requantize` (same file
+for both engines); KV is the auto f16 for this cell. Final campaign gates use 5 rounds (see §4).
 
 ### 1.1 Same-cell Qwen3-0.6B (`pp2048`, 3-round medians)
 

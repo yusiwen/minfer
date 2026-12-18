@@ -7,7 +7,7 @@
 > instructions** against ours **11 010 048 / 36.8 M** (1.51× / 1.27×). The sector ratio matches the block-size
 > ratio: 48/34 = 1.41× on the weight side and 40/36 = 1.11× on the activation side. **stream-K is what llama
 > chose here** — record 156's "not indicated" was a conclusion about *our* grid, not about the schedule.
-> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121), llama.cpp `184f65360`, idle.
+> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121), llama.cpp build `ca3d5a3e1`, idle.
 
 ## 1. How llama launches this (the structural finding)
 

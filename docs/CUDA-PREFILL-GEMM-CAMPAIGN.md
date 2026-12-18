@@ -324,8 +324,9 @@ ones that changed a *count* did not.
 ## 6. Where the gap stands — **1.19× faster than llama on current master** (1.04× at the end of the rewrite project)
 
 **Current status (2026-12-17, master `8a3577f`).** A fresh CUDA build (SHA-256 `31001e19…`, byte-identical to
-the `#1017` validation binary) was measured against llama.cpp (`184f65360`, build `ca3d5a3e1`) in a strict
-alternating same-session `pp2048` run on Qwen3-0.6B Q8_0: **minfer 27 491.5 tok/s** (median of 5 rounds, range
+the `#1017` validation binary) was measured against llama.cpp build
+`ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc` in a strict alternating same-session `pp2048` run on
+Qwen3-0.6B Q8_0: **minfer 27 491.5 tok/s** (median of 5 rounds, range
 27 388.1–27 763.4) against **llama.cpp 23 053.3 tok/s** (5 rounds, range 22 965.0–23 172.7) → **minfer is
 1.193× faster (+19.3 %)**. No Q8_0 prefill kernel change landed after #1006; the `nsys` kernel census for this
 build matches record 181's skip-f32 set — 110 `rms_norm_quant_swz_nw`, 54 `swiglu_quant_swz_nw`, 56

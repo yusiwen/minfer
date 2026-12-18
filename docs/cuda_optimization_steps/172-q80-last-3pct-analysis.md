@@ -9,7 +9,7 @@
 > prologue. llama has a single much larger unrolled body (2 256 instructions, 85.4 % of its total). The staging
 > block is the remaining target: the A qs staging is **16 four-byte loads and 16 swizzled four-byte stores per
 > thread per k-tile** with per-word index arithmetic.
-> **Date**: 2025-12-16. **Box**: `dgxspark`, llama.cpp `184f65360`.
+> **Date**: 2025-12-16. **Box**: `dgxspark`, llama.cpp build `ca3d5a3e1`.
 
 ## 1. Same-cell comparison (ncu, one launch each, back to back)
 
