@@ -2814,6 +2814,10 @@ impl Backend for CudaBackend {
         crate::cuda::CudaState::get().map_or(0, |c| c.weights_bytes())
     }
 
+    fn reported_free_is_remaining(&self) -> bool {
+        true
+    }
+
     fn alloc_buffer(&mut self, size: usize) -> usize {
         let _bound = self.bind();
         let _sg = self.stream_guard(); // cudaMalloc syncs the device

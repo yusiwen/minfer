@@ -904,13 +904,13 @@ impl GraphAllocator {
     /// device's own answer, not a guess. CUDA's `cudaMemGetInfo` reports what is left
     /// after every weight and KV region is resident, so its envelope adds the resident
     /// weights once and three quarters of `free + pooled` (see
-    /// [`allocplan::budget_decision`]); Metal's `recommendedMaxWorkingSetSize` is a cap
+    /// [`allocplan::budget_decision_accounted`]); Metal's `recommendedMaxWorkingSetSize` is a cap
     /// and keeps charging weights against it. The persistent KV is part of CUDA's
     /// already-deducted `free` and is never added back, so it is counted once too.
     ///
     /// The device's answer is an explicit [`allocplan::DeviceMemory`], so a **failed**
     /// query can no longer arrive here as `free = 0`. It resolves through the pure
-    /// [`allocplan::budget_decision`]: a reported read keeps the three-quarters default
+    /// [`allocplan::budget_decision_accounted`]: a reported read keeps the three-quarters default
     /// (issue #122's happy path, byte for byte), a measured zero still refuses, and a
     /// failed query falls back to weights-only accounting with its reason printed once
     /// (see `unaccounted_budget_note`). Nothing derives a budget from a non-measurement.
@@ -933,7 +933,16 @@ impl GraphAllocator {
         } else {
             crate::models::device_memory()
         };
-        let decision = allocplan::budget_decision(explicit, &mem, resident_weights, pooled_bytes);
+        let remaining_free = self
+            .pool(backend)
+            .is_some_and(|b| b.reported_free_is_remaining());
+        let decision = allocplan::budget_decision_accounted(
+            explicit,
+            &mem,
+            resident_weights,
+            pooled_bytes,
+            remaining_free,
+        );
         if let Some(note) = &decision.note {
             unaccounted_budget_note(note);
         }

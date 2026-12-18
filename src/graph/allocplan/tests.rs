@@ -14,7 +14,7 @@ fn a_failed_device_query_is_not_a_zero_budget() {
         code: 700,
         name: "cudaErrorIllegalAddress".to_string(),
     };
-    let d = budget_decision(None, &failed, 0, 0);
+    let d = budget_decision(None, &failed);
     assert_ne!(
         d.budget,
         Some(0),
@@ -45,7 +45,7 @@ fn a_reported_free_read_keeps_the_three_quarters_default() {
         free: 4 << 20,
         total: 8 << 20,
     };
-    let d = budget_decision(None, &mem, 0, 0);
+    let d = budget_decision(None, &mem);
     assert_eq!(d.budget, Some(3 << 20));
     assert_eq!(d.note, None, "a measurement needs no note");
     assert_eq!(mem.free_bytes(), Some(4 << 20));
@@ -55,33 +55,41 @@ fn a_reported_free_read_keeps_the_three_quarters_default() {
         free: 4_000_001,
         total: 8 << 20,
     };
-    assert_eq!(budget_decision(None, &odd, 0, 0).budget, Some(3_000_000));
+    assert_eq!(budget_decision(None, &odd).budget, Some(3_000_000));
 }
 
 /// A *measured* zero is a real zero and must still refuse: that is "the device is
 /// full", which is exactly the case the gate exists for.
-/// `ReportedRemaining` is CUDA's `cudaMemGetInfo`: `free` is already net of
-/// resident weights, persistent KV and pooled buffers. The envelope adds the
-/// resident weights back once and three quarters of `free + pooled`, so weights
-/// are charged once and the allowance is three quarters of the pre-pool free bytes.
+/// CUDA's `cudaMemGetInfo` reports bytes remaining after resident weights,
+/// persistent KV and pooled buffers: `free` is already net of them. The envelope
+/// adds the resident weights back once and three quarters of `free + pooled`, so
+/// weights are charged once and the allowance is three quarters of the pre-pool
+/// free bytes. The backend's `reported_free_is_remaining` flag selects this reading;
+/// without it the working-set-cap rule is unchanged.
 #[test]
 fn a_remaining_free_read_charges_resident_weights_once() {
-    let mem = DeviceMemory::ReportedRemaining {
+    let mem = DeviceMemory::Reported {
         free: 4 << 20,
         total: 16 << 20,
     };
     let weights = 6 << 20;
     // No pool yet: 6 MiB weights + 3/4 * 4 MiB allowance = 9 MiB envelope.
-    let d = budget_decision(None, &mem, weights, 0);
+    let d = budget_decision_accounted(None, &mem, weights, 0, true);
     assert_eq!(d.budget, Some(9 << 20), "{d:?}");
     assert_eq!(d.note, None);
     // `free` was reduced by the pool too; adding `pooled` back keeps the envelope
     // fixed at weights + 3/4 * (pre-pool free) = 6 + 4.5 = 10.5 MiB.
-    let d = budget_decision(None, &mem, weights, 2 << 20);
+    let d = budget_decision_accounted(None, &mem, weights, 2 << 20, true);
     assert_eq!(d.budget, Some(weights + (6 << 20) / 4 * 3), "{d:?}");
+    // The same answer read as Metal's working-set cap ignores the weights/pool:
+    // 3/4 * 4 MiB, the pre-existing rule.
+    assert_eq!(
+        budget_decision_accounted(None, &mem, weights, 2 << 20, false).budget,
+        Some(3 << 20)
+    );
     // An explicit budget still charges weights directly (and wins).
     assert_eq!(
-        budget_decision(Some(7 << 20), &mem, weights, 2 << 20).budget,
+        budget_decision_accounted(Some(7 << 20), &mem, weights, 2 << 20, true).budget,
         Some(7 << 20)
     );
     // A failed query remains unbounded with its reason; no weights are added.
@@ -89,7 +97,7 @@ fn a_remaining_free_read_charges_resident_weights_once() {
         code: 700,
         name: "cudaErrorIllegalAddress".to_string(),
     };
-    let d = budget_decision(None, &failed, weights, 2 << 20);
+    let d = budget_decision_accounted(None, &failed, weights, 2 << 20, true);
     assert_eq!(d.budget, Some(usize::MAX));
     assert!(d.note.unwrap().contains("cudaErrorIllegalAddress"));
     assert_eq!(mem.free_bytes(), Some(4 << 20));
@@ -101,7 +109,7 @@ fn a_measured_zero_free_read_is_still_a_zero_budget() {
         free: 0,
         total: 8 << 20,
     };
-    let d = budget_decision(None, &full, 0, 0);
+    let d = budget_decision(None, &full);
     assert_eq!(d.budget, Some(0));
     assert_eq!(d.note, None, "a real measurement carries no excuse");
 }
@@ -109,7 +117,7 @@ fn a_measured_zero_free_read_is_still_a_zero_budget() {
 /// No device state is unbounded and silent, as before; an explicit override wins.
 #[test]
 fn no_device_state_and_an_explicit_budget_are_unchanged() {
-    let d = budget_decision(None, &DeviceMemory::NoDevice, 0, 0);
+    let d = budget_decision(None, &DeviceMemory::NoDevice);
     assert_eq!(d.budget, None);
     assert_eq!(d.note, None);
     // An explicit budget is the caller's number, taken as given on every outcome.
@@ -121,8 +129,8 @@ fn no_device_state_and_an_explicit_budget_are_unchanged() {
             name: "cudaErrorIllegalAddress".to_string(),
         },
     ] {
-        assert_eq!(budget_decision(Some(4096), &mem, 0, 0).budget, Some(4096));
-        assert_eq!(budget_decision(Some(4096), &mem, 0, 0).note, None);
+        assert_eq!(budget_decision(Some(4096), &mem).budget, Some(4096));
+        assert_eq!(budget_decision(Some(4096), &mem).note, None);
     }
 }
 
@@ -236,9 +244,7 @@ impl DeviceMemory {
     /// and `allocplan::tests::a_failed_device_query_is_not_a_zero_budget`.
     fn free_bytes(&self) -> Option<usize> {
         match self {
-            DeviceMemory::Reported { free, .. } | DeviceMemory::ReportedRemaining { free, .. } => {
-                Some(*free)
-            }
+            DeviceMemory::Reported { free, .. } => Some(*free),
             DeviceMemory::QueryFailed { .. } | DeviceMemory::NoDevice => None,
         }
     }

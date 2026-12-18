@@ -65,26 +65,22 @@ pub fn class_bytes(elems: usize) -> usize {
 /// happen again by accident.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceMemory {
-    /// The backend answered with a **working-set cap**: `free` of `total` bytes.
+    /// The backend answered: `free` of `total` bytes.
     ///
-    /// Metal's `recommendedMaxWorkingSetSize` ([#53]) is a *limit*, not bytes left
-    /// after resident allocations: the registered weights and pooled buffers must be
-    /// charged against it. `ReportedRemaining` is the CUDA shape of the same fact.
+    /// Two device queries construct this variant today — CUDA's `cudaMemGetInfo`
+    /// (`cuda.rs`) and Metal's `recommendedMaxWorkingSetSize` (`metal/runtime.rs`,
+    /// [#53]) — and the planner's own tests construct them. Their `free` means
+    /// different things: Metal's is a **working-set cap** that resident weights are
+    /// charged against, while CUDA's is what remains *after* resident weights,
+    /// persistent KV and pooled buffers. The backend's
+    /// `Backend::reported_free_is_remaining()` tells the E4 gate which reading applies
+    /// ([#1038]); the enum itself stays one shape so Metal's tests and the offload
+    /// readers do not fork.
     ///
     /// [#53]: https://github.com/yusiwen/minfer/issues/53
+    /// [#1038]: https://github.com/yusiwen/minfer/issues/1038
     #[cfg_attr(not(any(feature = "cuda", test)), allow(dead_code))]
     Reported { free: usize, total: usize },
-    /// The backend answered with the bytes **remaining** after its resident
-    /// allocations: CUDA's `cudaMemGetInfo` ([#122]).
-    ///
-    /// The resident weights and persistent KV regions are already deducted from
-    /// `free`, so the E4 gate must not charge them a second time. The budget it
-    /// compares against is an envelope that adds the resident weights once and
-    /// three quarters of `free + pooled` (see [`budget_decision`]).
-    ///
-    /// [#122]: https://github.com/yusiwen/minfer/issues/122
-    #[cfg_attr(not(any(feature = "cuda", test)), allow(dead_code))]
-    ReportedRemaining { free: usize, total: usize },
     /// The query itself failed. `code` is the backend's error code and `name` its
     /// symbolic name (for CUDA, `cudaGetErrorName`, e.g. `cudaErrorIllegalAddress`;
     /// Metal has no numeric code, so it uses `0` and names the reason in `name`).
@@ -103,9 +99,7 @@ impl DeviceMemory {
             DeviceMemory::QueryFailed { code, name } => {
                 Some(format!("{what} failed with {name} (code {code})"))
             }
-            DeviceMemory::Reported { .. }
-            | DeviceMemory::ReportedRemaining { .. }
-            | DeviceMemory::NoDevice => None,
+            DeviceMemory::Reported { .. } | DeviceMemory::NoDevice => None,
         }
     }
 }
@@ -153,9 +147,7 @@ pub fn optional_plane_admitted(free: usize, extra: usize) -> bool {
 /// authority (its null return falls back to the per-tile route).
 pub fn kv_stage_admitted(need: usize, mem: &DeviceMemory) -> bool {
     match mem {
-        DeviceMemory::Reported { free, .. } | DeviceMemory::ReportedRemaining { free, .. } => {
-            need <= free / KV_STAGE_FREE_DIVISOR
-        }
+        DeviceMemory::Reported { free, .. } => need <= free / KV_STAGE_FREE_DIVISOR,
         DeviceMemory::QueryFailed { .. } | DeviceMemory::NoDevice => true,
     }
 }
@@ -173,18 +165,33 @@ pub struct BudgetDecision {
 }
 
 /// Resolve a backend's activation budget from an explicit override and the device's
+/// own memory answer, for callers that have no resident-weight term to charge.
+///
+/// A thin wrapper over [`budget_decision_accounted`] with `resident_weights = 0`,
+/// `pooled_bytes = 0` and `remaining_free = false`, preserving the pre-#1038
+/// signature for the pure tests and the Metal suite. The E4 gate calls
+/// `budget_decision_accounted` directly because it knows the backend and its
+/// resident bytes.
+pub fn budget_decision(explicit: Option<usize>, mem: &DeviceMemory) -> BudgetDecision {
+    budget_decision_accounted(explicit, mem, 0, 0, false)
+}
+
+/// Resolve a backend's activation budget from an explicit override and the device's
 /// own memory answer. Pure, so the whole mapping is unit-tested with no device.
 ///
 /// The rules, in order:
 /// - an explicit `set_memory_budget` wins and is a measurement the caller chose; no note;
-/// - a **working-set cap** (`Reported`, Metal) keeps the pre-existing default, three
-///   quarters of it: `weights + pooled + request <= cap * 3/4`;
-/// - a **remaining-free** read (`ReportedRemaining`, CUDA) is already net of resident
-///   weights and persistent KV. Its envelope adds the resident weights back once and
-///   takes three quarters of `free + pooled` — `pooled` was deducted from `free` too,
-///   so adding it back keeps the envelope stable as the pool grows:
-///   `weights + pooled + request <= weights + (free + pooled) * 3/4`. The persistent KV
-///   stays counted once (it is inside `free`'s deduction, never added back);
+/// - a **working-set cap** (`Reported` with `remaining_free = false`, Metal) keeps the
+///   pre-existing default, three quarters of it:
+///   `weights + pooled + request <= cap * 3/4`;
+/// - a **remaining-free** read (`Reported` with `remaining_free = true`, CUDA) is
+///   already net of resident weights and persistent KV. Its envelope adds the resident
+///   weights back once and takes three quarters of `free + pooled` — `pooled` was
+///   deducted from `free` too, so adding it back keeps the envelope stable as the pool
+///   grows: `weights + pooled + request <= weights + (free + pooled) * 3/4`. The
+///   persistent KV stays counted once (it is inside `free`'s deduction, never added
+///   back). The caller supplies `remaining_free` from
+///   `Backend::reported_free_is_remaining()`;
 /// - a **failed** query is not a measurement: it falls back to weights-only accounting
 ///   (an unbounded activation budget) and carries a note naming the real error. Refusing
 ///   every allocation instead would turn a broken accounting query into a total outage
@@ -192,11 +199,12 @@ pub struct BudgetDecision {
 ///   authority on whether memory exists;
 /// - no device state is unbounded and silent (a CUDA graph without device state is a
 ///   configuration error the assignment pass catches).
-pub fn budget_decision(
+pub fn budget_decision_accounted(
     explicit: Option<usize>,
     mem: &DeviceMemory,
     resident_weights: usize,
     pooled_bytes: usize,
+    remaining_free: bool,
 ) -> BudgetDecision {
     if let Some(b) = explicit {
         return BudgetDecision {
@@ -206,16 +214,14 @@ pub fn budget_decision(
     }
     match mem {
         DeviceMemory::Reported { free, .. } => BudgetDecision {
-            budget: Some(free / 4 * 3),
-            note: None,
-        },
-        DeviceMemory::ReportedRemaining { free, .. } => BudgetDecision {
-            // `free` is already net of resident weights, persistent KV and the pool;
-            // the envelope charges the weights once and gives activations three
-            // quarters of the pre-pool free bytes.
-            budget: Some(
-                resident_weights.saturating_add(free.saturating_add(pooled_bytes) / 4 * 3),
-            ),
+            budget: Some(if remaining_free {
+                // `free` is already net of resident weights, persistent KV and the
+                // pool; the envelope charges the weights once and gives activations
+                // three quarters of the pre-pool free bytes.
+                resident_weights.saturating_add(free.saturating_add(pooled_bytes) / 4 * 3)
+            } else {
+                free / 4 * 3
+            }),
             note: None,
         },
         DeviceMemory::QueryFailed { code, name } => BudgetDecision {

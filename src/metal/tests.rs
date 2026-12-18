@@ -326,9 +326,6 @@ fn device_memory_reports_the_recommended_working_set() {
                 "`total` mirrors `free` (no separate total)"
             );
         }
-        DeviceMemory::ReportedRemaining { .. } => {
-            panic!("Metal is a working-set cap; it must answer Reported")
-        }
         other => panic!("expected Reported, got {other:?}"),
     }
 }
@@ -359,7 +356,7 @@ fn a_forced_device_memory_query_failure_is_not_zero() {
         "the reason must name the real site: {name}"
     );
     // #122's rule: a failed query is unbounded weights-only accounting, not a 0 budget.
-    let decision = budget_decision(None, &mem, 0, 0);
+    let decision = budget_decision(None, &mem);
     assert_eq!(decision.budget, Some(usize::MAX));
     let note = decision.note.expect("a failed query must carry its reason");
     assert!(note.contains("metal_device_memory"), "{note}");
