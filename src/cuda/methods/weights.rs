@@ -1067,7 +1067,7 @@ impl CudaState {
             }
             return false;
         }
-        let mut detail = String::new();
+        let detail: String;
         let plan = *self.optional_plane_plan.lock().unwrap();
         if let Some(mut plan) = plan {
             if plan.used_bytes.saturating_add(extra_bytes) <= plan.cap_bytes && free > extra_bytes {
