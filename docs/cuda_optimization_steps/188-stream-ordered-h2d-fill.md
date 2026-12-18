@@ -34,9 +34,10 @@
 > `ceabcc75…`). **Issues**: #1040, #1035; regression in
 > `src/graph/cuda_backend/tests/offload_long_prefill.rs`.
 >
-> **Update 2026-12-19 (record 189)**: #1033 is fixed (the x86_64 AVX2 Q8_0 quantizer now uses
-> `1/d` like scalar/CUDA); remaining blockers are **#1034 and #1039**. Current rows: A2000
-> **687 / 1 / 23**, 2080 Ti **687 / 1 / 23**, GB10 **686 / 0 / 22**.
+> **Update 2026-12-19 (records 189, 190)**: #1033 is fixed (the x86_64 AVX2 Q8_0 quantizer now uses
+> `1/d` like scalar/CUDA) and #1034 by record [190](190-fused-rope-contraction-parity.md); the
+> remaining blocker is **#1039**. Current rows: A2000 **688 / 0 / 23**, 2080 Ti **688 / 0 / 23**,
+> GB10 **686 / 0 / 22**.
 
 ## 1. Root cause and first-divergence evidence
 

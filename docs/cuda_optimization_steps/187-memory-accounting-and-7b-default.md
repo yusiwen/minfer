@@ -29,8 +29,9 @@
 >   (890 / 10 / 64), failures #1033/#1034 + the eight #1037 Turing gates; GB10 **685 / 0 / 22**
 >   (899 / 0 / 63). #1036's three OOMs are gone from both nuc11 counts.
 > - **#1010 remains open.** Update 2026-12-19: #1037 landed in PR #1051; #1035/#1040 are fixed
->   by record [188](188-stream-ordered-h2d-fill.md) and #1033 by record
->   [189](189-avx2-q8-quant-parity.md); the remaining blockers are #1034 and #1039. No kernel,
+>   by record [188](188-stream-ordered-h2d-fill.md), #1033 by record
+>   [189](189-avx2-q8-quant-parity.md), and #1034 by record
+>   [190](190-fused-rope-contraction-parity.md); the remaining blocker is #1039. No kernel,
 >   default or gate changed; this record moves memory accounting and test contexts only.
 > **Date**: 2026-12-18. **Boxes**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB RAM; A2000 12 GB + 2080 Ti
 > 22 GB; driver 595.112.07; CUDA 12.8.93) and `dgxspark` (aarch64, GB10 sm_121; driver 580.196.07;
@@ -237,8 +238,9 @@ and `docs/TEST-BASELINES.md` are updated for the +2 tests and the measured GB10 
 #1039 (Q4_0 raw-NB greedy on A2000), #1040 (partial-offload long-prompt corruption — the default
 full-GPU path measured here does not take that route), #1032 (docs citation audit), #1031 (W_dsc
 promotion). **Update 2026-12-19:** #1032/#1037 landed in PR #1049/#1051, #1035/#1040 are fixed
-by record [188](188-stream-ordered-h2d-fill.md), and #1033 by record
-[189](189-avx2-q8-quant-parity.md); the remaining blockers are #1034 and #1039. **#1010 remains
+by record [188](188-stream-ordered-h2d-fill.md), #1033 by record
+[189](189-avx2-q8-quant-parity.md), and #1034 by record
+[190](190-fused-rope-contraction-parity.md); the remaining blocker is #1039. **#1010 remains
 open**; no default or gate was changed.
 
 ## 7. Reproduction and artifacts

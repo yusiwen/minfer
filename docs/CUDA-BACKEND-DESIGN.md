@@ -979,7 +979,7 @@ The plan's original risk table, with its resolution:
 | 4 | Legacy default-stream implicit sync is load-bearing | **Resolved**: explicit `sync()` before every D2H |
 | 5 | Pool never shrinks → VRAM high-water mark | **Accepted**: same policy as CPU/Metal; `Drop` frees; documented |
 | 6 | Q5_K/F32-weight models silently fall back to CPU | **Mostly resolved**: Q5_K/Q5_1/Q5_0 and F32 matmul kernels landed; the gate remains all-or-nothing and logs the failing tensor |
-| 7 | RoPE kernel is neox-only | **Resolved** ([#735](https://github.com/yusiwen/minfer/issues/735)): `rope_f32_interleaved` is a separate kernel so `rope_f32` stays bit-identical to the fused epilogue's `minfer_rope_pair`; the standalone node takes either layout, the fused epilogues remain neox. Device parity: `cuda_rope_matches_the_scalar_reference_in_both_layouts` |
+| 7 | RoPE kernel is neox-only | **Resolved** ([#735](https://github.com/yusiwen/minfer/issues/735)): `rope_f32_interleaved` is a separate kernel so `rope_f32` stays bit-identical to the fused epilogue's `minfer_rope_pair`; the standalone node takes either layout, the fused epilogues remain neox. Device parity: `cuda_rope_matches_the_scalar_reference_in_both_layouts`; both paths call the explicit `minfer_rope_rotate` FMA helper since #1034 |
 | 8 | No CUDA CI | **Open, deferred** (8h②): device-gated tests skip gracefully; GB10 is the reference bench |
 | 9 | F32-activation CUDA vs Q8_0-activation CPU logits differ by design | **Accepted**: gates use greedy-text equality + tolerance classes, never cross-path bitwise |
 

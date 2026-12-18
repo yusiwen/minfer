@@ -21,12 +21,13 @@
 > and #1040 (Qwen2.5-7B partial offload corrupts a 155-token prompt; a 93-token prompt is
 > coherent). **#1010 is therefore not closed as a green validation**; this record is the full matrix
 > and the evidence for those blockers.
-> **Update 2026-12-19 (records 187, 188, 189)**: #1032/#1037 landed in PR #1049/#1051; #1036/#1038 are fixed by
+> **Update 2026-12-19 (records 187, 188, 189, 190)**: #1032/#1037 landed in PR #1049/#1051; #1036/#1038 are fixed by
 > record [187](187-memory-accounting-and-7b-default.md); #1035/#1040 by record
-> [188](188-stream-ordered-h2d-fill.md); and #1033 by record
-> [189](189-avx2-q8-quant-parity.md). The remaining blockers are **#1034 and #1039**;
+> [188](188-stream-ordered-h2d-fill.md); #1033 by record
+> [189](189-avx2-q8-quant-parity.md); and #1034 by record
+> [190](190-fused-rope-contraction-parity.md). The remaining blocker is **#1039**;
 > #1010 stays open. The suite rows in §5 are the 2026-12-17 pre-fix measurement; current rows are
-> A2000 687/1/23, 2080 Ti 687/1/23, GB10 686/0/22 (record 189).
+> A2000 688/0/23, 2080 Ti 688/0/23, GB10 686/0/22 (record 190).
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
@@ -305,7 +306,7 @@ the first full run.
 | issue | finding | status / next |
 |---|---|---|
 | #1033 | q8_0 KV store bytes != CPU quantizer on x86_64 A2000 + 2080 Ti (`cuda_q8_0_store_matches_the_cpu_quantizer`) | **fixed** — AVX2 `127/amax` vs `1/d` tie; record [189](189-avx2-q8-quant-parity.md) |
-| #1034 | fused QKV epilogue bitwise probe fails on both (`cuda_fused_qkv_epilogue_bitwise`, 14B f16=false q section) | blocker; bitwise delta still unmeasured |
+| #1034 | fused QKV epilogue bitwise probe fails on both (`cuda_fused_qkv_epilogue_bitwise`, 14B f16=false q section) | **fixed** — RoPE FMA contraction across TUs; record [190](190-fused-rope-contraction-parity.md) |
 | #1035 | 14B GQA split-decode parity fails at `nkv=4095` on A2000 only (deterministic; 2080 Ti passes) | **fixed** — same oversized-H2D race; record [188](188-stream-ordered-h2d-fill.md) |
 | #1036 | Qwen3 real-model tests OOM at full 40960 context on A2000 (12 GB) and 2080 Ti (22 GB) | **fixed** — bounded test context; record [187](187-memory-accounting-and-7b-default.md) |
 | #1037 | Turing suite: 8 sm80+/smem-gated tests fail instead of skipping | **fixed** — PR #1051 / `78cce67` |
