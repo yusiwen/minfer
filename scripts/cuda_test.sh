@@ -16,9 +16,48 @@
 # example keeps its own gate — `cargo build --release --features cuda --examples`
 # in the `build-linux-cuda` CI job — so this wrapper stays about the tests.
 #
-# Usage: scripts/cuda_test.sh [extra cargo test args...]
+# Usage:
+#   scripts/cuda_test.sh [--no-fail-fast] [--cargo-arg ARG]... [extra test-harness args...]
+#
+# Cargo-level flags go before the test-harness arguments: --no-fail-fast is
+# accepted directly and --cargo-arg ARG forwards any other cargo test flag
+# (repeatable). Remaining arguments stay after `--` and reach the test harness.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export PATH="/usr/local/cuda-13.0/bin:$PATH"
-export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-13.0}"
-cargo test --release --features cuda --lib --bins --tests -- --test-threads=1 "$@"
+. scripts/cuda_toolkit.sh
+cuda_toolkit_init
+if [ "$cuda_toolkit_found" -ne 1 ]; then
+    echo "cuda_test.sh: no usable CUDA toolkit (set CUDA_HOME or put nvcc on PATH)" >&2
+    exit 1
+fi
+
+cargo_args=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --no-fail-fast)
+            cargo_args+=("$1")
+            shift
+            ;;
+        --cargo-arg)
+            if [ "$#" -lt 2 ]; then
+                echo "cuda_test.sh: --cargo-arg needs a value" >&2
+                exit 2
+            fi
+            cargo_args+=("$2")
+            shift 2
+            ;;
+        --cargo-arg=*)
+            cargo_args+=("${1#--cargo-arg=}")
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ "${#cargo_args[@]}" -gt 0 ]; then
+    cargo test --release --features cuda --lib --bins --tests "${cargo_args[@]}" -- --test-threads=1 "$@"
+else
+    cargo test --release --features cuda --lib --bins --tests -- --test-threads=1 "$@"
+fi
