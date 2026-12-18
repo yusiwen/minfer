@@ -735,6 +735,26 @@ impl Default for MmqCache {
 /// test fixtures do not, keeping their footprint at pre-8p levels).
 pub const W16_ENABLE_BYTES: usize = 2 << 30;
 
+/// #1038: the per-load budget for optional weight planes (q6_K dpl/exp/dsc,
+/// q4_K/q5_K dsc, q8_0 p32/kmajor/pad48), set by the loader before it registers
+/// the model's raw weights and cleared by `begin_model`.
+///
+/// `cap_bytes` is the free memory at load start minus the raw device weight bytes
+/// (including fused concat copies) minus a quarter-device reserve for KV and
+/// activations. Each optional plane is admitted against `used_bytes`, so an early
+/// plane can never make a later raw registration fail. `None` (direct test
+/// registrations that never called `begin_optional_plane_plan`) keeps the
+/// per-plane reserve fallback.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OptionalPlanePlan {
+    pub cap_bytes: usize,
+    pub used_bytes: usize,
+    pub raw_bytes: usize,
+    pub reserve_bytes: usize,
+    pub total_bytes: usize,
+    pub free_start_bytes: usize,
+}
+
 pub struct CudaState {
     stream: Mutex<CudaPtr>,
     /// Lazy pinned staging ring (7e⑥), **one per device stream** since #188:
@@ -767,6 +787,9 @@ pub struct CudaState {
     /// [#758] next registration id (0 is reserved for "no registration": a direct
     /// `register_weight` in a test that never called `begin_model`).
     next_model_reg: std::sync::atomic::AtomicU64,
+    /// #1038: optional-plane admission budget for the model currently loading;
+    /// `None` when the loader did not set one (direct tests) or before a load.
+    optional_plane_plan: Mutex<Option<OptionalPlanePlan>>,
     /// [#758] every model-scoped device allocation, keyed by the pointer as
     /// `usize`. This is the ownership ledger: a released registration frees each
     /// allocation whose owner list becomes empty, unless a captured graph still

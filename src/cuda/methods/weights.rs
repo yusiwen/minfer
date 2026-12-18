@@ -35,7 +35,39 @@ impl CudaState {
             .store(id, std::sync::atomic::Ordering::Relaxed);
         self.model_fp
             .store(fingerprint, std::sync::atomic::Ordering::Relaxed);
+        // #1038: a new load starts without the previous model's plane budget.
+        *self.optional_plane_plan.lock().unwrap() = None;
         std::sync::Arc::new(CudaModelRegistration::new(id))
+    }
+
+    /// #1038: size the optional-plane budget for the load that just began.
+    ///
+    /// `raw_device_bytes` is the sum the loader will register as raw/padded
+    /// weights (including fused concat copies), from
+    /// `weight_reg::cuda_registered_weight_bytes`. The cap is the free device
+    /// bytes at load start minus those raw bytes minus a quarter-device reserve
+    /// for the persistent KV and activation pool. A failed free-memory query
+    /// leaves the plan unset; `plane_budget_ok` then falls back to its per-plane
+    /// reserve check and reports the failed query itself.
+    pub fn begin_optional_plane_plan(&self, raw_device_bytes: usize) {
+        let (mut free, mut total) = (0usize, 0usize);
+        let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };
+        let plan = if rc == 0 {
+            let reserve = total / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR;
+            Some(crate::cuda::OptionalPlanePlan {
+                cap_bytes: free
+                    .saturating_sub(raw_device_bytes)
+                    .saturating_sub(reserve),
+                used_bytes: 0,
+                raw_bytes: raw_device_bytes,
+                reserve_bytes: reserve,
+                total_bytes: total,
+                free_start_bytes: free,
+            })
+        } else {
+            None
+        };
+        *self.optional_plane_plan.lock().unwrap() = plan;
     }
 
     pub fn register_weight(&self, name: &str, data: &[u8]) {
@@ -1006,12 +1038,15 @@ impl CudaState {
     /// the q6_K padded precedent — no capture-window hazard. Registered
     /// under private keys (`\u{1}`-prefixed suffixes) so they can never
     /// collide with a real tensor name (the doc 102 lesson).
-    /// T2 (plan §6.3): free-VRAM budget gate for OPTIONAL weight planes
-    /// (q8_0 p32 pairs, q4_K/q6_K dsc + dense expansions). Requires free >
-    /// extra + extra/4 — the headroom covers the activation/KV working set
-    /// that lands after registration. On GB10's 128 GB this always passes
-    /// (zero change); on 8 GB unified-memory devices (Orin Nano) it
-    /// self-disables the planes and the raw paths serve (raw lookup miss).
+    /// T2 (plan §6.3) / #1038: free-VRAM budget gate for OPTIONAL weight planes
+    /// (q8_0 p32/kmajor/pad48, q4_K/q5_K dsc, q6_K dpl/exp/dsc). On a loader path
+    /// that set [`CudaState::begin_optional_plane_plan`], the plane is charged
+    /// against that per-load cap (free at load start minus raw weights minus a
+    /// quarter-device reserve); direct registrations without a plan fall back to
+    /// the per-plane rule free > extra + extra/4 + total/4. Either way, on
+    /// GB10's 128 GB every 7B plane stays inside the cap (zero change); on 8 GB
+    /// / 12 GB / 22 GB devices the raw paths serve tensors whose planes were
+    /// skipped.
     /// Best-effort by design — every consumer falls back to its raw path on a
     /// map miss — so a failed query keeps the planes **off** (the conservative
     /// branch, unchanged) but no longer silently (issue #122): the discarded
@@ -1032,13 +1067,38 @@ impl CudaState {
             }
             return false;
         }
-        let reserve = total / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR;
-        if crate::graph::allocplan::optional_plane_admitted(free, total, extra_bytes) {
+        let mut detail = String::new();
+        let plan = *self.optional_plane_plan.lock().unwrap();
+        if let Some(mut plan) = plan {
+            if plan.used_bytes.saturating_add(extra_bytes) <= plan.cap_bytes && free > extra_bytes {
+                plan.used_bytes += extra_bytes;
+                *self.optional_plane_plan.lock().unwrap() = Some(plan);
+                return true;
+            }
+            detail = format!(
+                "optional-plane budget used {} of {} MiB (raw weights {} MiB, reserve {} \
+                 MiB, free now {} MiB)",
+                plan.used_bytes / (1024 * 1024),
+                plan.cap_bytes / (1024 * 1024),
+                plan.raw_bytes / (1024 * 1024),
+                plan.reserve_bytes / (1024 * 1024),
+                free / (1024 * 1024)
+            );
+        } else if crate::graph::allocplan::optional_plane_admitted(free, total, extra_bytes) {
             return true;
+        } else {
+            detail = format!(
+                "free {} MiB, keeping {} MiB of {} MiB total as the KV/activation reserve \
+                 (+{} MiB per-plane headroom)",
+                free / (1024 * 1024),
+                total / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR / (1024 * 1024),
+                total / (1024 * 1024),
+                extra_bytes / 4 / (1024 * 1024)
+            );
         }
         // #1038: record why the optional plane was skipped (once per family, so a
         // 7B load does not print a line per tensor). The raw path serves the
-        // tensor; the reserve is what keeps KV and activations fitting.
+        // tensor; the raw weights and the reserve stay charged once.
         static SKIP_LOGGED: std::sync::OnceLock<
             std::sync::Mutex<std::collections::HashSet<&'static str>>,
         > = std::sync::OnceLock::new();
@@ -1049,14 +1109,9 @@ impl CudaState {
             .insert(kind)
         {
             eprintln!(
-                "CUDA: optional weight plane '{kind}' for '{name}' skipped: needs {} MiB \
-                 (+{} MiB headroom), free {} MiB, keeping {} MiB of {} MiB total as the \
-                 KV/activation reserve; raw paths serve the rest",
+                "CUDA: optional weight plane '{kind}' for '{name}' skipped: needs {} MiB; \
+                 {detail}; raw paths serve the rest",
                 extra_bytes / (1024 * 1024),
-                extra_bytes / 4 / (1024 * 1024),
-                free / (1024 * 1024),
-                reserve / (1024 * 1024),
-                total / (1024 * 1024)
             );
         }
         false
