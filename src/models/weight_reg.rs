@@ -243,5 +243,121 @@ pub(crate) fn register_cuda_weight(
     }
 }
 
+/// #1038: the device bytes the loader will register **before** any optional
+/// expansion plane, used to size the optional-plane budget on a constrained card.
+///
+/// Sums every on-device GGUF tensor at the size the loader actually registers it
+/// (q6_K is padded to 224-byte blocks) and adds the fused concat copies the loader
+/// registers for QKV / FFN. Optional planes (q6_K dpl/exp/dsc, q4_K/q5_K dsc, q8_0
+/// p32/kmajor/pad48) are deliberately excluded: they are admitted against the
+/// leftover capacity. The optional plane budget must reserve room for the raw
+/// weights, otherwise planes admitted early in the loop make later raw
+/// registrations fail — the A2000 Q8_0 failure in #1038.
+///
+/// `fuse_qkv` / `fuse_ffn` mirror the loader's `EngineConfig` gates so the count
+/// matches what will be registered.
+#[cfg(feature = "cuda")]
+pub(crate) fn cuda_registered_weight_bytes(
+    model: &crate::gguf::GgufModel,
+    ns: &str,
+    plan: crate::graph::offload::OffloadPlan,
+    fuse_qkv: bool,
+    fuse_ffn: bool,
+) -> usize {
+    use crate::gguf::GgufTensorInfo;
+    use std::collections::HashMap;
+
+    fn registered_bytes(ti: &GgufTensorInfo) -> usize {
+        if TensorType::from_ggml_type(ti.type_) == TensorType::Q6_K {
+            let (id, od) = (ti.ne[0].max(0) as usize, ti.ne[1].max(0) as usize);
+            let nbe = id.div_ceil(256);
+            let raw = od * nbe * 210;
+            if od > 0 && id > 0 && ti.nbytes() >= raw {
+                return od * nbe * 224;
+            }
+        }
+        ti.nbytes()
+    }
+
+    fn concat_bytes(ts: &[&GgufTensorInfo]) -> usize {
+        if ts.len() < 2 {
+            return 0;
+        }
+        let tt = TensorType::from_ggml_type(ts[0].type_);
+        if ts
+            .iter()
+            .any(|t| t.type_ != ts[0].type_ || t.ne[0] != ts[0].ne[0])
+        {
+            return 0;
+        }
+        // Mirrors `cuda::quant_block_bytes` / `concat_rows`: unsized (f32/bf16)
+        // and unsupported types do not get a concat copy.
+        let supported = matches!(
+            tt,
+            TensorType::Q4_0
+                | TensorType::Q4_1
+                | TensorType::Q5_0
+                | TensorType::Q5_1
+                | TensorType::Q8_0
+                | TensorType::Q4_K
+                | TensorType::Q5_K
+                | TensorType::Q6_K
+        );
+        let bq = ts[0].type_.blck_size() as usize;
+        let bb = ts[0].type_.type_size();
+        let ne0 = ts[0].ne[0] as usize;
+        if !supported || bq == 0 || bb == 0 || ne0 == 0 || ne0 % bq != 0 {
+            return 0;
+        }
+        let rows: usize = ts.iter().map(|t| t.ne[1] as usize).sum();
+        if tt == TensorType::Q6_K {
+            // `register_weight_q6k_padded` pads the concat to 224-byte slots too.
+            return rows * ne0.div_ceil(256) * 224;
+        }
+        rows * (ne0 / bq) * bb
+    }
+
+    let mut by_name: HashMap<&str, &GgufTensorInfo> = HashMap::new();
+    let mut total = 0usize;
+    for part in &model.parts {
+        for ti in &part.ctx.info {
+            by_name.insert(ti.name.as_str(), ti);
+            let reg_name = if ns.is_empty() {
+                ti.name.clone()
+            } else {
+                format!("{ns}{}", ti.name)
+            };
+            if plan.allows_weight(&reg_name) {
+                total = total.saturating_add(registered_bytes(ti));
+            }
+        }
+    }
+    for i in 0..plan.gpu_layers {
+        if fuse_qkv {
+            let q = format!("blk.{i}.attn_q.weight");
+            let k = format!("blk.{i}.attn_k.weight");
+            let v = format!("blk.{i}.attn_v.weight");
+            if let (Some(a), Some(b), Some(c)) = (
+                by_name.get(q.as_str()),
+                by_name.get(k.as_str()),
+                by_name.get(v.as_str()),
+            ) {
+                total = total.saturating_add(concat_bytes(&[*a, *b, *c]));
+            }
+        }
+        if fuse_ffn {
+            let g = format!("blk.{i}.ffn_gate.weight");
+            let u = format!("blk.{i}.ffn_up.weight");
+            if let (Some(a), Some(b)) = (by_name.get(g.as_str()), by_name.get(u.as_str())) {
+                // Loader gate: the fused FFN concat is only built when nf <= 16384.
+                if a.ne[1] <= 16384 {
+                    total = total.saturating_add(concat_bytes(&[*a, *b]));
+                }
+            }
+        }
+    }
+    total
+}
+
 #[cfg(test)]
 mod tests;

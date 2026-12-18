@@ -311,6 +311,7 @@ impl CudaState {
             model_id: std::sync::atomic::AtomicU64::new(0),
             model_fp: std::sync::atomic::AtomicU64::new(0),
             next_model_reg: std::sync::atomic::AtomicU64::new(0),
+            optional_plane_plan: Mutex::new(None),
             model_allocs: Mutex::new(HashMap::new()),
             live_captures: AtomicUsize::new(0),
             last_release: Mutex::new(None),

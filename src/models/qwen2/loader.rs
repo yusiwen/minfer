@@ -482,6 +482,22 @@ pub fn load(
             tensor_map.insert(ti.name.clone(), (pi, ti));
         }
     }
+    // #1038: size the optional weight-plane budget against the raw weights this
+    // load will register, so an early plane can never make a later raw weight
+    // registration fail, and the quarter-device reserve for KV/activations is
+    // accounted before the first plane is considered.
+    #[cfg(feature = "cuda")]
+    if let Some(cuda) = crate::cuda::CudaState::get() {
+        let cfg = crate::config::get();
+        let raw = crate::models::weight_reg::cuda_registered_weight_bytes(
+            model,
+            ns,
+            plan,
+            cfg.fuse_qkv,
+            cfg.fuse_ffn,
+        );
+        cuda.begin_optional_plane_plan(raw);
+    }
     let load_one = |n: &str| -> Option<Tensor> {
         tensor_map.get(n).map(|(pi, ti)| {
             let part = &model.parts[*pi];
