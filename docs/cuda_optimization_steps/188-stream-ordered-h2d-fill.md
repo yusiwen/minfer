@@ -28,8 +28,9 @@
 >   this moves the H2D fill's synchronization only.
 > **Date**: 2026-12-18. **Boxes**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB RAM; A2000 12 GB + 2080 Ti
 > 22 GB; driver 595.112.07; CUDA 12.8.93) and `dgxspark` (aarch64, GB10 sm_121; driver 580.196.07;
-> CUDA 13.0.88). **Code**: pre-fix production tree `78cce67`; fix tree `1d3ec05` (binary
-> `minfer-1040-1d3ec05`, sha256 `ceabcc75…`). **Issues**: #1040, #1035; regression in
+> CUDA 13.0.88). **Code**: pre-fix production tree `78cce67`; fix tree `4eabdf0`
+> (pre-rebase branch tree with the same tree; binary `minfer-1040-4eabdf0`, sha256
+> `ceabcc75…`). **Issues**: #1040, #1035; regression in
 > `src/graph/cuda_backend/tests/offload_long_prefill.rs`.
 
 ## 1. Root cause and first-divergence evidence
@@ -102,7 +103,7 @@ isolating the ordering.
   `mixed_offload_long_prefill_matches_full_gpu_greedy` loads cached Qwen2.5-7B Q4_K_M, tokenizes a
   160-token prompt (2,293,760 B hidden fill), and asserts the 24- and 27-layer mixed plans produce
   the same 8 greedy tokens as the full-28-layer GPU reference. It skips with a message when the
-  7B model is not cached. The pre-fix test commit (`285701e` on `78cce67`) fails: 27/28 diverges
+  7B model is not cached. The pre-fix test commit (`e27493c` on `78cce67`) fails: 27/28 diverges
   (`got [9370, 576, 26940, …]`, `want [576, 3974, 13876, …]`); 24/28 happened to pass in that
   run. After the fix both plans match on A2000 and GB10.
 - No production kernel, default, gate, format, id or API change; the CUDA backend's stream and
@@ -110,7 +111,7 @@ isolating the ordering.
 
 ## 3. Verification
 
-### 3.1 CLI A/B on A2000 (old `minfer-1038-f02159e` vs fixed `minfer-1040-1d3ec05`, sha256 `ceabcc75…`)
+### 3.1 CLI A/B on A2000 (old `minfer-1038-f02159e` vs fixed `minfer-1040-4eabdf0`, sha256 `ceabcc75…`)
 
 Identity prompt `tests/fixtures/bench/identity-134.txt` (Qwen2.5: 155 tokens), greedy seed 42,
 `-n 12`, `--n-ctx 4096`, f16 KV; `alloff` = the four optional-plane flags from the #1040 report.
@@ -158,7 +159,7 @@ suite above likewise passes it.
 
 ## 4. Mutation evidence
 
-- The pre-fix test commit (`285701e`, production tree `78cce67`) is the mutation: the new 7B
+- The pre-fix test commit (`e27493c`, production tree `78cce67`) is the mutation: the new 7B
   regression fails at 27/28 with a non-greedy token sequence; the fix commit makes 24/28 and 27/28
   match the reference. The regression's skip path is taken only when the 7B cache is absent.
 - #1035: targeted pre-fix 3/3 fail vs post-fix 3/3 pass (same command, same GPU).
