@@ -216,6 +216,8 @@ def validate_config(cfg: dict[str, Any]) -> None:
             raise BenchError(f"{where} ({name}): reps must be a positive integer")
         if cell.get("rounds") is not None and (not isinstance(cell["rounds"], int) or cell["rounds"] <= 0):
             raise BenchError(f"{where} ({name}): rounds must be a positive integer")
+        if "peak_vram" in cell and not isinstance(cell["peak_vram"], bool):
+            raise BenchError(f"{where} ({name}): peak_vram must be true or false")
         arms = cell.get("arm", [])
         if not isinstance(arms, list) or not arms:
             raise BenchError(f"{where} ({name}) needs at least one [[cell.arm]]")
@@ -907,6 +909,69 @@ def build_arm_command(arm: dict[str, Any], cell: dict[str, Any], settings: dict[
     return cmd
 
 
+def probe_vram_used_mib(gpu: str | None) -> float | None:
+    """One `nvidia-smi` memory-used sample (MiB) for the selected GPU UUID, or None."""
+    smi = shutil.which("nvidia-smi")
+    if not smi or not gpu:
+        return None
+    q = _run_capture(
+        [smi, "-i", str(gpu), "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+        timeout=5,
+    )
+    if q["rc"] != 0:
+        return None
+    try:
+        return float(q["stdout"].strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def _run_sampled(
+    cmd: list[str], *, env: dict[str, str], timeout: int, gpu: str | None, log_path: Path
+) -> tuple[int, str, float | None, int, float]:
+    """Run a command while sampling GPU memory, writing stdout+stderr to `log_path`.
+
+    #1038 needed a load/run peak VRAM that the contract parser cannot report; the
+    sampler is opt-in per cell (`peak_vram = true`) so ordinary timing cells pay
+    nothing. It returns (exit, log text, peak MiB, sample count, wall seconds).
+    """
+    t0 = time.time()
+    peak: float | None = None
+    samples = 0
+    rc = 124
+    with log_path.open("w") as f:
+        p = subprocess.Popen(cmd, env=env, text=True, stdout=f, stderr=subprocess.STDOUT)
+        try:
+            while True:
+                used = probe_vram_used_mib(gpu)
+                if used is not None:
+                    peak = used if peak is None else max(peak, used)
+                    samples += 1
+                code = p.poll()
+                if code is not None:
+                    rc = code
+                    break
+                if time.time() - t0 > timeout:
+                    p.kill()
+                    try:
+                        p.wait(timeout=5)
+                    except Exception:
+                        pass
+                    with log_path.open("a") as af:
+                        af.write("\nTIMEOUT\n")
+                    rc = 124
+                    break
+                time.sleep(0.1)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                try:
+                    p.wait(timeout=5)
+                except Exception:
+                    pass
+    return rc, log_path.read_text(), peak, samples, time.time() - t0
+
+
 def run_cells(
     cfg: dict[str, Any],
     *,
@@ -956,17 +1021,27 @@ def run_cells(
                     run_env = build_runtime_env(gpu, cuda_home, arm_env)
                     log_name = f"{safe_name(cell['name'])}-r{rnd}-{safe_name(label)}.log"
                     log_path = logs_dir / log_name
-                    t0 = time.time()
-                    try:
-                        p = subprocess.run(cmd, env=run_env, text=True, capture_output=True,
-                                           timeout=settings["timeout"])
-                        text = p.stdout + p.stderr
-                        rc = p.returncode
-                    except subprocess.TimeoutExpired as exc:
-                        text = (exc.stdout or "") + (exc.stderr or "") + "\nTIMEOUT\n"
-                        rc = 124
-                    seconds = round(time.time() - t0, 3)
-                    log_path.write_text(text)
+                    peak_vram_mib: float | None = None
+                    vram_samples = 0
+                    if cell.get("peak_vram", False):
+                        rc, text, peak, vram_samples, elapsed = _run_sampled(
+                            cmd, env=run_env, timeout=settings["timeout"], gpu=gpu,
+                            log_path=log_path,
+                        )
+                        peak_vram_mib = round(peak, 1) if peak is not None else None
+                        seconds = round(elapsed, 3)
+                    else:
+                        t0 = time.time()
+                        try:
+                            p = subprocess.run(cmd, env=run_env, text=True, capture_output=True,
+                                               timeout=settings["timeout"])
+                            text = p.stdout + p.stderr
+                            rc = p.returncode
+                        except subprocess.TimeoutExpired as exc:
+                            text = (exc.stdout or "") + (exc.stderr or "") + "\nTIMEOUT\n"
+                            rc = 124
+                        seconds = round(time.time() - t0, 3)
+                        log_path.write_text(text)
                     parser = parse_minfer_output if arm["kind"] == "minfer" else parse_llama_output
                     parsed = parser(text, settings["test"])
                     value = parsed["value"] if parsed else None
@@ -986,6 +1061,8 @@ def run_cells(
                         "n_ctx": settings["n_ctx"],
                         "exit": rc,
                         "seconds": seconds,
+                        "peak_vram_mib": peak_vram_mib,
+                        "vram_samples": vram_samples,
                         "log": str(log_path.relative_to(outdir)),
                         "cmd": cmd,
                         "env": arm_env,
@@ -1279,17 +1356,25 @@ def summarize_cell(cfg: dict[str, Any], cell: dict[str, Any], records: list[dict
         label = rec.get("arm")
         if label in values_by_arm:
             values_by_arm[label].append(rec.get("value"))
-            rounds_by_arm[label].append({"round": rec.get("round"), "value": rec.get("value"), "exit": rec.get("exit")})
+            rounds_by_arm[label].append({
+                "round": rec.get("round"),
+                "value": rec.get("value"),
+                "exit": rec.get("exit"),
+                "peak_vram_mib": rec.get("peak_vram_mib"),
+            })
     arms = {}
     for label in arm_order:
         vals = values_by_arm[label]
         good = [v for v in vals if isinstance(v, (int, float))]
+        peaks = [r["peak_vram_mib"] for r in rounds_by_arm[label]
+                 if isinstance(r.get("peak_vram_mib"), (int, float))]
         arms[label] = {
             "values": list(vals),
             "median": statistics.median(good) if good else None,
             "min": min(good) if good else None,
             "max": max(good) if good else None,
             "n": len(good),
+            "peak_vram_mib": max(peaks) if peaks else None,
             "rounds": rounds_by_arm[label],
         }
     base_label = arm_order[0]
@@ -1414,15 +1499,17 @@ def write_summary_md(path: Path, summary: dict[str, Any]) -> None:
         L.append(f"## Cell: {cell['name']} ({cell['mode']}, {cell['test']}, {cell['rounds']} rounds)")
         L.append("")
         first = next(iter(cell["arms"]))
-        L.append(f"| arm | rounds (tok/s) | median | min | max | ratio vs {first} |")
-        L.append("|---|---|---:|---:|---:|---:|")
+        L.append(f"| arm | rounds (tok/s) | median | min | max | ratio vs {first} | peak VRAM MiB |")
+        L.append("|---|---|---:|---:|---:|---:|---:|")
         for label, data in cell["arms"].items():
             ratio = data.get("ratio_vs_first")
             med = f"{data['median']:,.1f}" if data["median"] is not None else "—"
             low = f"{data['min']:,.1f}" if data["min"] is not None else "—"
             high = f"{data['max']:,.1f}" if data["max"] is not None else "—"
             ratio_s = f"{ratio:.4f}×" if ratio is not None else "—"
-            L.append(f"| {label} | {_fmt_vals(data['values'])} | {med} | {low} | {high} | {ratio_s} |")
+            peak = data.get("peak_vram_mib")
+            peak_s = f"{peak:,.0f}" if isinstance(peak, (int, float)) else "—"
+            L.append(f"| {label} | {_fmt_vals(data['values'])} | {med} | {low} | {high} | {ratio_s} | {peak_s} |")
         L.append("")
         if cell.get("bars"):
             L.append("Bars:")
@@ -1731,7 +1818,16 @@ print("fake nsys: unsupported args", argv, file=sys.stderr)
 sys.exit(2)
 """)
     nsys.chmod(0o755)
-    return {"minfer": minfer, "llama": llama, "nsys": nsys}
+    nvidia_smi = root / "nvidia-smi"
+    nvidia_smi.write_text("""#!/usr/bin/env python3
+import sys
+if "--query-gpu=memory.used" in " ".join(sys.argv):
+    print("1234")
+    sys.exit(0)
+print("", end="")
+""")
+    nvidia_smi.chmod(0o755)
+    return {"minfer": minfer, "llama": llama, "nsys": nsys, "nvidia-smi": nvidia_smi}
 
 
 def selftest() -> int:
@@ -1890,6 +1986,20 @@ label = "default"
 kind = "minfer"
 binary = "minfer_current"
 
+[[cell]]
+name = "selftest-peak"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 16
+rounds = 1
+reps = 1
+peak_vram = true
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
 [[identity]]
 name = "selftest-id"
 model = "qwen3-0.6b-q8_0"
@@ -1918,7 +2028,8 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
 ''')
         cmd = [sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg_path), "--out", str(out),
                "--gpu", "GPU-selftest", "--no-gpu-probe", "--nsys", str(fakes["nsys"])]
-        p = subprocess.run(cmd, text=True, capture_output=True, timeout=120)
+        fake_env = {**os.environ, "PATH": str(fakes["nvidia-smi"].parent) + os.pathsep + os.environ.get("PATH", "")}
+        p = subprocess.run(cmd, text=True, capture_output=True, timeout=120, env=fake_env)
         check("e2e-run-exit", p.returncode == 0, f"rc={p.returncode}\nstdout={p.stdout[-800:]}\nstderr={p.stderr[-800:]}")
         summary = json.loads((out / "summary.json").read_text()) if (out / "summary.json").exists() else {}
         cell = next((c for c in summary.get("cells", []) if c["name"] == "selftest-pp"), None)
@@ -1930,6 +2041,9 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
         check("e2e-bars", bool(cell and [b["verdict"] for b in cell["bars"]] == ["pass", "pass", "fail"]), repr(cell.get("bars") if cell else None))
         tg = next((c for c in summary.get("cells", []) if c["name"] == "selftest-tg"), None)
         check("e2e-decode", bool(tg and tg["test"] == "tg128" and tg["arms"]["default"]["median"] == 50.0), repr(tg))
+        peak_cell = next((c for c in summary.get("cells", []) if c["name"] == "selftest-peak"), None)
+        check("e2e-peak-vram", bool(peak_cell and peak_cell["arms"]["default"]["peak_vram_mib"] == 1234.0),
+              repr(peak_cell))
         check("e2e-identity", bool(summary.get("identity") and summary["identity"][0]["identical"] is True
                                    and summary["identity"][0]["arms"][0]["prompt_tokens"] == 134), repr(summary.get("identity")))
         check("e2e-nsys", bool(summary.get("nsys") and summary["nsys"][0]["expect_pass"] is True
@@ -1938,8 +2052,8 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
         check("e2e-order", order_lines[:10] == ["llama", "default", "a_fuse0", "a_fuse1", "pre1005",
                                                 "pre1005", "a_fuse1", "a_fuse0", "default", "llama"], repr(order_lines[:12]))
         # Resume: a second run must skip all completed rounds and preserve the summary.
-        p2 = subprocess.run(cmd + ["--resume"], text=True, capture_output=True, timeout=120)
-        check("e2e-resume-exit", p2.returncode == 0 and p2.stdout.count("[skip]") == 12,
+        p2 = subprocess.run(cmd + ["--resume"], text=True, capture_output=True, timeout=120, env=fake_env)
+        check("e2e-resume-exit", p2.returncode == 0 and p2.stdout.count("[skip]") == 13,
               f"rc={p2.returncode} skips={p2.stdout.count('[skip]')}")
         check("e2e-files", all((out / f).exists() for f in ("env.json", "rounds.jsonl", "summary.json", "summary.md",
                                                             "config.toml", "logs", "identity", "nsys")))
@@ -1949,7 +2063,7 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
         out2 = root / "out-diverge"
         p3 = subprocess.run([sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg2), "--out", str(out2),
                              "--gpu", "GPU-selftest", "--no-gpu-probe", "--only", "identity"],
-                            text=True, capture_output=True, timeout=120)
+                            text=True, capture_output=True, timeout=120, env=fake_env)
         s3 = json.loads((out2 / "summary.json").read_text()) if (out2 / "summary.json").exists() else {}
         check("identity-diverges-fails", p3.returncode == 1 and s3.get("checks", {}).get("identity_failures") == 1,
               f"rc={p3.returncode} checks={s3.get('checks')}")
@@ -1959,14 +2073,14 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
         out3 = root / "out-tokens"
         p4 = subprocess.run([sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg3), "--out", str(out3),
                              "--gpu", "GPU-selftest", "--no-gpu-probe", "--only", "identity"],
-                            text=True, capture_output=True, timeout=120)
+                            text=True, capture_output=True, timeout=120, env=fake_env)
         check("identity-token-mismatch-fails", p4.returncode == 1, f"rc={p4.returncode}")
         # Strict bars turn the recorded miss into a non-zero exit.
         out4 = root / "out-strict"
         p5 = subprocess.run([sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg_path), "--out", str(out4),
                              "--gpu", "GPU-selftest", "--no-gpu-probe", "--nsys", str(fakes["nsys"]),
                              "--only", "cells", "--strict-bars"],
-                            text=True, capture_output=True, timeout=120)
+                            text=True, capture_output=True, timeout=120, env=fake_env)
         check("strict-bars-fails", p5.returncode == 1, f"rc={p5.returncode}\n{p5.stderr[-400:]}")
         # The shipped first-user config must parse and validate in CI (no model files needed).
         shipped = REPO_ROOT / "scripts" / "bench_cells" / "1010-nuc11.toml"
@@ -1977,6 +2091,12 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
             check("shipped-prompt-sha", sha256_file(prompt_path) == "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f")
         except Exception as exc:
             check("shipped-config-parses", False, repr(exc))
+        memory_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1038-memory.toml"
+        try:
+            parsed = load_config(memory_cfg)
+            check("1038-config-parses", bool(parsed.get("cell")) and any(c.get("peak_vram") for c in parsed["cell"]))
+        except Exception as exc:
+            check("1038-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
