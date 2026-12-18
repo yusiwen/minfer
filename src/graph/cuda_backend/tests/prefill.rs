@@ -533,6 +533,24 @@ fn cuda_prefill_mmq_parity() {
                     crate::testfail::checked("cuda_mmq_raw_nb_bt_legacy") > 0,
                     "legacy raw-NB path did not run"
                 );
+                // #1039: the legacy raw-NB arm must be bit-identical to the
+                // generic arm, not merely inside the reference tolerance. The
+                // Q4_0/Q5_0 rank-1 (-8d/-16d) form used to differ by a few ULP
+                // from the generic centered-nibble form, which flipped a
+                // near-tie in the real 0.5B prompt. Every legacy type now uses
+                // the generic arithmetic, so equality is demanded here.
+                if let Some((i, (a, b))) = got_raw
+                    .iter()
+                    .zip(&got)
+                    .enumerate()
+                    .find(|(_, (a, b))| a.to_bits() != b.to_bits())
+                {
+                    panic!(
+                        "{name}_raw_nb_legacy differs from generic at {i}: raw {a:?} (0x{:08x}) vs generic {b:?} (0x{:08x})",
+                        a.to_bits(),
+                        b.to_bits()
+                    );
+                }
             }
             // record 126: the chunk-major staging path must be bit-identical to the
             // row-major one (only the global read order differs).
