@@ -291,9 +291,9 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_kernel(
 // with coalesced 16-B loads, sds is derived from the staged headers, and
 // the B fragment takes the low nibbles as k=0..15 and the high nibbles as
 // k=16..31; Q5_x folds its 32-bit qh word into both halves. The sds pair
-// carries the rank-1 terms for each block: Q4_0 (d, -8d), Q4_1 (d, +m),
-// Q5_0 (d, -16d), Q5_1 (d, +m). Q5_1 stores the raw (d, m) f16 pair as a
-// 32-bit sds entry so its 46 KiB footprint fits two blocks/SM.
+// carries the rank-1 term for Q4_1/Q5_1 (`+m`); Q4_0/Q5_0 center their
+// nibbles in the B fragment (`-8`/`-16`, one `__vsubss4`) like the generic
+// arm, so `m` is 0 and the two arms are bit-identical (#1039).
 __device__ __forceinline__ uint32_t mmq_legacy_q5_mask(uint32_t qh, int base) {
     uint32_t m = 0;
     #pragma unroll
@@ -407,9 +407,9 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                         + (size_t)kd * BBLK;                                   \
                     const float d = h2f(*(const uint16_t*)blk);                \
                     dv = d;                                                    \
-                    if (LEG == 1)      mv = -8.0f * d;                         \
-                    else if (LEG == 2) mv = h2f(*(const uint16_t*)(blk + 2));  \
-                    else if (LEG == 3) mv = -16.0f * d;                        \
+                    /* #1039: Q4_0/Q5_0 center nibbles like generic; no rank-1 term. */ \
+                    if (LEG == 2)      mv = h2f(*(const uint16_t*)(blk + 2));  \
+                    else if (LEG == 4) mv = h2f(*(const uint16_t*)(blk + 2));  \
                 }                                                              \
                 sds[(size_t)kd * MMQ_NBJ + r] = make_float2(dv, mv);           \
             }                                                                  \
@@ -641,6 +641,11 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                         v0 |= mmq_legacy_q5_mask(qh, lm3 * 4);
                         v1 |= mmq_legacy_q5_mask(qh, 16 + lm3 * 4);
                     }
+                    const int bias = (LEG == 1) ? 0x08080808 : (LEG == 3 ? 0x10101010 : 0);
+                    if (bias != 0) {
+                        v0 = (uint32_t)__vsubss4((int)v0, bias);
+                        v1 = (uint32_t)__vsubss4((int)v1, bias);
+                    }
                     b[nh][0] = (int)v0;
                     b[nh][1] = (int)v1;
                 }
@@ -739,7 +744,8 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                         const float da = da_q[l >> 1];
                         const int idx = (g * 2 + nh) * 4 + l;
                         sum[idx] += da * dsv[nh][l & 1] * (float)clow[g][nh][l];
-                        sum[idx] += dma[l >> 1] * dmv[nh][l & 1];
+                        if (LEG != 1 && LEG != 3)
+                            sum[idx] += dma[l >> 1] * dmv[nh][l & 1];
                     }
             }
         }
