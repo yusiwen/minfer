@@ -798,7 +798,7 @@ head's base is `hd`-aligned and `hd % 32 == 0` (`ensure_kv`'s packed-width check
 
 `CudaBackend` holds that `int` in its `kv_layout` field, and `kv_row_bytes(nkt)` derives the stride
 (`nkt*4`, `nkt*2`, or `KvFormat::Q8_0.row_bytes(nkt)`). The packed store is `store_kv_q8_0`, whose
-quantizer is the CPU's step for step (`amax/127`, f16 scale, round-ties-even), so both backends store
+quantizer is the CPU's scalar/AVX2 step for step (`amax/127`, `id = 1/d`, f16 scale, round-ties-even; #1033), so both backends store
 the same bytes. Before C4 S2b this was a `bool` that mapped anything not exactly `f16` to f32 — which
 would have addressed a packed region as f32 rows, the silent corruption the layout tag exists to make
 impossible.

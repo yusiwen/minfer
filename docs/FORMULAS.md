@@ -64,7 +64,7 @@ renders in a diff, in a terminal, and in the print route.
 
 | Formula | What it decides | Owner |
 |---|---|---|
-| `amax = max abs(x)`, `d = amax / 127`, `q_i = round(x_i / d)`, 34 bytes per 32 values | The Q8_0 activation block, computed per row on the fly: 2 bytes of `f16` scale plus 32 signed bytes. Rounding is round-to-nearest-even, and the device quantizer mirrors the CPU's step for step so both backends store the same bytes. | walkthrough 10 · (the quantize block, `src/quants/avx2.rs::quantize_avx2`); `CUDA-BACKEND-DESIGN.md` §4.7 |
+| `amax = max abs(x)`, `d = amax / 127`, `q_i = round(x_i * (1/d))`, 34 bytes per 32 values | The Q8_0 activation block, computed per row on the fly: 2 bytes of `f16` scale plus 32 signed bytes. Rounding is round-to-nearest-even; scalar, AVX2 and the CUDA device quantizer all compute `id = 1/d` (not the algebraically equal `127/amax`, which can flip a tie by one ULP, #1033) so all three store the same bytes. | walkthrough 10 · (the quantize block, `src/quants/avx2.rs::quantize_avx2`); `CUDA-BACKEND-DESIGN.md` §4.7 |
 | a Q4_0 block is 32 values in 18 bytes = 4.5 bits per weight | Why a 7B model is about 4 GB rather than 14: the block, not the dtype, sets the file. | walkthrough 02 · §2.3 "Quantized sizing: 32 values in 18 bytes"; walkthrough 00 · §12 |
 | `bytes per row = elements / elements_per_block × bytes_per_block` | Row addressing for a quantized tensor — and the reason a width that is not a whole number of blocks is a refusal. | `GGUF-TOOLING.md` §1.5 |
 | `size = Σ ggml_pad(nbytes(t_i), alignment)`, and `info[i].offset = Σ_{j<i} ggml_pad(nbytes(t_j), alignment)` | The GGUF data section and every tensor offset in it. Padding is per tensor, in tensor order. | `GGUF-TOOLING.md` §1.4 |

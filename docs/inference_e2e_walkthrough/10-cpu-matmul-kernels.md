@@ -1,7 +1,7 @@
 # 10 · CPU matmul: quantized weights × Q8_0 activations
 
 > **Stage**: prefill invoked (doc 09) → **this stage: inside a CPU `MatMul` node** → attention and vec ops (doc 11).
-> **Code**: `src/kernel/` (`dispatch.rs`'s `cpu_quant_matmul_f32`, `pool.rs`'s `mm_rows` and thread pool, `embed.rs`'s `embed_tokens`), `src/quants/` (`quantize_row_q8_0`, `quantize_row_q8_k_buf`, the `dot_*` kernels), `src/block.rs` (block layouts). Lines verified at `f728683` (2026-12-04).
+> **Code**: `src/kernel/` (`dispatch.rs`'s `cpu_quant_matmul_f32`, `pool.rs`'s `mm_rows` and thread pool, `embed.rs`'s `embed_tokens`), `src/quants/` (`quantize_row_q8_0`, `quantize_row_q8_k_buf`, the `dot_*` kernels), `src/block.rs` (block layouts). Lines verified at `2eb0c7f` (2026-12-19).
 
 ## 1. Background — where this stage sits
 
@@ -309,7 +309,7 @@ Each `sdot` takes two 16-byte int8 vectors and adds **sixteen** multiply-accumul
 {{#include ../../src/quants/quantize_q8_0.rs:85:92}}
 ```
 
-Per 32-value block: find `amax = max|x|`, store `d = amax / 127` as `f16` (2 bytes), store each `x[i]/d` rounded to nearest `i8` (32 bytes) → 34 bytes. The AVX2 variant (`quantize_avx2`, `src/quants/avx2.rs:7`) is worth reading because it shows the max-reduce and the rounding in registers:
+Per 32-value block: find `amax = max|x|`, store `d = amax / 127` as `f16` (2 bytes), store each `x[i]/d` rounded to nearest `i8` (32 bytes) → 34 bytes. The AVX2 variant (`quantize_avx2`, `src/quants/avx2.rs:13`) is worth reading because it shows the max-reduce and the rounding in registers:
 
 ```rust
 // src/quants/avx2.rs: (core, abridged) (illustrative)
@@ -323,13 +323,14 @@ unsafe fn quantize_avx2(x: &[f32], y: &mut [u8], k: usize) {
         let ms = /* horizontal max of ma */;
         let d = ms / 127.0f32;
         y[yo]..y[yo+1] = f16(d).to_le_bytes();       // the block scale
-        let id = if ms != 0.0 { 127.0f32 / ms } else { 0.0f32 };
+        // same 1/d step order as the scalar CPU and CUDA quantizers (#1033)
+        let id = if d != 0.0 { 1.0f32 / d } else { 0.0f32 };
         let i0 = _mm256_cvtps_epi32(_mm256_round_ps(
             _mm256_mul_ps(v0, _mm256_set1_ps(id)), _MM_ROUND_NEAREST as i32));
         ...
 ```
 
-Two details to notice: the **absolute value is free** (`_mm256_andnot_ps` with `-0.0` clears the sign bit), and the zero-block guard (`ms != 0.0` → inverse 0) keeps an all-zero block from producing NaNs — a whole layer of `0.0/0.0` if skipped. The `debug_assert!(k % 32 == 0)` is where doc 02's alignment story pays off — every activation row is a whole number of blocks, so the quantizer never sees a partial block.
+Two details to notice: the **absolute value is free** (`_mm256_andnot_ps` with `-0.0` clears the sign bit), and the zero-block guard (`d != 0.0` → inverse 0) keeps an all-zero block from producing NaNs — a whole layer of `0.0/0.0` if skipped. The reciprocal uses `1 / d`, not the algebraically equal `127 / amax`: the two differ by one ULP on some scales and can flip a round-ties-even tie, so keeping the scalar/CUDA step order is what makes the AVX2 bytes match both (#1033). The `debug_assert!(k % 32 == 0)` is where doc 02's alignment story pays off — every activation row is a whole number of blocks, so the quantizer never sees a partial block.
 
 The K-quant activations quantizer (`quantize_row_q8_k_buf`, `src/quants/quantize_q8_k.rs:25`) fills the 306-byte Q8_K blocks of §2.4. Its NEON worker (`:75`) shows every field:
 
