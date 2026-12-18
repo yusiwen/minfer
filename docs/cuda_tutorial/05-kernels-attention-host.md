@@ -337,7 +337,7 @@ softmax treat out-of-range keys uniformly and exclude them with the one
 `gcol < kv_end` test instead of a second control path.
 
 **Which models take this path.** The host wrapper
-`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:364`) gates it:
+`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:363`) gates it:
 
 ```rust
 if nt >= 2
@@ -350,7 +350,7 @@ if nt >= 2
 }
 ```
 
-`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:364`.) Four conditions, each with a reason: `nt >= 2`
+`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:363`.) Four conditions, each with a reason: `nt >= 2`
 (doc 86 lowered the gate from `nt >= 64`, since the kernel masks causally from the positions
 array, so verify-shaped short batches are safe); `hd` **64 or 128** — the two head dimensions the
 supported models use, and the same pair Metal's `prefill_flash_enabled` accepts. The kernel is
@@ -521,7 +521,7 @@ CUDA backend runs, and what the layout buys the kernels of §3.1–3.2.
 
 **Ownership and lifetime.** Each layer owns exactly two persistent regions,
 created on first use on the layer's assigned backend
-(`GraphAllocator::ensure_kv` (`src/graph/alloc.rs:1014`)):
+(`GraphAllocator::ensure_kv` (`src/graph/alloc.rs:1023`)):
 
 ```rust
 fn ensure_kv(&mut self, layer: usize, backend: Backend, n_embd: usize, row_elems: usize,
@@ -537,7 +537,7 @@ fn ensure_kv(&mut self, layer: usize, backend: Backend, n_embd: usize, row_elems
 
 `ensure_kv` is fallible: a packed `row_elems` is checked against the format
 and the registry's `reads_packed_kv`, and an existing region must match `n_ctx`,
-backend and packing — else `Err`. `alloc_persistent` (`alloc.rs:1101`) routes
+backend and packing — else `Err`. `alloc_persistent` (`alloc.rs:1110`) routes
 through the same pool allocator as everything else — on CUDA a `cudaMalloc` held
 in the backend's buffer pool (§3.4) — and registers it as *never freed*. Because the
 allocator lives in `GraphCache` (AGENTS rule 2, `AGENTS.md:124` ("Compute Graph — core rules", rule 2)), the regions survive
@@ -589,7 +589,7 @@ allocation does not shrink, the bytes written per store and read per attention c
 *Figure 47.1 - an f16 KV region keeps its f32-sized allocation and writes the first half of every row, so allocating never shrinks while the bytes moved halve.*
 
 **Why attention can read the regions directly.** A `KvcacheLoad` node is not a
-copy — its output buffer *is* the K region (`GraphAllocator::node_buffer` (`src/graph/alloc.rs:1112`) maps the node to
+copy — its output buffer *is* the K region (`GraphAllocator::node_buffer` (`src/graph/alloc.rs:1121`) maps the node to
 `pair[0]`; the CUDA arm comments "out_buf IS the region — no kernel" at
 (`cuda_backend.rs:1295`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
 attention, next layer — touches pool device memory and crosses no host
@@ -632,7 +632,7 @@ is load-bearing for §3.5: a captured graph bakes in device *pointers*, so any
 pool churn invalidates every capture, and `pool_gen` detects that.
 
 **`execute_node`: the dispatch.** The trait method
-(`execute_node` (`cuda_backend.rs:2870`)) is a thin wrapper: it calls
+(`execute_node` (`cuda_backend.rs:2874`)) is a thin wrapper: it calls
 `execute_node_inner` and, if the node failed *while a capture window was
 open*, aborts the window first (`abort_capture` (`cuda_backend.rs:1253`) — a doomed window
 must never be closed into a cached graph). The real dispatch is one big match
@@ -660,7 +660,7 @@ Three representative arms:
   kernel left the GPU idle, 48% of the 7B decode step per nsys), `2..=16` (f16/f32) →
   the batched variant (`cuda_backend.rs:`), `nt > 16` → the prefill kernels
   (`cuda_backend.rs:`), where the host wrapper `gqa_attn_kv_prefill`
-  (`src/cuda/methods/attention.rs:364`) internally routes to the FA prefill kernel.
+  (`src/cuda/methods/attention.rs:363`) internally routes to the FA prefill kernel.
 - `Op::KvcacheStore` (`cuda_backend.rs:`) — the unfused prefill store: verifies the
   output buffer *is* the K region (`cuda_backend.rs:`), derives `nt` from the element
   count, converts the boundary array device-side, and launches the layout's store
@@ -694,7 +694,7 @@ fn alloc_buffer(&mut self, size: usize) -> usize {
 }
 ```
 
-(`alloc_buffer` (`cuda_backend.rs:2817`).) Three conventions to notice. *Exact-size
+(`alloc_buffer` (`cuda_backend.rs:2821`).) Three conventions to notice. *Exact-size
 reuse*: the free list matches byte length, so a recycled buffer is always big
 enough. *`pool_gen` on every path*: fresh alloc or reuse, both bump it, because
 both can change the node→pointer mapping a captured graph depends on. *No
@@ -702,9 +702,9 @@ panics on OOM*: `cuda_malloc` logs and returns null, and the null buffer fails
 cleanly as an `Err` from `ptr_of` at execute time — never a panic inside the
 allocator (`ptr_of` (`cuda_backend.rs:983`); `stream_guard` is a shim, not a lock).
 `free_buffer` never calls `cudaFree` — it recycles
-(`free_buffer` (`cuda_backend.rs:2844`)), which is what lets the persistent KV regions
+(`free_buffer` (`cuda_backend.rs:2848`)), which is what lets the persistent KV regions
 and the per-step scratch share one arena; `alloc_fresh`
-(`alloc_fresh` (`cuda_backend.rs:2854`)) bypasses the free list when a buffer's *id* is
+(`alloc_fresh` (`cuda_backend.rs:2858`)) bypasses the free list when a buffer's *id* is
 still referenced elsewhere (cross-backend staging, walkthrough 07 §2.7). Drop
 (`cuda_backend.rs:1212`, the `Drop` impl) frees the pool, the positions scratch, and every
 captured exec. The ownership rule wrapping all of this is AGENTS rule 8:
@@ -723,10 +723,10 @@ fn read_host(&self, _id: usize) -> Option<&[f32]> {
     None
 }
 ```
-(`read_host` (`cuda_backend.rs:2964`).) Reading device memory back to the host is
+(`read_host` (`cuda_backend.rs:2968`).) Reading device memory back to the host is
 *always* an explicit, syncing `copy_to_host` (`cuda_backend.rs:995`:
 `state.sync()` then a pinned-staging readback); `write_host`
-(`write_host` (`cuda_backend.rs:2971`)) is the input-fill path — a pinned-staged *async*
+(`write_host` (`cuda_backend.rs:2975`)) is the input-fill path — a pinned-staged *async*
 H2D copy, safe because same-stream ordering means later kernels see the data.
 The rule behind the asymmetry — **never host-copy a GPU-pending buffer** — is
 AGENTS rule 5 (`AGENTS.md:127` ("Compute Graph — core rules", rule 5)), written in the blood of Phase 3. In three
