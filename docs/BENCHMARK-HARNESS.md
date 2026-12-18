@@ -69,11 +69,17 @@ One TOML file describes one campaign or matrix. The shipped example is the nuc11
   hash is supplied. The first part is passed to the engines.
 - `[[cell]]`: a benchmark cell: `name`, `model`, `mode = "prefill"|"decode"`, `pp` (positive for
   prefill; 0 for decode), `minfer_n` (defaults 8 for prefill / 128 for decode), `rounds`, `order =
-  "alternate"|"fixed"`, `reps`, `n_ctx`, optional `bars`. Arms are `[[cell.arm]]` with `label`,
-  `kind = "minfer"|"llama"`, `binary`, optional `env` table and `args`. `prefill` passes `-n 8` to
-  minfer and `-p P -n 0` to llama-bench; `decode` passes `-p 0 -n N` to both. The default llama
-  flags are the campaign protocol (full GPU offload, 20 threads, 2048 batch/ubatch, flash attention,
-  JSON output) and are recorded per record.
+  "alternate"|"fixed"`, `reps`, `n_ctx`, optional `bars`, optional `peak_vram = true` (default
+  false). Arms are `[[cell.arm]]` with `label`, `kind = "minfer"|"llama"`, `binary`, optional
+  `env` table and `args`. `prefill` passes `-n 8` to minfer and `-p P -n 0` to llama-bench;
+  `decode` passes `-p 0 -n N` to both. The default llama flags are the campaign protocol (full
+  GPU offload, 20 threads, 2048 batch/ubatch, flash attention, JSON output) and are recorded per
+  record. A `peak_vram` cell runs each invocation with stdout+stderr on a file and polls
+  `nvidia-smi -i <GPU UUID> --query-gpu=memory.used` while it runs; each round records
+  `peak_vram_mib` and `vram_samples`, and the summary reports the maximum per arm. Leave it off
+  for timing cells: the sampler is for memory campaigns such as
+  [`scripts/bench_cells/1038-memory.toml`](../scripts/bench_cells/1038-memory.toml), whose raw
+  logs also keep the load's offload and optional-plane lines.
 - `bars` is a list of pre-registered comparisons: `arm`, `base`, exactly one of `min_pct` or
   `min_ratio`, optional `issue` and `require_separation`. The verdict is always written to the
   summary; a miss does **not** fail the process unless `--strict-bars` is passed.
@@ -141,7 +147,8 @@ cannot be confused.
 - `env.json` — preflight/provenance snapshot;
 - `config.toml` — the exact config snapshot used (enables `report`);
 - `rounds.jsonl` — one record per cell × round × arm: value, samples, exit, seconds, log path,
-  exact argv, arm env, GPU, timestamp, llama build commit when present;
+  exact argv, arm env, GPU, timestamp, llama build commit when present, and for `peak_vram` cells
+  `peak_vram_mib` / `vram_samples`;
 - `logs/` — raw stdout+stderr for every cell invocation;
 - `identity/` — per-case JSON and per-arm logs;
 - `nsys/` — per-case `.nsys-rep`, `.log`, `.kernels.csv`, `.summary.json`;

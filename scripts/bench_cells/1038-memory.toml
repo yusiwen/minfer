@@ -1,0 +1,321 @@
+# First user of scripts/bench_matrix.py's `peak_vram` cells: the #1038 / #1036
+# nuc11 memory-accounting and 7B-default measurements.
+#
+# Run from the repository root (one GPU per run):
+#   python3 scripts/bench_matrix.py run --config scripts/bench_cells/1038-memory.toml \
+#     --out /tmp/bench-1038-a2000 --gpu GPU-<A2000-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_current=/path/to/minfer-1038 --binary llama=/path/to/llama-bench
+#
+# The 7B cells are the default full-GPU path that #1038 un-blocked (no fallback env).
+# The -peak cells run one repetition while sampling `nvidia-smi` memory.used, so
+# the peak VRAM and the plane-skip lines in logs/ are the memory evidence; the
+# non-peak cells carry the timing rounds. The 0.6B controls preserve the #1010 /
+# record-186 baseline cells (A2000 pp2048, 2080 Ti pp2048).
+
+[run]
+name = "nuc11-1038-memory"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 3
+timeout = 900
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+
+# --- A2000 (sm_86, 12 GB) ---
+
+[[cell]]
+name = "a2000-06b-q80-pp2048-control"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q4km-pp512-peak"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 1
+reps = 1
+n_ctx = 4096
+peak_vram = true
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q5km-pp512"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+rounds = 1
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q4_0-pp512"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 512
+rounds = 1
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q8_0-pp512"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q8_0-pp512-peak"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 1
+reps = 1
+n_ctx = 4096
+peak_vram = true
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+
+# --- 2080 Ti (sm_75, 22 GB) ---
+
+[[cell]]
+name = "ti-06b-q80-pp2048-control"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q4km-pp512-peak"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 1
+reps = 1
+n_ctx = 4096
+peak_vram = true
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q5km-pp512"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+rounds = 1
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q4_0-pp512"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 512
+rounds = 1
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q8_0-pp512"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "ti-7b-q8_0-pp512-peak"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+rounds = 1
+reps = 1
+n_ctx = 4096
+peak_vram = true
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
