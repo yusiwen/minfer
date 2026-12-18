@@ -17,7 +17,7 @@
 > `BackendScheduler::execute` (:137); and the multi-turn session
 > `src/conversation.rs` (`user_turn` :803, `generate_assistant_with_logits`
 > :1379). The CLI's own half is the call and the presentation:
-> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `c66cd23`
+> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `e09e232`
 > (2026-12-18).
 
 ## 1. Background — where this stage sits
