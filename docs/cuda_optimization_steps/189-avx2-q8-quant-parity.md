@@ -27,9 +27,9 @@
 > CUDA 13.0.88). **Code**: pre-fix production tree `374ea32`; the PR carries the test and fix
 > commits. **Issues**: #1033, #1010.
 >
-> **Update 2026-12-19 (record 190)**: #1034 is fixed (fused/unfused RoPE FMA contraction);
-> remaining blocker is **#1039**. Current rows: A2000 **688 / 0 / 23**, 2080 Ti **688 / 0 / 23**,
-> GB10 **686 / 0 / 22**.
+> **Update 2026-12-19 (records 190, 191)**: #1034 is fixed (fused/unfused RoPE FMA contraction)
+> and #1039 by record [191](191-legacy-raw-centered-nibbles.md); **all #1010 blockers are closed**.
+> Current rows: A2000 **688 / 0 / 23**, 2080 Ti **688 / 0 / 23**, GB10 **686 / 0 / 22**.
 
 ## 1. Root cause and first-difference evidence
 
