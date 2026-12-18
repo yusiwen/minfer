@@ -24,14 +24,19 @@
 >   **685 / 2 / 23** (899 / 2 / 64; only #1033/#1034), 2080 Ti **685 / 2 / 23** (899 / 2 / 64;
 >   only #1033/#1034), GB10 **686 / 0 / 22** (900 / 0 / 63). A2000's extra pass over the previous
 >   684/2/23 expectation is **#1035**, fixed by this change.
-> - **#1010 remains open** for #1033, #1034 and #1039. No kernel, default, gate or format changed;
->   this moves the H2D fill's synchronization only.
+> - **#1010 remains open** for #1033, #1034 and #1039 at this record's measurement (see the
+>   2026-12-19 update below). No kernel, default, gate or format changed; this moves the H2D
+>   fill's synchronization only.
 > **Date**: 2026-12-18. **Boxes**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB RAM; A2000 12 GB + 2080 Ti
 > 22 GB; driver 595.112.07; CUDA 12.8.93) and `dgxspark` (aarch64, GB10 sm_121; driver 580.196.07;
 > CUDA 13.0.88). **Code**: pre-fix production tree `78cce67`; fix tree `4eabdf0`
 > (pre-rebase branch tree with the same tree; binary `minfer-1040-4eabdf0`, sha256
 > `ceabcc75…`). **Issues**: #1040, #1035; regression in
 > `src/graph/cuda_backend/tests/offload_long_prefill.rs`.
+>
+> **Update 2026-12-19 (record 189)**: #1033 is fixed (the x86_64 AVX2 Q8_0 quantizer now uses
+> `1/d` like scalar/CUDA); remaining blockers are **#1034 and #1039**. Current rows: A2000
+> **687 / 1 / 23**, 2080 Ti **687 / 1 / 23**, GB10 **686 / 0 / 22**.
 
 ## 1. Root cause and first-divergence evidence
 
@@ -173,9 +178,10 @@ suite above likewise passes it.
 
 ## 5. Honest scope and follow-ups
 
-- **Not fixed here**: #1033 (q8_0 KV bytes vs CPU quantizer), #1034 (fused QKV epilogue bitwise),
-  #1039 (Q4_0 raw-NB greedy divergence). #1033/#1034 still fail identically on both nuc11 cards;
-  #1039 is not run by this change. #1010 remains open.
+- **Not fixed at this record**: #1033 (q8_0 KV bytes vs CPU quantizer — fixed after this record
+  by [189](189-avx2-q8-quant-parity.md)), #1034 (fused QKV epilogue bitwise) and #1039 (Q4_0
+  raw-NB greedy divergence). #1034 still fails identically on both nuc11 cards; #1039 is not run
+  by this change. #1010 remains open for #1034/#1039.
 - Qwen3-0.6B partial offload at 609/1009 tokens was already coherent on the pre-fix binary, though
   the trace shows it also issued the sync fallback; the race is timing-sensitive. The fix covers
   that path too, but no Qwen3 corruption was reproduced to begin with.

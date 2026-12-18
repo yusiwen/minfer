@@ -465,9 +465,13 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   #1032/#1037 by PRs #1049/#1051, and **#1035/#1040 by record
   [188](./cuda_optimization_steps/188-stream-ordered-h2d-fill.md)**: oversized H2D fills are
   stream-ordered through the pinned ring, so mixed-offload long prefills are coherent and the
-  A2000 14B split-decode parity passes. Remaining blockers are #1033 (q8_0 KV bytes), #1034
-  (fused QKV epilogue bitwise) and #1039 (Q4_0 raw-NB greedy); #1010 stays open. Current suites:
-  A2000 **685 / 2 / 23**, 2080 Ti **685 / 2 / 23**, GB10 **686 / 0 / 22** (record 188).
+  A2000 14B split-decode parity passes; and **#1033 by record
+  [189](./cuda_optimization_steps/189-avx2-q8-quant-parity.md)**: the x86_64 AVX2 Q8_0 quantizer
+  now computes `id = 1/d` like scalar and CUDA (not `127/amax`, whose one-ULP difference flipped
+  a round-ties-even byte), so `cuda_q8_0_store_matches_the_cpu_quantizer` passes on both nuc11
+  cards. Remaining blockers are #1034 (fused QKV epilogue bitwise) and #1039 (Q4_0 raw-NB
+  greedy); #1010 stays open. Current suites: A2000 **687 / 1 / 23**, 2080 Ti **687 / 1 / 23**,
+  GB10 **686 / 0 / 22** (record 189).
 - Non-raw prefill follow-up: [#1022](https://github.com/yusiwen/minfer/issues/1022) (phase 0 record
   [183](./cuda_optimization_steps/183-nonraw-prefill-baseline.md): Q5_K 0.266×, legacy 0.25–0.40×;
   phase 1 record [184](./cuda_optimization_steps/184-q5k-raw-decode.md): Q5_K raw-decode default-on
