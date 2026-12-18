@@ -540,3 +540,19 @@ static __device__ __forceinline__ float minfer_rope_freq(
     if (f.n > 0 && d < f.n) freq /= f.v[d];
     return freq;
 }
+
+// #1034: the one rotation order every CUDA RoPE consumer calls. The fused
+// epilogues live in `kv_store.cu` and the standalone kernels in
+// `ops_elementwise.cu`; with the plain C expression, nvcc 12.8 on sm_75/sm_86
+// contracted `x0 * cs - x1 * sn` / `x0 * sn + x1 * cs` differently in the two
+// translation units (1-6 ULP on ~15 % of q/k elements, identically on both
+// nuc11 cards), while CUDA 13.0 / sm_121 happened to match. The explicit
+// fma/mul order cannot be re-associated by the compiler, so both TUs and every
+// fused/unfused pair produce the same bits.
+static __device__ __forceinline__ float2 minfer_rope_rotate(
+    float x0, float x1, float cs, float sn
+) {
+    return make_float2(
+        __fmaf_rn(x0, cs, -__fmul_rn(x1, sn)),
+        __fmaf_rn(x0, sn, __fmul_rn(x1, cs)));
+}
