@@ -116,6 +116,31 @@ impl DeviceMemory {
 /// pressure should spend its free memory on weights and pooled buffers first.
 pub const KV_STAGE_FREE_DIVISOR: usize = 8;
 
+/// #1038: the fraction of the device's total memory that optional weight planes
+/// (q6_K dpl/exp/dsc, q4_K/q5_K dsc, q8_0 p32/kmajor/pad48) must leave untouched
+/// for persistent KV and the activation pool.
+///
+/// Optional planes are caching/pre-expansion copies, not requirements: every
+/// consumer has a raw fallback. On a constrained device, consuming the last
+/// quarter of VRAM with planes turns a model that would fit into a full device
+/// whose weight registration fails and whose allocator then refuses the graph.
+pub const OPTIONAL_PLANE_RESERVE_DIVISOR: usize = 4;
+
+/// #1038: may an optional weight plane of `extra` bytes be registered on a device
+/// with `free` of `total` bytes free?
+///
+/// Keeps the pre-existing per-plane headroom (`extra / 4`) **and** a device-level
+/// reserve (`total / 4`) for the KV cache and activation pool. On GB10's 128 GB a
+/// 7B model's planes are far inside the reserve, so this is a no-op there; on a
+/// 12 GB or 22 GB card it stops the registration race before the raw weights and
+/// reservations no longer fit. Pure, so the policy has pass/fail cases without a
+/// device.
+pub fn optional_plane_admitted(free: usize, total: usize, extra: usize) -> bool {
+    free > extra
+        .saturating_add(extra / 4)
+        .saturating_add(total / OPTIONAL_PLANE_RESERVE_DIVISOR)
+}
+
 /// #862: may the packed prefill allocate a staging plane of `need` bytes?
 ///
 /// Pure, so the policy has pass/fail cases without a device. The branches follow

@@ -377,3 +377,27 @@ fn the_kv_stage_plane_needs_an_eighth_of_free_memory() {
     assert!(kv_stage_admitted(usize::MAX, &failed));
     assert!(kv_stage_admitted(usize::MAX, &DeviceMemory::NoDevice));
 }
+
+/// #1038: optional weight planes keep both the per-plane quarter headroom and a
+/// quarter of the device's total memory for KV and activations.
+#[test]
+fn optional_weight_planes_keep_a_device_quarter_reserve() {
+    // 12 GB-class device: 12 GiB total leaves a 3 GiB reserve.
+    let total = 12usize << 30;
+    let reserve = total / 4;
+    let extra = 100usize << 20;
+    let need = extra + extra / 4;
+    // Exactly at the boundary: not enough (the rule is a strict `>`).
+    assert!(!optional_plane_admitted(reserve + need, total, extra));
+    // One byte more and it is admitted.
+    assert!(optional_plane_admitted(reserve + need + 1, total, extra));
+    // Without the reserve the old gate (free > extra + extra/4) would have admitted
+    // this registration; that was the #1038 fill-the-card path.
+    assert!(!optional_plane_admitted(need + 1, total, extra));
+    // On a big device the same plane is far inside the free memory.
+    let gb10 = 124usize << 30;
+    assert!(optional_plane_admitted(gb10, gb10, extra));
+    // Saturation is safe for absurd sizes.
+    assert!(!optional_plane_admitted(usize::MAX, usize::MAX, usize::MAX));
+    assert!(!optional_plane_admitted(1, 0, usize::MAX));
+}
