@@ -28,8 +28,10 @@
 >   **683 / 3 / 23** (897 / 3 / 64), failures only #1033/#1034/#1035; 2080 Ti **676 / 10 / 23**
 >   (890 / 10 / 64), failures #1033/#1034 + the eight #1037 Turing gates; GB10 **685 / 0 / 22**
 >   (899 / 0 / 63). #1036's three OOMs are gone from both nuc11 counts.
-> - **#1010 remains open** for #1033/#1034/#1035/#1037/#1039/#1040. No kernel, default or gate
->   changed; this record moves memory accounting and test contexts only.
+> - **#1010 remains open.** Update 2026-12-18: #1037 landed in PR #1051, and #1035/#1040 are fixed
+>   by record [188](188-stream-ordered-h2d-fill.md); the remaining blockers are #1033, #1034 and
+>   #1039. No kernel, default or gate changed; this record moves memory accounting and test
+>   contexts only.
 > **Date**: 2026-12-18. **Boxes**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB RAM; A2000 12 GB + 2080 Ti
 > 22 GB; driver 595.112.07; CUDA 12.8.93) and `dgxspark` (aarch64, GB10 sm_121; driver 580.196.07;
 > CUDA 13.0.88). Code: `009526d` is the shared pre-fix base (the last master before this work; its
@@ -230,12 +232,13 @@ and `docs/TEST-BASELINES.md` are updated for the +2 tests and the measured GB10 
   zero free, weights-once and the plane reserve; legitimate OOM paths (explicit budget, true
   device exhaustion) are unchanged. ✔
 
-**Open blockers (not fixed here):** #1033 (q8_0 KV bytes vs CPU quantizer), #1034 (fused QKV
-epilogue bitwise), #1035 (A2000 14B split decode), #1037 (eight Turing suite gates), #1039 (Q4_0
-raw-NB greedy on A2000), #1040 (partial-offload long-prompt corruption — the default full-GPU path
-measured here does not take that route), #1032 (docs citation audit), #1031 (W_dsc promotion).
-**#1010 remains open**, now with three failures on A2000 and ten on 2080 Ti instead of six and
-thirteen; no default or gate was changed.
+**Open blockers at this record's measurement:** #1033 (q8_0 KV bytes vs CPU quantizer), #1034
+(fused QKV epilogue bitwise), #1035 (A2000 14B split decode), #1037 (eight Turing suite gates),
+#1039 (Q4_0 raw-NB greedy on A2000), #1040 (partial-offload long-prompt corruption — the default
+full-GPU path measured here does not take that route), #1032 (docs citation audit), #1031 (W_dsc
+promotion). **Update 2026-12-18:** #1032/#1037 landed in PR #1049/#1051 and #1035/#1040 are fixed
+by record [188](188-stream-ordered-h2d-fill.md); the remaining blockers are #1033, #1034 and
+#1039. **#1010 remains open**; no default or gate was changed.
 
 ## 7. Reproduction and artifacts
 

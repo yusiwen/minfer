@@ -21,6 +21,11 @@
 > and #1040 (Qwen2.5-7B partial offload corrupts a 155-token prompt; a 93-token prompt is
 > coherent). **#1010 is therefore not closed as a green validation**; this record is the full matrix
 > and the evidence for those blockers.
+> **Update 2026-12-18 (records 187, 188)**: #1032/#1037 landed in PR #1049/#1051; #1036/#1038 are fixed by
+> record [187](187-memory-accounting-and-7b-default.md); #1035/#1040 are fixed by record
+> [188](188-stream-ordered-h2d-fill.md). The remaining blockers are **#1033, #1034 and #1039**;
+> #1010 stays open. The suite rows in §5 are the 2026-12-17 pre-fix measurement; current rows are
+> A2000 685/2/23, 2080 Ti 685/2/23, GB10 686/0/22 (record 188).
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
@@ -300,12 +305,12 @@ the first full run.
 |---|---|---|
 | #1033 | q8_0 KV store bytes != CPU quantizer on x86_64 A2000 + 2080 Ti (`cuda_q8_0_store_matches_the_cpu_quantizer`) | blocker; not fixed here |
 | #1034 | fused QKV epilogue bitwise probe fails on both (`cuda_fused_qkv_epilogue_bitwise`, 14B f16=false q section) | blocker; bitwise delta still unmeasured |
-| #1035 | 14B GQA split-decode parity fails at `nkv=4095` on A2000 only (deterministic; 2080 Ti passes) | blocker; not fixed here |
-| #1036 | Qwen3 real-model tests OOM at full 40960 context on A2000 (12 GB) and 2080 Ti (22 GB) | test/accounting blocker; related to #1038 |
-| #1037 | Turing suite: 8 sm80+/smem-gated tests fail instead of skipping | test-gating blocker; list in issue |
-| #1038 | A2000/2080 Ti 7B default false OOM: resident weights (+ optional planes / w16_cache) re-checked against 3/4 of remaining free; all default 7B cells blocked | blocker; low-memory row cannot claim default 7B; fallback numbers recorded |
+| #1035 | 14B GQA split-decode parity fails at `nkv=4095` on A2000 only (deterministic; 2080 Ti passes) | **fixed** — same oversized-H2D race; record [188](188-stream-ordered-h2d-fill.md) |
+| #1036 | Qwen3 real-model tests OOM at full 40960 context on A2000 (12 GB) and 2080 Ti (22 GB) | **fixed** — bounded test context; record [187](187-memory-accounting-and-7b-default.md) |
+| #1037 | Turing suite: 8 sm80+/smem-gated tests fail instead of skipping | **fixed** — PR #1051 / `78cce67` |
+| #1038 | A2000/2080 Ti 7B default false OOM: resident weights (+ optional planes / w16_cache) re-checked against 3/4 of remaining free; all default 7B cells blocked | **fixed** — E4 accounting + plane cap; record [187](187-memory-accounting-and-7b-default.md) |
 | #1039 | Q4_0 raw-NB greedy output diverges from generic on A2000 (0.6B, 0.5B f16-KV); Q4_1/Q5_0/Q5_1/Q5_K_M match | blocker; isolation in issue |
-| #1040 | Qwen2.5-7B partial offload corrupts a 155-token prompt on A2000 (24/27 layers; 93-token prompt coherent; threshold not bisected); full GPU/CPU coherent | blocker for fallback correctness; recorded in §2.4/§4.4 |
+| #1040 | Qwen2.5-7B partial offload corrupts a 155-token prompt on A2000 (24/27 layers; 93-token prompt coherent; threshold not bisected); full GPU/CPU coherent | **fixed** — threshold is the 2 MiB H2D fill; record [188](188-stream-ordered-h2d-fill.md) |
 
 Consequences for #1010 acceptance:
 - pre-sm_80 row: **no** q8_0 panel/fusion/FA path was used (nsys), tier is Turing; the fallback
