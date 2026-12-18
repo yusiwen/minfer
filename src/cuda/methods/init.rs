@@ -372,3 +372,36 @@ impl CudaState {
         });
     }
 }
+
+// ─── #1037: device-capability facts for the hd-128 FA prefill gates ─────────
+//
+// Every hd-128 FA prefill instantiation shares one dynamic-smem opt-in call
+// (`fa_optin_hd128` in `src/cuda/kernels/attention_prefill.cu`), whose largest
+// request is the f16 tile path at 87,040 B (FA_TQ=128, FA_NBUF_F16_HD128=3,
+// FA_TKV=32, stride hd+8: 320 * 136 * 2 B). The fused Q8OUT stage is 67,584 B
+// (128 * 132 * 4 B) and the hd-64 instantiations stay under the 48 KiB default
+// cap (36,864 B). A device whose queried `cudaDevAttrMaxSharedMemoryPerBlockOptin`
+// is below 87,040 B therefore cannot launch any hd-128 FA prefill and its
+// callers take the legacy fallback; the device gates compare the queried limit
+// with this documented need instead of hardcoding a device name. The query
+// helper sits beside `try_new`'s own device-attribute probes.
+/// #1037: the hd-128 FA prefill dynamic shared-memory need in bytes; see the
+/// comment above and `fa_optin_hd128` in `attention_prefill.cu`.
+#[cfg(test)]
+pub(crate) const FA_PREFILL_HD128_SMEM_NEED: usize = 87_040;
+
+impl CudaState {
+    /// #1037: the device's queried `cudaDevAttrMaxSharedMemoryPerBlockOptin` in
+    /// bytes. `gemm_prefill_smem_limit` is the existing FFI for that attribute
+    /// (its name predates the FA use); a failed query reads 0 so the hd-128
+    /// gates skip rather than admit.
+    #[cfg(test)]
+    pub(crate) fn optin_smem_limit(&self) -> usize {
+        let limit = unsafe { gemm_prefill_smem_limit() };
+        if limit > 0 {
+            limit as usize
+        } else {
+            0
+        }
+    }
+}

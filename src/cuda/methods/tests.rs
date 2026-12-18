@@ -700,16 +700,32 @@ fn kquant_skip_write_hosts_record_dead_write_and_leave_f32() {
 /// production causal f16 FA path and the Q8OUT instantiation over identical
 /// inputs for both head dims and both KDR choices, with one full and one tail
 /// 128-token tile.
+///
+/// #1037: the hd-128 arm is gated on the queried
+/// `cudaDevAttrMaxSharedMemoryPerBlockOptin` admitting the hd-128 FA need
+/// (`FA_PREFILL_HD128_SMEM_NEED`, 87,040 B); the hd-64 arm fits the 48 KiB
+/// default cap and runs on every device.
 #[test]
 fn q80_swz_attention_fused_kernel_matches_standalone() {
     let Some(st) = device() else {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    let smem_limit = st.optin_smem_limit();
+    let hd128_fa = smem_limit >= crate::cuda::FA_PREFILL_HD128_SMEM_NEED;
     let (nh, nk, nt, n_ctx) = (4usize, 2usize, 200usize, 256usize);
     let ntb = nt.div_ceil(128);
     let positions: Vec<i32> = (0..nt as i32).collect();
     for hd in [64usize, 128] {
+        if hd == 128 && !hd128_fa {
+            eprintln!(
+                "skipping the hd-128 arm: the hd-128 FA prefill needs {} B of opt-in shared \
+                 memory (`attention_prefill.cu`), but this device's queried \
+                 cudaDevAttrMaxSharedMemoryPerBlockOptin is {smem_limit} B",
+                crate::cuda::FA_PREFILL_HD128_SMEM_NEED
+            );
+            continue;
+        }
         let nkt = nk * hd;
         let dim = nh * hd;
         let scale = 1.0f32 / (hd as f32).sqrt();
@@ -989,12 +1005,33 @@ fn q80_swz_attention_fused_latency_probe() {
 
 /// #1005: the host wrapper records the attention producer's plane under the
 /// output pointer and the next q8_0 panel prepass hits it instead of launching.
+///
+/// #1037: this is an hd-128 q8_0 panel-fusion gate, so it needs both the
+/// production q8_0 panel route (`mmq_active` and the panel/fusion gates) and an
+/// hd-128 FA launch; a device without either skips with the queried facts.
 #[test]
 fn q80_swz_attention_host_records_the_panel_cache() {
     let Some(st) = device() else {
         eprintln!("skipping: no CUDA device");
         return;
     };
+    let smem_limit = st.optin_smem_limit();
+    let panel_route = st.mmq_q80_swz_fusion_enabled();
+    if !panel_route || smem_limit < crate::cuda::FA_PREFILL_HD128_SMEM_NEED {
+        let cc = st.cc();
+        eprintln!(
+            "skipping: the hd-128 q8_0 attention panel cache needs the production q8_0 panel \
+             route and an hd-128 FA prefill: mmq_active={}, q8_panel_fusion={}, sm={}.{} \
+             (cc={cc}), cudaDevAttrMaxSharedMemoryPerBlockOptin={smem_limit} B (the hd-128 \
+             FA need is {} B, `attention_prefill.cu`)",
+            st.mmq_active(),
+            panel_route,
+            cc / 100,
+            cc % 100,
+            crate::cuda::FA_PREFILL_HD128_SMEM_NEED,
+        );
+        return;
+    }
     let (nh, nk, hd) = (4usize, 2usize, 128usize);
     let (nt, n_ctx) = (200usize, 256usize);
     let nkt = nk * hd;
