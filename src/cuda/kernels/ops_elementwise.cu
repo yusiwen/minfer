@@ -281,8 +281,8 @@ __global__ void rope_f32(
         int j = base + i;
         int j2 = j + half;
         float x0 = x[j], x1 = x[j2];
-        x[j]  = x0 * cs - x1 * sn;
-        x[j2] = x0 * sn + x1 * cs;
+        float2 r = minfer_rope_rotate(x0, x1, cs, sn);
+        x[j] = r.x; x[j2] = r.y;
     }
 }
 
@@ -312,8 +312,8 @@ __global__ void rope_f32_interleaved(
         int j = base + 2 * i;
         int j2 = j + 1;
         float x0 = x[j], x1 = x[j2];
-        x[j]  = x0 * cs - x1 * sn;
-        x[j2] = x0 * sn + x1 * cs;
+        float2 r = minfer_rope_rotate(x0, x1, cs, sn);
+        x[j] = r.x; x[j2] = r.y;
     }
 }
 

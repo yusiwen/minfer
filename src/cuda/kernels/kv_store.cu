@@ -103,7 +103,7 @@ __device__ __forceinline__ float2 minfer_rope_pair(
     float freq = minfer_rope_freq(freqs, d, hd, freq_base, freq_scale);
     float theta = pos * freq;
     float cs = cosf(theta), sn = sinf(theta);
-    return make_float2(x0 * cs - x1 * sn, x0 * sn + x1 * cs);
+    return minfer_rope_rotate(x0, x1, cs, sn);
 }
 
 // C4 S2b: quantize nt f32 rows into packed Q8_0 cells. One thread per
