@@ -20,6 +20,7 @@ mod kquant_skip;
 mod kv;
 mod matmul;
 mod mmvq;
+mod offload_long_prefill;
 mod pool;
 mod prefill;
 mod rope;
