@@ -45,15 +45,15 @@ impl CudaState {
     /// `raw_device_bytes` is the sum the loader will register as raw/padded
     /// weights (including fused concat copies), from
     /// `weight_reg::cuda_registered_weight_bytes`. The cap is the free device
-    /// bytes at load start minus those raw bytes minus a quarter-device reserve
-    /// for the persistent KV and activation pool. A failed free-memory query
+    /// bytes at load start minus those raw bytes minus a quarter of that free
+    /// memory as the reserve for the persistent KV and activation pool. A failed free-memory query
     /// leaves the plan unset; `plane_budget_ok` then falls back to its per-plane
     /// reserve check and reports the failed query itself.
     pub fn begin_optional_plane_plan(&self, raw_device_bytes: usize) {
         let (mut free, mut total) = (0usize, 0usize);
         let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };
         let plan = if rc == 0 {
-            let reserve = total / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR;
+            let reserve = free / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR;
             Some(crate::cuda::OptionalPlanePlan {
                 cap_bytes: free
                     .saturating_sub(raw_device_bytes)
@@ -1042,8 +1042,8 @@ impl CudaState {
     /// (q8_0 p32/kmajor/pad48, q4_K/q5_K dsc, q6_K dpl/exp/dsc). On a loader path
     /// that set [`CudaState::begin_optional_plane_plan`], the plane is charged
     /// against that per-load cap (free at load start minus raw weights minus a
-    /// quarter-device reserve); direct registrations without a plan fall back to
-    /// the per-plane rule free > extra + extra/4 + total/4. Either way, on
+    /// quarter of that free memory); direct registrations without a plan fall back to
+    /// the per-plane rule free > extra + extra/4 + free/4. Either way, on
     /// GB10's 128 GB every 7B plane stays inside the cap (zero change); on 8 GB
     /// / 12 GB / 22 GB devices the raw paths serve tensors whose planes were
     /// skipped.
@@ -1086,15 +1086,15 @@ impl CudaState {
                 plan.free_start_bytes / (1024 * 1024),
                 plan.total_bytes / (1024 * 1024)
             );
-        } else if crate::graph::allocplan::optional_plane_admitted(free, total, extra_bytes) {
+        } else if crate::graph::allocplan::optional_plane_admitted(free, extra_bytes) {
             return true;
         } else {
             detail = format!(
-                "free {} MiB, keeping {} MiB of {} MiB total as the KV/activation reserve \
-                 (+{} MiB per-plane headroom)",
+                "free {} MiB of {} MiB total, keeping {} MiB of that free memory as \
+                 the KV/activation reserve (+{} MiB per-plane headroom)",
                 free / (1024 * 1024),
-                total / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR / (1024 * 1024),
                 total / (1024 * 1024),
+                free / crate::graph::allocplan::OPTIONAL_PLANE_RESERVE_DIVISOR / (1024 * 1024),
                 extra_bytes / 4 / (1024 * 1024)
             );
         }

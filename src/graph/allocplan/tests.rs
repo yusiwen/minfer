@@ -379,25 +379,26 @@ fn the_kv_stage_plane_needs_an_eighth_of_free_memory() {
 }
 
 /// #1038: optional weight planes keep both the per-plane quarter headroom and a
-/// quarter of the device's total memory for KV and activations.
+/// quarter of the currently-free memory for KV and activations.
 #[test]
 fn optional_weight_planes_keep_a_device_quarter_reserve() {
-    // 12 GB-class device: 12 GiB total leaves a 3 GiB reserve.
-    let total = 12usize << 30;
-    let reserve = total / 4;
+    // 12 GB-class card: 12 GiB free leaves a 3 GiB reserve.
+    let free = 12usize << 30;
     let extra = 100usize << 20;
     let need = extra + extra / 4;
-    // Exactly at the boundary: not enough (the rule is a strict `>`).
-    assert!(!optional_plane_admitted(reserve + need, total, extra));
-    // One byte more and it is admitted.
-    assert!(optional_plane_admitted(reserve + need + 1, total, extra));
-    // Without the reserve the old gate (free > extra + extra/4) would have admitted
-    // this registration; that was the #1038 fill-the-card path.
-    assert!(!optional_plane_admitted(need + 1, total, extra));
-    // On a big device the same plane is far inside the free memory.
-    let gb10 = 124usize << 30;
-    assert!(optional_plane_admitted(gb10, gb10, extra));
+    assert!(optional_plane_admitted(free, extra));
+    // Without the quarter-of-free reserve the old gate (free > need) admitted
+    // this; that was the #1038 fill-the-card path.
+    assert!(!optional_plane_admitted(need, extra));
+    assert!(!optional_plane_admitted(need + need / 4, extra));
+    // GB10 under page-cache pressure: 43 GiB free of 124 GiB total. The old
+    // quarter-of-total reserve (31 GiB) rejected a 97 MiB plane even though
+    // 43 GiB was free; the quarter-of-free reserve admits it.
+    let gb10_free = 43usize << 30;
+    let gb10_plane = 97usize << 20;
+    assert!(optional_plane_admitted(gb10_free, gb10_plane));
+    assert!(!optional_plane_admitted(gb10_free, gb10_free));
     // Saturation is safe for absurd sizes.
-    assert!(!optional_plane_admitted(usize::MAX, usize::MAX, usize::MAX));
-    assert!(!optional_plane_admitted(1, 0, usize::MAX));
+    assert!(!optional_plane_admitted(usize::MAX, usize::MAX));
+    assert!(!optional_plane_admitted(1, usize::MAX));
 }
