@@ -10,7 +10,7 @@
 > (`retire_backend` :2468, `sync_backend` :2460, `copy_across` :2509,
 > `cross_input_ready` :2760); the three `execute_node` implementations in
 > `src/graph/cpu_backend.rs`, `src/graph/metal_backend.rs`,
-> `src/graph/cuda_backend.rs`. Lines verified at `962cd67` (2026-12-17).
+> `src/graph/cuda_backend.rs`. Lines verified at `295c895` (2026-12-18).
 
 ## 1. Background — where this stage sits
 
@@ -429,7 +429,7 @@ can read them immediately.
 #### What a copy across backends actually is
 
 ```rust
-// src/graph/alloc.rs:2509-2552 (phase A; the blocking path follows)
+// src/graph/alloc.rs:2520-2563 (phase A; the blocking path follows)
 pub fn copy_across(
     &mut self,
     uid: u64,

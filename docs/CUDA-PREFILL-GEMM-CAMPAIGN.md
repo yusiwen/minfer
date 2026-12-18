@@ -457,7 +457,14 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   fallback is **0.0295–0.0947×** vs llama prefill and **0.4304×** at tg128. The matrix found
   correctness blockers #1033–#1040 (q8_0 KV bytes, epilogue bitwise, A2000 split decode, Qwen3
   full-context OOM, Turing test gating, 7B false OOM, Q4_0 raw-NB greedy divergence, partial-offload
-  long-prompt corruption), so #1010 is **not green**.
+  long-prompt corruption), so #1010 is **not green**. The memory-accounting and Qwen3-test
+  follow-up is record [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md):
+  #1038 and #1036 are fixed (CUDA E4 counts resident weights/KV once; optional planes get a
+  raw-aware per-load cap; Qwen3 tests use a 4096-token context), so 7B default now runs on A2000
+  (**Q4_K_M 0.9112×**, Q5_K_M 0.8454×, Q4_0 0.8399×, Q8_0 0.2908×) and 2080 Ti (**Q4_K_M 0.2269×**,
+  Q8_0 0.1913×); GB10's 0.6B/7B Q4_K_M A/B is unchanged (1.0099× / 0.9982×) and its 7B Q8_0 false
+  OOM is fixed (3 657.61 tok/s). Suites drop to A2000 683/3/23 and 2080 Ti 676/10/23; #1033,
+  #1034, #1035, #1037, #1039, #1040 remain, so #1010 stays open.
 - Non-raw prefill follow-up: [#1022](https://github.com/yusiwen/minfer/issues/1022) (phase 0 record
   [183](./cuda_optimization_steps/183-nonraw-prefill-baseline.md): Q5_K 0.266×, legacy 0.25–0.40×;
   phase 1 record [184](./cuda_optimization_steps/184-q5k-raw-decode.md): Q5_K raw-decode default-on
@@ -470,8 +477,10 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   complete). On A2000 (record [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)) the
   default-on raw-NB cells are **Q5_K_M 0.9550×** (W_dsc 0.9763×, +2.23 %), **Q4_0 0.9899×, Q4_1
   1.0250×, Q5_0 0.9556×, Q5_1 0.9626×**; measured only, no default change. Q4_0 raw-NB greedy
-  diverges on A2000 (#1039), 7B is blocked by the allocator false OOM (#1038), and the 2080 Ti
-  fallback is ~0.03× vs llama.
+  diverges on A2000 (#1039); 7B default is unblocked by #1038 (record
+  [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md): A2000 0.91×/0.85×/0.84×/0.29×
+  for Q4_K_M/Q5_K_M/Q4_0/Q8_0; 2080 Ti defaults 0.23×/0.24×/0.22×/0.19×), and the 2080 Ti fallback
+  is ~0.03× vs llama.
 - Upstream (attention, now at parity): [#845](https://github.com/yusiwen/minfer/issues/845),
   [#858](https://github.com/yusiwen/minfer/issues/858), [#862](https://github.com/yusiwen/minfer/issues/862),
   [#865](https://github.com/yusiwen/minfer/issues/865).

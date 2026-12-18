@@ -267,8 +267,12 @@ agree exactly on dgxspark; the only true data disagreement is #4.
   ruling is **provisional**. The RTX 2080 Ti field data is now in (record
   [186](./cuda_optimization_steps/186-cross-gpu-matrix.md), §9.1): f16 fallback
   prefill is **0.0295–0.0947×** vs llama and tg128 is **0.4304×**, so the gap is
-  large; the remedy decision (§9.1 Phase B) and the provenance promotion are
-  still open. The 75 tier row encodes `mmq_available = false` with a comment
+  large; the memory-accounting follow-up (record
+  [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)) unblocks the 7B
+  default cells (**Q4_K_M 0.2269×, Q5_K_M 0.2374×, Q4_0 0.2184×, Q8_0 0.1913×** at pp512; the
+  earlier fallback-only numbers were 0.180–0.206×), so the prefill gap remains large. The remedy
+  decision (§9.1 Phase B) and the provenance promotion are still open. The 75 tier row encodes
+  `mmq_available = false` with a comment
   citing this ruling.
 - #3/#5/#6/#7/#8: keep current values — each has minfer measurements behind it
   or is a competitive advantage with no llama.cpp counterpart.
@@ -312,19 +316,22 @@ Either way the measurement promotes the 75 row from Adopted to Measured for
 the knobs it covers — the first exercise of the provenance workflow.
 
 **Field result (2026-12-17, `nuc11`, CUDA 12.8, record
-[186](./cuda_optimization_steps/186-cross-gpu-matrix.md)):** Step 1 **did not
+[186](./cuda_optimization_steps/186-cross-gpu-matrix.md); updated 2026-12-18 by record
+[187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)):** Step 1 **did not
 pass cleanly**: 13 lib-suite failures (5 generic: #1033/#1034/#1036 ×3; 8
 Turing capability-gating gaps: #1037), so "everything passes" and a provenance
-promotion are not yet warranted. The tier resolved Turing (`mmq=false`; no KDR
-line; batch 8 is the tier-table value, not independently logged); step 2 measured **pp512 0.0947×, pp1024 0.0480×, pp2048 0.0295×**, and
-**tg128 0.4304×** (150.8 vs 350.4 tok/s). The prefill gap is therefore large;
-Phase B's remedy choice (Turing MMA vs cuBLAS fallback) and any 75-row
-provenance flip are left to the owner once the correctness blockers are
-resolved. `nsys` confirmed no q8_0 panel, no #1002 fusion and no FA prefill on
-`sm_75`; fallback is `gemm_f16_nt_kernel_t<128,32,false>` with separate
-norm/SwiGLU/attention kernels. Default 7B could not be measured on the 2080 Ti
-because of the allocator false OOM (#1038); explicit planes-off + no-w16cache
-fallbacks are in record 186.
+promotion are not yet warranted. After #1036/#1038 the 2080 Ti engine lib is **676 / 10 / 23**
+(all targets 890/10/64): the three Qwen3 OOMs are gone, leaving #1033, #1034 and the eight
+#1037 gates. The tier resolved Turing (`mmq=false`; no KDR line; batch 8 is the tier-table value,
+not independently logged); step 2 measured **pp512 0.0947×, pp1024 0.0480×, pp2048 0.0295×**, and
+**tg128 0.4304×** (150.8 vs 350.4 tok/s). The prefill gap is therefore large; default 7B is now
+measured after #1038: **Q4_K_M 650.1 vs 2 864.8 = 0.2269×** (peak 18 648 MiB), Q5_K_M 658.2
+(0.2374×), Q4_0 694.1 (0.2184×), Q8_0 576.1 (0.1913×, peak 18 654 MiB) — better than the
+record-186 fallback-only cells, still far behind llama; the 0.6B pp2048 control is 648.6 vs
+record 186's 649.1. Phase B's remedy choice (Turing MMA vs cuBLAS fallback) and any 75-row
+provenance flip are left to the owner once the correctness blockers are resolved. `nsys`
+confirmed no q8_0 panel, no #1002 fusion and no FA prefill on `sm_75`; fallback is
+`gemm_f16_nt_kernel_t<128,32,false>` with separate norm/SwiGLU/attention kernels.
 
 ### 9.2 Field-measurement TODO — Jetson Orin Nano (sm_87)
 
