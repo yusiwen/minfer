@@ -127,7 +127,8 @@ kernel; NEON is folded into CPU as in every other row.
 **CUDA notes**: prefill (`nt ≥ 9`) runs the default int8 tensor-core MMQ path
 for the quantized types: Q8_0 on the pad48 panel, Q4_K/Q6_K on the raw-NB
 kernels, and **Q5_K on the raw-decode NB kernel (default-on since #1022
-phase 1; whole 256-k rows, optional `MINFER_MMQ_Q5K_DSC` W_dsc plane)**, and
+phase 1; whole 256-k rows, optional `MINFER_MMQ_Q5K_DSC` W_dsc plane: MatMul weights only,
+opt-in, 91.00 MiB / 1.292 GiB after the #1031 skip)**, and
 **Q4_0/Q4_1/Q5_0/Q5_1 on the raw-NB legacy decode arm (default-on since #1022
 phase 2; whole 256-k rows, coalesced raw k-tile staging, Q5_1 compact sds for
 two blocks/SM, mode-1/mode-2 producer fusion and skip-write)**. The
