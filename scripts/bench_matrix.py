@@ -2172,6 +2172,30 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1067-config-parses", False, repr(exc))
+        tail_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1068-05b-tail-gb10.toml"
+        try:
+            parsed = load_config(tail_cfg)
+            cells = parsed.get("cell", [])
+            check("1068-config-parses",
+                  len(cells) == 3
+                  and all({a["label"] for a in c["arm"]} == {"llama", "current", "generic"}
+                          for c in cells)
+                  and all(c.get("minfer_n") == 0 for c in cells)
+                  and all(len(c.get("bars", [])) == 1 for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1068-config-parses", False, repr(exc))
+        reg1068_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1068-regression-gb10.toml"
+        try:
+            parsed = load_config(reg1068_cfg)
+            cells = parsed.get("cell", [])
+            check("1068-regression-config-parses",
+                  len(cells) == 6
+                  and all({a["label"] for a in c["arm"]} == {"baseline", "current"} for c in cells)
+                  and all(len(c.get("bars", [])) == 1 for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1068-regression-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0

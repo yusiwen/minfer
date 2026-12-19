@@ -358,7 +358,18 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     const int nb32 = id >> 5;
     const int nsb = nb32 >> 3;
     const int nktile = (nchunk + KDR - 1) / KDR;
+    // #1068: mmq_quantize_transposed pads the A planes to whole 8-chunk
+    // k-tiles (zero tail), so legacy raw-NB tails (e.g. id=896) can keep the
+    // bulk A staging; for whole-256 shapes nchunk_pad == nchunk.
+    const int nchunk_pad = (nchunk + KDR - 1) / KDR * KDR;
     const size_t wrow = (size_t)(LEG ? nchunk : nsb) * BBLK;
+    // #1068: a legacy tail shape's row stride (e.g. 28*18 = 504 B) is not
+    // 16-byte aligned, so full-tile uint4 loads would fault; pick the widest
+    // natural load width that divides the row stride (16/8/4/2 B). Whole-256
+    // shapes keep walign == 16 and the existing fast path.
+    const int walign = (wrow & 15) == 0 ? 16
+                     : (wrow & 7) == 0 ? 8
+                     : (wrow & 3) == 0 ? 4 : 2;
 
     // doc 92: K-split — grid.z slots each own a contiguous tile range and
     // write fp32 partials; ksplit == 1 keeps the single-pass C write. Each
@@ -373,42 +384,85 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
 
 #define RAW_STAGE_LEGACY(kt)                                                   \
     do {                                                                       \
-        /* Whole raw k-tiles copy: the row's 8 blocks are contiguous and a   */\
-        /* multiple of 16 B, so the global reads are coalesced (the earlier  */\
-        /* per-block u16 staging amplified 7B Q4_0 load sectors ~5x).       */\
-        for (int off = threadIdx.x; off < MMQ_NBJ * (RAW_TILE / 16);           \
-             off += blockDim.x) {                                              \
-            const int jj = off / (RAW_TILE / 16);                              \
-            const int sl = off % (RAW_TILE / 16);                              \
-            const int j = j0 + jj;                                             \
-            uint4 v = make_uint4(0, 0, 0, 0);                                  \
-            if (j < od)                                                        \
-                v = *(const uint4*)(W + (size_t)j * wrow                       \
-                    + (size_t)(kt) * RAW_TILE + (size_t)sl * 16);              \
-            *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                           \
-                      + (size_t)sl * 16) = v;                                  \
+        const int kt_base = (kt) * KDR;                                        \
+        const int kt_tail = min(KDR, nchunk - kt_base);                        \
+        if (kt_tail == KDR && walign == 16) {                                  \
+            /* Whole raw k-tile copy: the row's 8 blocks are contiguous and */\
+            /* a multiple of 16 B, so the global reads are coalesced (the   */\
+            /* earlier per-block u16 staging amplified 7B Q4_0 load sectors */\
+            /* ~5x). Full tiles keep this unchanged fast path. */            \
+            for (int off = threadIdx.x; off < MMQ_NBJ * (RAW_TILE / 16);       \
+                 off += blockDim.x) {                                          \
+                const int jj = off / (RAW_TILE / 16);                          \
+                const int sl = off % (RAW_TILE / 16);                          \
+                const int j = j0 + jj;                                         \
+                uint4 v = make_uint4(0, 0, 0, 0);                              \
+                if (j < od)                                                    \
+                    v = *(const uint4*)(W + (size_t)j * wrow                   \
+                        + (size_t)kt_base * BBLK + (size_t)sl * 16);           \
+                *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                       \
+                          + (size_t)sl * 16) = v;                              \
+            }                                                                  \
+        } else {                                                               \
+            /* #1068: non-256 tail (e.g. id=896 -> 28 blocks: three full  */\
+            /* 8-block tiles + one 4-block tail). Copy only the valid      */\
+            /* blocks per row at the widest naturally-aligned width; the   */\
+            /* partial tile zero-fills the rest. Only tail-shaped rows     */\
+            /* take this path (whole-256 shapes stay on the uint4 branch).*/\
+            const int row_bytes = kt_tail * BBLK;                              \
+            const int nvec = RAW_TILE / walign;                                \
+            for (int off = threadIdx.x; off < MMQ_NBJ * nvec;                  \
+                 off += blockDim.x) {                                          \
+                const int jj = off / nvec;                                     \
+                const int sl = off % nvec;                                     \
+                const int byte0 = sl * walign;                                 \
+                const int j = j0 + jj;                                         \
+                const bool live = j < od && byte0 < row_bytes;                 \
+                const uint8_t* src = W + (size_t)j * wrow                      \
+                    + (size_t)kt_base * BBLK + (size_t)byte0;                  \
+                uint8_t* dst = qb_raw + (size_t)jj * RAW_TILE                  \
+                    + (size_t)byte0;                                           \
+                if (walign == 16) {                                            \
+                    uint4 v = make_uint4(0, 0, 0, 0);                          \
+                    if (live) v = *(const uint4*)src;                          \
+                    *(uint4*)dst = v;                                          \
+                } else if (walign == 8) {                                      \
+                    uint2 v = make_uint2(0, 0);                                \
+                    if (live) v = *(const uint2*)src;                          \
+                    *(uint2*)dst = v;                                          \
+                } else if (walign == 4) {                                      \
+                    uint32_t v = 0;                                            \
+                    if (live) v = *(const uint32_t*)src;                       \
+                    *(uint32_t*)dst = v;                                       \
+                } else {                                                       \
+                    uint16_t v = 0;                                            \
+                    if (live) v = *(const uint16_t*)src;                       \
+                    *(uint16_t*)dst = v;                                       \
+                }                                                              \
+            }                                                                  \
         }                                                                      \
         __syncthreads();                                                       \
         /* sds from the staged raw blocks: d/+m, with the Q4_0/Q5_0 offsets */ \
         for (int off = threadIdx.x; off < MMQ_NBJ * KDR; off += blockDim.x) {  \
             const int r = off & (MMQ_NBJ - 1), kd = off / MMQ_NBJ;             \
             const int j = j0 + r;                                              \
+            const bool live = j < od && kd < kt_tail;                          \
             if (LEG == 4) {                                                    \
                 uint32_t dm = 0;                                               \
-                if (j < od)                                                    \
+                if (live)                                                      \
                     dm = *(const uint32_t*)(qb_raw + (size_t)r * RAW_TILE      \
                         + (size_t)kd * BBLK);                                  \
                 reinterpret_cast<uint32_t*>(sds)[(size_t)kd * MMQ_NBJ + r]    \
                     = dm;                                                      \
             } else {                                                           \
                 float dv = 0.0f, mv = 0.0f;                                    \
-                if (j < od) {                                                  \
+                if (live) {                                                    \
                     const uint8_t* blk = qb_raw + (size_t)r * RAW_TILE        \
                         + (size_t)kd * BBLK;                                   \
                     const float d = h2f(*(const uint16_t*)blk);                \
                     dv = d;                                                    \
                     /* #1039: Q4_0/Q5_0 center nibbles like generic; no rank-1 term. */ \
-                    if (LEG == 2)      mv = h2f(*(const uint16_t*)(blk + 2));  \
+                     if (LEG == 2)      mv = h2f(*(const uint16_t*)(blk + 2));  \
                     else if (LEG == 4) mv = h2f(*(const uint16_t*)(blk + 2));  \
                 }                                                              \
                 sds[(size_t)kd * MMQ_NBJ + r] = make_float2(dv, mv);           \
@@ -420,11 +474,11 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     do {                                                                       \
         /* ---- A: bulk LDG->STS of the pre-transposed qa8/sda (no math) ----*/\
         {                                                                      \
-            const size_t qbase = ((size_t)blockIdx.x * nchunk + (size_t)(kt) * KDR) * MMQ_A_QASZ; \
+            const size_t qbase = ((size_t)blockIdx.x * nchunk_pad + (size_t)(kt) * KDR) * MMQ_A_QASZ; \
             for (int off = threadIdx.x; off < (KDR * MMQ_NBI * 32) / 16;       \
                  off += blockDim.x)                                            \
                 ((uint4*)(qa8))[off] = ((const uint4*)(qa8g + qbase))[off];    \
-            const size_t sbase = ((size_t)blockIdx.x * nchunk + (size_t)(kt) * KDR) * MMQ_A_SDASZ; \
+            const size_t sbase = ((size_t)blockIdx.x * nchunk_pad + (size_t)(kt) * KDR) * MMQ_A_SDASZ; \
             for (int off = threadIdx.x; off < (KDR * MMQ_NBI * 4) / 16;        \
                  off += blockDim.x)                                            \
                 ((uint4*)(sda_q))[off] = ((const uint4*)(sdag + sbase))[off];  \

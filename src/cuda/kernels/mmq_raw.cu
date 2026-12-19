@@ -441,6 +441,9 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
             int r = x % MMQ_WBJ, kd = x / MMQ_WBJ;                              \
             int j = j0 + r, c = (kt) * KDR + kd;                             \
             float dv = 0.0f, mv = 0.0f;                                      \
+            /* #1068: a non-256 tail tile stages zero for c >= nchunk; the   */\
+            /* previous unconditional wpad read ran past the padded plane.   */\
+            if (j < od && c < nchunk) {                                       \
             if constexpr (Q80) {                                               \
                 const uint8_t* blk = wpad + ((size_t)c * od + (size_t)j) * 48;  \
                 dv = h2f(*(const uint16_t*)(blk + 32));                           \
@@ -454,6 +457,7 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
                 get_scale_min_k4(c & 7, blk + 4, &sc, &m);                         \
                 dv = d * (float)sc;                                            \
                 mv = -(dmin * (float)m);                                         \
+            }                                                                \
             }                                                                \
             sds[(size_t)kd * MMQ_WBJ + r] = make_float2(dv, mv);               \
         }                                                                      \

@@ -197,21 +197,24 @@ __global__ void quantize_q8_0_a_swz(
 // exact layout mmq_raw_nb_bt_kernel stages via bulk LDG->STS (llama.cpp's
 // quantize_mmq_q8_1 design; the transpose that the NB kernel used to do per
 // (block, k-tile) is hoisted into this one-per-GEMM prepass). The qs plane is
-// emitted swizzled per-64-token-block ([ntb][nchunk][2048]) and the d|ssum
-// packed scale into [ntb][nchunk][256], both byte-identical (after the stored
-// swizzle) to what the old NB smem staging produced — the quantized values
-// (qs bytes, d, ssum) are bit-identical to quantize_q8_0_pad40, only reordered.
+// emitted swizzled per-64-token-block ([ntb][nchunk_pad][2048]) and the d|ssum
+// packed scale into [ntb][nchunk_pad][256], both byte-identical (after the
+// stored swizzle) to what the old NB smem staging produced — the quantized
+// values (qs bytes, d, ssum) are bit-identical to quantize_q8_0_pad40, only
+// reordered. #1068: nchunk_pad rounds nchunk to the raw kernel's 8-chunk KDR
+// tile and zero-fills the tail chunks, so a non-256 tail GEMM's bulk A staging
+// never reads past a token block. Full-tile shapes keep nchunk_pad == nchunk.
 __global__ void quantize_q8_0_pad40_t(
     const float* __restrict__ x,
-    uint8_t* __restrict__ yqs,    // [ntb][nchunk][2048]
-    uint8_t* __restrict__ ysda,   // [ntb][nchunk][256]
-    int dim, int nt, int nchunk, int ntb
+    uint8_t* __restrict__ yqs,    // [ntb][nchunk_pad][2048]
+    uint8_t* __restrict__ ysda,   // [ntb][nchunk_pad][256]
+    int dim, int nt, int nchunk, int nchunk_pad, int ntb
 ) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_pad = ntb * MMQ_A_BLK * nchunk;
+    int total_pad = ntb * MMQ_A_BLK * nchunk_pad;
     if (tid >= total_pad) return;
-    int t = tid / nchunk;
-    int b = tid % nchunk;
+    int t = tid / nchunk_pad;
+    int b = tid % nchunk_pad;
     const int r = t & (MMQ_A_BLK - 1);  // local token 0..63
     const int tb = t >> 6;              // 64-token block index
 
@@ -221,7 +224,7 @@ __global__ void quantize_q8_0_pad40_t(
     float d = 0.0f; int ssum = 0; uint32_t packed[8];
     #pragma unroll
     for (int v = 0; v < 8; v++) packed[v] = 0;
-    if (t < nt) {
+    if (t < nt && b < nchunk) {
         const float* src = x + (size_t)t * dim + b * 32;
         float4 sv[8];
         #pragma unroll
@@ -253,7 +256,7 @@ __global__ void quantize_q8_0_pad40_t(
     // (qa8 + (R&~3)*32 + ((((R&3)<<1 + (u>>2)) ^ ((R>>2)&7)) << 4) + (u&3)*4).
     const int t4 = r & 3, grp = r & ~3;
     const int xswz = (r >> 2) & 7;
-    size_t qbase = ((size_t)tb * nchunk + b) * MMQ_A_QASZ + grp * 32;
+    size_t qbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ + grp * 32;
     #pragma unroll
     for (int u = 0; u < 8; u++) {
         const int off = (((t4 * 2 + (u >> 2)) ^ xswz) << 4) + (u & 3) * 4;
@@ -262,7 +265,7 @@ __global__ void quantize_q8_0_pad40_t(
     // Packed d|ssum (r31 Q-major region split of the old sda_q).
     const int g = r >> 4, t15 = r & 15, q = t15 & 7, half = t15 >> 3;
     const int rg = g >> 1, gsel = g & 1;
-    size_t sbase = ((size_t)tb * nchunk + b) * MMQ_A_SDASZ
+    size_t sbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ
                    + (rg * 32 + q * 4 + gsel * 2 + half) * 4;
     __half dh = __float2half(d);
     uint16_t dbits = *reinterpret_cast<uint16_t*>(&dh);
@@ -816,12 +819,15 @@ void launch_quantize_q8_0_pad40_t(
     const float* x, uint8_t* yqs, uint8_t* ysda,
     int dim, int nt, int nchunk, int ntb, cudaStream_t stream
 ) {
-    long long total = (long long)ntb * MMQ_A_BLK * nchunk;
+    // #1068: raw NB-BT stages K in 8-chunk k-tiles; pad the plane to that
+    // tile so a non-256 tail shape gets a zero-filled last tile.
+    const int nchunk_pad = (nchunk + 7) & ~7;
+    long long total = (long long)ntb * MMQ_A_BLK * nchunk_pad;
     int block = 256;
     long long grid = (total + block - 1) / block;
     if (grid > 2147483647LL) grid = 2147483647LL;
     minfer_launch_prelude("launch:quantize_q8_0_pad40_t", "quantize_q8_0_pad40_t");
-    quantize_q8_0_pad40_t<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad40_t", block), 0, stream>>>(x, yqs, ysda, dim, nt, nchunk, ntb);
+    quantize_q8_0_pad40_t<<<(int)grid, minfer_launch_block("launch:quantize_q8_0_pad40_t", block), 0, stream>>>(x, yqs, ysda, dim, nt, nchunk, nchunk_pad, ntb);
     minfer_launch_ok("launch:quantize_q8_0_pad40_t", "quantize_q8_0_pad40_t");
 }
 

@@ -300,7 +300,9 @@ impl CudaState {
         // types are 32-value blocks (Q4_0/Q4_1/Q5_0/Q5_1), also default-on
         // after their phase-2 gate. Both use the same transposed-A prepass and
         // tuned raw-NB skeleton; the kernel selects the block decode from
-        // `type_id`. Requires whole 256-k blocks.
+        // `type_id`. Q5_K keeps the whole-256-k gate; #1068 lets the legacy
+        // arms (32-value blocks) run any whole-block K (id % 32 == 0) with a
+        // zero-padded last k-tile, e.g. Qwen2.5-0.5B's hidden 896.
         let q5k_raw = type_id == 6 && crate::config::get().mmq_q5k_nb;
         let legacy_raw = matches!(type_id, 1..=4) && crate::config::get().mmq_legacy_nb;
         if (q5k_raw || legacy_raw)
@@ -308,7 +310,11 @@ impl CudaState {
             && crate::config::get().mmq_raw_nb
             && crate::config::get().mmq_a_transpose
             && crate::config::get().mmq_raw_kd == 8
-            && (id / 32) % 8 == 0
+            && (if q5k_raw {
+                (id / 32) % 8 == 0
+            } else {
+                id % 32 == 0
+            })
         {
             unsafe {
                 let nchunk = (id / 32) as i32;
@@ -617,11 +623,14 @@ impl CudaState {
             };
             // #955 P2: q8_0 takes the wide panel kernel on the padded plane. This is
             // the only reachable place for it — the raw NB/wide blocks above are
-            // q4_K-only, so a gate there never ran for type 0.
+            // q4_K-only, so a gate there never ran for type 0. #1068: the panel
+            // kernel's A prepass (`mmq_quantize_a_swz`) already pads tail chunks
+            // with zeros and its B/sds/MMA stages guard `c < nchunk`, so Q8_0
+            // accepts any whole 32-block K here too (e.g. 0.5B attn_v at K=896).
             if type_id == 0
                 && crate::config::get().mmq_q80_pad48
                 && std::env::var("MINFER_MMQ_Q80_PANEL").map_or(true, |v| v != "0")
-                && (id / 32) % 8 == 0
+                && id % 32 == 0
             {
                 let wpad = self
                     .q80_pad48_plane(wptr as usize, od, id)
@@ -647,6 +656,7 @@ impl CudaState {
                             wpad,
                         ) == 1
                     {
+                        crate::testfail::note_checked("cuda_mmq_q80_panel");
                         return Ok(());
                     }
                 }

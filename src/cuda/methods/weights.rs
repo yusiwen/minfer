@@ -900,9 +900,12 @@ impl CudaState {
             if max_nchunk > 0 {
                 const NT_PREWARM: usize = 4096; // default n_ctx
                 let ntb = NT_PREWARM.div_ceil(64);
+                // #1068: the transposed-A plane is padded to whole 8-chunk
+                // k-tiles for raw NB-BT tail shapes.
+                let max_nchunk_pad = (max_nchunk + 7) & !7;
                 Self::get_or_grow(&self.buf_q8_prefill, NT_PREWARM * max_nchunk * 40);
-                Self::get_or_grow(&self.buf_qa8_t, ntb * max_nchunk * 2048);
-                Self::get_or_grow(&self.buf_sda_t, ntb * max_nchunk * 256);
+                Self::get_or_grow(&self.buf_qa8_t, ntb * max_nchunk_pad * 2048);
+                Self::get_or_grow(&self.buf_sda_t, ntb * max_nchunk_pad * 256);
             }
         }
     }
