@@ -6,7 +6,7 @@
 > is the arm's transport, not its occupancy. The reason is structural: q8_0's block is **34 B with the payload
 > at offset 2**, so the 16-byte `cp.async` / `ldmatrix` route the q4_K arm depends on is unavailable without a
 > new padded weight plane, which the campaign has already rejected on byte cost.
-> **Date**: 2025-12-13. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-13. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. What was built (and what it proves)
 

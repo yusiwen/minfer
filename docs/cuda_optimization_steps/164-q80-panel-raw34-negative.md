@@ -5,7 +5,7 @@
 > **slower**: `pp2048` **20 285 → 19 080 tok/s = 0.9406×** (5 alternating rounds, same binary), `attn_q` L1 sector
 > requests **6 160 384 → 20 840 448 (3.4×)**, cycles **720 596 → 817 478 (+13 %)**, L2 reads −7 %.
 > Reverted. P2's gate (L2 ≤ 3.2 M, wall ≥ +3 %) is not met by this variant.
-> **Date**: 2025-12-15. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What was built
 

@@ -7,7 +7,7 @@
 > `-Xptxas -dlcm=cg` reads **0.9995×**) and the instruction-count reduction (four interventions, all flat). Its
 > third property — mbarrier-based completion — is worth what the `cp.async` overlap was worth, ≤0.4 % of the wall.
 > **Recommendation: do not build it.** The only path left that can move the ratio is a panel-shaped kernel.
-> **Date**: 2025-12-12. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-12. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. What TMA would buy, and which parts are testable cheaply
 

@@ -4,7 +4,7 @@
 > pad40 quantize (different layouts), so every q8_0 prefill GEMM quantized its `nt × id` activation **twice**.
 > Moving the panel gate ahead of the pad40 quantize (so the panel path quantizes once and returns) takes `pp2048`
 > **16 600 → 20 467 tok/s = 1.2329×** over P1's binary (5 alternating rounds, same session), bit-identical.
-> Issue [#983](https://github.com/yusiwen/minfer/issues/983). **Date**: 2025-12-15. **Box**: `dgxspark`, idle.
+> Issue [#983](https://github.com/yusiwen/minfer/issues/983). **Date**: 2026-12-15. **Box**: `dgxspark`, idle.
 
 ## 1. The defect
 

@@ -7,7 +7,7 @@
 > between the two configs. No performance claim is made in this phase.
 > The interesting part is the defect this phase found: `pack` **swapped** the payload and the scale instead of
 > mirroring them, and the bijection test could not see it.
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. What landed
 

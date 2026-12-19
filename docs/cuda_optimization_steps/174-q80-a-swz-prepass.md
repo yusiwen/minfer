@@ -7,7 +7,7 @@
 > **23 967 744 → 20 234 240 (−15.6 %)**, cycles **598 605 → 562 887 (−6.0 %)**, `pp2048`
 > **22 361 → 24 216 tok/s = 1.083×** (5 alternating rounds, two binaries). Against llama's same-session
 > **23 295**, the q8_0 prefill GEMM is now **1.04× faster** (campaign start: 2.41× slower).
-> **Date**: 2025-12-16. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What changed
 

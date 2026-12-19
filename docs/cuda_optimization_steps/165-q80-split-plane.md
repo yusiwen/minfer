@@ -6,7 +6,7 @@
 > **flat: `pp2048` 20 291 → 20 370 tok/s = 1.0039×**. The gate wanted ≥ +3 %; **reverted**. More important: a
 > 30 % L2 reduction that buys **nothing** falsifies the premise the P2/P3 plan was built on — the wall is not
 > L2-traffic bound at this point.
-> **Date**: 2025-12-15. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What was built
 

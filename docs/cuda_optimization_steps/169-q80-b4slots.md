@@ -6,7 +6,7 @@
 > 49 152 B** and the occupancy limit from **1 to 2 blocks/SM**: `attn_q` cycles **603 669** against master's
 > 717 718 (**−15.9 %**), issue-active **24.29 %** (was 18.95 %), `pp2048`
 > **20 738 → 22 536 tok/s = 1.0867×** (5 alternating rounds, two binaries), bit-identical.
-> **Date**: 2025-12-16. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What changed
 

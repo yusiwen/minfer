@@ -6,7 +6,7 @@
 > 135 µs (`id = 2048`, grid 512), 197 µs (`id = 3072`, grid 768); **4 launches per layer** (the fused QKV /
 > FFN consumption pattern: 256, 512, 256, 768). It is memory-bound on the **f32 activation read**
 > (4 bytes/value in, 1 byte/value out plus the 16-byte swizzled write).
-> **Date**: 2025-12-16. **Box**: `dgxspark`, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, idle.
 
 ## 1. Measurements
 

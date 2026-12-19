@@ -6,7 +6,7 @@
 > [172](./172-q80-last-3pct-analysis.md) predicted — and the wall went **down**: issue-active **22.14 % →
 > 19.62 %**, cycles **598 605 → 634 620 (+6.0 %)**, `pp2048` **22 443 → 21 996 tok/s = 0.9801×**. Bit-identical;
 > reverted.
-> **Date**: 2025-12-16. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What was built
 

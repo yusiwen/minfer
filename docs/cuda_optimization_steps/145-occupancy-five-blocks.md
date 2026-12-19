@@ -7,7 +7,7 @@
 > **flat to negative between four and five blocks**, so that lever is exhausted at four.
 > What lands from this probe is a diagnostic: the init log now reports the **runtime's own occupancy answer**
 > instead of a mirrored formula that had to be hand-fixed four times.
-> **Date**: 2025-12-12. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-12. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. The probe
 

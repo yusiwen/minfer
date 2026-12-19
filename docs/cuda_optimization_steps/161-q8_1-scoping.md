@@ -8,7 +8,7 @@
 > block means storing the sum in f16 (lossy), or keeping an int32 sum — which costs back the 4 bytes the change
 > was meant to save (pad40 already is the smallest 4-byte-aligned block carrying scale + exact sum: 2 + 4 = 6 B
 > header rounds to 8).
-> **Date**: 2025-12-15. **Box**: `dgxspark`, llama.cpp source `184f65360`.
+> **Date**: 2026-12-15. **Box**: `dgxspark`, llama.cpp source `184f65360`.
 
 ## 1. What llama's activation side really is (`mmq.cuh:27-56`)
 
@@ -47,7 +47,7 @@ arm does not read the sum in the first place.
 
 ## 3. The decision P1 faces
 
-> **Erratum (2025-12-15, [#977](https://github.com/yusiwen/minfer/issues/977)):** the "loss of bit-identity"
+> **Erratum (2026-12-15, [#977](https://github.com/yusiwen/minfer/issues/977)):** the "loss of bit-identity"
 > premise above was **wrong for the q8_0 path**, and the comparison of the two sums was imprecise. Reading
 > llama's source further (checked below) and simulating the f16 sum locally shows:
 >

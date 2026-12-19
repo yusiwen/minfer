@@ -4,7 +4,7 @@
 > once per (token, chunk) in the staging instead of per g per chunk in the inner loop): `attn_q` instructions
 > **24 829 952 → 23 808 000 (−4.1 %)**, cycles **720 596 → 706 287 (−2.0 %)**, `pp2048`
 > **20 286 → 20 565 tok/s = 1.0137×** (5 alternating rounds, two binaries), bit-identical.
-> **Date**: 2025-12-15. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What changed
 

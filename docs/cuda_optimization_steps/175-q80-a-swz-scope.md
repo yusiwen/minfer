@@ -5,7 +5,7 @@
 > `KDR = 4` and `KDR = 8`**; Qwen2.5-7B **Q8_0** `pp512` **3 006 → 3 403 tok/s (+13 %)**; Qwen2.5-7B **Q4_K_M**
 > unchanged (4 100 ↔ 4 100); the panel-off native q8_0 path unchanged (10 629 → 10 720, noise); decode `tg128`
 > unchanged (190.1 → 190.8).
-> **Date**: 2025-12-16. **Box**: `dgxspark`, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, idle.
 
 ## 1. What the change can reach — and what it cannot
 

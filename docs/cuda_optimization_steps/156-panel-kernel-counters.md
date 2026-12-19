@@ -5,7 +5,7 @@
 > **4.22× sector gap is now 1.51×** against llama.cpp. Instructions fell too (44.3 → 24.9 M and 65.7 → 36.8 M,
 > −44 %), and the instruction-per-sector ratio rose from 2.17 to **3.39** against llama's 4.25. The remaining gap
 > is **per-block traffic**, not tail waves — so **stream-K (#966 candidate 4) is not indicated**.
-> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. The counters (default configuration, panel kernel)
 

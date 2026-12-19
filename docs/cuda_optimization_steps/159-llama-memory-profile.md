@@ -6,7 +6,7 @@
 > sector ratio is 1.51×; the request count is **half**. So our kernel is *few big requests, poor locality* and
 > llama's is *many small requests, good locality* — and the locality, not the request size, is the remaining
 > gap.
-> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121), llama.cpp build `ca3d5a3e1`, idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121), llama.cpp build `ca3d5a3e1`, idle.
 
 ## 1. The counters (`attn_q`, one launch each, same session)
 

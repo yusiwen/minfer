@@ -5,7 +5,7 @@
 > **23 295** (gap **1.47×**), `pp512` **15 467**, bit-identical to the previous default over 40 greedy tokens.
 > The chunk-major weight plane is no longer built when the padded plane is on (it was the second copy record
 > [148](./148-pad48-plane-p0.md) measured), so the default also **drops ~29 % of the q8_0 weight footprint**.
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. The flip
 

@@ -5,7 +5,7 @@
 > **`ffn_down` 2 487 919 → 1 240 033 (−50.2 %)**, and **`pp2048` 10 807 → 15 335 tok/s = 1.419×** (5 alternating
 > rounds, same binary), **bit-identical** (parity across the eight-shape sweep and 40 greedy tokens on the real
 > 0.6B model). Against llama.cpp's same-session 23 295 tok/s the engine gap moves **2.17× → 1.52×**.
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. What changed
 
