@@ -2138,6 +2138,28 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1031-memory-config-parses", False, repr(exc))
+        reg_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1022-regression-gb10.toml"
+        try:
+            parsed = load_config(reg_cfg)
+            cells = parsed.get("cell", [])
+            check("1022-regression-config-parses",
+                  len(cells) == 11
+                  and all(len(c.get("bars", [])) == 1 for c in cells)
+                  and all({a["label"] for a in c["arm"]} == {"baseline", "current"} for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1022-regression-config-parses", False, repr(exc))
+        attrib_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1022-regression-q40-attrib.toml"
+        try:
+            parsed = load_config(attrib_cfg)
+            cells = parsed.get("cell", [])
+            check("1022-q40-attrib-config-parses",
+                  len(cells) == 2
+                  and all({a["label"] for a in c["arm"]} == {"baseline", "pre1039", "current"}
+                          for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1022-q40-attrib-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0

@@ -354,6 +354,7 @@
         - [189 — #1033: AVX2 Q8_0 quantizer byte parity — one round-ties-even byte from 127/amax vs 1/d; A2000/2080 Ti 687/1/23, GB10 686/0/22](./cuda_optimization_steps/189-avx2-q8-quant-parity.md)
         - [190 — #1034: fused QKV epilogue RoPE contraction parity — one explicit FMA order for fused and unfused kernels; A2000/2080 Ti 688/0/23, GB10 686/0/22](./cuda_optimization_steps/190-fused-rope-contraction-parity.md)
         - [191 — #1039: legacy raw-NB Q4_0/Q5_0 centering — bitwise parity with generic, A2000 greedy identity, 2.5× prefill, GB10 refresh 2.94×/2.77× raw/generic; all suites green](./cuda_optimization_steps/191-legacy-raw-centered-nibbles.md)
+        - [192 — #1064: post-#1022 CUDA GEMM regression on GB10 — 10/11 default paths within 0.9968–1.0068×; 7B Q4_0 0.9935× range flag tied to #1039 centering, follow-up #1065](./cuda_optimization_steps/192-post-1022-gemm-regression.md)
 
 # Sampling and Chat Templates
 

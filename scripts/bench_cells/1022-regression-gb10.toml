@@ -1,0 +1,329 @@
+# Post-#1022 CUDA GEMM regression A/B on GB10 (#1064): baseline binary at the
+# #1022 phase-2 merge (962cd67) vs current master, using the reusable
+# bench_matrix fixture (2026-12-18). Five strict alternating pp2048 rounds on
+# every default GEMM path from records 184/185; a cell's pre-registered bar is
+# current/baseline >= 0.98 (and the record also checks round-range overlap).
+# Non-legacy cells keep record 184/186's `-n 8` prefill protocol; legacy cells
+# keep record 185/191's `-n 0` protocol.
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1022-regression-gb10.toml \
+#     --out /tmp/bench-1022-regress \
+#     --gpu GPU-<GB10-UUID> --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/path/to/minfer-962cd67 \
+#     --binary minfer_current=/path/to/minfer-e7f7ec6
+
+[run]
+name = "dgxspark-1022-gemm-regression"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_current = "./target/release/minfer"
+
+
+# --- models (same cells/hashes as records 183/184/185/186) ---
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+[models."qwen3-0.6b-q4_1"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_1.gguf"
+sha256 = "de32bd651026aa74374d098a642146e353f608b4b0c124ddcb8611cb2086d9ef"
+
+[models."qwen3-0.6b-q5_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_0.gguf"
+sha256 = "c1e8ed1bc60b24e4468fc275bdfffd85351bc124cc13f052445aafa3d0b38252"
+
+[models."qwen3-0.6b-q5_1"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_1.gguf"
+sha256 = "65245c9d155d171f19fef1adc4157df46b1a425b909fe2dae78aeae488f4c4a8"
+
+[models."qwen3-0.6b-q4_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_k_m.gguf"
+sha256 = "b172ec24bfbc98eb63b89afc4935071eb46b23a9c83238080f9054beb33cfa0f"
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen3-0.6b-q6_k"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q6_k.gguf"
+sha256 = "d42b41789668e0e30a5236f36a2e095211f54ad3af28d9ccbd60add4f1a0868d"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+
+# --- 0.6B Q8_0 / K-quant GEMM paths (record-184 protocol) ---
+
+[[cell]]
+name = "gb10-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-06b-q4km-pp2048"
+model = "qwen3-0.6b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-06b-q6k-pp2048"
+model = "qwen3-0.6b-q6_k"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-06b-q5km-pp2048"
+model = "qwen3-0.6b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+
+# --- 0.6B legacy raw-NB GEMM paths (record-185 protocol: minfer_n = 0) ---
+
+[[cell]]
+name = "gb10-06b-q4_0-pp2048"
+model = "qwen3-0.6b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-06b-q4_1-pp2048"
+model = "qwen3-0.6b-q4_1"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-06b-q5_0-pp2048"
+model = "qwen3-0.6b-q5_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-06b-q5_1-pp2048"
+model = "qwen3-0.6b-q5_1"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+
+# --- 7B GEMM cross-cells: Q4_K_M / Q5_K_M (record 184) and Q4_0 (record 185) ---
+
+[[cell]]
+name = "gb10-7b-q4km-pp2048"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-7b-q5km-pp2048"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-7b-q4_0-pp2048"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.98, issue = "#1064" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"

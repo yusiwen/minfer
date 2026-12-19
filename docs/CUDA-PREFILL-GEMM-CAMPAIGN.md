@@ -494,7 +494,12 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   complete). The post-#1039 GB10 Q4_0/Q5_0 `pp2048` refresh (#1058) is in
   [record 191](./cuda_optimization_steps/191-legacy-raw-centered-nibbles.md) §3.5: raw/generic
   **2.94× / 2.77×**, raw/llama **1.1676× / 1.1158×**, no regression beyond run-to-run spacing;
-  the record-185 numbers above are the pre-#1039 measurement. On A2000 (record
+  the record-185 numbers above are the pre-#1039 measurement. A post-#1022 regression A/B on
+  GB10 (#1064, record [192](./cuda_optimization_steps/192-post-1022-gemm-regression.md)) re-ran
+  11 default prefill GEMM cells against the #1022 merge `962cd67`: 10/11 stay within
+  0.9968–1.0068× with overlapping ranges; 7B Q4_0 is 0.9935× (range flag) and attributable to
+  #1039's centering (follow-up [#1065](https://github.com/yusiwen/minfer/issues/1065)). On A2000
+  (record
   [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)) the
   default-on raw-NB cells are **Q5_K_M 0.9550×** (W_dsc 0.9763×, +2.23 %), **Q4_0 0.9899×, Q4_1
   1.0250×, Q5_0 0.9556×, Q5_1 0.9626×**; measured only, no default change. Q4_0 raw-NB greedy
