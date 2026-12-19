@@ -410,6 +410,7 @@ The ticket's P0–P4 phases and their records:
 | [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) | follow-up fusion | attention output writes the plane: **pp2048 +1.7 % same-session → 25 390 tok/s**, prepass launches 28 → 0 per pass; skip-f32 landed in 181 |
 | [181](./cuda_optimization_steps/181-q80-skip-f32.md) | follow-up fusion | q8_0 producers skip the f32 output: **pp2048 +7.8 % same-session → 27 387 tok/s**, ~1.50 GiB/pass dead f32 write removed; RMSNorm/SwiGLU/attention all skip |
 | [193](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md) | #1067 cross-cell | same-session 7B Q8_0 on GB10: pp512 **1.1598×**, pp2048 **1.1162×** vs llama; missing reference row filled; #871 closes |
+| [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md) | #1068 0.5B tail | legacy raw-NB + Q8_0 panel now cover hidden 896: GB10 Q4_0 **0.9834×**, Q4_K_M **0.9571×**, Q5_K_M **1.1439×** vs llama (15.5k→28.7k, 14.9k→26.9k, 9.4k→31.7k); A2000 0.879/0.875/0.927 (#1074); parity/identity/suite green |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -436,6 +437,17 @@ rounds): **pp512 3,662.9 vs 3,158.3 = 1.1598×**, **pp2048 4,184.7 vs 3,749.0 = 
 Q8_0 are still 0.2923× / 0.1912× (records 186/187) and are tracked separately (#1069/#1070/#1071),
 with #1068 (0.5B non-256 tail), #1069 (A2000 7B default), #1070 (A2000 12 GB 7B Q8_0), #1071
 (Turing path) and #1072 (A2000 0.6B residual, low priority) opened from the same review.
+
+**0.5B non-256 tail (2026-12-19, #1068, record [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md)):**
+the cached 0.5B `Q5_K_M`/`Q4_K_M` 896-wide weights are legacy q5_1/q5_0 (plus half-layer q8_0
+attn_v), not Q5_K. Extending the legacy raw-NB path to whole 32-block K (A-prepad to 8-chunk
+tiles, tail-safe staging) and the Q8_0 panel to `id % 32 == 0` moved GB10's 0.5B cells
+**Q4_0 15,498.3 → 28,745.8 tok/s (0.9834× llama, 1.855× over pre-#1068)**, **Q4_K_M 14,945.7 →
+26,930.7 (0.9571×, 1.802×)**, **Q5_K_M 9,434.9 → 31,672.9 (1.1439×, 3.357×)**; all 0.95 bars
+pass, generic controls unchanged, 0.6B/7B regression 0.994–1.009. A2000 improves to
+**0.8792× / 0.8753× / 0.9269×** (old 0.4701× / — / 0.3022×) but misses the 0.95 bar — residual in
+[#1074](https://github.com/yusiwen/minfer/issues/1074); the target ≥1.0× holds on Q5_K_M, with
+Q4_0/Q4_K_M at 0.983×/0.957× and tail producer fusion (P3) left as a follow-up.
 
 ## 7. Tickets and records
 

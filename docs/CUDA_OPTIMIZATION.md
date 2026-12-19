@@ -532,6 +532,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 non-raw prefill baseline | 183: **#1022 phase 0 — Q5_K/legacy prefill baseline and route** — Q5_K_M 0.266×, Q4_0 0.397×, Q4_1 0.249× (0.6B); 7B Q5_K_M 0.136×, 7B Q4_0 0.209×. Generic `mmq_nt_kernel` 77–86 % of GPU time; `ncu` raw Q5_K 1.93 ms / 63.5M instr / 45.1M load sectors vs llama 264 µs / 28.1M / 2.62M. Route: shared raw-decode B arm, parity-first (≥1.00× over 5 rounds) | 🟢 |
 | C5 q5_K raw prefill | 184: **#1022 phase 1 — Q5_K raw-decode prefill: parity default-on** — Q5K arm on the raw-NB kernel: 176 B/256 blocks, 32 B/row qh staged and folded into B fragments, hoisted per-row scalar dsc; default `pp2048` **0.6B 22 649 vs 22 256 = 1.0177×**, **7B 3 374 vs 3 364 = 1.0030×** (was 0.266×/0.136×), Q5_K share 83.8 % → 43.4 %; optional `MINFER_MMQ_Q5K_DSC` f32-plane **1.0813× / 1.0317×** at +91 MiB / +1.42 GiB (opt-in). Greedy identity; three mutations; 0.5B id=896 stays generic. #1031: MatMul-only + MMQ-device-gated registration cuts 7B to **1,323.00 MiB** (0.6B stays 91.00 MiB); GB10 refresh **1.0131→1.0820× / 1.0035→1.0307×**; A2000 7B opt-in displaces Q6_K planes (peak 9,663→10,201 MiB, 0.8453→0.8387×) → kept **opt-in** (record 184 §5) | 🟢 |
 | C5 legacy raw prefill | 185: **#1022 phase 2 — Q4_0/Q4_1/Q5_0/Q5_1 raw-NB decode + mode-2 producer skip, default-on** — `LEG=1..4` arm: whole 8-block raw k-tile (144–192 B/row) staged with coalesced 16-B loads (7B Q4_0 load sectors 97.1 M → 15.5 M), sds from staged headers, qh mask folded into B fragments; Q5_1 compact (d,m) f16-pair sds halves its staging footprint (occupancy 1 → 2 blocks/SM); `legacy_raw_group_ready` + mode-2 skip cut the A prepass and f32 writes. 5-round default `pp2048`: **0.6B Q4_0 1.1707×, Q4_1 1.1822×, Q5_0 1.1351×, Q5_1 1.1342×, 7B Q4_0 1.0444×** (was 0.397×/0.249×/0.404×/0.249×/0.209×); 0.5B f16 Q4_0 0.524× (id 896 fallback); 0.5B f16 Q4_0 generic 0.405×; Q8_0/Q4_K/Q5_K/Q6_K unchanged; three mutations; 683/897 suite. GB10 post-#1039 refresh (#1058): Q4_0/Q5_0 raw/generic 2.94×/2.77×, raw/llama 1.1676×/1.1158× (record 191 §3.5) | 🟢 |
+| C5 0.5B tail | 194: **#1068 — legacy raw-NB + Q8_0 panel cover the 0.5B hidden-896 tail** — A plane padded to 8-chunk k-tiles, tail-safe staging with natural width `walign` for unaligned row strides; Q8_0 panel `id % 32 == 0` + sds `c < nchunk` guard. GB10 0.5B Q4_0 **15.5k → 28.7k (0.9834× llama)**, Q4_K_M **14.9k → 26.9k (0.9571×)**, Q5_K_M **9.4k → 31.7k (1.1439×)**; all 0.95 bars pass; A2000 0.879/0.875/0.927 (#1074); tail parity bitwise + liveness; 687/0/22 suite; 0.6B/7B 0.994–1.009 | 🟢 |
 
 ### Methodology
 
@@ -579,8 +580,10 @@ record 184 §5).
 
 **Dispatch guards (unchanged by r60, now protect the default path):** MMQ
 entry `nt >= 16 && id % 32 == 0 && !no_prefill_gemm`; NB-BT
-`(id / 32) % 8 == 0`; plane registration `id % 256 == 0` (+ `od % 2 == 0`
-for dsc); fused producers `rows >= 16 && dim % 256 == 0`; mode-2 auto-degrade
+`(id / 32) % 8 == 0` for Q5_K/Q4_K/Q6_K and `id % 32 == 0` for legacy raw-NB
++ Q8_0 panel tails (#1068, zero-padded A/tile staging); plane registration
+`id % 256 == 0` (+ `od % 2 == 0` for dsc); fused producers
+`rows >= 16 && dim % 256 == 0`; mode-2 auto-degrade
 under MINFER_GRAPH_DUMP / MINFER_DUMP_DIR / MINFER_TRACE / viz capture; the
 r60 `nb_bt_only` flag degrades mode 2 → mode 1 on mixed-quant models.
 

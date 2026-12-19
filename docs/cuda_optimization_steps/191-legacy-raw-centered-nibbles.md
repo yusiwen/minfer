@@ -32,6 +32,12 @@
 > 595.112.07), `dgxspark` (GB10 sm_121, CUDA 13.0.88). **Issues**: #1039, #1010, #1058; pre-fix base
 > `5caafbd` plus the test commit; the PR carries the fix commit.
 
+> **Update 2026-12-19 (#1068)**: the 0.5B f16-KV cross-cell now takes the extended legacy raw-NB
+> tail path (record [194](./194-05b-tail-raw-nb.md)): GB10 Q4_0 **28,745.8 (0.9834× llama)**,
+> Q4_K_M 26,930.7 (0.9571×), Q5_K_M 31,672.9 (1.1439×); A2000 0.8792× / 0.8753× / 0.9269× (#1074).
+> Greedy identity current == generic (`c2d974c5…` Q4_0; `581f1aff…` Q4_K_M/Q5_K_M); the §3.5 0.5231×
+> number stays the pre-#1068 measurement.
+
 ## 1. First-divergence and logit evidence (A2000)
 
 ### 1.1 Q4_0 / Q5_0 raw vs generic at the matmul level

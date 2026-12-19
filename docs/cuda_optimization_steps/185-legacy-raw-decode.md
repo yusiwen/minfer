@@ -20,6 +20,12 @@
 > Q4_0 raw/generic **27 444.0 / 9 335.4 = 2.94×**, Q5_0 **25 597.0 / 9 254.6 = 2.77×**, raw/llama
 > **1.1676× / 1.1158×**, 0.5B f16-KV raw/generic **1.2948×**; no regression beyond run-to-run
 > spacing. The §2 numbers above stay the pre-#1039 measurement.
+>
+> **Update 2026-12-19 (#1068)**: legacy raw-NB now accepts whole 32-value block K (`id % 32 == 0`),
+> with the A plane padded to 8-chunk tiles and a tail-safe staged last k-tile (record
+> [194](./194-05b-tail-raw-nb.md)). 0.5B f16-KV now reads GB10 Q4_0 **0.9834×** (28,745.8 vs 29,230.9),
+> Q4_K_M **0.9571×**, Q5_K_M **1.1439×** (the last two are mixed q5_0/q5_1 files); A2000 0.8792× /
+> 0.8753× / 0.9269× (#1074). The §2 0.524× number stays the pre-#1068 measurement.
 
 ## 1. Design
 
@@ -138,7 +144,9 @@ was restored and made bitwise by #1039, record 191).
   All four formats are claimed; none is retired.
 - **No new resident plane**: Q4_0/Q4_1/Q5_0/Q5_1 decode the raw file bytes; Q5_1's compact sds lives
   only in staging shared memory.
-- **Not covered**: shapes with `(id/32) % 8 != 0` (e.g. the 0.5B hidden dim 896) stay generic;
+- **Not covered at phase 2**: shapes with `(id/32) % 8 != 0` (e.g. the 0.5B hidden dim 896) stayed
+  generic; **#1068 (record [194](./194-05b-tail-raw-nb.md))** added the tail path for whole 32-value
+  blocks (Q4_0/Q4_1/Q5_0/Q5_1); Q5_K/Q4_K/Q6_K non-256 tails remain generic;
   cross-GPU validation is [#1010](https://github.com/yusiwen/minfer/issues/1010); phase 2 closes
   [#1025](https://github.com/yusiwen/minfer/issues/1025) and completes the
   [#1022](https://github.com/yusiwen/minfer/issues/1022) campaign.

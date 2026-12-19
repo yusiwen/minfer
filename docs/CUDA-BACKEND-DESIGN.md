@@ -597,7 +597,9 @@ Two layers of checks are deliberately *not* in `supports_op`:
   and the type is quantized: the promoted int8 **MMQ** path (`MINFER_MMQ`, default on) — pad40
   pre-transposed A planes, fused producers, raw-byte NB-BT tensor-core kernels for q4_K/q6_K/q5_K
   and the 32-value legacy formats q4_0/q4_1/q5_0/q5_1 (Q5_K's raw-decode B arm is default-on since
-  #1022 phase 1 and the legacy raw-NB arm since phase 2, both on whole 256-k blocks; the optional
+  #1022 phase 1 on whole 256-k blocks; the legacy raw-NB arm is default-on since phase 2 and since
+  #1068 also covers non-256 tails — whole 32-value block K with zero-padded last k-tiles, as does
+  the Q8_0 panel; the optional
   `MINFER_MMQ_Q5K_DSC` plane — opt-in, MatMul weights on MMQ-capable devices only, #1031 — selects
   the DSC=true arm); else the f16 **wmma** GEMM (or the
   persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).

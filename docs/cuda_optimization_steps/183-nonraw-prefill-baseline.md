@@ -109,9 +109,13 @@ gap is the 64×64 tile and its raw-block staging, not the int8 arithmetic.
 - **Fallback only if raw decode misses the gate**: a load-time pre-expanded int8 B plane (the Q6_K
   `W_exp` pattern) with its memory cost measured before it can be proposed as default-on. The primary
   route is memory-neutral; the user constraint is no new multi-GB resident plane by default.
-- **Shape boundary**: the raw-NB path requires `id % 256 == 0` (8 chunks per tile). The 0.6B Qwen3 and 7B
-  Qwen2.5 cells satisfy it; Qwen2.5-0.5B (hidden 896) stays on the generic fallback unless a later step
-  adds tail handling. That is why 0.5B Q4_K_M is not the K-quant reference.
+- **Shape boundary**: the raw-NB path required `id % 256 == 0` (8 chunks per tile) at phase 0. The 0.6B Qwen3
+  and 7B Qwen2.5 cells satisfy it; Qwen2.5-0.5B (hidden 896) stayed on the generic fallback at measure
+  time, which is why 0.5B Q4_K_M was not the K-quant reference. **Update 2026-12-19 (#1068, record
+  [194](./194-05b-tail-raw-nb.md))**: legacy raw-NB and the Q8_0 panel now accept whole 32-value block K
+  (`id % 32 == 0`) with zero-padded tail k-tiles; the 0.5B Q4_0/Q4_K_M/Q5_K_M cells now reach
+  0.9834×/0.9571×/1.1439× llama on GB10 (A2000 0.879/0.875/0.927; #1074). Q5_K/Q4_K/Q6_K non-256 tails
+  remain generic.
 
 Why not tune the generic kernel first: its schedule is the measured bottleneck (64×64 tile, no raw
 staging path); llama's 128-row stream-K kernel is the structural reference. Why not start with a
