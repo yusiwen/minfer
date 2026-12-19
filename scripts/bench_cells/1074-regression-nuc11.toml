@@ -1,0 +1,158 @@
+# #1074 regression guard on the 12 GB A2000 (nuc11): the tail-fusion +
+# walign-8 staging changes must not move whole-256 cells. Pre/post A/B of the
+# #1068 master binary (f4bfc5d) against the #1074 candidate, 5 strict
+# alternating pp2048 rounds; current/baseline >= 0.99 is the bar.
+#
+# Run from the repository root on nuc11:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1074-regression-nuc11.toml \
+#     --out /tmp/bench-1074-reg-a2000 --gpu GPU-<A2000-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=$HOME/nuc11-1031/bin/minfer-1068-45cf462 \
+#     --binary minfer_current=$HOME/nuc11-1031/bin/minfer-1074-p3c \
+#     --cuda-home /usr/local/cuda-12.8
+
+[run]
+name = "nuc11-1074-regression"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 900
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_current = "./target/release/minfer"
+
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+[models."qwen3-0.6b-q5_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_0.gguf"
+sha256 = "c1e8ed1bc60b24e4468fc275bdfffd85351bc124cc13f052445aafa3d0b38252"
+
+[models."qwen3-0.6b-q5_1"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_1.gguf"
+sha256 = "65245c9d155d171f19fef1adc4157df46b1a425b909fe2dae78aeae488f4c4a8"
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[[cell]]
+name = "reg-a2000-06b-q4_0-pp2048"
+model = "qwen3-0.6b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.99, issue = "#1074" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "reg-a2000-06b-q5_0-pp2048"
+model = "qwen3-0.6b-q5_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.99, issue = "#1074" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "reg-a2000-06b-q5_1-pp2048"
+model = "qwen3-0.6b-q5_1"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.99, issue = "#1074" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "reg-a2000-06b-q5_k_m-pp2048"
+model = "qwen3-0.6b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.99, issue = "#1074" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "reg-a2000-7b-q4_0-pp2048"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "baseline", min_ratio = 0.99, issue = "#1074" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"

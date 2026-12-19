@@ -210,6 +210,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             1e-6,
             8,
             8,
+            8,
             1,
             st,
         );
@@ -237,6 +238,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             ctx.mu(4),
             256,
             2,
+            8,
             8,
             1,
             st,

@@ -403,6 +403,35 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                 *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                       \
                           + (size_t)sl * 16) = v;                              \
             }                                                                  \
+        } else if (kt_tail == KDR && walign == 8 && (LEG == 1 || LEG == 3)) { \
+            /* #1074: a tail row stride such as 28*18 = 504 B is 8- not 16-B */\
+            /* aligned, so even and odd rows alternate alignment. The old   */\
+            /* walign-8 fallback copied every row as uint2; load 16 B on the */\
+            /* aligned rows and fall back to two uint2 only on the odd ones. */\
+            /* Only Q4_0/Q5_0 (LEG 1/3) use this: the 0.5B Q5_1 rows are    */\
+            /* 672 B (already 16-B aligned) and keeping the branch out of    */\
+            /* LEG=4 avoids its register/codegen cost on full Q5_K_M.       */\
+            constexpr int NV16 = RAW_TILE / 16;                              \
+            for (int off = threadIdx.x; off < MMQ_NBJ * NV16;               \
+                 off += blockDim.x) {                                        \
+                const int jj = off / NV16;                                  \
+                const int sl = off % NV16;                                  \
+                const int j = j0 + jj;                                      \
+                uint4 v = make_uint4(0, 0, 0, 0);                           \
+                if (j < od) {                                               \
+                    const uint8_t* src = W + (size_t)j * wrow               \
+                        + (size_t)kt_base * BBLK + (size_t)sl * 16;         \
+                    if ((((uintptr_t)src) & 15u) == 0) {                    \
+                        v = *(const uint4*)src;                             \
+                    } else {                                                \
+                        const uint2 a = *(const uint2*)src;                 \
+                        const uint2 b = *(const uint2*)(src + 8);           \
+                        v = make_uint4(a.x, a.y, b.x, b.y);                 \
+                    }                                                       \
+                }                                                           \
+                *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                    \
+                          + (size_t)sl * 16) = v;                           \
+            }                                                                  \
         } else {                                                               \
             /* #1068: non-256 tail (e.g. id=896 -> 28 blocks: three full  */\
             /* 8-block tiles + one 4-block tail). Copy only the valid      */\
