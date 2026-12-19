@@ -767,6 +767,8 @@ jobs:
       - uses: actions/checkout@v5
       - name: Every workflow file must lint clean
         run: scripts/lint_workflows.sh
+      - name: The nested-worktree helper must pass its fresh-clone / missing-pattern / FORCE self-test
+        run: scripts/agent_worktree.sh selftest
 
   # The PR-body gate (#175): the two facts the gate contract asks a PR to state
   # in prose — the bar named *before* measuring and the mutation evidence — have
