@@ -302,7 +302,7 @@ __device__ __forceinline__ uint32_t mmq_legacy_q5_mask(uint32_t qh, int base) {
     return m;
 }
 
-template <int KDR, bool DSC, bool Q5K = false, int LEG = 0>
+template <int KDR, bool DSC, bool Q5K = false, int LEG = 0, bool TAIL8 = false>
 __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ W_dsc,
     const uint8_t* __restrict__ qa8g,
@@ -402,6 +402,36 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                         + (size_t)kt_base * BBLK + (size_t)sl * 16);           \
                 *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                       \
                           + (size_t)sl * 16) = v;                              \
+            }                                                                  \
+        } else if (TAIL8 && (LEG == 1 || LEG == 3) && kt_tail == KDR && walign == 8) { \
+            /* #1074: a tail row stride such as 28*18 = 504 B is 8- not 16-B */\
+            /* aligned, so even and odd rows alternate alignment. The old   */\
+            /* walign-8 fallback copied every row as uint2; load 16 B on the */\
+            /* aligned rows and fall back to two uint2 only on the odd ones. */\
+            /* TAIL8 is a template constant: the full-256 kernel keeps the   */\
+            /* exact pre-#1074 body and codegen (no 7B Q4_0 register cost). */\
+            /* Only Q4_0/Q5_0 (LEG 1/3) with an 8-mod-16 row stride get the  */\
+            /* tail specialization; Q5_1 rows are already 16-B aligned.     */\
+            constexpr int NV16 = RAW_TILE / 16;                              \
+            for (int off = threadIdx.x; off < MMQ_NBJ * NV16;               \
+                 off += blockDim.x) {                                        \
+                const int jj = off / NV16;                                  \
+                const int sl = off % NV16;                                  \
+                const int j = j0 + jj;                                      \
+                uint4 v = make_uint4(0, 0, 0, 0);                           \
+                if (j < od) {                                               \
+                    const uint8_t* src = W + (size_t)j * wrow               \
+                        + (size_t)kt_base * BBLK + (size_t)sl * 16;         \
+                    if ((((uintptr_t)src) & 15u) == 0) {                    \
+                        v = *(const uint4*)src;                             \
+                    } else {                                                \
+                        const uint2 a = *(const uint2*)src;                 \
+                        const uint2 b = *(const uint2*)(src + 8);           \
+                        v = make_uint4(a.x, a.y, b.x, b.y);                 \
+                    }                                                       \
+                }                                                           \
+                *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                    \
+                          + (size_t)sl * 16) = v;                           \
             }                                                                  \
         } else {                                                               \
             /* #1068: non-256 tail (e.g. id=896 -> 28 blocks: three full  */\
@@ -875,6 +905,11 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
         leg == 0 && (nt + MMQ_NBI - 1) / MMQ_NBI <= 1 && ks <= 1;
     const int leg_bblk = leg == 1 ? 18 : leg == 2 ? 20 : leg == 3 ? 22
                        : leg == 4 ? 24 : 0;
+    // #1074: tail row strides that are 8 but not 16 B aligned use the
+    // TAIL8 kernel specialization; full-256 shapes keep the pre-#1074
+    // instantiation and its codegen (measured 7B Q4_0 regression otherwise).
+    const bool tail8 = (leg == 1 || leg == 3)
+                       && (((size_t)nchunk * (size_t)leg_bblk) & 15u) == 8;
     const int qb_sz = leg ? MMQ_NBJ * 8 * leg_bblk : MMQ_NBJ * 128;
     const int qh_sz = (!leg && q5k) ? MMQ_NBJ * 32 : 0;
     const int smem = (dbuf_smem ? 2 : 1) * (8 * MMQ_NBI * 32   // qa8
@@ -893,14 +928,20 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     const char* kname;
     const void* kfn;
     if (leg == 1) {
-        kname = "mmq_raw_nb_bt_kernel<8,false,false,1>";
-        kfn = reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 1>);
+        kname = tail8 ? "mmq_raw_nb_bt_kernel<8,false,false,1,true>"
+                      : "mmq_raw_nb_bt_kernel<8,false,false,1>";
+        kfn = tail8
+            ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 1, true>)
+            : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 1>);
     } else if (leg == 2) {
         kname = "mmq_raw_nb_bt_kernel<8,false,false,2>";
         kfn = reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 2>);
     } else if (leg == 3) {
-        kname = "mmq_raw_nb_bt_kernel<8,false,false,3>";
-        kfn = reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 3>);
+        kname = tail8 ? "mmq_raw_nb_bt_kernel<8,false,false,3,true>"
+                      : "mmq_raw_nb_bt_kernel<8,false,false,3>";
+        kfn = tail8
+            ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 3, true>)
+            : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 3>);
     } else if (leg == 4) {
         kname = "mmq_raw_nb_bt_kernel<8,false,false,4>";
         kfn = reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 4>);
@@ -918,20 +959,30 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     if (!minfer_smem_optin("attr:mmq_raw_nb_bt", kname, kfn, smem)) return 0;
     minfer_launch_prelude("launch:mmq_raw_nb_bt", kname);
     if (leg == 1) {
-        mmq_raw_nb_bt_kernel<8, false, false, 1><<<grid, 256,
-                                                   minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
-                                                   stream>>>(w, 0, qa8g, sdag, c, nt, od, id,
-                                                             nchunk, cpart, ks);
+        if (tail8) {
+            mmq_raw_nb_bt_kernel<8, false, false, 1, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_nb_bt", smem), stream>>>(
+                w, 0, qa8g, sdag, c, nt, od, id, nchunk, cpart, ks);
+        } else {
+            mmq_raw_nb_bt_kernel<8, false, false, 1><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_nb_bt", smem), stream>>>(
+                w, 0, qa8g, sdag, c, nt, od, id, nchunk, cpart, ks);
+        }
     } else if (leg == 2) {
         mmq_raw_nb_bt_kernel<8, false, false, 2><<<grid, 256,
                                                    minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
                                                    stream>>>(w, 0, qa8g, sdag, c, nt, od, id,
                                                              nchunk, cpart, ks);
     } else if (leg == 3) {
-        mmq_raw_nb_bt_kernel<8, false, false, 3><<<grid, 256,
-                                                   minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
-                                                   stream>>>(w, 0, qa8g, sdag, c, nt, od, id,
-                                                             nchunk, cpart, ks);
+        if (tail8) {
+            mmq_raw_nb_bt_kernel<8, false, false, 3, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_nb_bt", smem), stream>>>(
+                w, 0, qa8g, sdag, c, nt, od, id, nchunk, cpart, ks);
+        } else {
+            mmq_raw_nb_bt_kernel<8, false, false, 3><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_nb_bt", smem), stream>>>(
+                w, 0, qa8g, sdag, c, nt, od, id, nchunk, cpart, ks);
+        }
     } else if (leg == 4) {
         mmq_raw_nb_bt_kernel<8, false, false, 4><<<grid, 256,
                                                    minfer_launch_smem("launch:mmq_raw_nb_bt", smem),
@@ -1015,8 +1066,10 @@ extern "C" void minfer_prewarm_mmq_nb_kernels(void) {
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, true>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, true, true>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, false, 1>));
+    MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, false, 1, true>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, false, 2>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, false, 3>));
+    MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, false, 3, true>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_bt_kernel<8, false, false, 4>));
     MINFER_PREWARM_ONE(a, (mmq_raw_nb_kernel<8>));
 }

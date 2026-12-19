@@ -287,14 +287,17 @@ __global__ void quantize_q8_0_pad40_t(
 // registers it keyed on the f32 output's device pointer, so prefill_mmq
 // needs no change. Gated by MINFER_MMQ_A_FUSE=1 ANDed with the full MMQ
 // gate set; see CudaState::rms_norm_quant / swiglu_quant (src/cuda.rs).
+// #1074: the plane is padded to `nchunk_pad` (the raw-NB kernel's 8-chunk KDR
+// k-tiles) and the tail chunks are zero-filled, so a legacy raw-NB tail shape
+// (e.g. Qwen2.5-0.5B hidden 896) can also take the fused producer path.
 
 __global__ void rms_norm_quant_f32_t(
     const float* __restrict__ x,
     const float* __restrict__ w,
     float* __restrict__ y,
-    uint8_t* __restrict__ yqs,   // [ntb][nchunk][2048] swizzled qs plane
-    uint8_t* __restrict__ ysda,  // [ntb][nchunk][256] packed d|ssum
-    int d, float eps, int n, int nchunk, int ntb
+    uint8_t* __restrict__ yqs,   // [ntb][nchunk_pad][2048] swizzled qs plane
+    uint8_t* __restrict__ ysda,  // [ntb][nchunk_pad][256] packed d|ssum
+    int d, float eps, int n, int nchunk, int nchunk_pad, int ntb
 ) {
     // Phase 1: rms_norm — one warp per row, lane mapping and accumulation
     // order identical to rms_norm_f32 (bit-identical output).
@@ -326,19 +329,20 @@ __global__ void rms_norm_quant_f32_t(
     // quantize_q8_0_pad40_t body verbatim (one thread per (token, chunk),
     // strided over the block's 8 rows). The grid covers the 64-padded token
     // count, so the padded tail rows are zero-filled exactly like the
-    // standalone prepass (deterministic plane regardless of scratch reuse).
+    // standalone prepass (deterministic plane regardless of scratch reuse);
+    // the same holds for `nchunk_pad > nchunk` tail chunks (#1074).
     const int row0 = blockIdx.x * RMSQ_RPB;
     const int nrows = min(RMSQ_RPB, ntb * 64 - row0);
-    const int tasks = nrows * nchunk;
+    const int tasks = nrows * nchunk_pad;
     for (int k = threadIdx.x; k < tasks; k += blockDim.x) {
-        const int t = row0 + k / nchunk;
-        const int b = k % nchunk;
+        const int t = row0 + k / nchunk_pad;
+        const int b = k % nchunk_pad;
         const int r = t & (MMQ_A_BLK - 1);
         const int tb = t >> 6;
         float dsc = 0.0f; int ssum = 0; uint32_t packed[8];
         #pragma unroll
         for (int v = 0; v < 8; v++) packed[v] = 0;
-        if (t < n) {
+        if (t < n && b < nchunk) {
             const float* src = y + (size_t)t * d + b * 32;
             float4 sv[8];
             #pragma unroll
@@ -367,7 +371,7 @@ __global__ void rms_norm_quant_f32_t(
         }
         const int t4 = r & 3, grp = r & ~3;
         const int xswz = (r >> 2) & 7;
-        size_t qbase = ((size_t)tb * nchunk + b) * MMQ_A_QASZ + grp * 32;
+        size_t qbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ + grp * 32;
         #pragma unroll
         for (int u = 0; u < 8; u++) {
             const int off = (((t4 * 2 + (u >> 2)) ^ xswz) << 4) + (u & 3) * 4;
@@ -375,7 +379,7 @@ __global__ void rms_norm_quant_f32_t(
         }
         const int g = r >> 4, t15 = r & 15, qq = t15 & 7, h15 = t15 >> 3;
         const int rg = g >> 1, gsel = g & 1;
-        size_t sbase = ((size_t)tb * nchunk + b) * MMQ_A_SDASZ
+        size_t sbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ
                        + (rg * 32 + qq * 4 + gsel * 2 + h15) * 4;
         __half dh = __float2half(dsc);
         uint16_t dbits = *reinterpret_cast<uint16_t*>(&dh);
@@ -395,9 +399,9 @@ __global__ void swiglu_quant_f32_t(
     const float* __restrict__ gate,
     const float* __restrict__ up,
     float* __restrict__ dst,
-    uint8_t* __restrict__ yqs,   // [ntb][nchunk][2048]
-    uint8_t* __restrict__ ysda,  // [ntb][nchunk][256]
-    int dim, int nt, int nchunk, int ntb
+    uint8_t* __restrict__ yqs,   // [ntb][nchunk_pad][2048]
+    uint8_t* __restrict__ ysda,  // [ntb][nchunk_pad][256]
+    int dim, int nt, int nchunk, int nchunk_pad, int ntb
 ) {
     const int t = blockIdx.x;  // one token row per block (grid = ntb*64)
     if (t < nt) {
@@ -419,11 +423,11 @@ __global__ void swiglu_quant_f32_t(
     __syncthreads();
     const int r = t & (MMQ_A_BLK - 1);
     const int tb = t >> 6;
-    for (int b = threadIdx.x; b < nchunk; b += blockDim.x) {
+    for (int b = threadIdx.x; b < nchunk_pad; b += blockDim.x) {
         float dsc = 0.0f; int ssum = 0; uint32_t packed[8];
         #pragma unroll
         for (int v = 0; v < 8; v++) packed[v] = 0;
-        if (t < nt) {
+        if (t < nt && b < nchunk) {
             const float* src = dst + (size_t)t * dim + b * 32;
             float4 sv[8];
             #pragma unroll
@@ -452,7 +456,7 @@ __global__ void swiglu_quant_f32_t(
         }
         const int t4 = r & 3, grp = r & ~3;
         const int xswz = (r >> 2) & 7;
-        size_t qbase = ((size_t)tb * nchunk + b) * MMQ_A_QASZ + grp * 32;
+        size_t qbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ + grp * 32;
         #pragma unroll
         for (int u = 0; u < 8; u++) {
             const int off = (((t4 * 2 + (u >> 2)) ^ xswz) << 4) + (u & 3) * 4;
@@ -460,7 +464,7 @@ __global__ void swiglu_quant_f32_t(
         }
         const int g = r >> 4, t15 = r & 15, qq = t15 & 7, h15 = t15 >> 3;
         const int rg = g >> 1, gsel = g & 1;
-        size_t sbase = ((size_t)tb * nchunk + b) * MMQ_A_SDASZ
+        size_t sbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ
                        + (rg * 32 + qq * 4 + gsel * 2 + h15) * 4;
         __half dh = __float2half(dsc);
         uint16_t dbits = *reinterpret_cast<uint16_t*>(&dh);
@@ -837,12 +841,12 @@ void launch_quantize_q8_0_pad40_t(
 void launch_rms_norm_quant_f32_t(
     const float* x, const float* w, float* y,
     uint8_t* yqs, uint8_t* ysda,
-    int d, float eps, int n, int nchunk, int ntb, cudaStream_t stream
+    int d, float eps, int n, int nchunk, int nchunk_pad, int ntb, cudaStream_t stream
 ) {
     int grid = ntb * (MMQ_A_BLK / RMSQ_RPB);
     minfer_launch_prelude("launch:rms_norm_quant_f32_t", "rms_norm_quant_f32_t");
     rms_norm_quant_f32_t<<<grid, minfer_launch_block("launch:rms_norm_quant_f32_t", RMSQ_RPB * WARP), 0, stream>>>(
-        x, w, y, yqs, ysda, d, eps, n, nchunk, ntb);
+        x, w, y, yqs, ysda, d, eps, n, nchunk, nchunk_pad, ntb);
     minfer_launch_ok("launch:rms_norm_quant_f32_t", "rms_norm_quant_f32_t");
 }
 
@@ -850,11 +854,11 @@ void launch_rms_norm_quant_f32_t(
 void launch_swiglu_quant_f32_t(
     const float* gate, const float* up, float* dst,
     uint8_t* yqs, uint8_t* ysda,
-    int dim, int nt, int nchunk, int ntb, cudaStream_t stream
+    int dim, int nt, int nchunk, int nchunk_pad, int ntb, cudaStream_t stream
 ) {
     minfer_launch_prelude("launch:swiglu_quant_f32_t", "swiglu_quant_f32_t");
     swiglu_quant_f32_t<<<ntb * MMQ_A_BLK, minfer_launch_block("launch:swiglu_quant_f32_t", 256), 0, stream>>>(
-        gate, up, dst, yqs, ysda, dim, nt, nchunk, ntb);
+        gate, up, dst, yqs, ysda, dim, nt, nchunk, nchunk_pad, ntb);
     minfer_launch_ok("launch:swiglu_quant_f32_t", "swiglu_quant_f32_t");
 }
 

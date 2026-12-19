@@ -387,6 +387,12 @@ impl CudaBackend {
     /// legacy raw-NB path (Q4_0/Q4_1/Q5_0/Q5_1)? Mode-1 producer fusion writes
     /// the transposed q8_0 A plane beside the f32 output, so the following
     /// legacy NB-BT GEMM skips its own `quantize_q8_0_pad40_t` prepass.
+    /// #1074: tail shapes (whole 32-value blocks, e.g. hidden 896) are
+    /// admitted too — the fused producer writes the same padded `nchunk_pad`
+    /// plane the standalone prepass writes, and the raw kernel's tail
+    /// staging only reads the valid blocks. Mode 2 stays whole-256: the
+    /// consumer skip gate and the weight-registration gate still require it,
+    /// so a tail producer always runs mode 1 (f32 output written).
     /// Consumers that fall back to the generic/native path ignore the plane;
     /// the f32 output is still written in mode 1. The map is only widened when
     /// the legacy raw gate is on and every consumer is an eligible CUDA
@@ -420,7 +426,7 @@ impl CudaBackend {
                             &cn.meta,
                             NodeMeta::MatMul(m)
                                 if m.in_dim > 0
-                                    && m.in_dim % 256 == 0
+                                    && m.in_dim % 32 == 0
                                     && self.state.get_weight_ptr(&m.weight_name).is_some()
                         )
                 }
@@ -1396,8 +1402,8 @@ impl CudaBackend {
                 // MmqCache — prefill_mmq consumes it with no re-quantize.
                 // Rows >= 16 keeps decode (nt==1, capture window, FusedFFN)
                 // and short-prefill (nt < 16 never reaches prefill_mmq) on
-                // the unfused pair; dim % 256 mirrors the transposed GEMM's
-                // nchunk % 8 requirement.
+                // the unfused pair; dim % 32 admits the legacy raw-NB tail
+                // shapes since #1074 (the fused producer writes nchunk_pad).
                 // r52 mode 2 additionally SKIPS the f32 output write: the
                 // output's sole consumers are the immediately following
                 // consecutive MatMul nodes reading the plane via the MmqCache
@@ -1450,7 +1456,7 @@ impl CudaBackend {
                     {
                         return Ok(());
                     }
-                } else if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 && fuse_ok {
+                } else if dim > 0 && n == dim * rows && rows >= 16 && dim % 32 == 0 && fuse_ok {
                     // #1013: mode 2 skips only inside the strict window; outside
                     // it the node falls back to mode 1, which writes the f32.
                     match self.kquant_producer_mode(node.id) {
@@ -1564,7 +1570,7 @@ impl CudaBackend {
                     {
                         return Ok(());
                     }
-                } else if n >= 16 && d % 256 == 0 && fuse_ok {
+                } else if n >= 16 && d % 32 == 0 && fuse_ok {
                     // #1013: same per-node effective mode as the SwiGLU arm.
                     match self.kquant_producer_mode(node.id) {
                         2 => {
