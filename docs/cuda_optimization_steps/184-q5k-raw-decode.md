@@ -193,7 +193,7 @@ input and keeps its plane; that case is covered by the pure tests, not by the tw
 Protocol as §2: same-session, 5 strict alternating rounds; llama.cpp build `ca3d5a3e1`
 (`llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`); minfer
 `bench -p 2048 -n 8 -r 3 --n-ctx 4096`; `dgxspark` (GB10, CUDA 13.0, driver 580.196.07, idle);
-binary SHA-256 `bd2274b7…` built from `41b8a4e`; fixture `scripts/bench_cells/1031-gb10.toml`;
+binary SHA-256 `bd2274b7…` built from `da00f6b`; fixture `scripts/bench_cells/1031-gb10.toml`;
 outputs `/tmp/bench-1031` (`summary.json` checks all zero, 66 cell rounds + 2 identities).
 
 | cell | arm | rounds (tok/s) | median | min–max | vs llama |
@@ -225,7 +225,7 @@ of its reference and stays above 1.20×. Greedy identity (134/155-token prompt, 
 
 ### 5.4 A2000 12 GB evidence, f16 check and decision
 
-A2000 (`nuc11btmi7`, CUDA 12.8, binary `0e70b295…` from `41b8a4e`; fixture
+A2000 (`nuc11btmi7`, CUDA 12.8, binary `0e70b295…` from `da00f6b`; fixture
 `scripts/bench_cells/1031-memory-nuc11.toml`; outputs `/tmp/bench-1031-a2000`, logs kept):
 
 - **Optional-plane cap**: load-start free 11,798 MiB of 11,905; raw device weights **5,417 MiB**;
