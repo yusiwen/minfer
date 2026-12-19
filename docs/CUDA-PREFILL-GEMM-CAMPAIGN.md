@@ -411,6 +411,7 @@ The ticket's P0–P4 phases and their records:
 | [181](./cuda_optimization_steps/181-q80-skip-f32.md) | follow-up fusion | q8_0 producers skip the f32 output: **pp2048 +7.8 % same-session → 27 387 tok/s**, ~1.50 GiB/pass dead f32 write removed; RMSNorm/SwiGLU/attention all skip |
 | [193](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md) | #1067 cross-cell | same-session 7B Q8_0 on GB10: pp512 **1.1598×**, pp2048 **1.1162×** vs llama; missing reference row filled; #871 closes |
 | [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md) | #1068 0.5B tail | legacy raw-NB + Q8_0 panel now cover hidden 896: GB10 Q4_0 **0.9834×**, Q4_K_M **0.9571×**, Q5_K_M **1.1439×** vs llama (15.5k→28.7k, 14.9k→26.9k, 9.4k→31.7k); A2000 0.879/0.875/0.927 (#1074); parity/identity/suite green |
+| [195](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md) | #1074 0.5B tail residual | mode-1 tail producer fusion + TAIL8 walign-8 staging: GB10 Q4_0 **1.0588×**, Q4_K_M **1.0538×**, Q5_K_M **1.1542×** vs llama (all ≥1.0 target; 31.1k/29.7k/31.9k); A2000 0.928/0.932/0.932 (0.95 bar missed 1.8–2.2 %, accepted); parity + fused-tail test, identity, regression, suite 687/0/22 |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -448,6 +449,18 @@ pass, generic controls unchanged, 0.6B/7B regression 0.994–1.009. A2000 improv
 **0.8792× / 0.8753× / 0.9269×** (old 0.4701× / — / 0.3022×) but misses the 0.95 bar — residual in
 [#1074](https://github.com/yusiwen/minfer/issues/1074); the target ≥1.0× holds on Q5_K_M, with
 Q4_0/Q4_K_M at 0.983×/0.957× and tail producer fusion (P3) left as a follow-up.
+
+**0.5B tail residual (2026-12-19, #1074, record [195](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md)):**
+attribution on A2000 put the #1068 gain almost entirely on P1 (legacy raw-NB tail; P2 ≤0.5 %). Two
+levers landed: mode-1 fused RMSNorm/SwiGLU producers now write the padded `nchunk_pad` plane for
+whole-32-value tails (mode 2 stays whole-256), and a `TAIL8` kernel specialization handles the
+8-mod-16 row stride of Q4_0/Q5_0 tails (16-B loads on aligned rows, two uint2 on odd rows; full-256
+codegen untouched). GB10 now clears the ≥1.0 target on all three cells — **Q4_0 31,068 tok/s
+(1.0588× llama), Q4_K_M 29,662 (1.0538×), Q5_K_M 31,949 (1.1542×)**; A2000 rises to **0.9279× /
+0.9320× / 0.9319×** from 0.875/0.880/0.927 (#1068) and 0.474/0.481/0.303 (pre-#1068), still
+1.8–2.2 % short of the 0.95 bar and accepted with the residual attributed to odd-row 8-B staging,
+the generic partial k-tile, attention-output prepass and per-k-tile tail overhead
+([#1074](https://github.com/yusiwen/minfer/issues/1074) closes with record 195).
 
 ## 7. Tickets and records
 

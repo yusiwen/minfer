@@ -357,6 +357,7 @@
         - [192 — #1064: post-#1022 CUDA GEMM regression on GB10 — 10/11 default paths within 0.9968–1.0068×; 7B Q4_0 0.9935× range flag tied to #1039 centering, follow-up #1065](./cuda_optimization_steps/192-post-1022-gemm-regression.md)
         - [193 — #1067: GB10 7B Q8_0 vs llama.cpp — pp512 1.1598×, pp2048 1.1162× (missing cross-GPU reference row filled; #871 can close)](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md)
         - [194 — #1068: 0.5B non-256 tail — legacy raw-NB + Q8_0 panel; GB10 Q4_0 0.983×, Q4_K_M 0.957×, Q5_K_M 1.144× (all bars pass); A2000 0.88–0.93× residual in #1074](./cuda_optimization_steps/194-05b-tail-raw-nb.md)
+        - [195 — #1074: 0.5B tail residual — mode-1 producer fusion + TAIL8 staging; GB10 Q4_0 1.059×, Q4_K_M 1.054×, Q5_K_M 1.154× (all ≥1.0 target); A2000 0.928–0.932× accepted with residual attribution](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md)
 
 # Sampling and Chat Templates
 
