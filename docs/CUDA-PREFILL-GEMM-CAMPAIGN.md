@@ -487,7 +487,11 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   [#1023](https://github.com/yusiwen/minfer/issues/1023) closed,
   [#1024](https://github.com/yusiwen/minfer/issues/1024) and
   [#1025](https://github.com/yusiwen/minfer/issues/1025) landed; [#1022](https://github.com/yusiwen/minfer/issues/1022)
-  complete). On A2000 (record [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)) the
+  complete). The post-#1039 GB10 Q4_0/Q5_0 `pp2048` refresh (#1058) is in
+  [record 191](./cuda_optimization_steps/191-legacy-raw-centered-nibbles.md) §3.5: raw/generic
+  **2.94× / 2.77×**, raw/llama **1.1676× / 1.1158×**, no regression beyond run-to-run spacing;
+  the record-185 numbers above are the pre-#1039 measurement. On A2000 (record
+  [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)) the
   default-on raw-NB cells are **Q5_K_M 0.9550×** (W_dsc 0.9763×, +2.23 %), **Q4_0 0.9899×, Q4_1
   1.0250×, Q5_0 0.9556×, Q5_1 0.9626×**; measured only, no default change. Q4_0 raw-NB greedy
   diverges on A2000 (#1039); 7B default is unblocked by #1038 (record

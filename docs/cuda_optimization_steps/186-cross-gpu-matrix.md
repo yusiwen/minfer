@@ -28,7 +28,8 @@
 > [190](190-fused-rope-contraction-parity.md); and #1039 by record
 > [191](191-legacy-raw-centered-nibbles.md). **All eight blockers are closed; #1010's validation
 > is complete.** Current rows are A2000 688/0/23, 2080 Ti 688/0/23, GB10 686/0/22 (record 191);
-> the §5 rows stay the 2026-12-17 pre-fix measurement.
+> the §5 rows stay the 2026-12-17 pre-fix measurement. The post-#1039 GB10 Q4_0/Q5_0 legacy
+> refresh is in record 191 §3.5 (#1058).
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
@@ -266,8 +267,10 @@ in #1031; this row is measurement only.
 
 Only Q4_1 clears 1.00× on A2000; the GB10 claims were 1.17–1.18× (Q4_0/Q4_1) and 1.13×
 (Q5_0/Q5_1), so the cross-GPU **performance** misses are recorded, not treated as gate failures
-(no default change requested; #1022 is measurement-only on nuc11). The 0.5B cells reproduce the
-known non-256 tail limitation (record 185: 0.524× / 0.340× on GB10); A2000 reads 0.4701× / 0.3022×.
+(no default change requested; #1022 is measurement-only on nuc11). The post-#1039 GB10 refresh
+reads raw-vs-llama **1.1676× / 1.1158×** for Q4_0/Q5_0 (record 191 §3.5). The 0.5B cells reproduce
+the known non-256 tail limitation (record 185: 0.524× / 0.340× on GB10; post-#1039 Q4_0 refresh
+0.5231×); A2000 reads 0.4701× / 0.3022×.
 
 ### 4.3 `nsys` census (A2000, 0.6B Q5_K_M and Q4_0, 2 passes)
 

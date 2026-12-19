@@ -15,7 +15,11 @@
 >
 > **Update 2026-12-19 (record 191)**: #1039 aligned Q4_0/Q5_0 raw-NB with generic's centered-nibble
 > arithmetic, so the two arms are bit-identical on A2000 as well; the "greedy identical to generic"
-> claim now holds on both nuc11 and GB10, and the parity gate asserts it bitwise.
+> claim now holds on both nuc11 and GB10, and the parity gate asserts it bitwise. The GB10 `pp2048`
+> refresh after #1039 (#1058) is in [record 191 §3.5](./191-legacy-raw-centered-nibbles.md):
+> Q4_0 raw/generic **27 444.0 / 9 335.4 = 2.94×**, Q5_0 **25 597.0 / 9 254.6 = 2.77×**, raw/llama
+> **1.1676× / 1.1158×**, 0.5B f16-KV raw/generic **1.2948×**; no regression beyond run-to-run
+> spacing. The §2 numbers above stay the pre-#1039 measurement.
 
 ## 1. Design
 
@@ -74,6 +78,9 @@ Ranges: Q4_0 llama 23 157.0–23 353.0, minfer 26 837.3–27 326.4; Q4_1 22 583.
 25 053.3–25 817.4; 7B Q4_0 3 816.2–3 844.1 / 3 976.9–3 993.6. The same measurements with
 `MINFER_MMQ_LEGACY_NB=1` before promotion (5 rounds) were 1.1732× / 1.1814× / 1.1300× / 1.1412× /
 1.0449×.
+
+These are the pre-#1039 measurements; the post-#1039 GB10 raw/generic/llama medians and round
+ranges are in [record 191 §3.5](./191-legacy-raw-centered-nibbles.md).
 
 **0.5B f16-KV cross-cell**: Qwen2.5-0.5B Q4_0 with `MINFER_CACHE_TYPE=f16` reads **15 440.8 vs
 29 449.5 = 0.524×**, against the generic control **11 913.2 = 0.405×** (1.30× over generic). The
@@ -135,6 +142,9 @@ was restored and made bitwise by #1039, record 191).
   cross-GPU validation is [#1010](https://github.com/yusiwen/minfer/issues/1010); phase 2 closes
   [#1025](https://github.com/yusiwen/minfer/issues/1025) and completes the
   [#1022](https://github.com/yusiwen/minfer/issues/1022) campaign.
+- **GB10 refresh**: the post-#1039 GB10 Q4_0/Q5_0 `pp2048` cells were re-measured under
+  [#1058](https://github.com/yusiwen/minfer/issues/1058); see
+  [record 191 §3.5](./191-legacy-raw-centered-nibbles.md).
 
 <- [184 · #1022 phase 1: Q5_K raw-decode prefill](./184-q5k-raw-decode.md) ·
 [Index](./index.md) · [#1022](https://github.com/yusiwen/minfer/issues/1022) ·
