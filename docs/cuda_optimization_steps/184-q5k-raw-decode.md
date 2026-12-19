@@ -22,6 +22,12 @@
 > A2000 optional-plane cap and displaces Q6_K planes there, while GB10 confirms the gain at
 > +6.8 % (0.6B) / +2.7 % (7B) over default. Refreshed table, exact accounting, f16-pair check,
 > A2000 evidence and the decision are in §5; ADR-0085 records the admission rule.
+>
+> **Update 2026-12-19 (#1068)**: the 0.5B hidden-896 tail is covered for legacy raw-NB and the Q8_0
+> panel (record [194](./194-05b-tail-raw-nb.md)): GB10 Q4_0 0.9834×, Q4_K_M 0.9571×, Q5_K_M 1.1439×
+> vs llama; A2000 0.8792×/0.8753×/0.9269× (#1074). The cached 0.5B "Q5_K_M" 896-wide tensors are
+> q5_1/q8_0, and Q5_K/Q6_K appear only on `ffn_down` K=4864 (already raw); the §2 0.340× number
+> remains the pre-#1068 measurement. Q5_K half-block tail stays out of scope.
 
 ## 1. Design
 
@@ -131,9 +137,11 @@ cover the on-unless-0 `Q5K_NB` gate and the opt-in `Q5K_DSC` gate.
   not fit alongside the default Q6_K planes (3,431 MiB cap; peak 9,663 → 10,201 MiB; 0.8453× →
   0.8387× llama), while GB10 gains +6.8 %/+2.7 % over default. See §5 and
   [#1031](https://github.com/yusiwen/minfer/issues/1031).
-- Not covered: 0.5B (id 896) remains generic; phase 2 legacy formats landed in
-  [record 185](./185-legacy-raw-decode.md) (all four formats + 7B Q4_0 at parity default-on);
-  cross-GPU validation is
+- Not covered at phase 1: 0.5B (id 896) remained generic; **#1068 (record
+  [194](./194-05b-tail-raw-nb.md))** added the legacy raw-NB and Q8_0 panel tail, so the cached 0.5B
+  896-wide weights now use fast paths; Q5_K non-256 half-block tail remains out of scope; phase 2
+  legacy formats landed in [record 185](./185-legacy-raw-decode.md) (all four formats + 7B Q4_0 at
+  parity default-on); cross-GPU validation is
   [#1010](https://github.com/yusiwen/minfer/issues/1010).
 
 ## 5. #1031 follow-up — consumer-aware W_dsc, memory accounting and default decision (2026-12-19)

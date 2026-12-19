@@ -134,8 +134,12 @@ phase 2; whole 256-k rows, coalesced raw k-tile staging, Q5_1 compact sds for
 two blocks/SM, mode-1/mode-2 producer fusion and skip-write)**. The
 f32-activation kernels cover every type, and decode (nt==1) uses the dp4a MMVQ
 kernels (Q4_K/Q5_K/Q6_K with shape gates). Q5_K/legacy require `id % 32 == 0`
-for the generic/MMVQ path and `id % 256 == 0` for the raw-decode prefills;
-smaller rows (e.g. the 0.5B hidden dim 896) fall back to the generic path.
+for the generic/MMVQ path. Legacy raw-NB and the Q8_0 panel now accept any whole
+32-value block K (`id % 32 == 0`) with zero-padded tail k-tiles (#1068, record
+194), so Qwen2.5-0.5B's hidden 896 uses the fast paths (GB10 Q4_0 0.9834×,
+Q4_K_M 0.9571×, Q5_K_M 1.1439× vs llama; A2000 0.879–0.927×, #1074);
+Q5_K/Q4_K/Q6_K raw-decode still require whole 256-k rows, so a non-256 tensor
+of those types (none in the cached 0.5B files) falls back to generic.
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell

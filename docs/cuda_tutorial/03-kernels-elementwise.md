@@ -65,7 +65,7 @@ family. Here is the map (file and line):
 | Prefill GEMM | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `mmq_nt_kernel` (`mmq_int8.cu:272`) | tiled tensor-core GEMM, f16 or int8 | ch 04 |
 | Attention | `gqa_attn_f32_f16kv` (`attention_decode.cu:18`), `fa_prefill_kv` (`attention_prefill.cu:141`) | GQA attention, flash-style prefill | ch 05 |
 | Fused decode tail | `attn_bias_rope_store_f32` (`kv_store.cu:153`), `attn_rope_store_f32` (`:326`), `attn_rope_store_q8_0` (`:396`) | bias×3 + rope×2 + store×2 in one launch; the `attn_rope_store_*` pair is the no-bias variant | ch 05 |
-| Activation quantize | `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:204`), `rms_norm_quant_f32_t` (`:288`) | f32 activations → q8 blocks for MMQ | ch 04 |
+| Activation quantize | `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:207`), `rms_norm_quant_f32_t` (`:291`) | f32 activations → q8 blocks for MMQ | ch 04 |
 
 Two structural facts the table hides, and both matter for reading:
 
@@ -413,7 +413,7 @@ kernels in a profile:
   **no** dequant at load today.
 - Otherwise `launch_dequant_f16` runs **per call** into a scratch buffer,
   from the f16 prefill GEMM path
-  `prefill_gemm_f16` (`src/cuda/methods.rs:306`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
+  `prefill_gemm_f16` (`src/cuda/methods.rs:310`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
 - Why a cache at all: the two-pass prefill GEMM used to dequantize W on
   *every* call — "288 ms per 7B @2K forward" — because weights are immutable
   after registration, the dequant result is cached per weight pointer
