@@ -7,7 +7,7 @@
 > floor), and the build already emits SASS for sm_70…sm_121 plus a PTX fallback. What *is* device-dependent are
 > the surrounding decisions (KDR selection, the 2-block occupancy outcome), both runtime-selected and unchanged
 > by this record.
-> **Date**: 2025-12-16.
+> **Date**: 2026-12-16.
 
 ## 1. What the change uses
 

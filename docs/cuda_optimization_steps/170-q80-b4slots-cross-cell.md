@@ -4,7 +4,7 @@
 > `pp512` **1.085×**, `pp1024` **1.157×**, `pp2048` **1.074×**, `pp256` **1.006×** (flat — the grid is only
 > 16 blocks there); the **K-quant 7B path unchanged** (0.993×, Q4_K_M pp512), the **native panel-off path**
 > unchanged (1.015×, noise), **decode** unchanged (190.3 → 190.5 tg/s). No regression at any cell.
-> **Date**: 2025-12-16. **Box**: `dgxspark`, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, idle.
 
 ## 1. Qwen3-0.6B Q8_0, prompt length sweep (3 alternating rounds, 2 reps each)
 

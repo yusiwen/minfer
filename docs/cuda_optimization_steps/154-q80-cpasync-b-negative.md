@@ -4,7 +4,7 @@
 > commit/wait before the tile barrier) is bit-identical and **flat**: `pp2048` **15 884 → 15 827 tok/s =
 > 0.9964×** (5 alternating rounds, two binaries). The pre-registered bar was `attn_q` cycles ≤ 777 504 **and**
 > wall ≥ +3 %; the wall is within noise of zero, so the change is **reverted**.
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. What was built
 

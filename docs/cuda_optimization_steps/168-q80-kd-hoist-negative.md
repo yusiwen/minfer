@@ -6,7 +6,7 @@
 > 24 905 728 (+4.6 %)** and cycles **700 034 → 713 247**; walking the A-fragment base pointer per chunk was worse
 > still (25 139 200 instructions, 719 319 cycles). **Reverted.** The "obvious" dead check is not free to remove:
 > `ptxas` re-scheduled the whole loop body differently.
-> **Date**: 2025-12-16. **Box**: `dgxspark`, default configuration, idle.
+> **Date**: 2026-12-16. **Box**: `dgxspark`, default configuration, idle.
 
 ## 1. What was tried
 

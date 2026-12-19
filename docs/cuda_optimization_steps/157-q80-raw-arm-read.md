@@ -4,7 +4,7 @@
 > loads per word, exactly llama.cpp's `get_int_b2`), with and without the plane: **naive mapping 0.9889×**,
 > **k-contiguous mapping 0.9334×**, instructions **+19 %**, sectors **+7 %** — both slower than the padded plane.
 > The plane is not overhead to be removed: it is what the 16-byte copy path buys. Reverted.
-> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. Why it was tried
 

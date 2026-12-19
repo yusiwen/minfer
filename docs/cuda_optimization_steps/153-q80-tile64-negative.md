@@ -5,7 +5,7 @@
 > from 18.95 % to 21.62 % — and the wall goes **down 1.3 %**: `pp2048` **15 784 → 15 573 tok/s = 0.9866×**
 > (5 alternating rounds, same binary). The pre-registered bar was `attn_q` cycles ≤ 777 504 **and** wall ≥ +3 %,
 > so the change is **reverted**. Bit-identical at both tile sizes (`cuda_prefill_mmq_parity`, 8-shape sweep).
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. Why it was worth trying
 

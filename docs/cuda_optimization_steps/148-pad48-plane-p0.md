@@ -6,7 +6,7 @@
 > cannot pass silently. And the project's memory premise is now measured, not argued: against what the engine
 > holds **today** (raw + chunk-major plane, `weight_reg.rs:201`), the padded plane is **−29.4 %** on both
 > cached models — 0.6B `1 219.6 → 860.9 MiB`, 7B `15 446.7 → 10 903.6 MiB`.
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. Why 48 and not 40
 

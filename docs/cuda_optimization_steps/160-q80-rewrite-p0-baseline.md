@@ -7,7 +7,7 @@
 > 7 411 845 L2, 93.76 %, 32 948 224 instructions**. The sectors reproduce record 156 **exactly** (bit-identical
 > counters); cycles and instructions are 3–10 % lower because record 151's `dmin` skip landed *after* 156's
 > capture.
-> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0), idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0), idle.
 
 ## 1. The frozen reference (#977 P0)
 

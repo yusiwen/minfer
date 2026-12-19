@@ -5,7 +5,7 @@
 > bit-identical and moves `pp2048` from **15 335 → 15 810 tok/s**, i.e. the panel arm's gain grows from **1.419×
 > to 1.481×** over the native path, and the engine-to-llama ratio reaches **1.47×** (was 2.17× at the start of
 > #955, 1.52× after P2).
-> **Date**: 2025-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-14. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. The change
 

@@ -5,7 +5,7 @@
 > `pp512` **15 634 → 15 735 tok/s = 1.0065×**, and the `pp2048` control moved by the same amount
 > (**1.0069×**) although it keeps the 128-row tile — i.e. **±0.7 % is the measurement's noise floor here**, and
 > neither number clears the +3 % bar. Reverted.
-> **Date**: 2025-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-15. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. The hypothesis
 

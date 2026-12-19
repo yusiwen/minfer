@@ -7,7 +7,7 @@
 > a per-chunk f16→f32 conversion of the A scale**: IMAD +1.39 M, LOP3 +1.22 M, HADD2 +1.06 M, IADD3 +0.86 M,
 > ISETP +0.80 M, partly offset by fewer shared/global loads and address adds (LDS −0.72 M, LEA −0.51 M,
 > LDG −0.44 M, IADD −0.42 M).
-> **Date**: 2025-12-15. **Box**: `dgxspark`, llama.cpp build `ca3d5a3e1`, default configuration.
+> **Date**: 2026-12-15. **Box**: `dgxspark`, llama.cpp build `ca3d5a3e1`, default configuration.
 
 ## 1. Method
 

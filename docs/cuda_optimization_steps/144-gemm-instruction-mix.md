@@ -5,7 +5,7 @@
 > LSU 25.5 %, **tensor (mma) 2.4 %**, branches 2.4 %, address-unit 1.8 %. The occupancy limits are **registers
 > 4 blocks** and **shared memory 4 blocks** (warps 6, blocks 24), so the four resident blocks are register-bound
 > — and `__launch_bounds__(256, 5)` is a one-line experiment against the only lever that ever paid.
-> **Date**: 2025-12-12. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
+> **Date**: 2026-12-12. **Box**: `dgxspark` (aarch64, GB10 sm_121, driver 580.178.04, CUDA 13.0), idle.
 
 ## 1. The mix (`attn_q`, one launch, `ncu --metrics smsp__inst_executed_pipe_*`)
 
