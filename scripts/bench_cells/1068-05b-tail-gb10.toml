@@ -1,0 +1,220 @@
+# #1068 — 0.5B non-256 tail on GB10 (Qwen2.5-0.5B, hidden 896, f16 KV).
+#
+# Three cells: Q4_0 (6 legacy q4_0 + 1 raw q4_0 ffn_down per layer), Q4_K_M
+# (q5_0 tail + q4_K/q6_K down, q8_0 attn_v on half the layers), Q5_K_M (q5_1
+# tail + q5_K/q6_K down, q8_0 attn_v on half the layers). Arms: aligned
+# llama.cpp (`ca3d5a3e1`), current minfer (default), and an all-generic control
+# (`MINFER_MMQ_RAW=0`, which disables Q4_K/Q5_K/Q6_K and legacy raw-NB).
+#
+# `minfer_n = 0` matches record 185's prefill-only protocol; both minfer arms
+# use f16 KV as in records 184/185/186/191. Pre-registered bar: current/llama
+# >= 0.95 per cell (run without --strict-bars so a miss is recorded).
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1068-05b-tail-gb10.toml \
+#     --out /tmp/bench-1068 --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --binary minfer_current=/path/to/minfer \
+#     --cuda-home /usr/local/cuda-13.0
+
+[run]
+name = "dgxspark-1068-05b-tail"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 900
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+
+[models."qwen2.5-0.5b-q4_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf"
+sha256 = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-0.5b-q5_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q5_k_m.gguf"
+sha256 = "041474553fcabfc2a2d67903f9d2c2e50bd92528e670da4f33b5d0ce6e59fd55"
+
+[[cell]]
+name = "gb10-05b-q4_0-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "llama", min_ratio = 0.95, issue = "#1068" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[cell]]
+name = "gb10-05b-q4_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "llama", min_ratio = 0.95, issue = "#1068" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[cell]]
+name = "gb10-05b-q5_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "llama", min_ratio = 0.95, issue = "#1068" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+
+# --- greedy identity: default tail-extended path vs the all-generic control ---
+
+[[identity]]
+name = "gb10-05b-q4_0-134x20-identity"
+model = "qwen2.5-0.5b-q4_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[identity]]
+name = "gb10-05b-q4_k_m-134x20-identity"
+model = "qwen2.5-0.5b-q4_k_m"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[identity]]
+name = "gb10-05b-q5_k_m-134x20-identity"
+model = "qwen2.5-0.5b-q5_k_m"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"

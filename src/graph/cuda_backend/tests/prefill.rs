@@ -564,6 +564,155 @@ fn cuda_prefill_mmq_parity() {
             }
         }
     }
+
+    // #1068: non-256 tail shapes (whole 32-value blocks, KDR=8 k-tiles).
+    // Q8_0's panel arm and the four legacy raw-NB arms must cover these;
+    // K-quant types keep the whole-256 gate and are not part of this loop.
+    // 896 = 28 blocks (three full 8-block k-tiles + a 4-block tail), 288 = 9
+    // blocks (one full + a 1-block tail), 640 = 20 blocks (two full + 4).
+    for (od, id, nt) in [
+        (70usize, 896usize, 33usize),
+        (128usize, 896usize, 70usize),
+        (70usize, 288usize, 33usize),
+        (128usize, 640usize, 70usize),
+    ] {
+        let xs: Vec<f32> = (0..id * nt)
+            .map(|_| (rnd() % 2000) as f32 / 1000.0 - 1.0)
+            .collect();
+        let mut mk =
+            |nbytes: usize| -> Vec<u8> { (0..nbytes).map(|_| (rnd() & 0xFF) as u8).collect() };
+        let xb = cb.alloc_buffer(id * nt);
+        let out = cb.alloc_buffer(od * nt);
+        cb.write_host(xb, &xs).unwrap();
+        let (xptr, optr) = (cb.ptr_of(xb).unwrap(), cb.ptr_of(out).unwrap());
+        let dbytes = |v: f32| half::f16::from_f32(v).to_le_bytes();
+
+        let mut wq80 = mk(od * (id / 32) * 34);
+        let mut wq40 = mk(od * (id / 32) * 18);
+        let mut wq41 = mk(od * (id / 32) * 20);
+        let mut wq50 = mk(od * (id / 32) * 22);
+        let mut wq51 = mk(od * (id / 32) * 24);
+        for g in 0..od * (id / 32) {
+            let set = |w: &mut [u8], base: usize, off: usize, v: f32| {
+                let db = dbytes(v);
+                w[base + off] = db[0];
+                w[base + off + 1] = db[1];
+            };
+            set(&mut wq80, g * 34, 0, 0.01);
+            set(&mut wq40, g * 18, 0, 0.05);
+            set(&mut wq41, g * 20, 0, 0.05);
+            set(&mut wq41, g * 20, 2, 0.1);
+            set(&mut wq50, g * 22, 0, 0.05);
+            set(&mut wq51, g * 24, 0, 0.05);
+            set(&mut wq51, g * 24, 2, 0.1);
+        }
+
+        let tag = format!("{id}x{od}");
+        let n80raw = format!("tail_w80_raw_{tag}");
+        let n80pad = format!("tail_w80_pad_{tag}");
+        state.register_weight(&n80raw, &wq80);
+        state.register_weight(&n80pad, &wq80);
+        state.register_weight_q80_pad48(&n80pad, &wq80, od, id);
+
+        // Q8_0: the default dispatch must take the pad48 panel arm on the
+        // tail shape, and it must remain bit-identical to the generic arm.
+        crate::testfail::reset_checked();
+        let wptr80raw = state.get_weight_ptr(&n80raw).unwrap();
+        state
+            .prefill_mmq(
+                wptr80raw,
+                TensorType::Q8_0,
+                xptr,
+                optr,
+                od,
+                id,
+                nt,
+                false,
+                1,
+            )
+            .unwrap();
+        cb.synchronize();
+        let got80raw = cb.copy_to_host(out).unwrap();
+        let want80 = reference(TensorType::Q8_0, &wq80, &xs, od, id, nt, false);
+        assert_close(&format!("{n80raw}_generic"), &got80raw, &want80, 1e-3);
+        crate::testfail::reset_checked();
+        let wptr80pad = state.get_weight_ptr(&n80pad).unwrap();
+        state
+            .prefill_mmq(
+                wptr80pad,
+                TensorType::Q8_0,
+                xptr,
+                optr,
+                od,
+                id,
+                nt,
+                false,
+                1,
+            )
+            .unwrap();
+        cb.synchronize();
+        let got80pad = cb.copy_to_host(out).unwrap();
+        assert_close(&format!("{n80pad}_panel"), &got80pad, &want80, 1e-3);
+        assert!(
+            crate::testfail::checked("cuda_mmq_q80_panel") > 0,
+            "q8_0 panel path did not run on the tail shape {tag}"
+        );
+        for (a, b) in got80pad.iter().zip(&got80raw) {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "{n80pad} differs from raw at {a} vs {b}"
+            );
+        }
+
+        // Legacy raw-NB vs generic on the same tail shapes: raw must run and
+        // stay bit-identical to generic (the #1039 arithmetic contract).
+        for (label, ttype, bytes) in [
+            ("q4_0", TensorType::Q4_0, &wq40),
+            ("q4_1", TensorType::Q4_1, &wq41),
+            ("q5_0", TensorType::Q5_0, &wq50),
+            ("q5_1", TensorType::Q5_1, &wq51),
+        ] {
+            let name = format!("tail_w{label}_{tag}");
+            state.register_weight(&name, bytes);
+            let wptr = state.get_weight_ptr(&name).unwrap();
+            let want = reference(ttype, bytes, &xs, od, id, nt, false);
+            crate::testfail::reset_checked();
+            let got_gen = crate::config::with_config(generic_legacy_cfg.clone(), || {
+                state
+                    .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, false, 1)
+                    .unwrap();
+                cb.synchronize();
+                cb.copy_to_host(out).unwrap()
+            });
+            assert_close(&format!("{name}_generic"), &got_gen, &want, 1e-3);
+            crate::testfail::reset_checked();
+            let got_raw = crate::config::with_config(raw_legacy_cfg.clone(), || {
+                state
+                    .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, false, 1)
+                    .unwrap();
+                cb.synchronize();
+                cb.copy_to_host(out).unwrap()
+            });
+            assert_close(&format!("{name}_raw_nb_legacy"), &got_raw, &want, 1e-3);
+            assert!(
+                crate::testfail::checked("cuda_mmq_raw_nb_bt_legacy") > 0,
+                "legacy raw-NB path did not run on the tail shape {tag} ({label})"
+            );
+            if let Some((i, (a, b))) = got_raw
+                .iter()
+                .zip(&got_gen)
+                .enumerate()
+                .find(|(_, (a, b))| a.to_bits() != b.to_bits())
+            {
+                panic!(
+                    "{name} tail raw differs from generic at {i}: raw {a:?} (0x{:08x}) vs generic {b:?} (0x{:08x})",
+                    a.to_bits(),
+                    b.to_bits()
+                );
+            }
+        }
+    }
 }
 // 8c: prefill Q4_0 matmul (nt > 1, id <= 8192) routes through the
 // Q8_0-activation GEMM. The reference builds the SAME Q8_0 activation

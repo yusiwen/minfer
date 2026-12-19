@@ -57,7 +57,10 @@ impl CudaState {
     /// last MMQ A (consecutive, same (src,nt,id)) is not already there. A
     /// cache hit therefore skips the prepass launch entirely — the caller
     /// still feeds the returned pointers to the GEMM, which is byte-identical
-    /// (quantize depends only on x/nt/id, not the weight type).
+    /// (quantize depends only on x/nt/id, not the weight type). #1068: the
+    /// planes are padded to whole 8-chunk k-tiles (zero tail) so a non-256
+    /// tail shape's bulk A staging stays in bounds; for whole-256 shapes
+    /// nchunk_pad == nchunk and the layout is unchanged.
     unsafe fn mmq_quantize_transposed(
         &self,
         x: *const f32,
@@ -67,8 +70,9 @@ impl CudaState {
         ntb: i32,
         stream: *mut std::ffi::c_void,
     ) -> (usize, usize) {
-        let need_qa8 = (ntb as usize) * (id as usize / 32) * 2048;
-        let need_sda = (ntb as usize) * (id as usize / 32) * 256;
+        let nchunk_pad = (((id as usize / 32) + 7) & !7) as usize;
+        let need_qa8 = (ntb as usize) * nchunk_pad * 2048;
+        let need_sda = (ntb as usize) * nchunk_pad * 256;
         let key = (x as usize, nt as usize, id as usize);
         let mut map = self.mmq_cache.lock().unwrap();
         let cache = map.entry(current_stream_key()).or_default();
