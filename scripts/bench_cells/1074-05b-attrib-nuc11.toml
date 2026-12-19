@@ -1,0 +1,217 @@
+# #1074 — 0.5B non-256 tail attribution on the 12 GB A2000 (nuc11).
+#
+# Separates the #1068 gains into their parts for Qwen2.5-0.5B (f16 KV,
+# pp2048, 5 strict alternating rounds):
+#   pre      pre-#1068 master 4ffc4bd (whole-256 gates only)
+#   current  #1068 default (P1 legacy raw-NB tail + P2 Q8_0 panel tail)
+#   p1only   current + MINFER_MMQ_Q80_PAD48=0 (legacy tail only)
+#   p2only   current + MINFER_MMQ_RAW=0 (Q8_0 panel tail only; raw-NB off)
+#   generic  current + both off (all-generic control)
+#   llama    aligned llama.cpp ca3d5a3e1
+# Pre-registered bar: current/llama >= 0.95 per cell (run without
+# --strict-bars so a miss is recorded).
+#
+# Run from the repository root on nuc11:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1074-05b-attrib-nuc11.toml \
+#     --out /tmp/bench-1074-a2000 --gpu GPU-<A2000-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary llama=$HOME/nuc11-1010/bin/llama-bench-ca3d5a3e1/llama-bench \
+#     --binary minfer_pre=$HOME/nuc11-1031/bin/minfer-pre-4ffc4bd \
+#     --binary minfer_current=$HOME/nuc11-1031/bin/minfer-1068-45cf462 \
+#     --cuda-home /usr/local/cuda-12.8
+
+[run]
+name = "nuc11-1074-05b-attrib"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 900
+
+[binaries]
+minfer_pre = "./target/release/minfer"
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+
+[models."qwen2.5-0.5b-q4_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf"
+sha256 = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-0.5b-q5_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q5_k_m.gguf"
+sha256 = "041474553fcabfc2a2d67903f9d2c2e50bd92528e670da4f33b5d0ce6e59fd55"
+
+[[cell]]
+name = "a2000-05b-q4_0-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "llama", min_ratio = 0.95, issue = "#1074" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "pre"
+kind = "minfer"
+binary = "minfer_pre"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "p1only"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_Q80_PAD48 = "0"
+
+[[cell.arm]]
+label = "p2only"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+MINFER_MMQ_Q80_PAD48 = "0"
+
+[[cell]]
+name = "a2000-05b-q4_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "llama", min_ratio = 0.95, issue = "#1074" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "pre"
+kind = "minfer"
+binary = "minfer_pre"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "p1only"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_Q80_PAD48 = "0"
+
+[[cell.arm]]
+label = "p2only"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+MINFER_MMQ_Q80_PAD48 = "0"
+
+[[cell]]
+name = "a2000-05b-q5_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "current", base = "llama", min_ratio = 0.95, issue = "#1074" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "pre"
+kind = "minfer"
+binary = "minfer_pre"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "current"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "p1only"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_Q80_PAD48 = "0"
+
+[[cell.arm]]
+label = "p2only"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_RAW = "0"
+MINFER_MMQ_Q80_PAD48 = "0"

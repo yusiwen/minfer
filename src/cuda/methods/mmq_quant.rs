@@ -17,6 +17,7 @@ extern "C" {
         eps: f32,
         n: i32,
         nchunk: i32,
+        nchunk_pad: i32,
         ntb: i32,
         stream: *mut std::ffi::c_void,
     );
@@ -29,6 +30,7 @@ extern "C" {
         dim: i32,
         nt: i32,
         nchunk: i32,
+        nchunk_pad: i32,
         ntb: i32,
         stream: *mut std::ffi::c_void,
     );
@@ -270,9 +272,10 @@ impl CudaState {
     /// pointer — the following matmul group's `prefill_mmq` hits the cache
     /// and skips its quantize launch. `n` rows × `d` dims; the caller gates
     /// on n >= 16 (prefill_mmq territory; decode/capture paths keep the
-    /// unfused pair) and d % 256 == 0 (the transposed GEMM's nchunk % 8
-    /// requirement). Plane scratch sizes match `mmq_quantize_transposed`'s
-    /// exactly so the hit validation's get_or_grow returns the same pointer.
+    /// unfused pair) and d % 32 == 0 (legacy raw-NB tail; whole-256 shapes
+    /// keep nchunk_pad == nchunk). Plane scratch sizes match
+    /// `mmq_quantize_transposed`'s exactly so the hit validation's
+    /// get_or_grow returns the same pointer.
     /// Err = plane OOM (caller falls back to the unfused pair).
     pub fn rms_norm_quant(
         &self,
@@ -284,9 +287,10 @@ impl CudaState {
         eps: f32,
     ) -> Result<(), String> {
         let nchunk = d / 32;
+        let nchunk_pad = (nchunk + 7) & !7;
         let ntb = n.div_ceil(64);
-        let qa8 = Self::get_or_grow(&self.buf_qa8_t, ntb * nchunk * 2048);
-        let sda = Self::get_or_grow(&self.buf_sda_t, ntb * nchunk * 256);
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, ntb * nchunk_pad * 2048);
+        let sda = Self::get_or_grow(&self.buf_sda_t, ntb * nchunk_pad * 256);
         if qa8.is_null() || sda.is_null() {
             return Err("cuda: rms_norm_quant plane OOM".to_string());
         }
@@ -302,10 +306,12 @@ impl CudaState {
                 eps,
                 n as i32,
                 nchunk as i32,
+                nchunk_pad as i32,
                 ntb as i32,
                 stream,
             );
         }
+        crate::testfail::note_checked("cuda_mmq_a_fuse_rms");
         self.record_mmq_cache_transposed(y as usize, n, d, qa8 as usize, sda as usize, false);
         Ok(())
     }
@@ -323,9 +329,10 @@ impl CudaState {
         nt: usize,
     ) -> Result<(), String> {
         let nchunk = dim / 32;
+        let nchunk_pad = (nchunk + 7) & !7;
         let ntb = nt.div_ceil(64);
-        let qa8 = Self::get_or_grow(&self.buf_qa8_t, ntb * nchunk * 2048);
-        let sda = Self::get_or_grow(&self.buf_sda_t, ntb * nchunk * 256);
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, ntb * nchunk_pad * 2048);
+        let sda = Self::get_or_grow(&self.buf_sda_t, ntb * nchunk_pad * 256);
         if qa8.is_null() || sda.is_null() {
             return Err("cuda: swiglu_quant plane OOM".to_string());
         }
@@ -340,10 +347,12 @@ impl CudaState {
                 dim as i32,
                 nt as i32,
                 nchunk as i32,
+                nchunk_pad as i32,
                 ntb as i32,
                 stream,
             );
         }
+        crate::testfail::note_checked("cuda_mmq_a_fuse_swiglu");
         self.record_mmq_cache_transposed(dst as usize, nt, dim, qa8 as usize, sda as usize, false);
         Ok(())
     }

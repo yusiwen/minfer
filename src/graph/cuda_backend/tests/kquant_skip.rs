@@ -599,6 +599,8 @@ fn kquant_kd4_prefill_falls_back_to_mode1_without_dead_write_refusal() {
 /// pure legacy RMSNorm -> MatMul graph must select mode 2, leave the producer
 /// f32 output untouched, run the legacy raw kernel with a bit-identical
 /// result to the mode-1 control, and reject ineligible shapes/flag-off.
+/// #1074: a whole-32-value-block tail shape (896) is mode-1 fused (never
+/// mode 2) with a padded A plane, and matches the unfused control bitwise.
 #[test]
 fn legacy_skip_map_and_mode2_execution_match_mode1() {
     let Some(mut cb) = pool() else {
@@ -675,7 +677,7 @@ fn legacy_skip_map_and_mode2_execution_match_mode1() {
     cb.write_host(out, &out_e).unwrap();
     cb.state.clear_mmq_cache();
     crate::testfail::reset_checked();
-    crate::config::with_config(cfg2, || {
+    crate::config::with_config(cfg2.clone(), || {
         cb.exec_ids(&g.nodes[rn], &[xb], mid, None)?;
         cb.exec_ids(&g.nodes[m], &[mid], out, None)
     })
@@ -701,7 +703,7 @@ fn legacy_skip_map_and_mode2_execution_match_mode1() {
     cb.write_host(mid, &e).unwrap();
     cb.write_host(out, &out_e).unwrap();
     cb.state.clear_mmq_cache();
-    crate::config::with_config(cfg1, || {
+    crate::config::with_config(cfg1.clone(), || {
         cb.exec_ids(&g.nodes[rn], &[xb], mid, None)?;
         cb.exec_ids(&g.nodes[m], &[mid], out, None)
     })
@@ -718,25 +720,170 @@ fn legacy_skip_map_and_mode2_execution_match_mode1() {
         "legacy mode 1 and mode 2 must produce bit-identical output"
     );
 
-    // Ineligible input dimension: the raw-NB gate requires whole 256-k rows.
-    register_kweight(&cb, "leg_skip_bad", 128, od, TensorType::Q4_0);
-    let nw2 = norm_tensor("leg_skip_bad_norm", 128);
-    register_norm_weight(&cb, &nw2.name, 128);
+    // Ineligible input dimension: the legacy raw-NB gate requires whole
+    // 32-value blocks; 112 is not a multiple of 32.
+    register_kweight(&cb, "leg_skip_bad", 112, od, TensorType::Q4_0);
+    let nw2 = norm_tensor("leg_skip_bad_norm", 112);
+    register_norm_weight(&cb, &nw2.name, 112);
     let mut b = GraphBuilder::new();
-    let xb2 = b.input("leg_skip_bad_x", [128, nt, 1, 1], DType::F32);
+    let xb2 = b.input("leg_skip_bad_x", [112, nt, 1, 1], DType::F32);
     let rn2 = b.rms_norm(xb2, Some(&nw2), 1e-6);
     let m2 = b.matmul(
         rn2,
-        &kweight("leg_skip_bad", 128, od, TensorType::Q4_0),
+        &kweight("leg_skip_bad", 112, od, TensorType::Q4_0),
         None,
     );
     b.output(m2);
     let mut g2 = b.build();
     cuda_nodes(&mut g2, &[rn2, m2]);
-    crate::config::with_config(cfg, || cb.set_fused_a_map(&g2));
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g2));
     assert!(
         !cb.fused_a_ok(rn2),
-        "id=128 must not enter the raw-NB window"
+        "id=112 must not enter the raw-NB window"
     );
     assert!(!cb.fused_a_kquant_skip_ok(rn2));
+
+    // #1074: tail shapes (hidden 896) now enter the mode-1 legacy fused map.
+    // The producer writes the padded nchunk_pad plane; mode 2 stays off
+    // because the skip-window/weight gates remain whole-256. Output must be
+    // bit-identical to the unfused mode-0 control.
+    let td = 896usize;
+    register_kweight(&cb, "leg_tail_q40", td, od, TensorType::Q4_0);
+    let nw3 = norm_tensor("leg_tail_norm", td);
+    register_norm_weight(&cb, &nw3.name, td);
+    let mut b3 = GraphBuilder::new();
+    let x3 = b3.input("leg_tail_x", [td, nt, 1, 1], DType::F32);
+    let rn3 = b3.rms_norm(x3, Some(&nw3), 1e-6);
+    let m3 = b3.matmul(
+        rn3,
+        &kweight("leg_tail_q40", td, od, TensorType::Q4_0),
+        None,
+    );
+    b3.output(m3);
+    let mut g3 = b3.build();
+    cuda_nodes(&mut g3, &[rn3, m3]);
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g3));
+    assert!(cb.fused_a_ok(rn3), "id=896 must enter the mode-1 fused map");
+    assert!(
+        !cb.fused_a_kquant_skip_ok(rn3),
+        "id=896 must stay out of the mode-2 skip window"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg2.clone(), || cb.kquant_producer_mode(rn3)),
+        1,
+        "id=896 with mode 2 requested must degrade to mode 1"
+    );
+    let xb3 = cb.alloc_buffer(td * nt);
+    let mid3 = cb.alloc_buffer(td * nt);
+    let out3 = cb.alloc_buffer(od * nt);
+    let e3 = sentinel(td * nt);
+    let out_e3 = sentinel(od * nt);
+    let xs3: Vec<f32> = (0..td * nt)
+        .map(|i| ((i * 29) % 17) as f32 / 4.0 - 2.0)
+        .collect();
+    cb.write_host(xb3, &xs3).unwrap();
+
+    cb.write_host(mid3, &e3).unwrap();
+    cb.write_host(out3, &out_e3).unwrap();
+    cb.state.clear_mmq_cache();
+    crate::testfail::reset_checked();
+    crate::config::with_config(cfg2.clone(), || {
+        cb.exec_ids(&g3.nodes[rn3], &[xb3], mid3, None)?;
+        cb.exec_ids(&g3.nodes[m3], &[mid3], out3, None)
+    })
+    .unwrap();
+    cb.synchronize();
+    let mid3_fused = cb.copy_to_host(mid3).unwrap();
+    let out3_fused = cb.copy_to_host(out3).unwrap();
+    assert!(
+        !same_bits(&mid3_fused, &e3),
+        "id=896 mode 1 must write the f32 producer output"
+    );
+    assert!(
+        crate::testfail::checked("cuda_mmq_a_fuse_rms") > 0,
+        "id=896 fused RMSNorm producer did not run"
+    );
+    assert!(
+        crate::testfail::checked("cuda_mmq_raw_nb_bt_legacy") > 0,
+        "id=896 legacy raw-NB kernel did not run"
+    );
+
+    // Unfused mode-0 control on the same tail graph (standalone prepass).
+    let mut cfg0 = cfg.clone();
+    cfg0.mmq_a_fuse = 0;
+    cb.write_host(mid3, &e3).unwrap();
+    cb.write_host(out3, &out_e3).unwrap();
+    cb.state.clear_mmq_cache();
+    crate::config::with_config(cfg0, || {
+        cb.exec_ids(&g3.nodes[rn3], &[xb3], mid3, None)?;
+        cb.exec_ids(&g3.nodes[m3], &[mid3], out3, None)
+    })
+    .unwrap();
+    cb.synchronize();
+    let out3_unfused = cb.copy_to_host(out3).unwrap();
+    assert!(
+        same_bits(&out3_fused, &out3_unfused),
+        "id=896 fused and unfused legacy raw-NB outputs must be bit-identical"
+    );
+
+    // SwiGLU tail producer: the same padded plane rule; compare with unfused.
+    register_kweight(&cb, "leg_tail_sw_q40", td, od, TensorType::Q4_0);
+    let mut b4 = GraphBuilder::new();
+    let gate4 = b4.input("leg_tail_gate", [td, nt, 1, 1], DType::F32);
+    let up4 = b4.input("leg_tail_up", [td, nt, 1, 1], DType::F32);
+    let sw4 = b4.swiglu(gate4, up4);
+    let m4 = b4.matmul(
+        sw4,
+        &kweight("leg_tail_sw_q40", td, od, TensorType::Q4_0),
+        None,
+    );
+    b4.output(m4);
+    let mut g4 = b4.build();
+    cuda_nodes(&mut g4, &[sw4, m4]);
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g4));
+    assert!(cb.fused_a_ok(sw4), "id=896 SwiGLU must enter the fused map");
+    assert!(!cb.fused_a_q80_ok(sw4));
+    let gb4 = cb.alloc_buffer(td * nt);
+    let ub4 = cb.alloc_buffer(td * nt);
+    let mid4 = cb.alloc_buffer(td * nt);
+    let out4 = cb.alloc_buffer(od * nt);
+    let gs4: Vec<f32> = (0..td * nt)
+        .map(|i| ((i * 13) % 23) as f32 / 5.0 - 2.1)
+        .collect();
+    let us4: Vec<f32> = (0..td * nt)
+        .map(|i| ((i * 7) % 17) as f32 / 6.0 - 1.2)
+        .collect();
+    cb.write_host(gb4, &gs4).unwrap();
+    cb.write_host(ub4, &us4).unwrap();
+    cb.write_host(mid4, &e3).unwrap();
+    cb.write_host(out4, &out_e3).unwrap();
+    cb.state.clear_mmq_cache();
+    crate::testfail::reset_checked();
+    crate::config::with_config(cfg2.clone(), || {
+        cb.exec_ids(&g4.nodes[sw4], &[gb4, ub4], mid4, None)?;
+        cb.exec_ids(&g4.nodes[m4], &[mid4], out4, None)
+    })
+    .unwrap();
+    cb.synchronize();
+    let out4_fused = cb.copy_to_host(out4).unwrap();
+    assert!(
+        crate::testfail::checked("cuda_mmq_a_fuse_swiglu") > 0,
+        "id=896 fused SwiGLU producer did not run"
+    );
+    let mut cfg0b = cfg.clone();
+    cfg0b.mmq_a_fuse = 0;
+    cb.write_host(mid4, &e3).unwrap();
+    cb.write_host(out4, &out_e3).unwrap();
+    cb.state.clear_mmq_cache();
+    crate::config::with_config(cfg0b, || {
+        cb.exec_ids(&g4.nodes[sw4], &[gb4, ub4], mid4, None)?;
+        cb.exec_ids(&g4.nodes[m4], &[mid4], out4, None)
+    })
+    .unwrap();
+    cb.synchronize();
+    let out4_unfused = cb.copy_to_host(out4).unwrap();
+    assert!(
+        same_bits(&out4_fused, &out4_unfused),
+        "id=896 fused and unfused legacy SwiGLU outputs must be bit-identical"
+    );
 }
