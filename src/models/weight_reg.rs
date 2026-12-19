@@ -46,6 +46,53 @@ pub(crate) enum CudaWeightReg {
     Q6kPadded,
 }
 
+/// #1031: is this tensor a **MatMul consumer** for the Q5_K `W_dsc` plane?
+///
+/// Only a MatMul reads the plane: the raw-NB kernel looks it up by the weight's
+/// device pointer. A separate `output.weight` means `token_embd.weight` serves
+/// only the embedding lookup; with tied embeddings (no `output.weight`) the same
+/// tensor is also the lm_head MatMul input, so its plane is consumed and kept.
+/// Every other tensor is assumed to be a MatMul weight; the Q5_K type gate still
+/// keeps norms, biases and non-Q5_K data out.
+pub(crate) fn q5k_matmul_consumer(tensor_name: &str, has_separate_output: bool) -> bool {
+    if tensor_name == "token_embd.weight" {
+        !has_separate_output
+    } else {
+        true
+    }
+}
+
+/// #1031: the consumer-aware Q5_K `W_dsc` admission rule.
+///
+/// The plane is useful only for a Q5_K MatMul weight on an MMQ-capable device.
+/// The type gate is load-bearing: Q5_0 has the same bytes-per-element ratio as
+/// Q5_K (22 B / 32 values == 176 B / 256 values), so only the type check can
+/// refuse a same-length Q5_0 payload. The payload check is exact equality, the
+/// same rule as the q4_K plane (ADR-0035), and `id % 256 == 0` / `od % 2 == 0`
+/// are the raw kernel's whole-block and row-pair staging requirements.
+///
+/// `gates_on` carries the config gates (`MINFER_MMQ_Q5K_DSC` and its raw-NB
+/// companions) and the resolved device's MMQ availability, so a Turing card
+/// never builds a plane its raw-NB kernel cannot read. The decision is pure so
+/// the CPU CI job exercises it without a GPU.
+pub(crate) fn q5k_dsc_plane_admitted(
+    ttype: TensorType,
+    payload_bytes: usize,
+    od: usize,
+    id: usize,
+    gates_on: bool,
+    matmul_consumer: bool,
+) -> bool {
+    ttype == TensorType::Q5_K
+        && gates_on
+        && matmul_consumer
+        && od > 0
+        && id > 0
+        && id % 256 == 0
+        && od % 2 == 0
+        && payload_bytes == od.saturating_mul(id / 256).saturating_mul(176)
+}
+
 /// The shared CUDA weight-registration decision.
 ///
 /// * `ttype` — the tensor's GGUF type.
@@ -164,6 +211,7 @@ pub(crate) fn register_cuda_weight(
     data: &[u8],
     shape: &[i64; 4],
     rank: usize,
+    matmul_consumer: bool,
 ) {
     // #171: the weight registrar is a failure-injection chokepoint
     // (`MINFER_TEST_CALL_FAIL=register_weight`) and an observable site. A `()`
@@ -178,9 +226,16 @@ pub(crate) fn register_cuda_weight(
     // thread-local, so a registration may run while another engine captures on its
     // own stream. `register_cuda_weight`'s panic channel above is unchanged.
     let (id, od) = (shape[0] as usize, shape[1] as usize);
-    let dsc_gates_on = crate::config::get().mmq_raw_nb
-        && crate::config::get().mmq_a_transpose
-        && crate::config::get().mmq_q4k_dsc;
+    let cfg = crate::config::get();
+    let dsc_gates_on = cfg.mmq_raw_nb && cfg.mmq_a_transpose && cfg.mmq_q4k_dsc;
+    // #1031: the Q5_K W_dsc gates include the resolved device's MMQ availability:
+    // a device that cannot run the raw-NB kernel (e.g. Turing/sm_75) must not
+    // pay for a plane no kernel reads.
+    let q5k_dsc_gates_on = cfg.mmq_q5k_nb
+        && cfg.mmq_q5k_dsc
+        && cfg.mmq_raw_nb
+        && cfg.mmq_a_transpose
+        && cuda.mmq_active();
     match cuda_weight_reg(ttype, rank, data.len(), od, id, dsc_gates_on) {
         CudaWeightReg::None => {}
         CudaWeightReg::Q6kPadded => {
@@ -207,18 +262,12 @@ pub(crate) fn register_cuda_weight(
             if q4k_dsc {
                 cuda.register_weight_q4k_dsc(reg_name, data, od, id);
             }
-            // #1022 phase 1: the same r59 W_dsc plane for raw Q5_K weights
-            // (Q5_K raw-NB kernel, opt-in `MINFER_MMQ_Q5K_DSC`). The plane is
-            // useful only when the Q5_K raw arm is enabled; its payload is
-            // exactly od * (id/256) * 176 bytes (the 176-byte Q5_K block).
-            if ttype == TensorType::Q5_K
-                && crate::config::get().mmq_q5k_nb
-                && crate::config::get().mmq_q5k_dsc
-                && crate::config::get().mmq_raw_nb
-                && crate::config::get().mmq_a_transpose
-                && od % 2 == 0
-                && id % 256 == 0
-                && data.len() == od * (id / 256) * 176
+            // #1022 phase 1 + #1031: the same r59 W_dsc plane for raw Q5_K
+            // MatMul weights, under the consumer-aware admission rule. A
+            // separate output.weight makes token_embd embedding-only; tied
+            // embeddings keep its plane for lm_head. The Q5_K raw-NB kernel
+            // remains the plane's only consumer.
+            if q5k_dsc_plane_admitted(ttype, data.len(), od, id, q5k_dsc_gates_on, matmul_consumer)
             {
                 cuda.register_weight_q5k_dsc(reg_name, data, od, id);
             }
