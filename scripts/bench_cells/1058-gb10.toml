@@ -1,0 +1,183 @@
+# GB10 refresh for #1058: re-run record 185's legacy Q4_0/Q5_0 pp2048 cells and
+# the 0.5B Q4_0 f16-KV cross-cell on the tree that carries #1039 (Q4_0/Q5_0 raw-NB
+# nibbles centered like generic). Three arms per cell: the aligned llama.cpp
+# campaign build `ca3d5a3e1`, the default raw-NB path, and the generic legacy path
+# (`MINFER_MMQ_LEGACY_NB=0`). `minfer_n = 0` matches record 185's prefill-only
+# protocol; the harness default for a prefill cell is `-n 8`.
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py preflight \
+#     --config scripts/bench_cells/1058-gb10.toml --out /tmp/bench-1058 \
+#     --gpu GPU-<GB10-UUID> --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary llama=/path/to/llama-bench \
+#     --binary minfer_current=/path/to/minfer
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1058-gb10.toml --out /tmp/bench-1058 \
+#     --gpu GPU-<GB10-UUID> --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary llama=/path/to/llama-bench \
+#     --binary minfer_current=/path/to/minfer
+
+[run]
+name = "dgxspark-1058-legacy-raw"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+
+# --- models (same-cell variants from record 183; hashes match 1010-nuc11.toml) ---
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+[models."qwen3-0.6b-q5_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_0.gguf"
+sha256 = "c1e8ed1bc60b24e4468fc275bdfffd85351bc124cc13f052445aafa3d0b38252"
+
+[models."qwen2.5-0.5b-q4_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf"
+sha256 = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+
+
+# --- pp2048 legacy cells: llama.cpp / default raw-NB / generic ---
+
+[[cell]]
+name = "gb10-06b-q4_0-pp2048"
+model = "qwen3-0.6b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "raw"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_LEGACY_NB = "0"
+
+[[cell]]
+name = "gb10-06b-q5_0-pp2048"
+model = "qwen3-0.6b-q5_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "raw"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_LEGACY_NB = "0"
+
+[[cell]]
+name = "gb10-05b-q4_0-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "raw"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_LEGACY_NB = "0"
+
+
+# --- greedy identity sanity: default raw-NB vs generic, 134-token prompt ---
+
+[[identity]]
+name = "gb10-06b-q4_0-134x20-identity"
+model = "qwen3-0.6b-q4_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "raw"
+kind = "minfer"
+binary = "minfer_current"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_LEGACY_NB = "0"
+
+[[identity]]
+name = "gb10-06b-q5_0-134x20-identity"
+model = "qwen3-0.6b-q5_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "raw"
+kind = "minfer"
+binary = "minfer_current"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_LEGACY_NB = "0"

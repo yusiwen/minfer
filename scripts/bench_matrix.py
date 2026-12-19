@@ -2097,6 +2097,24 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
             check("1038-config-parses", bool(parsed.get("cell")) and any(c.get("peak_vram") for c in parsed["cell"]))
         except Exception as exc:
             check("1038-config-parses", False, repr(exc))
+        refresh_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1058-gb10.toml"
+        try:
+            parsed = load_config(refresh_cfg)
+            cells = parsed.get("cell", [])
+            raw_cmd = build_arm_command(
+                next(a for a in cells[0]["arm"] if a["label"] == "raw"),
+                cells[0], _cell_settings(parsed, cells[0]),
+                {"minfer_current": {"path": "minfer"}}, "model.gguf")
+            check("1058-config-parses",
+                  len(cells) == 3 and all(c.get("minfer_n") == 0 for c in cells)
+                  and all(any(a.get("env", {}).get("MINFER_MMQ_LEGACY_NB") == "0" for a in c["arm"])
+                          for c in cells),
+                  f"cells={len(cells)}")
+            check("1058-minfer-n0-command",
+                  raw_cmd[1:6] == ["bench", "-p", "2048", "-n", "0"],
+                  repr(raw_cmd))
+        except Exception as exc:
+            check("1058-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
