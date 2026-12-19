@@ -703,7 +703,12 @@ The mode-1 transposed-A map is widened for legacy consumers by
 `legacy_raw_group_ready` (all consumers eligible legacy CUDA MatMuls when
 `MINFER_MMQ_LEGACY_NB` is on), so a legacy producer writes the q8_0 plane and
 the following raw-NB GEMM skips its own prepass; producers outside the strict
-legacy window keep mode 1 and still write the f32 output. The Q5_K phase-1 and
+legacy window keep mode 1 and still write the f32 output. Since
+[#1074](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md) the fused
+RMSNorm/SwiGLU producers also write the padded `nchunk_pad` plane for whole
+32-value-block tails (legacy mode 1 only; the mode-2 consumer and weight gates
+stay whole-256), and the `TAIL8` specialization handles the 8-mod-16 row stride
+of Q4_0/Q5_0 tails without changing full-256 codegen. The Q5_K phase-1 and
 legacy phase-2 staging/decode shapes are recorded in
 [184](./cuda_optimization_steps/184-q5k-raw-decode.md) and
 [185](./cuda_optimization_steps/185-legacy-raw-decode.md).

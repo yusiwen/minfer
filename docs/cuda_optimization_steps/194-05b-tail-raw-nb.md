@@ -8,7 +8,10 @@
 > generic controls are unchanged, so the gain is the tail paths. **A2000 cross-check**: 0.8792× /
 > 0.8753× / 0.9269× vs llama (15,099.9 / 14,190.1 / 14,640.2), a large gain over record 186's
 > 0.4701× / 0.3022× (Q4_0 / Q5_K_M) but below the same 0.95 bar; follow-up
-> [#1074](https://github.com/yusiwen/minfer/issues/1074). **Correctness**: tail shapes
+> [#1074](https://github.com/yusiwen/minfer/issues/1074); the follow-up landed in record
+> [195](./195-05b-tail-p3-fusion-staging.md): GB10 Q4_0/Q4_K_M/Q5_K_M now read **1.0588× /
+> 1.0538× / 1.1542×** (31,068 / 29,662 / 31,949 tok/s), and A2000 reaches 0.9279× / 0.9320× /
+> 0.9319× (0.95 bar still missed by 1.8–2.2 %, accepted with residual attribution). **Correctness**: tail shapes
 > `(70,896,33)`, `(128,896,70)`, `(70,288,33)`, `(128,640,70)` are now in `cuda_prefill_mmq_parity`
 > (legacy raw == generic bitwise; Q8_0 panel == generic bitwise; liveness counters asserted); both
 > 0.5B greedy identities match generic; GB10 full suite **687 / 0 / 22** (all targets **901 / 0 / 63**);

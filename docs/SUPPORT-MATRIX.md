@@ -140,6 +140,9 @@ for the generic/MMVQ path. Legacy raw-NB and the Q8_0 panel now accept any whole
 Q4_K_M 0.9571×, Q5_K_M 1.1439× vs llama; A2000 0.879–0.927×, #1074);
 Q5_K/Q4_K/Q6_K raw-decode still require whole 256-k rows, so a non-256 tensor
 of those types (none in the cached 0.5B files) falls back to generic.
+Mode-1 producer fusion and `TAIL8` staging (#1074, record 195) then take the
+0.5B cells to GB10 **1.059× / 1.054× / 1.154×** (Q4_0/Q4_K_M/Q5_K_M) and A2000
+**0.928× / 0.932× / 0.932×** (A2000 residual accepted).
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell

@@ -34,6 +34,10 @@
 > (Q4_0/Q5_K_M) to **0.8792× / 0.8753× / 0.9269×** (Q4_0/Q4_K_M/Q5_K_M) after the tail paths; GB10
 > reads 0.9834×/0.9571×/1.1439×. The 0.95 bar is missed on A2000 → #1074; record
 > [194](./194-05b-tail-raw-nb.md). The §4.2 rows stay the pre-#1068 measurement.
+> **Update 2026-12-19 (#1074, record [195](./195-05b-tail-p3-fusion-staging.md))**: with mode-1
+> tail producer fusion and TAIL8 staging, A2000 0.5B reads **0.9279× / 0.9320× / 0.9319×**
+> (Q4_0/Q4_K_M/Q5_K_M), up from #1068's 0.875/0.880/0.927; the 0.95 bar still misses and is
+> accepted with the residual attributed (record 195 §4).
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
