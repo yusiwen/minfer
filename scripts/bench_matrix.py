@@ -2160,6 +2160,18 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1022-q40-attrib-config-parses", False, repr(exc))
+        gb10_q80_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1067-gb10-7b-q80.toml"
+        try:
+            parsed = load_config(gb10_q80_cfg)
+            cells = parsed.get("cell", [])
+            check("1067-config-parses",
+                  len(cells) == 2
+                  and all({a["label"] for a in c["arm"]} == {"llama", "minfer"} for c in cells)
+                  and all(c.get("minfer_n") == 8 for c in cells)
+                  and all(len(c.get("bars", [])) == 1 for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1067-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
