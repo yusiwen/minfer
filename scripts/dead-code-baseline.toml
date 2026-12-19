@@ -306,6 +306,18 @@ file = "src/q4k_dsc.rs"
 reason = "The CUDA loader's q4_K `W_dsc` plane admission contract, kept pure so the CPU job executes its tests (and CI's CUDA job only compile-checks)."
 
 [[cpu]]
+name = "q5k_dsc_plane_admitted"
+kind = "fn"
+file = "src/models/weight_reg.rs"
+reason = "The consumer-aware Q5_K W_dsc admission contract, kept pure so the CPU job executes its tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1031)."
+
+[[cpu]]
+name = "q5k_matmul_consumer"
+kind = "fn"
+file = "src/models/weight_reg.rs"
+reason = "Maps a tensor name plus the tied-embedding fact to the Q5_K W_dsc consumer role, kept pure for the CPU tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1031)."
+
+[[cpu]]
 name = "select"
 kind = "fn"
 file = "src/device_tier.rs"
@@ -718,6 +730,18 @@ name = "q4k_dsc_plane_admitted"
 kind = "fn"
 file = "src/q4k_dsc.rs"
 reason = "The CUDA loader's q4_K `W_dsc` plane admission contract, kept pure so the CPU job executes its tests (and CI's CUDA job only compile-checks)."
+
+[[macos]]
+name = "q5k_dsc_plane_admitted"
+kind = "fn"
+file = "src/models/weight_reg.rs"
+reason = "The consumer-aware Q5_K W_dsc admission contract, kept pure so the CPU job executes its tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1031)."
+
+[[macos]]
+name = "q5k_matmul_consumer"
+kind = "fn"
+file = "src/models/weight_reg.rs"
+reason = "Maps a tensor name plus the tied-embedding fact to the Q5_K W_dsc consumer role, kept pure for the CPU tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1031)."
 
 [[macos]]
 name = "select"
