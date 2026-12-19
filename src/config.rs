@@ -88,8 +88,12 @@ pub struct EngineConfig {
     /// whole 256-k blocks (id % 256 == 0) with the raw-decode B arm.
     pub mmq_q5k_nb: bool,
     /// `MINFER_MMQ_Q5K_DSC` — precompute the Q5_K `W_dsc` f32-pair plane
-    /// (2 bits/weight, the Q4_K r59 pattern) for the raw-NB kernel. Opt-in
-    /// while the post-parity value/memory trade is measured.
+    /// (2 bits/weight, the Q4_K r59 pattern) for the raw-NB kernel. Opt-in:
+    /// #1031 measured the trade (0.6B +91.00 MiB, 7B +1.292 GiB after the
+    /// MatMul-only skip; +6.3 % / +2.9 % on GB10) and kept the default
+    /// memory-neutral. Registration is consumer-aware and MMQ-device-gated:
+    /// only a MatMul Q5_K weight on a card whose raw-NB kernel can run gets
+    /// the plane (the pinned embedding of an untied model does not).
     pub mmq_q5k_dsc: bool,
     /// `MINFER_MMQ_LEGACY_NB` — Q4_0/Q4_1/Q5_0/Q5_1 raw-decode NB prefill
     /// (#1022 phase 2). On unless `0` after the phase-2 parity promotion.

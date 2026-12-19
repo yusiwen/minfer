@@ -752,6 +752,11 @@ impl CudaState {
     /// same `(d*sc, -(dmin*m))` pair and uses the same map, so this is the r59
     /// mechanism applied to the 176-byte Q5_K block. Opt-in behind
     /// `MINFER_MMQ_Q5K_DSC`; the caller passes the raw-weight pointer map key.
+    /// #1031: the loader admits only MatMul Q5_K weights on an MMQ-capable
+    /// device, so the 7B Q5_K_M `token_embd` plane (~129.94 MiB) is not built
+    /// and Turing/sm_75 never pays for a plane its raw-NB kernel cannot read.
+    /// The default stays opt-in (the decision and memory trade are in #1031 /
+    /// record 184).
     pub fn register_weight_q5k_dsc(&self, name: &str, raw: &[u8], od: usize, id: usize) {
         if od == 0 || id == 0 || id % 256 != 0 || raw.len() != od * (id / 256) * 176 {
             return;

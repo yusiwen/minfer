@@ -217,9 +217,13 @@ fn load_tensor(
     ti: &crate::gguf::GgufTensorInfo,
     ns: &str,
     plan: crate::graph::offload::OffloadPlan,
+    // #1031: whether the file has a separate `output.weight` (tied embeddings
+    // make `token_embd.weight` a MatMul consumer too; see `weight_reg`).
+    has_separate_output: bool,
     device_bytes: &std::cell::Cell<usize>,
 ) -> Tensor {
     let ttype = TensorType::from_ggml_type(ti.type_);
+    let _ = has_separate_output;
     // Registry names are namespaced for non-primary models (see the model's `ns` field):
     // the tensor's logical name (set_name) and every GPU registration use the
     // prefixed form, so a second model cannot collide with the first one's
@@ -312,6 +316,7 @@ fn load_tensor(
                 tensor.data(),
                 &tensor.shape,
                 crate::gguf::ggml_n_dims(&ti.ne) as usize,
+                crate::models::weight_reg::q5k_matmul_consumer(&ti.name, has_separate_output),
             );
             device_bytes.set(device_bytes.get() + tensor.data().len());
         }
@@ -482,6 +487,9 @@ pub fn load(
             tensor_map.insert(ti.name.clone(), (pi, ti));
         }
     }
+    // #1031: a separate `output.weight` means `token_embd.weight` is embedding-
+    // only, so its Q5_K W_dsc plane is not built; tied embeddings keep it.
+    let has_separate_output = tensor_map.contains_key(tn::OUTPUT);
     // #1038: size the optional weight-plane budget against the raw weights this
     // load will register, so an early plane can never make a later raw weight
     // registration fail, and the quarter-device reserve for KV/activations is
@@ -501,12 +509,28 @@ pub fn load(
     let load_one = |n: &str| -> Option<Tensor> {
         tensor_map.get(n).map(|(pi, ti)| {
             let part = &model.parts[*pi];
-            load_tensor(&part.ctx, &part.bytes, ti, ns, plan, &device_bytes)
+            load_tensor(
+                &part.ctx,
+                &part.bytes,
+                ti,
+                ns,
+                plan,
+                has_separate_output,
+                &device_bytes,
+            )
         })
     };
     let load_ti = |(pi, ti): &(usize, &crate::gguf::GgufTensorInfo)| -> Tensor {
         let part = &model.parts[*pi];
-        load_tensor(&part.ctx, &part.bytes, ti, ns, plan, &device_bytes)
+        load_tensor(
+            &part.ctx,
+            &part.bytes,
+            ti,
+            ns,
+            plan,
+            has_separate_output,
+            &device_bytes,
+        )
     };
 
     // #724: the `llama3` rope-scaling table, resolved before the first weight is

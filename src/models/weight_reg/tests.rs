@@ -169,3 +169,57 @@ fn the_rule_distinguishes_the_three_registration_kinds() {
         CudaWeightReg::None
     );
 }
+
+/// #1031: the Q5_K `W_dsc` plane is admitted only for a Q5_K **MatMul**
+/// consumer with the exact 176-byte-block payload, on a device whose raw-NB
+/// kernel is live and with the opt-in gates on. Each refusal is exercised on
+/// its own, and the Q5_0 same-length case pins the type gate that a length test
+/// alone cannot provide (both types are 176 B per 256 values). The consumer
+/// mapping pins the 7B embedding-only skip and the tied-lm_head exception.
+#[test]
+fn q5k_dsc_plane_requires_a_matmul_consumer_exact_payload_and_mmq_gates() {
+    let (id, od) = (1024usize, 1024usize);
+    let payload = od * (id / 256) * 176;
+    assert!(
+        q5k_dsc_plane_admitted(TensorType::Q5_K, payload, od, id, true, true),
+        "a MatMul Q5_K with the exact payload on an MMQ device is admitted"
+    );
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_K, payload, od, id, true, false),
+        "a non-MatMul Q5_K (e.g. untied token_embd) must not get a plane"
+    );
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_K, payload, od, id, false, true),
+        "the opt-in/config + MMQ-device gates must all hold"
+    );
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_K, payload, od + 1, id, true, true),
+        "an odd od has no row pair to stage"
+    );
+    let payload_896 = od * (896 / 256) * 176;
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_K, payload_896, od, 896, true, true),
+        "id must be a whole 256-k multiple"
+    );
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_K, payload - 1, od, id, true, true),
+        "the payload must be exactly od * (id / 256) * 176"
+    );
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_K, payload + 1, od, id, true, true),
+        "a longer payload is refused too (equality, not a lower bound)"
+    );
+    let q5_0 = od * (id / 32) * 22;
+    assert_eq!(q5_0, payload, "Q5_0 length == Q5_K length here");
+    assert!(
+        !q5k_dsc_plane_admitted(TensorType::Q5_0, q5_0, od, id, true, true),
+        "the type gate is the only check that refuses a same-length Q5_0"
+    );
+    // Consumer mapping: untied token_embd is embedding-only; tied embeddings
+    // (no separate output.weight) are also lm_head MatMul input and keep it;
+    // output.weight and every block weight are MatMul consumers.
+    assert!(!q5k_matmul_consumer("token_embd.weight", true));
+    assert!(q5k_matmul_consumer("token_embd.weight", false));
+    assert!(q5k_matmul_consumer("output.weight", true));
+    assert!(q5k_matmul_consumer("blk.0.ffn_gate.weight", true));
+}
