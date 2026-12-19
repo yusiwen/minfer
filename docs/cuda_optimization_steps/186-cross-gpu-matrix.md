@@ -254,6 +254,13 @@ On A2000, default Q5_K_M does not reach llama parity (0.9550×); the opt-in W_ds
 (record 184). 7B Q5_K_M could not run on A2000 (#1038). The W_dsc default-promotion decision stays
 in #1031; this row is measurement only.
 
+**Update 2026-12-19 (#1031)**: the decision is to keep `MINFER_MMQ_Q5K_DSC` opt-in. The opt-in
+plane is now MatMul-only and MMQ-device-gated (7B Q5_K_M plane 1,452.94 → 1,323.00 MiB). Re-run
+on A2000 with the current tree: 0.6B pp2048 default 11,473.3 vs opt-in 11,660.5 tok/s
+(0.9582× / 0.9739× llama, +1.63 % over default); 7B pp512 default 1,285.5 (0.8453×) vs opt-in
+1,275.4 (0.8387×) — the opt-in 7B load skips `q5k_dsc` and then `q6k_*` planes against the
+3,431 MiB cap, raising peak VRAM 9,663 → 10,201 MiB. See record 184 §5.
+
 ### 4.2 Legacy cells (0.6B and 0.5B f16-KV, pp2048, 5 rounds)
 
 | cell | llama rounds | llama med | minfer rounds | minfer med | ratio |

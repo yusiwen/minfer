@@ -105,6 +105,7 @@
     - [0082. The application layer is its own package, and the engine's four application features retire](./adr/0082-the-application-layer-is-its-own-package.md)
     - [0083. A live share pins its donor's run, and a store may not write a lent prefix](./adr/0083-a-live-share-pins-its-donor-s-run-and-a-store-may-not-write-a-lent-prefix.md)
     - [0084. A backend declares whether it can store a packed cell from the fused epilogue](./adr/0084-a-backend-declares-whether-it-can-store-a-packed-cell-from-the-fused-epilogue.md)
+    - [0085. The Q5_K dsc plane is admitted only for a MatMul consumer, and stays opt-in](./adr/0085-the-q5k-dsc-plane-is-matmul-only-and-stays-opt-in.md)
 
 # Model Support
 
@@ -345,7 +346,7 @@
         - [181 — #1006: the q8_0 producers skip the f32 output — pp2048 +7.8 %, the dead write is gone](./cuda_optimization_steps/181-q80-skip-f32.md)
         - [182 — #1013: K-quant mode-2 skip-write window hardened — strict per-node gate, defensive](./cuda_optimization_steps/182-kquant-skip-window.md)
         - [183 — #1022 phase 0: non-raw prefill baseline, attribution and route — Q5_K 0.266×, legacy 0.25–0.40×](./cuda_optimization_steps/183-nonraw-prefill-baseline.md)
-        - [184 — #1022 phase 1: Q5_K raw-decode prefill — parity default-on (1.018× / 1.003×), W_dsc opt-in exceed (1.081× / 1.032×)](./cuda_optimization_steps/184-q5k-raw-decode.md)
+        - [184 — #1022 phase 1: Q5_K raw-decode prefill — parity default-on (1.018× / 1.003×), W_dsc opt-in exceed (1.081× / 1.032×), #1031 MatMul-only skip (91.00 MiB / 1.292 GiB) and opted-in decision](./cuda_optimization_steps/184-q5k-raw-decode.md)
         - [185 — #1022 phase 2: legacy prefill (Q4_0/Q4_1/Q5_0/Q5_1) — raw-NB decode + mode-2 producer skip, default-on (1.044–1.182×)](./cuda_optimization_steps/185-legacy-raw-decode.md)
         - [186 — #1010 cross-GPU matrix on nuc11 (A2000 sm_86 / 2080 Ti sm_75) + #1022 non-raw prefill — A2000 1.080–1.107× vs llama, 2080 Ti fallback 0.029–0.095×; correctness blockers open](./cuda_optimization_steps/186-cross-gpu-matrix.md)
         - [187 — #1038/#1036: E4 memory accounting + bounded Qwen3 tests — 7B default unblocked (A2000 Q4_K_M 0.911×, Q8_0 fits at 0.291×; 2080 Ti defaults; GB10 A/B unchanged; suites 683/3/23 and 676/10/23)](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)

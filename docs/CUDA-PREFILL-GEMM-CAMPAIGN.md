@@ -476,12 +476,16 @@ this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
   [191](./cuda_optimization_steps/191-legacy-raw-centered-nibbles.md)**: Q4_0/Q5_0 raw-NB now
   center nibbles like generic, so raw and generic are bit-identical on A2000 and the 0.6B/0.5B
   greedy outputs match. **All eight blockers are closed and #1010's validation is complete**
-  (#1031 remains the default-promotion follow-up). Current suites: A2000 **688 / 0 / 23**,
-  2080 Ti **688 / 0 / 23**, GB10 **686 / 0 / 22** (record 191).
+  (#1031 closed 2026-12-19 with Q5_K W_dsc kept opt-in). Current suites: A2000 **689 / 0 / 23**,
+  GB10 **687 / 0 / 22** (#1031); 2080 Ti **688 / 0 / 23** (record 191, not re-run; one platform-
+  neutral test would derive 689 / 0 / 23).
 - Non-raw prefill follow-up: [#1022](https://github.com/yusiwen/minfer/issues/1022) (phase 0 record
   [183](./cuda_optimization_steps/183-nonraw-prefill-baseline.md): Q5_K 0.266×, legacy 0.25–0.40×;
   phase 1 record [184](./cuda_optimization_steps/184-q5k-raw-decode.md): Q5_K raw-decode default-on
-  **1.0177×** on 0.6B / **1.0030×** on 7B, opt-in W_dsc 1.0813× / 1.0317×; phase 2 record
+  **1.0177×** on 0.6B / **1.0030×** on 7B, opt-in W_dsc 1.0813× / 1.0317×
+  (re-measured after the #1031 MatMul-only skip at 1.0820× / 1.0307×; 91.00 MiB / 1.292 GiB;
+  #1031 kept it opt-in because the 7B plane clashes with the A2000 12 GB optional-plane cap);
+  phase 2 record
   [185](./cuda_optimization_steps/185-legacy-raw-decode.md): legacy raw-NB + mode-2 skip default-on,
   Q4_0/Q4_1/Q5_0/Q5_1 **1.1707×/1.1822×/1.1351×/1.1342×** and 7B Q4_0 **1.0444×**; phases
   [#1023](https://github.com/yusiwen/minfer/issues/1023) closed,

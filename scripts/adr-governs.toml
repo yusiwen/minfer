@@ -233,6 +233,11 @@ what = "the per-tensor registration dispatch is one shared rule, not a copy per 
 path = "src/models/weight_reg.rs"
 
 [[governs]]
+adr = "0085"
+what = "the Q5_K W_dsc plane is admitted only for a MatMul consumer on an MMQ-capable device, and stays opt-in"
+path = "src/models/weight_reg.rs"
+
+[[governs]]
 adr = "0042"
 what = "the tokenizer applies the model's declared NFC normalizer, on generated tables with no new dependency"
 path = "src/tokenizer/nfc.rs"

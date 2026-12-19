@@ -598,7 +598,8 @@ Two layers of checks are deliberately *not* in `supports_op`:
   pre-transposed A planes, fused producers, raw-byte NB-BT tensor-core kernels for q4_K/q6_K/q5_K
   and the 32-value legacy formats q4_0/q4_1/q5_0/q5_1 (Q5_K's raw-decode B arm is default-on since
   #1022 phase 1 and the legacy raw-NB arm since phase 2, both on whole 256-k blocks; the optional
-  `MINFER_MMQ_Q5K_DSC` plane selects the DSC=true arm); else the f16 **wmma** GEMM (or the
+  `MINFER_MMQ_Q5K_DSC` plane — opt-in, MatMul weights on MMQ-capable devices only, #1031 — selects
+  the DSC=true arm); else the f16 **wmma** GEMM (or the
   persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).
 - **Decode / small batch**: per-type **MMVQ** (dp4a over q8_0 activations) for `nt == 1` with
   shape gates, `_multi` variants for `nt 2..8`, and f32-activation kernels otherwise. Q4_1/Q5_0/Q5_1
@@ -648,9 +649,14 @@ quantize prepass), `MINFER_MMQ_Q6K_NB` (the Q6_K NB kernel), `MINFER_MMQ_Q5K_NB`
 raw-decode NB kernel, #1022 phase 1), `MINFER_MMQ_LEGACY_NB` (the Q4_0/Q4_1/Q5_0/Q5_1 raw-decode
 NB kernel and its mode-1/mode-2 producer map, #1022 phase 2) and `MINFER_Q6K_DPL` (the dual-plane
 Q6_K decode kernel).
-`MINFER_MMQ_Q5K_DSC` is an explicit opt-in (default off): it registers the Q5_K `W_dsc` f32-pair
-plane (the Q4_K r59 mechanism) and selects the DSC=true Q5_K raw arm; without it the default
-raw-decode path adds no resident plane. `MINFER_MMQ_A_FUSE` picks the producer-fused A quantize: `0` off, `1` fused, `2`
+`MINFER_MMQ_Q5K_DSC` is an explicit opt-in (default off; #1031 kept the default memory-neutral):
+it registers the Q5_K `W_dsc` f32-pair plane (the Q4_K r59 mechanism) for Q5_K **MatMul** weights
+on an MMQ-capable device and selects the DSC=true Q5_K raw arm. Without it, or on a `token_embd`
+embedded only for lookup (a separate `output.weight` exists), or on a device whose raw-NB kernel
+cannot run, no plane is registered. After the consumer-aware skip the plane is **91.00 MiB** on
+0.6B and **1.292 GiB** on 7B Q5_K_M (the 7B Q5_K `token_embd`, 129.94 MiB, is skipped; 0.6B's
+is Q6_K). The #1031 memory/gain trade and the A2000 cap interaction are in record 184 §5 and
+ADR-0085. `MINFER_MMQ_A_FUSE` picks the producer-fused A quantize: `0` off, `1` fused, `2`
 (the default) fused *and* skipping the f32 output write for the K-quant transposed producers,
 degrading to `1` while any window reader
 (`MINFER_GRAPH_DUMP`, `MINFER_DUMP_DIR`, `MINFER_TRACE`, live viz) is active. The r28–r60 measurements
@@ -1232,4 +1238,5 @@ This page is the *current contract*; the decisions behind it are frozen in the A
 - [ADR-0035](adr/0035-the-q4k-dsc-plane-admission-is-two-gates.md) — The q4_K dsc plane is admitted by two gates, and the payload test is equality
 - [ADR-0036](adr/0036-bf16-gets-its-own-device-kernels.md) — bf16 weights get their own device kernels, not a dtype flag on the f16 ones
 - [ADR-0038](adr/0038-the-per-tensor-registration-dispatch-is-one-shared-rule.md) — The per-tensor registration dispatch is one shared rule, not a copy per loader
+- [ADR-0085](adr/0085-the-q5k-dsc-plane-is-matmul-only-and-stays-opt-in.md) — The Q5_K dsc plane is admitted only for a MatMul consumer, and stays opt-in
 - [ADR-0078](adr/0078-a-cuda-weight-is-released-with-its-model-and-a-capture-holds-a-lease.md) — A CUDA weight is released with its model, and a live captured graph holds a lease
