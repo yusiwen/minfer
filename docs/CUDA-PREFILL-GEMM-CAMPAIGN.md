@@ -409,6 +409,7 @@ The ticket's P0–P4 phases and their records:
 | [179](./cuda_optimization_steps/179-q80-a-fuse-producers.md) | follow-up fusion | RMSNorm/SwiGLU write the plane: **pp2048 +5.8 % → 25 561 tok/s**, prepass launches 110 → 28 per pass; attention landed in 180, skip-f32 in 181 |
 | [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) | follow-up fusion | attention output writes the plane: **pp2048 +1.7 % same-session → 25 390 tok/s**, prepass launches 28 → 0 per pass; skip-f32 landed in 181 |
 | [181](./cuda_optimization_steps/181-q80-skip-f32.md) | follow-up fusion | q8_0 producers skip the f32 output: **pp2048 +7.8 % same-session → 27 387 tok/s**, ~1.50 GiB/pass dead f32 write removed; RMSNorm/SwiGLU/attention all skip |
+| [193](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md) | #1067 cross-cell | same-session 7B Q8_0 on GB10: pp512 **1.1598×**, pp2048 **1.1162×** vs llama; missing reference row filled; #871 closes |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -426,6 +427,15 @@ removing the last 28 `quantize_q8_0_a_swz` launches per pass), and
 (record [181](./cuda_optimization_steps/181-q80-skip-f32.md); `25 413 → 27 387 tok/s`, +7.77 %,
 saving 10.91 ms over two passes in `nsys`). The current-master same-session measurement at the top of
 this section is **27 491.5 against 23 053.3 tok/s = 1.193×**.
+
+**7B Q8_0 (2026-12-19, #1067, record [193](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md)):**
+the previous GB10 evidence was 0.6B `pp2048` only; the missing 7B reference row is now measured
+same-session against llama `ca3d5a3e1` (3-part `qwen2.5-7b-instruct-q8_0`, 5 strict alternating
+rounds): **pp512 3,662.9 vs 3,158.3 = 1.1598×**, **pp2048 4,184.7 vs 3,749.0 = 1.1162×**; both
+`>= 1.00` bars pass with separated ranges. So GB10 leads on 7B Q8_0 as well; A2000/2080 Ti 7B
+Q8_0 are still 0.2923× / 0.1912× (records 186/187) and are tracked separately (#1069/#1070/#1071),
+with #1068 (0.5B non-256 tail), #1069 (A2000 7B default), #1070 (A2000 12 GB 7B Q8_0), #1071
+(Turing path) and #1072 (A2000 0.6B residual, low priority) opened from the same review.
 
 ## 7. Tickets and records
 

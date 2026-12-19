@@ -1,0 +1,82 @@
+# GB10 7B Q8_0 same-session llama.cpp ratio (#1067). The missing reference row
+# for record 186/187's cross-GPU matrix: #871's 1.19x is 0.6B pp2048, while
+# GB10 7B Q8_0 only had an absolute 3,615.99 tok/s (record 187).
+#
+# Five strict alternating rounds; minfer/llama >= 1.00 is the pre-registered
+# evidence bar (run without --strict-bars so a miss is recorded, not aborted).
+# minfer: `bench -p N -n 8 -r 3 --n-ctx 4096`; llama: `-p N -n 0 -r 3
+# -ngl 99 -t 20 -ub 2048 -fa on`; llama.cpp build ca3d5a3e1 (the spark binary).
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1067-gb10-7b-q80.toml \
+#     --out /tmp/bench-1067 --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_current=/path/to/minfer \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0
+
+[run]
+name = "dgxspark-1067-7b-q80"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1200
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+[[cell]]
+name = "gb10-7b-q8_0-pp512"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 512
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "minfer", base = "llama", min_ratio = 1.0, issue = "#1067" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-7b-q8_0-pp2048"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "minfer", base = "llama", min_ratio = 1.0, issue = "#1067" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
