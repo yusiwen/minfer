@@ -2115,6 +2115,29 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   repr(raw_cmd))
         except Exception as exc:
             check("1058-config-parses", False, repr(exc))
+        dsc_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1031-gb10.toml"
+        try:
+            parsed = load_config(dsc_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            has_dsc = any(
+                a.get("env", {}).get("MINFER_MMQ_Q5K_DSC") == "1"
+                for c in cells for a in c["arm"])
+            check("1031-config-parses",
+                  len(cells) == 8 and len(identities) == 2 and has_dsc
+                  and all(c.get("minfer_n") in (0, 8) for c in cells),
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1031-config-parses", False, repr(exc))
+        dsc_mem_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1031-memory-nuc11.toml"
+        try:
+            parsed = load_config(dsc_mem_cfg)
+            cells = parsed.get("cell", [])
+            check("1031-memory-config-parses",
+                  len(cells) == 4 and any(c.get("peak_vram") for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1031-memory-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0

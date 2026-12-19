@@ -1,0 +1,129 @@
+# #1031 A2000 12 GB memory/peak evidence for the Q5_K W_dsc opt-in: the 7B
+# Q5_K_M peak cells default vs opt-in show the optional-plane cap interaction
+# and the post-skip 1.29 GiB plane cost; the timing cells record the A2000
+# 7B/0.6B W_dsc trade alongside record 186's 0.6B row.
+#
+# Run from the repository root (one GPU per run):
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1031-memory-nuc11.toml --out /tmp/bench-1031-a2000 \
+#     --gpu GPU-<A2000-UUID> --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary llama=/path/to/llama-bench \
+#     --binary minfer_current=/path/to/minfer-1031
+
+[run]
+name = "nuc11-1031-q5k-dsc-memory"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 1
+timeout = 900
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+
+# --- A2000 7B Q5_K_M peak cells (1 rep, nvidia-smi sampled): default vs opt-in ---
+
+[[cell]]
+name = "a2000-7b-q5km-pp512-peak-default"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+minfer_n = 8
+rounds = 1
+reps = 1
+n_ctx = 4096
+peak_vram = true
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q5km-pp512-peak-dsc"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+minfer_n = 8
+rounds = 1
+reps = 1
+n_ctx = 4096
+peak_vram = true
+
+[[cell.arm]]
+label = "dsc"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q5K_DSC = "1"
+
+
+# --- A2000 timing: 7B Q5_K_M pp512 and 0.6B Q5_K_M pp2048, 3 alternating rounds ---
+
+[[cell]]
+name = "a2000-7b-q5km-pp512"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+minfer_n = 8
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "dsc"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q5K_DSC = "1"
+
+[[cell]]
+name = "a2000-06b-q5km-pp2048"
+model = "qwen3-0.6b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 8
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "dsc"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q5K_DSC = "1"
