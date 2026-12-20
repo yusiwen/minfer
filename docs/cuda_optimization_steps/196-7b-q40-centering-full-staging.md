@@ -14,9 +14,14 @@
 > full/tail shapes; greedy identity base==candidate==generic; the GB10 11-cell regression matrix
 > clears every 0.98 bar; the full GB10 suite is **687 / 0 / 22 (901 / 0 / 63)**; the mutation
 > evidence is in §5.
-> **Date**: 2026-12-20. **Box**: `dgxspark` (aarch64, GB10 `sm_121`, CUDA 13.0, driver
-> 580.196.07, idle). **Trees**: pre-#1039 `2c1a41c`, master/base `d06cb8f`, candidate this PR's
-> branch (GB10 binary `d48ccc5a…`).
+> An A2000 retest after the host powered on (2026-12-20, §4.1) is green too: parity/identity and
+> the full suite (**689 / 0 / 23** engine lib, **903 / 0 / 64** all targets), 7B Q4_0 **1.0402×
+> pre-#1039 / 1.0067× master**, 0.6B Q4_0 +0.90 %, Q5_0 +2.42 %, 0.5B f16-KV +1.70 %, and all five
+> A2000 regression bars (0.9994–1.0265×).
+> **Date**: 2026-12-20. **Boxes**: `dgxspark` (aarch64, GB10 `sm_121`, CUDA 13.0, driver
+> 580.196.07, idle) and `nuc11btmi7` (x86_64, RTX A2000 12 GB `sm_86`, CUDA 12.8.93, driver
+> 595.112.07; retest after host power-on). **Trees**: pre-#1039 `2c1a41c`, master/base `d06cb8f`,
+> candidate this PR's branch (GB10 binary `d48ccc5a…`; A2000 binary `55b06882…`).
 > **Fixture**: `scripts/bench_cells/1065-q40-centering-gb10.toml` (plus the existing
 > `1022-regression-gb10.toml`); outputs `/tmp/bench-1065`, `/tmp/bench-1065-reg`, `/tmp/bench-1065-suite`.
 
@@ -134,6 +139,27 @@ The non-legacy K/Q8 cells sit within ±0.35 %, the untouched Q4_1/Q5_1 cells wit
 overlap; no default/gate change), and 7B Q4_0 is the one separated gain (+1.48 %); 0.6B Q5_0 gains
 1.33 % from SWAR alone.
 
+### 4.1 A2000 retest (2026-12-20, after host power-on)
+
+`nuc11btmi7` (RTX A2000 12 GB, `sm_86`, CUDA 12.8.93, driver 595.112.07, UUID
+`GPU-486e000f…`; CUDA ordinal 1 behind the 2080 Ti, so every run is pinned to the UUID). Binaries:
+pre-#1039 `6342857d…`, base `1063500f…`, candidate `55b06882…`.
+
+The same `1065-q40-centering-gb10.toml` (55 cell + 9 identity runs, 0 failures) passes **all five**
+fixture bars:
+
+| cell | pre-#1039 | master base | **candidate** | cand/base | cand/pre | separated vs base |
+|---|---:|---:|---:|---:|---:|---|
+| **7B Q4_0** | 1,403.6 | 1,450.3 | **1,460.0** | 1.0067× | 1.0402× | no (overlap) |
+| 0.6B Q4_0 | 12,332.9 | 12,521.7 | **12,634.8** | 1.0090× | 1.0245× | yes |
+| 0.6B Q5_0 | 11,524.1 | 11,782.4 | **12,067.3** | 1.0242× | 1.0471× | yes |
+| 0.5B Q4_0 f16-KV | — | 15,644.0 | **15,909.6** | 1.0170× | — | yes |
+
+The A2000 5-cell regression (`1074-regression-nuc11.toml`, base vs candidate, `--strict-bars`)
+passes all ≥0.99 bars: 0.6B Q4_0 1.0072× (12,537.5 → 12,627.6), Q5_0 1.0265× (11,751.0 →
+12,062.4), Q5_1 0.9994× (11,525.3 → 11,518.8), Q5_K_M 0.9995× (11,283.9 → 11,278.3), 7B Q4_0
+1.0066× (1,428.2 → 1,437.6).
+
 ## 5. Validation
 
 - **Parity** (`cuda_prefill_mmq_parity`, GB10): PASS on the full/tail shape set (256/512/1024/2048/
@@ -152,12 +178,15 @@ overlap; no default/gate change), and 7B Q4_0 is the one separated gain (+1.48 %
   `check_cuda_launch_returns` 168 sites (+1 FULL site), `check_docs_links`, line anchors, counts,
   hashes, anchor drift, status, baselines, support matrix, ADR, env vars, dead-code annotations all
   pass; mdBook builds 357 pages and book links/coverage pass.
-- **A2000**: `nuc11btmi7` was unreachable (`no route to host` on both 192.168.2.45 and .245) during
-  this measurement window, so A2000 parity/identity/regression were not re-run. The change is
-  arithmetic-identical on paper and in the GB10 bitwise parity gate; #1065's acceptance names the
-  GB10 regression matrix and parity/identity, both green here. A2000's post-#1039 parity and
-  greedy identity remain the record-191 measurement; a cross-GPU re-run can be done when the box
-  is next reachable.
+- **A2000 retest** (2026-12-20, after host power-on; `nuc11btmi7`, RTX A2000 12 GB, CUDA 12.8.93,
+  driver 595.112.07; runs pinned to UUID `GPU-486e000f…` because A2000 is CUDA ordinal 1 behind
+  the 2080 Ti): `cuda_prefill_mmq_parity` PASS (12.27 s; full/tail shapes, raw==generic bitwise),
+  `legacy_skip_map_and_mode2_execution_match_mode1` and the issue162 launch-site union gate pass,
+  full A2000 suite **689 / 0 / 23** engine lib (**903 / 0 / 64** across all targets). Greedy
+  identity base==candidate==generic: 0.5B Q4_0 f16-KV `c2d974c5…`, 0.6B Q4_0 `6124dbcb…`, 0.6B
+  Q5_0 `fd9493d9…` (A2000's Q5_0 greedy hash differs from GB10's `66570cd2…`, but base, candidate
+  and generic agree on-box). An unpinned first suite run selected the 2080 Ti (CUDA ordinal 0,
+  `sm_75`, no MMQ/FA path) and failed as expected; the A2000-pinned run is recorded here.
 - **No default, gate, format or tolerance changed**; `MINFER_MMQ_LEGACY_NB` / mode-1/mode-2
   policy, launch site token (`launch:mmq_raw_nb_bt`), and memory footprint are unchanged.
 
@@ -168,9 +197,10 @@ overlap; no default/gate change), and 7B Q4_0 is the one separated gain (+1.48 %
   `tests/fixtures/cuda_launch_sites.tsv` (168 sites, +1 FULL launch), and the docs record/index/
   campaign/design/tutorial anchor updates.
 - Artifacts: `/tmp/1065-bin/` (`minfer-{base,pre1039,1065,intcorr,full}`), `/tmp/bench-1065/`
-  (fixture summary/rounds/identity logs), `/tmp/bench-1065-reg/` (regression summary/rounds),
-  `/tmp/1065-final.patch`, and the per-variant summaries `/tmp/1065-{full,final-cells,confirm,
-  intcorr,identity}/`.
+  (fixture summary/rounds/identity logs), `/tmp/bench-1065-reg/` (GB10 regression summary/rounds),
+  `/tmp/1065-final.patch`, the per-variant summaries `/tmp/1065-{full,final-cells,confirm,intcorr,
+  identity}/`, local copies `/tmp/bench-1065-a2000/` (A2000 summaries, suite log) and remote
+  `nuc11:~/nuc11-1065/` (`bin/`, `bench-1065/`, `bench-reg/`, `suite-a2000.log`).
 - Follow-up: none opened. Q5_0's `FULL` regression is a rejected experiment, not a defect; its
   SWAR result is +1.0–2.0 % over pre-#1039 in these cells. #1065 closes with this record;
   #1069–#1072 remain as previously scoped.

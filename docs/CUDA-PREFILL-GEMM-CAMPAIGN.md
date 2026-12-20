@@ -412,7 +412,7 @@ The ticket's P0–P4 phases and their records:
 | [193](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md) | #1067 cross-cell | same-session 7B Q8_0 on GB10: pp512 **1.1598×**, pp2048 **1.1162×** vs llama; missing reference row filled; #871 closes |
 | [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md) | #1068 0.5B tail | legacy raw-NB + Q8_0 panel now cover hidden 896: GB10 Q4_0 **0.9834×**, Q4_K_M **0.9571×**, Q5_K_M **1.1439×** vs llama (15.5k→28.7k, 14.9k→26.9k, 9.4k→31.7k); A2000 0.879/0.875/0.927 (#1074); parity/identity/suite green |
 | [195](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md) | #1074 0.5B tail residual | mode-1 tail producer fusion + TAIL8 walign-8 staging: GB10 Q4_0 **1.0588×**, Q4_K_M **1.0538×**, Q5_K_M **1.1542×** vs llama (all ≥1.0 target; 31.1k/29.7k/31.9k); A2000 0.928/0.932/0.932 (0.95 bar missed 1.8–2.2 %, accepted); parity + fused-tail test, identity, regression, suite 687/0/22 |
-| [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md) | #1065 7B Q4_0 centering recovery | exact SWAR centering + Q4_0 whole-tile `FULL` staging: GB10 7B Q4_0 **4,008.0 tok/s** vs pre-#1039 4,005.0 (**1.0008×**) and master 3,951.9 (**1.0142×**); Q5_0 keeps SWAR only; parity, identity, 11-cell regression, suite 687/0/22 |
+| [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md) | #1065 7B Q4_0 centering recovery | exact SWAR centering + Q4_0 whole-tile `FULL` staging: GB10 7B Q4_0 **4,008.0 tok/s** vs pre-#1039 4,005.0 (**1.0008×**) and master 3,951.9 (**1.0142×**); Q5_0 keeps SWAR only; parity, identity, 11-cell regression, suite 687/0/22; A2000 retest: parity/identity/suite 689/0/23 (903/0/64), 7B Q4_0 1.0402× pre / 1.0067× master, 0.6B Q5_0 +2.42%, regression 0.9994–1.0265× |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -473,7 +473,10 @@ plus a Q4_0 whole-tile **`FULL`** staging specialization restores the 7B cell: t
 tok/s = 1.0008× pre-#1039 and 1.0142× master** (ranges overlap pre-#1039, separate from master);
 0.6B Q4_0 +0.31 %, 0.6B Q5_0 +0.08 % (SWAR only — `FULL` measured −1.8 % there and was rejected),
 0.5B Q4_0 f16-KV +1.12 %. Parity, greedy identity, the 11-cell GB10 regression matrix and the
-full suite are green; #1065 closes with record 196.
+full suite are green; #1065 closes with record 196. The A2000 retest after the host powered on
+(2026-12-20, §4.1) is green too: parity/identity and full suite 689/0/23 (903/0/64), 7B Q4_0
+1,460.0 tok/s = 1.0402× pre-#1039 / 1.0067× master, 0.6B Q4_0 +0.90 %, Q5_0 +2.42 %, 0.5B +1.70 %,
+and the 5-cell A2000 regression 0.9994–1.0265× (all ≥0.99 bars pass).
 
 ## 7. Tickets and records
 
