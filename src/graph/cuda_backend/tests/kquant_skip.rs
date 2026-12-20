@@ -2,13 +2,16 @@
 //!
 //! Mode 1 (`fused_a_transposed`) writes the f32 output, so it may tolerate a
 //! looser topology query. Mode 2 promises that output is dead and therefore
-//! needs a direct/contiguous CUDA Q4_K/Q6_K MatMul group, registered consumer
+//! needs a direct/contiguous CUDA Q4_K/Q5_K/Q6_K MatMul group, registered consumer
 //! weights, and a producer that is not a graph output. These gates exercise
 //! the backend map and the dispatch sentinel: only the strict window skips the
 //! f32 write; every rejected shape falls back to mode 1, which writes it.
 //! #1017 adds the Q4_K NB consumer-path prerequisite: mode 2 also requires
 //! `mmq_raw_kd == 8`, and a kd=4 prefill must fall back to mode 1 instead of
 //! hitting the dead-write refusal.
+//! #1072 adds Q5_K to the window while its raw-NB gate (MINFER_MMQ_Q5K_NB) is
+//! on; with that gate off a Q5_K consumer falls back to mode 1 like any other
+//! non-NB-BT consumer.
 
 use super::*;
 use crate::config::EngineConfig;
@@ -21,6 +24,7 @@ fn kquant_base_cfg() -> EngineConfig {
     cfg.mmq_raw_nb = true;
     cfg.mmq_a_transpose = true;
     cfg.mmq_q6k_nb = true;
+    cfg.mmq_q5k_nb = true;
     cfg.mmq_a_fuse = 2;
     cfg.no_prefill_gemm = false;
     cfg.graph_dump = None;
@@ -29,7 +33,7 @@ fn kquant_base_cfg() -> EngineConfig {
 }
 
 /// #1013: save/restore the process-wide NB-BT-only flag around a mode-2 test.
-/// Other tests register non-Q4_K/Q6_K weights and clear the flag; this guard
+/// Other tests register non-Q4_K/Q5_K/Q6_K weights and clear the flag; this guard
 /// keeps the mode-2 dispatch tests independent of test order and restores the
 /// prior value on exit (including panic unwinding).
 struct NbBtGuard {
@@ -338,6 +342,45 @@ fn kquant_skip_map_requires_direct_contiguous_cuda_ready_consumers() {
         2
     );
 
+    // #1072: Q5_K joins the strict window while its raw-NB gate is on (the
+    // Q5_K_M model is a Q5_K + Q6_K mix, all NB-BT); with the gate off the
+    // consumer is no longer NB-BT and the map/mode must fall back to mode 1.
+    let (g_q5k, rn_q5k) = build_rms(&mut cb, Shape::Q5KConsumer, "kq_map_rms_q5k", d, nt, od);
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g_q5k));
+    assert!(g_q5k.fused_a_is_transposed_only(rn_q5k));
+    assert!(cb.fused_a_ok(rn_q5k));
+    assert!(
+        cb.fused_a_kquant_skip_ok(rn_q5k),
+        "Q5_K raw-NB consumer is in the skip window while mmq_q5k_nb is on"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg.clone(), || cb.kquant_producer_mode(rn_q5k)),
+        2
+    );
+    let mut q5k_off = cfg.clone();
+    q5k_off.mmq_q5k_nb = false;
+    crate::config::with_config(q5k_off.clone(), || cb.set_fused_a_map(&g_q5k));
+    assert!(g_q5k.fused_a_is_transposed_only(rn_q5k));
+    assert!(
+        !cb.fused_a_kquant_skip_ok(rn_q5k),
+        "Q5_K consumer outside the raw-NB gate must leave the skip window"
+    );
+    assert_eq!(
+        crate::config::with_config(q5k_off, || cb.kquant_producer_mode(rn_q5k)),
+        1,
+        "Q5_K mode-2 request falls back to mode 1 when MINFER_MMQ_Q5K_NB=0"
+    );
+
+    let (g_q5k_sw, sw_q5k) = build_swiglu(&mut cb, Shape::Q5KConsumer, "kq_map_sw_q5k", d, nt, od);
+    crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g_q5k_sw));
+    assert!(g_q5k_sw.fused_a_is_transposed_only(sw_q5k));
+    assert!(cb.fused_a_ok(sw_q5k));
+    assert!(cb.fused_a_kquant_skip_ok(sw_q5k));
+    assert_eq!(
+        crate::config::with_config(cfg.clone(), || cb.kquant_producer_mode(sw_q5k)),
+        2
+    );
+
     // Every rejected shape keeps the loose mode-1 query true but is excluded
     // from the strict map and gets mode 1 from the per-node mode helper.
     for shape in [
@@ -345,7 +388,6 @@ fn kquant_skip_map_requires_direct_contiguous_cuda_ready_consumers() {
         Shape::DirectView,
         Shape::ProducerOutput,
         Shape::Interleaved,
-        Shape::Q5KConsumer,
         Shape::Unregistered,
         Shape::TransposedB,
     ] {
@@ -401,12 +443,13 @@ fn kquant_dispatch_falls_back_to_mode1_outside_the_strict_window() {
 
     for shape in [
         Shape::Good,
+        Shape::Q5KConsumer,
         Shape::CpuConsumer,
         Shape::DirectView,
         Shape::ProducerOutput,
         Shape::Interleaved,
     ] {
-        let skip = shape == Shape::Good;
+        let skip = matches!(shape, Shape::Good | Shape::Q5KConsumer);
         let name = format!("kq_disp_rms_{shape:?}");
         let (g, rn) = build_rms(&mut cb, shape, &name, d, nt, od);
         assert!(cb.fused_a_ok(rn));
@@ -446,12 +489,13 @@ fn kquant_dispatch_falls_back_to_mode1_outside_the_strict_window() {
 
     for shape in [
         Shape::Good,
+        Shape::Q5KConsumer,
         Shape::CpuConsumer,
         Shape::DirectView,
         Shape::ProducerOutput,
         Shape::Interleaved,
     ] {
-        let skip = shape == Shape::Good;
+        let skip = matches!(shape, Shape::Good | Shape::Q5KConsumer);
         let name = format!("kq_disp_sw_{shape:?}");
         let (g, sw) = build_swiglu(&mut cb, shape, &name, d, nt, od);
         assert!(cb.fused_a_ok(sw));
@@ -479,6 +523,47 @@ fn kquant_dispatch_falls_back_to_mode1_outside_the_strict_window() {
             "{shape:?}: SwiGLU f32 output is untouched only on the skip window"
         );
     }
+}
+
+/// #1072: with `MINFER_MMQ_Q5K_NB=0` a Q5_K consumer falls to the generic
+/// path, so the producer must take mode 1 and write the f32 output.
+#[test]
+fn kquant_q5k_off_falls_back_to_mode1_and_writes_f32() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    if !cb.state.mmq_active() {
+        eprintln!("skipping: device tier has no MMQ");
+        return;
+    }
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let _nbt = NbBtGuard::mode2();
+    let d = 512usize;
+    let nt = 16usize;
+    let od = 32usize;
+    let e = sentinel(d * nt);
+    let mut off = kquant_base_cfg();
+    off.mmq_q5k_nb = false;
+    let (g, rn) = crate::config::with_config(off.clone(), || {
+        build_rms(&mut cb, Shape::Q5KConsumer, "kq_q5k_off", d, nt, od)
+    });
+    assert!(!cb.fused_a_kquant_skip_ok(rn));
+    assert_eq!(
+        crate::config::with_config(off.clone(), || cb.kquant_producer_mode(rn)),
+        1
+    );
+    let xb = cb.alloc_buffer(d * nt);
+    let out = cb.alloc_buffer(d * nt);
+    cb.write_host(xb, &vec![1.0f32; d * nt]).unwrap();
+    cb.write_host(out, &e).unwrap();
+    crate::config::with_config(off, || cb.exec_ids(&g.nodes[rn], &[xb], out, None)).unwrap();
+    cb.synchronize();
+    let got = cb.copy_to_host(out).unwrap();
+    assert!(
+        !same_bits(&got, &e),
+        "Q5K raw-NB gate off: mode-1 fallback must write the RMSNorm f32 output"
+    );
 }
 
 /// #1017: mode 2's Q4_K NB consumer path exists only at `mmq_raw_kd == 8`.

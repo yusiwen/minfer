@@ -117,12 +117,13 @@ pub struct CudaBackend {
     /// #878 step 4: nodes whose fused A producer is safe (every consumer reads
     /// the transposed plane); computed per graph by `set_fused_a_map`.
     fused_a_transposed: std::collections::HashSet<usize>,
-    /// #1013: the strict skip-write subset of `fused_a_transposed`. Every
-    /// direct consumer must be a CUDA Q4_K/Q6_K MatMul (non-transposed B,
-    /// input dim multiple of 256, registered weight), the consumer group must
-    /// be the immediately following nodes, and the producer must not be a
-    /// graph output. Computed per graph by `set_fused_a_map` after weights are
-    /// registered; the dispatch's per-node mode uses it for mode 2.
+    /// #1013/#1072: the strict skip-write subset of `fused_a_transposed`. Every
+    /// direct consumer must be a CUDA Q4_K/Q5_K/Q6_K MatMul (non-transposed B,
+    /// input dim multiple of 256, registered weight; Q5_K also needs its raw-NB
+    /// gate on), the consumer group must be the immediately following nodes,
+    /// and the producer must not be a graph output. Computed per graph by
+    /// `set_fused_a_map` after weights are registered; the dispatch's per-node
+    /// mode uses it for mode 2.
     fused_a_kquant_skip: std::collections::HashSet<usize>,
     /// #1002: nodes whose fused A producer may write the q8_0 panel's
     /// pre-swizzled plane (every consumer is a q8_0 MatMul); computed per
@@ -336,11 +337,12 @@ impl CudaBackend {
             .collect();
     }
 
-    /// #1013/#1022: is `cid` a CUDA K-quant or legacy MatMul that will consume
-    /// the fused producer's transposed plane through the NB-BT path? Mirrors
-    /// [`Self::q80_panel_consumer_ready`]: a non-CUDA, transposed-B, wrong-type,
-    /// non-256-input or unregistered consumer forbids skipping the producer's
-    /// f32 output.
+    /// #1013/#1022/#1072: is `cid` a CUDA K-quant or legacy MatMul that will
+    /// consume the fused producer's transposed plane through the NB-BT path?
+    /// Mirrors [`Self::q80_panel_consumer_ready`]: a non-CUDA, transposed-B,
+    /// wrong-type, non-256-input or unregistered consumer forbids skipping the
+    /// producer's f32 output. Q5_K joins Q4_K/Q6_K here now that its raw-NB arm
+    /// exists, but only while its own raw-NB gate is on.
     fn kquant_skip_consumer_ready(&self, graph: &crate::graph::ComputeGraph, cid: NodeId) -> bool {
         let cn = graph.node(cid);
         if cn.backend != Some(BackendTag::CUDA) {
@@ -356,6 +358,7 @@ impl CudaBackend {
             m.weight_ttype,
             crate::tensor::TensorType::Q4_K | crate::tensor::TensorType::Q6_K
         );
+        let is_q5k = m.weight_ttype == crate::tensor::TensorType::Q5_K;
         let is_legacy = matches!(
             m.weight_ttype,
             crate::tensor::TensorType::Q4_0
@@ -363,8 +366,19 @@ impl CudaBackend {
                 | crate::tensor::TensorType::Q5_0
                 | crate::tensor::TensorType::Q5_1
         );
-        if !is_kquant && !is_legacy {
+        if !is_kquant && !is_q5k && !is_legacy {
             return false;
+        }
+        if is_q5k {
+            let cfg = crate::config::get();
+            if !(cfg.mmq_q5k_nb
+                && cfg.mmq_raw
+                && cfg.mmq_raw_nb
+                && cfg.mmq_a_transpose
+                && cfg.mmq_raw_kd == 8)
+            {
+                return false;
+            }
         }
         if is_legacy {
             let cfg = crate::config::get();
