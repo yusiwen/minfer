@@ -201,7 +201,7 @@ inputs/outputs are the crossing edges. Execution then walks splits, calling
    exactly what breaks the first time an op is unsupported — e.g. `Softmax` on
    both device backends (`src/graph/op_matrix.rs`), or a fused arm one backend
    has not learned yet: `QkvBiasRopeStore` was exactly that case, CUDA-only
-   (`cuda_backend.rs:2618`) with Metal refusing it, until [#844] ported it
+   (`cuda_backend.rs:2632`) with Metal refusing it, until [#844] ported it
    (Metal's `supports_op` table now answers `dtype == DType::F32` for it —
    `metal_backend.rs:673`).
 2. **Synchronous, host-mediated cross-backend movement.** — **partly closed by
@@ -432,7 +432,7 @@ Two smaller but immediate items sit in this layer:
   invalidation (§2.4), not discarding the whole cache. As written, every request
   pays KV + pool re-allocation (≈235 MB for 7B at `n_ctx=4096`, f16) and
   invalidates the CUDA Graph capture warm-up (`pool_gen` bump,
-  `cuda_backend.rs:1785`).~~ **Fixed in B2**: the slot keeps its cache and a
+  `cuda_backend.rs:1799`).~~ **Fixed in B2**: the slot keeps its cache and a
   record of the tokens its rows hold; a request reuses the KV only when its
   prompt starts with exactly that sequence. Measured end-to-end (0.5B Q4_0,
   219-token second turn): prefill 219 → 16 tokens, time-to-first-token
@@ -677,7 +677,7 @@ precisely to break reuse on a weight swap, but nothing produces such a swap. �
 parity-only stubs that no architecture emits (`Scale`, `Softmax`, `View`,
 `Reshape`, `Permute`, `AttnMode::Mha` — `COMPUTE-GRAPH-DESIGN.md §1.3`), and
 `View`/`Reshape`/`Permute` execute as copies. CUDA additionally refuses
-`transpose_b` matmul (`cuda_backend.rs:2055`), and the CPU column refuses every
+`transpose_b` matmul (`cuda_backend.rs:2069`), and the CPU column refuses every
 fused QKV arm (`src/graph/op_matrix.rs`) —
 so the two GPU backends do not implement the same op set, and a model's decode
 path differs by platform. ~~Neither is documented in `SUPPORT-MATRIX.md`.~~
@@ -844,7 +844,7 @@ behavioural defects found while executing the plan, already fixed.
 9. ~~**Single-entry cross-backend staging** (`GraphAllocator::cross_staging`), mitigated by
    the consumer-side filter at `scheduler::cross_input_ready`.~~ **Fixed in A5** — keyed
    by `(graph uid, node, dst_backend)`; two foreign consumers can now be served.
-10. **`read_host` returns `None` on CUDA** (`cuda_backend.rs:2974`), so the
+10. **`read_host` returns `None` on CUDA** (`cuda_backend.rs:2988`), so the
     trait's host-read contract is backend-dependent; the allocator compensates
     with `copy_to_host` (`alloc.rs:`).
 11. **CUDA pool never releases device memory** (`cuda_backend.rs:`),
