@@ -2220,6 +2220,26 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1074-regression-config-parses", False, repr(exc))
+        centering1065_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1065-q40-centering-gb10.toml"
+        try:
+            parsed = load_config(centering1065_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            arms_ok = (
+                all({a["label"] for a in c["arm"]} == {"pre1039", "base", "candidate"}
+                    for c in cells[:3])
+            ) if len(cells) >= 4 else False
+            check("1065-config-parses",
+                  len(cells) == 4
+                  and arms_ok
+                  and {a["label"] for a in cells[3]["arm"]} == {"base", "candidate"}
+                  and all(len(c.get("bars", [])) >= 1 for c in cells)
+                  and len(identities) == 3
+                  and all({a["label"] for a in i["arm"]} == {"base", "candidate", "generic"}
+                          for i in identities),
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1065-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0

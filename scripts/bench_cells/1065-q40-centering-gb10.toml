@@ -1,0 +1,264 @@
+# #1065 attribution + decision fixture on GB10: the pre-#1039 tree (2c1a41c),
+# the current master base (d06cb8f), and the SWAR-centering + Q4_0 FULL-staging
+# candidate. Five strict alternating pp2048 rounds, legacy `-n 0` protocol
+# (records 185/191/192); 0.5B f16-KV is the tail-path control (no pre-#1039 arm:
+# that tree predates #1068 tail support).
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1065-q40-centering-gb10.toml \
+#     --out /tmp/bench-1065 \
+#     --gpu GPU-<GB10-UUID> --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_pre1039=/path/to/minfer-2c1a41c \
+#     --binary minfer_base=/path/to/minfer-d06cb8f \
+#     --binary minfer_candidate=/path/to/minfer-1065
+
+[run]
+name = "dgxspark-1065-q40-centering"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_pre1039 = "./target/release/minfer"
+minfer_base = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+
+
+# --- models (same cells/hashes as records 185/191/192) ---
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+[models."qwen3-0.6b-q5_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_0.gguf"
+sha256 = "c1e8ed1bc60b24e4468fc275bdfffd85351bc124cc13f052445aafa3d0b38252"
+
+[models."qwen2.5-0.5b-q4_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf"
+sha256 = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+
+
+# --- the #1065 cell: 7B Q4_0 recovery against pre-#1039 and master ---
+
+[[cell]]
+name = "gb10-7b-q4_0-pp2048-1065"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "pre1039", min_ratio = 0.995, issue = "#1065" },
+  { arm = "candidate", base = "base", min_ratio = 1.0, issue = "#1065" },
+]
+
+[[cell.arm]]
+label = "pre1039"
+kind = "minfer"
+binary = "minfer_pre1039"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+
+
+# --- shape controls: 0.6B Q4_0 (FULL + SWAR), Q5_0 (SWAR only) ---
+
+[[cell]]
+name = "gb10-06b-q4_0-pp2048-1065"
+model = "qwen3-0.6b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "pre1039", min_ratio = 0.995, issue = "#1065" },
+  { arm = "candidate", base = "base", min_ratio = 0.995, issue = "#1065" },
+]
+
+[[cell.arm]]
+label = "pre1039"
+kind = "minfer"
+binary = "minfer_pre1039"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+
+[[cell]]
+name = "gb10-06b-q5_0-pp2048-1065"
+model = "qwen3-0.6b-q5_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "pre1039", min_ratio = 0.995, issue = "#1065" },
+  { arm = "candidate", base = "base", min_ratio = 0.995, issue = "#1065" },
+]
+
+[[cell.arm]]
+label = "pre1039"
+kind = "minfer"
+binary = "minfer_pre1039"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+
+
+# --- 0.5B f16-KV tail control: SWAR only (pre-#1039 predates #1068) ---
+
+[[cell]]
+name = "gb10-05b-q4_0-pp2048-f16kv-1065"
+model = "qwen2.5-0.5b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "base", min_ratio = 0.995, issue = "#1065" },
+]
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- greedy identity: candidate == base == generic (134-token prompt, 20 tokens) ---
+
+[[identity]]
+name = "gb10-05b-q4_0-134x20-identity-1065"
+model = "qwen2.5-0.5b-q4_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_LEGACY_NB = "0"
+
+[[identity]]
+name = "gb10-06b-q4_0-134x20-identity-1065"
+model = "qwen3-0.6b-q4_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_MMQ_LEGACY_NB = "0"
+
+[[identity]]
+name = "gb10-06b-q5_0-134x20-identity-1065"
+model = "qwen3-0.6b-q5_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "base"
+kind = "minfer"
+binary = "minfer_base"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+
+[[identity.arm]]
+label = "generic"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_MMQ_LEGACY_NB = "0"
