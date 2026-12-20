@@ -38,6 +38,13 @@
 > tail producer fusion and TAIL8 staging, A2000 0.5B reads **0.9279× / 0.9320× / 0.9319×**
 > (Q4_0/Q4_K_M/Q5_K_M), up from #1068's 0.875/0.880/0.927; the 0.95 bar still misses and is
 > accepted with the residual attributed (record 195 §4).
+> **Update 2026-12-20 (#1072, record [197](./197-a2000-06b-q5k-mode2.md))**: the current-master
+> A2000 0.6B control reads **Q5_K_M 0.9567×** (11,349.0 vs llama 11,863.1), **Q5_1 0.9702×**,
+> **Q5_0 1.0022×** (already at parity via #1065's SWAR center), with Q4_0/Q4_1/Q8_0 controls
+> 1.0162×/1.0239×/1.1060×. Extending K-quant mode-2 skip-write to Q5_K (gated by
+> `MINFER_MMQ_Q5K_NB`) moves Q5_K_M to **0.9926× llama / +3.75 % over baseline** (separated);
+> the Q5_1 `FULL` LEG4 experiment was rejected at 0.9920× and Q5_1 remains the accepted residual
+> at 0.9713×. The §4.3 rows stay the 2026-12-17 measurement.
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone

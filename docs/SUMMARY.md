@@ -359,6 +359,7 @@
         - [194 — #1068: 0.5B non-256 tail — legacy raw-NB + Q8_0 panel; GB10 Q4_0 0.983×, Q4_K_M 0.957×, Q5_K_M 1.144× (all bars pass); A2000 0.88–0.93× residual in #1074](./cuda_optimization_steps/194-05b-tail-raw-nb.md)
         - [195 — #1074: 0.5B tail residual — mode-1 producer fusion + TAIL8 staging; GB10 Q4_0 1.059×, Q4_K_M 1.054×, Q5_K_M 1.154× (all ≥1.0 target); A2000 0.928–0.932× accepted with residual attribution](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md)
         - [196 — #1065: 7B Q4_0 centering recovery — exact SWAR centering + Q4_0 whole-tile FULL staging; 7B Q4_0 1.0008× pre-#1039 / 1.0142× master, Q5_0 SWAR-only, parity/identity/regression/suite green; A2000 retest green (689/0/23, 7B Q4_0 1.0402× pre)](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md)
+        - [197 — #1072: A2000 0.6B residual — Q5_K joins K-quant mode-2 skip-write; Q5_K_M 0.9926× llama (+3.75% over baseline, separated), Q5_0 1.0034× (already #1065), Q5_1 0.9713× accepted (FULL LEG4 rejected); GB10 regression 0.6B/7B Q5_K_M 1.0841×/1.0853×; identity/nsys/parity/suite green](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md)
 
 # Sampling and Chat Templates
 

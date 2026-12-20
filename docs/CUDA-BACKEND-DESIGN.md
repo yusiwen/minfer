@@ -578,7 +578,7 @@ Two layers of checks are deliberately *not* in `supports_op`:
 | `GetRows` + no meta | `gather_rows_f32_on_gpu` | the G3 tail-row gather |
 | `Add` / `Mul` | `add_f32` / `mul_f32` | input element counts must match |
 | `Silu` | `copy_d2d` if not aliased, then `silu_f32` in place | in-place alias rule |
-| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant transposed consumers the existing arm with mode 2 only inside `fused_a_kquant_skip`; plane OOM degrades mode 2 → 1 → unfused |
+| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant (Q4_K/Q5_K/Q6_K) transposed consumers the existing arm with mode 2 only inside `fused_a_kquant_skip`; plane OOM degrades mode 2 → 1 → unfused |
 | `RmsNorm` | prefill producer-fused `rms_norm_quant_swz` (q8_0 panel, mode 1) or `rms_norm_quant_nw`/`rms_norm_quant` (K-quant) → decode `rms_norm_quant_on_gpu` → `rms_norm` | prefill `n >= 16 && d % 256 == 0`; decode `n == 1 && d % 32 == 0 && !MINFER_NO_DECODE_A_FUSE`; all-q8_0 consumers use `fused_a_q80`, K-quant consumers take mode 2 only inside `fused_a_kquant_skip` |
 | `QkNorm` | `rms_norm` with `d = hd` over the flat `[nt*nh, hd]` view | `hd % 4 == 0`, nonzero, divides the element count |
 | `MatMul` | `matmul_f32_ptr_layout` + optional `add_bias_f32` | see the family table below |
@@ -691,9 +691,12 @@ to mode 1; the `dead_write` cache guards remain the same-window backstop. The an
 mode-2 window is hardened in record
 [182](./cuda_optimization_steps/182-kquant-skip-window.md): `fused_a_kquant_skip` requires the
 producer not to be a graph output, the direct/contiguous MatMul group, and every consumer to be a
-CUDA, non-transposed Q4_K/Q6_K MatMul with `in_dim % 256 == 0` and a registered weight, or an
+CUDA, non-transposed Q4_K/Q5_K/Q6_K MatMul with `in_dim % 256 == 0` and a registered weight, or an
 eligible legacy Q4_0/Q4_1/Q5_0/Q5_1 MatMul when `MINFER_MMQ_LEGACY_NB` is on (record
-[185](./cuda_optimization_steps/185-legacy-raw-decode.md)). The per-node effective mode falls back
+[185](./cuda_optimization_steps/185-legacy-raw-decode.md)). Since
+[#1072](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md) Q5_K joins the K-quant window while
+`MINFER_MMQ_Q5K_NB` is on (the Q5_K_M mix is Q5_K + Q6_K, both NB-BT); with that gate off a Q5_K
+consumer falls back to mode 1. The per-node effective mode falls back
 to mode 1 outside that set; the `dead_write` guards stay as the backstop. Mode 2 also requires
 `mmq_raw_kd == 8` ([#1017](https://github.com/yusiwen/minfer/issues/1017)): at any other
 `MINFER_MMQ_RAW_KD` the Q4_K NB consumer path drops to native requantize, so the global gate
@@ -717,7 +720,10 @@ nibble centering uses an exact SWAR sequence instead of `__vsubss4` (the same
 bytes, preserving #1039's raw==generic bitwise parity, with fewer pre-MMA
 instructions), and whole-tile Q4_0 shapes use a `FULL` staging specialization
 with no runtime tail branches; Q5_0 keeps the tail-capable staging because
-`FULL` measured slower on 0.6B Q5_0.
+`FULL` measured slower on 0.6B Q5_0. Q5_1 also keeps the runtime-tail body: #1072's
+`FULL` LEG4 experiment measured 0.9920× on A2000 Q5_1 (a regression) and was
+rejected; Q5_1's residual is attributed to the raw kernel and the common
+attention-output prepass (record [197](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md)).
 
 ### 4.5 Allocator and scheduler integration
 

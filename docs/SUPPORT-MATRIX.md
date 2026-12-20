@@ -147,6 +147,16 @@ Q4_0/Q5_0 nibble centering now uses an exact SWAR sequence instead of the
 emulated `__vsubss4`, and whole-tile Q4_0 shapes use a `FULL` staging
 specialization (#1065, record 196): GB10 7B Q4_0 recovers to **1.0008×
 pre-#1039 / 1.0142× master**, with Q5_0 kept on SWAR only.
+[#1072](https://github.com/yusiwen/minfer/issues/1072) (record 197) extends the
+K-quant mode-2 skip-write window to Q5_K under `MINFER_MMQ_Q5K_NB`: the dense
+Q5_K/Q6_K mix no longer clears `nb_bt_only` when Q5_K's raw-NB gate holds, so
+its RMSNorm/SwiGLU producers skip their f32 output. A2000 0.6B Q5_K_M reaches
+**0.9926× llama** (11,774.8 vs 11,863.1; **+3.75 %** over current master), Q5_0
+is **1.0034×** (already fixed by #1065's SWAR center), and Q5_1 stays at
+**0.9713×** as the accepted residual (the `FULL` LEG4 experiment regressed at
+0.9920× and was rejected; the common attention-output prepass is a follow-up).
+GB10's 11-cell regression gains on Q5_K_M 0.6B (**1.0841×**) and 7B
+(**1.0853×**), with the other nine cells 0.9911–1.0010.
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell

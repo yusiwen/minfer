@@ -139,7 +139,7 @@ Chapters in §2 follow this table row by row.
 | r50 | FA_TKV 32→16 occupancy trial | `9128468` | −0.5% / −0.01% (3 blocks/SM reached); greedy identity lost | ~0 | 1.18× | REVERTED | occupancy gain cancelled by doubled per-tile sync/softmax overhead — FA_TKV reduction is a dead lever that also breaks byte-identity |
 | r51 | producer-fused A-quantize, mode 1 (rms/swiglu emit pad40_t) | `cf1ed4b` (+`bf0c986` docs) | 2803.4 → 2856.4; prepass 110 → 28 launches, 83.0 → 10.1 ms | +1.89% | 1.16× | LANDED | the quantize input is L2-hot in the producer; register-resident swiglu quantize was rejected (uncoalesced f32 stores) |
 | r52 | fused-producer phase 2: skip-write mode (`MINFER_MMQ_A_FUSE=2`) | `910d967` (+`fb659f7` docs) | 2855.7 → 3011.3; fused producers 151.9 → 86.5 ms | +5.45% | 1.09× | LANDED | f32 output is provably dead under the window enumeration; dead-write backstop turns violations into loud errors |
-| r52h | K-quant mode-2 strict window (defensive #1013) | `bfa4c20` | no mode-2 regression: 7B Q4_K_M census unchanged (54 SwiGLU + 110 RMSNorm over two passes full; 28 + 56 at 14 layers) | — | 1.080× (unchanged) | LANDED | per-node `fused_a_kquant_skip`: direct/contiguous, same-CUDA Q4_K/Q6_K consumers with registered weights, non-output producer; outside it mode 2 falls back to mode 1; #1017 also gates mode 2 on `mmq_raw_kd == 8` |
+| r52h | K-quant mode-2 strict window (defensive #1013) | `bfa4c20` | no mode-2 regression: 7B Q4_K_M census unchanged (54 SwiGLU + 110 RMSNorm over two passes full; 28 + 56 at 14 layers) | — | 1.080× (unchanged) | LANDED | per-node `fused_a_kquant_skip`: direct/contiguous, same-CUDA Q4_K/Q5_K/Q6_K consumers with registered weights, non-output producer; outside it mode 2 falls back to mode 1; #1017 also gates mode 2 on `mmq_raw_kd == 8`; #1072 admits Q5_K under `MINFER_MMQ_Q5K_NB` |
 | r53 | q6_K bundle: pre-expanded-B dense W_exp + cp.async B staging | `83fee77` (+`4907d9f` docs) | 3024.7 → 3176.9; ffn_down kernel −20.5%; +1.52 GB device | +5.03% | 1.05× | LANDED | r44 (removes WORK) + r45 (removes WAIT) are individually wall-neutral and compose — the basket thesis |
 | r54 | `MINFER_MMQ_Q6K_EXP` opt-out of the W_exp plane | `3252e96` (+`b860b7e` docs) | default 3181 (unchanged) / EXP=0 3020.7; 7636 vs 6182 MiB | −5.04% for 1.52 GB | 1.04× | LANDED (gate) | memory-for-speed knob with a three-way liveness label (exp=off vs fallback!) |
 | r55 | fused-swiglu roofline audit + one-shot prefill CUDA-Graph decision | `83c3c67` | swiglu at 242 GB/s = 89% roofline (cap +0.74%); capture ≤ +0.1% + capture-illegal malloc | — | 1.05× | MEAS-ONLY (both documented skips; campaign CONVERGED) | bound the roofline before coding — no implementation of this kernel can clear the bar |
@@ -535,6 +535,7 @@ Appendix B points at the cross-cutting methodology.
 | C5 0.5B tail | 194: **#1068 — legacy raw-NB + Q8_0 panel cover the 0.5B hidden-896 tail** — A plane padded to 8-chunk k-tiles, tail-safe staging with natural width `walign` for unaligned row strides; Q8_0 panel `id % 32 == 0` + sds `c < nchunk` guard. GB10 0.5B Q4_0 **15.5k → 28.7k (0.9834× llama)**, Q4_K_M **14.9k → 26.9k (0.9571×)**, Q5_K_M **9.4k → 31.7k (1.1439×)**; all 0.95 bars pass; A2000 0.879/0.875/0.927 (#1074); tail parity bitwise + liveness; 687/0/22 suite; 0.6B/7B 0.994–1.009 | 🟢 |
 | C5 0.5B tail residual | 195: **#1074 — mode-1 tail producer fusion + TAIL8 walign-8 staging** — RMSNorm/SwiGLU fused producers write padded `nchunk_pad` (tail producers stay mode 1; mode 2 whole-256); `TAIL8` kernel specialization loads 16 B on 16-B-aligned rows and two uint2 on odd rows for 504/616-B Q4_0/Q5_0 tail rows, preserving full-256 codegen (7B Q4_0 restored to 0.996×). GB10 Q4_0 **31,068 (1.0588×)**, Q4_K_M **29,662 (1.0538×)**, Q5_K_M **31,949 (1.1542×)** — all ≥1.0 target; A2000 **0.9279/0.9320/0.9319×** (0.95 bar missed 1.8–2.2 %, accepted with attribution); parity + tail-fusion tests, identity, regression, 687/0/22 suite | 🟢 |
 | C5 7B Q4_0 centering | 196: **#1065 — exact SWAR centering + Q4_0 whole-tile FULL staging** — `__vsubss4` on sm_121 expanded to ~8 pre-IMMA SASS ops; exact SWAR replaces it byte-for-byte (Q4_0/Q5_0), and a `FULL` Q4_0 specialization strips #1068/#1074 runtime tail/walign branches from whole-256 shapes. Three-arm GB10 `pp2048`: pre-#1039 **4,005.0**, master **3,951.9 (0.9867×)**, candidate **4,008.0 (1.0008× pre, 1.0142× master)**; 0.6B Q4_0 +0.31 %, 0.6B Q5_0 +0.08 % (SWAR only; Q5_0 `FULL` measured −1.8 % and rejected), 0.5B f16-KV +1.12 %; parity, identity, 11-cell regression, 687/0/22 suite. A2000 retest (2026-12-20): parity/identity/suite 689/0/23 (903/0/64), 7B Q4_0 1.0402× pre / 1.0067× master, 0.6B Q4_0 +0.90 %, Q5_0 +2.42 %, 5-cell regression 0.9994–1.0265×; no default/gate/format change | 🟢 |
+| C5 A2000 0.6B residual | 197: **#1072 — Q5_K joins the K-quant mode-2 skip-write** — Q5_K/Q6_K mixes keep `nb_bt_only` while `MINFER_MMQ_Q5K_NB` and the raw/kd=8 gates hold (weight registration + `kquant_skip_consumer_ready`); producers move to `_nw` only on the strict direct/contiguous window, with mode-1 fallback when the gate is off. A2000 same-session `pp2048`: current master Q5_K_M **0.9567×**, Q5_1 **0.9702×**, Q5_0 **1.0022×** (already #1065); candidate Q5_K_M **11,774.8 = 0.9926× llama / 1.0375× baseline** (+3.75 %, separated, pre-registered 0.98/1.025 bars pass), Q5_0 1.0034×, Q4_0/Q4_1/Q8_0 1.0142/1.0237/1.1069×; `nsys` mode-1→mode-2 producer saving 13.90 ms / two passes, launches 1354 unchanged. Q5_1 `FULL` LEG4 measured 0.9920× and was rejected (Q5_1 0.9713× accepted residual). GB10 11-cell regression: Q5_K_M 0.6B **1.0841×**, 7B **1.0853×**, other nine 0.9911–1.0010. Identity, parity and suite green; no env default/`W_dsc`/format change; default Q5_K_M producer path moves to mode 2 | 🟢 |
 
 ### Methodology
 
@@ -556,7 +557,7 @@ single-sourced in `CudaState::mmq_gate_on`.
 | `MINFER_MMQ_RAW_NB` | on | NB kernels off → wide raw kernel | r28, r60 |
 | `MINFER_MMQ_A_TRANSPOSE` | on | pre-transposed prepass off → native quantize + NB kernel | r34, r60 |
 | `MINFER_MMQ_Q6K_NB` | on | q6_K BT kernel off → generic q6_K path | r38, r60 |
-| `MINFER_MMQ_Q5K_NB` | on | Q5_K raw-NB kernel off → generic Q5_K path | #1022 phase 1 |
+| `MINFER_MMQ_Q5K_NB` | on | Q5_K raw-NB kernel off → generic Q5_K path; Q5_K consumers leave mode 2 (mode-1 fallback) | #1022 phase 1, #1072 |
 | `MINFER_MMQ_LEGACY_NB` | on | legacy raw-NB kernel off (Q4_0/Q4_1/Q5_0/Q5_1) → generic legacy path; also disables legacy producer fusion/mode-2 | #1022 phase 2 |
 | `MINFER_MMQ_A_FUSE` | absent = mode 2 (skip-write) | off (mode 1 = "1": fused producers write plane AND f32; "2" = skip-write override) | r51/r52, r60 |
 | `MINFER_MMQ_Q6K_EXP` | on | q6_K W_exp plane not built (−1.52 GB, ~−5% prefill) → EXP=false r41 path | r54 |
@@ -585,11 +586,14 @@ entry `nt >= 16 && id % 32 == 0 && !no_prefill_gemm`; NB-BT
 `(id / 32) % 8 == 0` for Q5_K/Q4_K/Q6_K and `id % 32 == 0` for legacy raw-NB
 + Q8_0 panel tails (#1068, zero-padded A/tile staging; #1074 also admits
 whole-32-value legacy producer fusion in mode 1, while mode 2 and the Q5_K/
-Q4_K/Q6_K gates stay whole-256); plane registration
+Q4_K/Q6_K gates stay whole-256; Q5_K consumers enter mode 2 only while
+`MINFER_MMQ_Q5K_NB` is on, #1072); plane registration
 `id % 256 == 0` (+ `od % 2 == 0` for dsc); fused producers
 `rows >= 16 && dim % 256 == 0`; mode-2 auto-degrade
 under MINFER_GRAPH_DUMP / MINFER_DUMP_DIR / MINFER_TRACE / viz capture; the
-r60 `nb_bt_only` flag degrades mode 2 → mode 1 on mixed-quant models.
+r60 `nb_bt_only` flag degrades mode 2 → mode 1 on mixed-quant models whose
+weights have no NB-BT consumer path (Q4_K/Q6_K always keep it; Q5_K and the
+legacy types keep it only under their raw-NB gates).
 
 **Post-r60 gates (D3–D5-R and the spec/bench harness)** — added after the
 promotion round, so they are not in the table above:

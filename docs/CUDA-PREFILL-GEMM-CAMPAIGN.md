@@ -413,6 +413,7 @@ The ticket's P0–P4 phases and their records:
 | [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md) | #1068 0.5B tail | legacy raw-NB + Q8_0 panel now cover hidden 896: GB10 Q4_0 **0.9834×**, Q4_K_M **0.9571×**, Q5_K_M **1.1439×** vs llama (15.5k→28.7k, 14.9k→26.9k, 9.4k→31.7k); A2000 0.879/0.875/0.927 (#1074); parity/identity/suite green |
 | [195](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md) | #1074 0.5B tail residual | mode-1 tail producer fusion + TAIL8 walign-8 staging: GB10 Q4_0 **1.0588×**, Q4_K_M **1.0538×**, Q5_K_M **1.1542×** vs llama (all ≥1.0 target; 31.1k/29.7k/31.9k); A2000 0.928/0.932/0.932 (0.95 bar missed 1.8–2.2 %, accepted); parity + fused-tail test, identity, regression, suite 687/0/22 |
 | [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md) | #1065 7B Q4_0 centering recovery | exact SWAR centering + Q4_0 whole-tile `FULL` staging: GB10 7B Q4_0 **4,008.0 tok/s** vs pre-#1039 4,005.0 (**1.0008×**) and master 3,951.9 (**1.0142×**); Q5_0 keeps SWAR only; parity, identity, 11-cell regression, suite 687/0/22; A2000 retest: parity/identity/suite 689/0/23 (903/0/64), 7B Q4_0 1.0402× pre / 1.0067× master, 0.6B Q5_0 +2.42%, regression 0.9994–1.0265× |
+| [197](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md) | #1072 A2000 0.6B residual | Q5_K joins K-quant mode-2 skip-write under `MINFER_MMQ_Q5K_NB`: A2000 0.6B Q5_K_M **0.9926× llama** (11,774.8 vs 11,863.1; **+3.75 %** over baseline, separated), Q5_0 1.0034× (already #1065), Q5_1 0.9713× accepted (`FULL` LEG4 rejected at 0.9920×); GB10 regression 0.6B Q5_K_M **1.0841×**, 7B Q5_K_M **1.0853×**, all 11 cells ≥0.98; suite 688/0/22 GB10 + 690/0/23 A2000; no env default/`W_dsc`/format change; default Q5_K_M producer path moves to mode 2 |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -477,6 +478,23 @@ full suite are green; #1065 closes with record 196. The A2000 retest after the h
 (2026-12-20, §4.1) is green too: parity/identity and full suite 689/0/23 (903/0/64), 7B Q4_0
 1,460.0 tok/s = 1.0402× pre-#1039 / 1.0067× master, 0.6B Q4_0 +0.90 %, Q5_0 +2.42 %, 0.5B +1.70 %,
 and the 5-cell A2000 regression 0.9994–1.0265× (all ≥0.99 bars pass).
+
+**A2000 0.6B residual (2026-12-20, #1072, record [197](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md)):**
+the same-session A2000 control reproduced the open residual after #1065: **Q5_K_M
+0.9567×** (11,349.0 vs llama 11,863.1), **Q5_1 0.9702×**, while **Q5_0 was already
+1.0022×** from the SWAR center. The `nsys` census showed the Q5_K/Q6_K mix kept
+mode-1 producers (`swiglu_quant_f32_t` 18.66 + `rms_norm_quant_f32_t` 15.28 ms /
+two passes) because Q5_K cleared `nb_bt_only` and the strict mode-2 window only
+admitted Q4_K/Q6_K. Admitting Q5_K under `MINFER_MMQ_Q5K_NB` moves the producers
+to `_nw` (12.10 + 7.94 ms; 13.90 ms saved per two passes) and raises Q5_K_M to
+**11,774.8 tok/s = 0.9926× llama, +3.75 % over baseline** (pre-registered
+`>=0.98×` and `>=1.025×` bars pass, separated). The Q5_1 `FULL` LEG4 experiment
+regressed (0.9920×) and was reverted; Q5_1 stays at **0.9713×**, accepted as a
+low-priority residual attributed to the raw kernel and the common 2.7 % standalone
+attention-output prepass (follow-up issue). GB10's 11-cell regression gains on
+both Q5_K_M cells (**0.6B 1.0841×**, **7B 1.0853×**) with every other cell
+0.9911–1.0010; suite, parity, identity and `nsys` liveness are green. No default
+gate, format or `W_dsc` opt-in decision changed.
 
 ## 7. Tickets and records
 
