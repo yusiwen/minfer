@@ -626,11 +626,11 @@ capture-window duty:
 
 <!-- source: src/graph/cuda_backend.rs -->
 ```rust
-{{#include ../../src/graph/cuda_backend.rs:2522:2530}}
+{{#include ../../src/graph/cuda_backend.rs:2536:2544}}
 ...
-{{#include ../../src/graph/cuda_backend.rs:2538:2540}}
+{{#include ../../src/graph/cuda_backend.rs:2552:2554}}
 ...
-{{#include ../../src/graph/cuda_backend.rs:2553:2566}}
+{{#include ../../src/graph/cuda_backend.rs:2567:2580}}
 ```
 
 A tour of the arms, in execution order per layer, tells you what actually
@@ -901,7 +901,7 @@ counter per key), and `capturing` (an open capture window, closed by
 `synchronize`):
 
 ```rust
-// src/graph/cuda_backend.rs:814 (`graph_replay_step`) (abridged)
+// src/graph/cuda_backend.rs:828 (`graph_replay_step`) (abridged)
 let key = (uid, range);
 if let Some(pos) = self.graph_execs
     .iter().position(|g| g.uid == uid && g.range == range)
@@ -965,11 +965,11 @@ Every line answers a "what could go wrong":
   stream and capture runs in `cudaStreamCaptureModeThreadLocal`, so another
   backend's stream work (the CPU-side fills of a mixed split boundary, another
   model slot's launches) cannot be recorded into this graph. `stream_guard`
-  survives as a `None`-returning shim (`cuda_backend.rs:911`) so the historical
+  survives as a `None`-returning shim (`cuda_backend.rs:925`) so the historical
   call sites read as the no-ops they now are.
 
 Closing the window happens in `synchronize` → `close_capture_or_sync`
-(`cuda_backend.rs:915`): end capture, **instantiate**, launch once so the
+(`cuda_backend.rs:929`): end capture, **instantiate**, launch once so the
 step still produces output, and cache the exec. If instantiate/launch fails, the
 recorded launches never executed —
 this step's outputs are undefined, and the code says so out loud (graphs
@@ -989,7 +989,7 @@ The pool mirrors Metal's (doc 14): a `Vec<CudaBuf>` plus a byte-length-matched
 free list. Two details are CUDA-specific:
 
 ```rust
-// src/graph/cuda_backend.rs:2827 (`alloc_buffer`) (alloc_buffer)
+// src/graph/cuda_backend.rs:2841 (`alloc_buffer`) (alloc_buffer)
 fn alloc_buffer(&mut self, size: usize) -> usize {
     let _sg = self.stream_guard(); // cudaMalloc syncs the device
     let bytes = size * 4;

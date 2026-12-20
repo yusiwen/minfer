@@ -150,7 +150,7 @@ never differs), and an **all-Metal graph is likewise one split**. In practice
 minfer runs are overwhelmingly single-split: Metal and CUDA are enabled
 **all-or-nothing** per model — a GPU backend runs only when *every* graph
 weight is registered on it (`Qwen2Graph::weights_on_gpu`; "same all-or-nothing
-    rule as Metal", `src/graph/cuda_backend.rs:2626-2628`). Mixed multi-split
+    rule as Metal", `src/graph/cuda_backend.rs:2640-2642`). Mixed multi-split
 graphs are real but rare — they occur when one backend rejects an op the other
 supports (CUDA has accepted both RoPE pairings since #735) — and the
 code still handles them matter-of-factly (`src/graph/scheduler.rs:339-361` analyzes
@@ -310,7 +310,7 @@ is drained by the *next* boundary's sync. The replay is keyed on
 And `capture` (trace/viz per-node readback) forces `replayed = false`: a
 readback inside a recorded capture would be recorded *into* the graph and
 corrupt it — the same rule as GPU_SAFETY CUDA rule 2. The capture mechanics
-live in `graph_replay_step` (`src/graph/cuda_backend.rs:814`):
+live in `graph_replay_step` (`src/graph/cuda_backend.rs:828`):
 executions 1–2 of a split run direct (warmup), the 3rd records, later ones
 replay; the `nt_hint` gate (`capture_nt_hint`, `src/graph/mod.rs:224`)
 restricts capture to decode-shaped graphs. Docs 14/15 cover the rest; this
