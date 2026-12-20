@@ -37,6 +37,11 @@
 > Q4_K_M 26,930.7 (0.9571×), Q5_K_M 31,672.9 (1.1439×); A2000 0.8792× / 0.8753× / 0.9269× (#1074).
 > Greedy identity current == generic (`c2d974c5…` Q4_0; `581f1aff…` Q4_K_M/Q5_K_M); the §3.5 0.5231×
 > number stays the pre-#1068 measurement.
+>
+> **Update 2026-12-20 (#1065)**: the `__vsubss4` centering arithmetic is kept bit-for-bit but
+> replaced by an exact SWAR sequence, and whole-tile Q4_0 shapes use a `FULL` staging
+> specialization; record [196](./196-7b-q40-centering-full-staging.md) recovers 7B Q4_0 to
+> 1.0008× pre-#1039 (and 1.0142× master) with identity unchanged.
 
 ## 1. First-divergence and logit evidence (A2000)
 

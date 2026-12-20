@@ -711,7 +711,13 @@ stay whole-256), and the `TAIL8` specialization handles the 8-mod-16 row stride
 of Q4_0/Q5_0 tails without changing full-256 codegen. The Q5_K phase-1 and
 legacy phase-2 staging/decode shapes are recorded in
 [184](./cuda_optimization_steps/184-q5k-raw-decode.md) and
-[185](./cuda_optimization_steps/185-legacy-raw-decode.md).
+[185](./cuda_optimization_steps/185-legacy-raw-decode.md). Since #1065 (record
+[196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md)) Q4_0/Q5_0
+nibble centering uses an exact SWAR sequence instead of `__vsubss4` (the same
+bytes, preserving #1039's raw==generic bitwise parity, with fewer pre-MMA
+instructions), and whole-tile Q4_0 shapes use a `FULL` staging specialization
+with no runtime tail branches; Q5_0 keeps the tail-capable staging because
+`FULL` measured slower on 0.6B Q5_0.
 
 ### 4.5 Allocator and scheduler integration
 

@@ -412,6 +412,7 @@ The ticket's P0–P4 phases and their records:
 | [193](./cuda_optimization_steps/193-gb10-7b-q80-ratio.md) | #1067 cross-cell | same-session 7B Q8_0 on GB10: pp512 **1.1598×**, pp2048 **1.1162×** vs llama; missing reference row filled; #871 closes |
 | [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md) | #1068 0.5B tail | legacy raw-NB + Q8_0 panel now cover hidden 896: GB10 Q4_0 **0.9834×**, Q4_K_M **0.9571×**, Q5_K_M **1.1439×** vs llama (15.5k→28.7k, 14.9k→26.9k, 9.4k→31.7k); A2000 0.879/0.875/0.927 (#1074); parity/identity/suite green |
 | [195](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md) | #1074 0.5B tail residual | mode-1 tail producer fusion + TAIL8 walign-8 staging: GB10 Q4_0 **1.0588×**, Q4_K_M **1.0538×**, Q5_K_M **1.1542×** vs llama (all ≥1.0 target; 31.1k/29.7k/31.9k); A2000 0.928/0.932/0.932 (0.95 bar missed 1.8–2.2 %, accepted); parity + fused-tail test, identity, regression, suite 687/0/22 |
+| [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md) | #1065 7B Q4_0 centering recovery | exact SWAR centering + Q4_0 whole-tile `FULL` staging: GB10 7B Q4_0 **4,008.0 tok/s** vs pre-#1039 4,005.0 (**1.0008×**) and master 3,951.9 (**1.0142×**); Q5_0 keeps SWAR only; parity, identity, 11-cell regression, suite 687/0/22 |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -461,6 +462,18 @@ codegen untouched). GB10 now clears the ≥1.0 target on all three cells — **Q
 1.8–2.2 % short of the 0.95 bar and accepted with the residual attributed to odd-row 8-B staging,
 the generic partial k-tile, attention-output prepass and per-k-tile tail overhead
 ([#1074](https://github.com/yusiwen/minfer/issues/1074) closes with record 195).
+
+**7B Q4_0 centering recovery (2026-12-20, #1065, record [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md)):**
+#1064's one range flag (7B Q4_0 0.9935×) was tied to #1039's centered-nibble arithmetic. On
+GB10 `sm_121` `__vsubss4` is emulated as an ~8-instruction pre-IMMA sequence, and #1068/#1074's
+runtime tail/walign branches were still carried by the whole-256 path. Exact **SWAR** centering
+(byte-identical to `__vsubss4` on the legal nibble ranges, preserving #1039's raw==generic parity)
+plus a Q4_0 whole-tile **`FULL`** staging specialization restores the 7B cell: three-arm
+`pp2048` (pre-#1039 `2c1a41c` / master `d06cb8f` / candidate) reads **4,005.0 / 3,951.9 / 4,008.0
+tok/s = 1.0008× pre-#1039 and 1.0142× master** (ranges overlap pre-#1039, separate from master);
+0.6B Q4_0 +0.31 %, 0.6B Q5_0 +0.08 % (SWAR only — `FULL` measured −1.8 % there and was rejected),
+0.5B Q4_0 f16-KV +1.12 %. Parity, greedy identity, the 11-cell GB10 regression matrix and the
+full suite are green; #1065 closes with record 196.
 
 ## 7. Tickets and records
 
@@ -533,7 +546,9 @@ the generic partial k-tile, attention-output prepass and per-k-tile tail overhea
   GB10 (#1064, record [192](./cuda_optimization_steps/192-post-1022-gemm-regression.md)) re-ran
   11 default prefill GEMM cells against the #1022 merge `962cd67`: 10/11 stay within
   0.9968–1.0068× with overlapping ranges; 7B Q4_0 is 0.9935× (range flag) and attributable to
-  #1039's centering (follow-up [#1065](https://github.com/yusiwen/minfer/issues/1065)). On A2000
+  #1039's centering; follow-up [#1065](https://github.com/yusiwen/minfer/issues/1065) is resolved by
+  record [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md), which restores
+  7B Q4_0 to 1.0008× pre-#1039 (4,008.0 vs 4,005.0 tok/s) and 1.0142× master. On A2000
   (record
   [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)) the
   default-on raw-NB cells are **Q5_K_M 0.9550×** (W_dsc 0.9763×, +2.23 %), **Q4_0 0.9899×, Q4_1

@@ -15,6 +15,12 @@
 > 580.196.07, idle). **Baseline**: `962cd67` (last #1022 commit); **current**: `e7f7ec6`.
 > **Fixture**: `scripts/bench_cells/1022-regression-gb10.toml` and
 > `1022-regression-q40-attrib.toml` on the 2026-12-18 `bench_matrix.py` harness.
+>
+> **Update 2026-12-20 (#1065)**: the 7B Q4_0 centering cost is recovered by record
+> [196](./196-7b-q40-centering-full-staging.md) — exact SWAR centering plus a whole-tile Q4_0
+> `FULL` staging specialization. In the five-round three-arm rerun, candidate/pre-#1039 is
+> **1.0008×** on 7B Q4_0 (4,008.0 vs 4,005.0 tok/s) and candidate/master is **1.0142×**
+> (3,951.9); the tables above remain the 2026-12-19 measurement.
 
 ## 1. What changed after #1022
 
