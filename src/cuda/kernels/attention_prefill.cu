@@ -137,7 +137,8 @@ __device__ __forceinline__ void fa_stage_kv_async(
 // have been a way for the two to disagree. hd 64 and hd 128 are the two shapes
 // the supported models use — the same pair Metal's `prefill_flash_enabled`
 // accepts — and the launcher refuses anything else.
-template <bool CAUSAL, bool MAP, int LAYOUT, int HD, bool Q8OUT = false, bool SKIP_F32 = false>
+template <bool CAUSAL, bool MAP, int LAYOUT, int HD, bool Q8OUT = false, bool SKIP_F32 = false,
+          bool PAD40OUT = false>
 __global__ void fa_prefill_kv(
     const float* __restrict__ q,
     const void* __restrict__ k,
@@ -154,6 +155,9 @@ __global__ void fa_prefill_kv(
     int kdr
 ) {
     static_assert(!SKIP_F32 || Q8OUT, "SKIP_F32 requires the Q8OUT epilogue");
+    static_assert(!PAD40OUT || Q8OUT, "PAD40OUT requires the Q8OUT staging epilogue");
+    static_assert(!PAD40OUT || (CAUSAL && !MAP),
+                  "PAD40OUT is instantiated for the causal prefill only");
     extern __shared__ __align__(256) uint8_t smem[];
     constexpr int hd = HD;
     constexpr int NOB = HD / 16; // O fragments: 4 at hd 64, 8 at hd 128
@@ -581,55 +585,126 @@ __global__ void fa_prefill_kv(
         __syncthreads();
         const float* stage = reinterpret_cast<const float*>(smem);
         constexpr int CH = HD / 32;
-        const int tb = tq0 >> 7;
-        for (int task = tid; task < FA_TQ * CH; task += FA_NT) {
-            const int rr = task / CH;
-            const int cl = task % CH;
-            const int chunk = h * CH + cl;
-            const int kt = chunk / kdr;
-            const int kd = chunk % kdr;
-            uint32_t packed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            float dsc = 0.0f;
-            if (tq0 + rr < nt) {
-                const float* src = stage + (size_t)rr * OSTR + cl * 32;
-                float4 sv[8];
-                float am = 0.0f;
+        if constexpr (PAD40OUT) {
+            // #1081: the K-quant/legacy counterpart of the #1005 q8 epilogue.
+            // Every block covers one head's CH chunks for its 128-token tile;
+            // the pad40_t plane is indexed in 64-token blocks ([ntb][nchunk_pad]
+            // [2048] qs + [256] packed d|ssum), so a tile spans two blocks and
+            // each block writes its head's chunk range into both. Rows past nt
+            // are zero-filled; rows past the last whole 64-token block are left
+            // alone (the standalone prepass never allocates them either). The
+            // launcher gates `(nh*hd) % 256 == 0`, so nchunk_pad == nchunk and
+            // no tail chunks need zeroing here.
+            const int nchunk = nh * HD / 32;
+            const int nchunk_pad = (nchunk + 7) & ~7;
+            const int t_limit = ((nt + 63) >> 6) << 6;
+            uint8_t* ysda = reinterpret_cast<uint8_t*>(ys);
+            for (int task = tid; task < FA_TQ * CH; task += FA_NT) {
+                const int rr = task / CH;
+                const int cl = task % CH;
+                const int t = tq0 + rr;
+                if (t >= t_limit) continue;
+                const int r = t & 63;
+                const int tb = t >> 6;
+                const int b = h * CH + cl;
+                uint32_t packed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                float dsc = 0.0f;
+                int ssum = 0;
+                if (t < nt) {
+                    const float* src = stage + (size_t)rr * OSTR + cl * 32;
+                    float4 sv[8];
+                    float am = 0.0f;
 #pragma unroll
-                for (int v = 0; v < 8; v++) {
-                    sv[v] = *reinterpret_cast<const float4*>(src + 4 * v);
-                    am = fmaxf(am, fmaxf(fmaxf(fabsf(sv[v].x), fabsf(sv[v].y)),
-                                         fmaxf(fabsf(sv[v].z), fabsf(sv[v].w))));
-                }
-                dsc = am / 127.0f;
-                const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
-#pragma unroll
-                for (int v = 0; v < 8; v++) {
-                    const float* e = &sv[v].x;
-                    uint32_t w = 0;
-#pragma unroll
-                    for (int j = 0; j < 4; j++) {
-                        int q = int(rintf(e[j] * di));
-                        q = max(-128, min(127, q));
-                        w |= (uint32_t)(uint8_t)(int8_t)q << (8 * j);
+                    for (int v = 0; v < 8; v++) {
+                        sv[v] = *reinterpret_cast<const float4*>(src + 4 * v);
+                        am = fmaxf(am, fmaxf(fmaxf(fabsf(sv[v].x), fabsf(sv[v].y)),
+                                             fmaxf(fabsf(sv[v].z), fabsf(sv[v].w))));
                     }
-                    packed[v] = w;
+                    dsc = am / 127.0f;
+                    const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
+#pragma unroll
+                    for (int v = 0; v < 8; v++) {
+                        const float* e = &sv[v].x;
+                        uint32_t w = 0;
+#pragma unroll
+                        for (int j = 0; j < 4; j++) {
+                            int q = int(rintf(e[j] * di));
+                            q = max(-128, min(127, q));
+                            w |= (uint32_t)(uint8_t)(int8_t)q << (8 * j);
+                            ssum += q;
+                        }
+                        packed[v] = w;
+                    }
                 }
+                const int t4 = r & 3, grp = r & ~3;
+                const int xswz = (r >> 2) & 7;
+                const size_t qbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ
+                                   + (size_t)grp * 32;
+#pragma unroll
+                for (int u = 0; u < 8; u++) {
+                    const int off = (((t4 * 2 + (u >> 2)) ^ xswz) << 4) + (u & 3) * 4;
+                    *reinterpret_cast<uint32_t*>(yq + qbase + off) = packed[u];
+                }
+                const int g = r >> 4, t15 = r & 15, qq = t15 & 7, h15 = t15 >> 3;
+                const int rg = g >> 1, gsel = g & 1;
+                const size_t sbase = ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ
+                    + ((size_t)rg * 32 + (size_t)qq * 4 + (size_t)gsel * 2 + h15) * 4;
+                const __half dh = __float2half(dsc);
+                const uint16_t dbits = *reinterpret_cast<const uint16_t*>(&dh);
+                *reinterpret_cast<uint32_t*>(ysda + sbase) =
+                    (uint32_t)dbits | ((uint32_t)(uint16_t)ssum << 16);
             }
-            const size_t qslice = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32;
-            const int sw0 = ((rr & 3) << 1) ^ ((rr >> 2) & 7);
-            const int sw1 = (((rr & 3) << 1) + 1) ^ ((rr >> 2) & 7);
-            uint8_t* p0 = yq + qslice + (size_t)(kd * 128 + (rr & ~3)) * 32
-                        + (size_t)sw0 * 16;
-            uint8_t* p1 = yq + qslice + (size_t)(kd * 128 + (rr & ~3)) * 32
-                        + (size_t)sw1 * 16;
-            *reinterpret_cast<uint4*>(p0) =
-                make_uint4(packed[0], packed[1], packed[2], packed[3]);
-            *reinterpret_cast<uint4*>(p1) =
-                make_uint4(packed[4], packed[5], packed[6], packed[7]);
-            const size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
-                + (size_t)(kd * 128 + (rr >> 4) * 8 + (rr & 7)) * 2
-                + (size_t)((rr >> 3) & 1);
-            ys[sidx] = __float_as_uint(__half2float(__float2half(dsc)));
+        } else {
+            const int tb = tq0 >> 7;
+            for (int task = tid; task < FA_TQ * CH; task += FA_NT) {
+                const int rr = task / CH;
+                const int cl = task % CH;
+                const int chunk = h * CH + cl;
+                const int kt = chunk / kdr;
+                const int kd = chunk % kdr;
+                uint32_t packed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                float dsc = 0.0f;
+                if (tq0 + rr < nt) {
+                    const float* src = stage + (size_t)rr * OSTR + cl * 32;
+                    float4 sv[8];
+                    float am = 0.0f;
+#pragma unroll
+                    for (int v = 0; v < 8; v++) {
+                        sv[v] = *reinterpret_cast<const float4*>(src + 4 * v);
+                        am = fmaxf(am, fmaxf(fmaxf(fabsf(sv[v].x), fabsf(sv[v].y)),
+                                             fmaxf(fabsf(sv[v].z), fabsf(sv[v].w))));
+                    }
+                    dsc = am / 127.0f;
+                    const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
+#pragma unroll
+                    for (int v = 0; v < 8; v++) {
+                        const float* e = &sv[v].x;
+                        uint32_t w = 0;
+#pragma unroll
+                        for (int j = 0; j < 4; j++) {
+                            int q = int(rintf(e[j] * di));
+                            q = max(-128, min(127, q));
+                            w |= (uint32_t)(uint8_t)(int8_t)q << (8 * j);
+                        }
+                        packed[v] = w;
+                    }
+                }
+                const size_t qslice = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 32;
+                const int sw0 = ((rr & 3) << 1) ^ ((rr >> 2) & 7);
+                const int sw1 = (((rr & 3) << 1) + 1) ^ ((rr >> 2) & 7);
+                uint8_t* p0 = yq + qslice + (size_t)(kd * 128 + (rr & ~3)) * 32
+                            + (size_t)sw0 * 16;
+                uint8_t* p1 = yq + qslice + (size_t)(kd * 128 + (rr & ~3)) * 32
+                            + (size_t)sw1 * 16;
+                *reinterpret_cast<uint4*>(p0) =
+                    make_uint4(packed[0], packed[1], packed[2], packed[3]);
+                *reinterpret_cast<uint4*>(p1) =
+                    make_uint4(packed[4], packed[5], packed[6], packed[7]);
+                const size_t sidx = ((size_t)tb * nktile + kt) * (size_t)kdr * 128 * 2
+                    + (size_t)(kd * 128 + (rr >> 4) * 8 + (rr & 7)) * 2
+                    + (size_t)((rr >> 3) & 1);
+                ys[sidx] = __float_as_uint(__half2float(__float2half(dsc)));
+            }
         }
     }
 }
@@ -713,6 +788,11 @@ static bool fa_optin_hd128(void) {
                       "fa_prefill_kv<" #C "," #M "," #L ",128,true,true>",                   \
                       (const void*)&fa_prefill_kv<C, M, L, 128, true, true>,                 \
                       (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
+#define FA_OPTIN_PAD40(C, M, L, SKIP)                                                        \
+    minfer_smem_optin("attr:fa_prefill_kv_pad40", "fa_prefill_kv<" #C "," #M "," #L          \
+                      ",128,true," #SKIP ",true>",                                           \
+                      (const void*)&fa_prefill_kv<C, M, L, 128, true, SKIP, true>,           \
+                      (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
     bool ok = FA_OPTIN(true, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_F16);
@@ -723,9 +803,14 @@ static bool fa_optin_hd128(void) {
     ok = ok && FA_OPTIN_Q8(true, false, KV_LAYOUT_Q8_0);
     ok = ok && FA_OPTIN_Q8_SKIP(true, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN_Q8_SKIP(true, false, KV_LAYOUT_Q8_0);
+    ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_F16, false);
+    ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_Q8_0, false);
+    ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_F16, true);
+    ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_Q8_0, true);
 #undef FA_OPTIN
 #undef FA_OPTIN_Q8
 #undef FA_OPTIN_Q8_SKIP
+#undef FA_OPTIN_PAD40
     return ok;
 }
 
@@ -991,8 +1076,160 @@ int launch_fa_prefill_kv_q8_skip(
     }
     return launched ? 0 : -1;
 }
+
+// #1081: causal f16 / packed-q8_0 FA prefill with the K-quant/legacy
+// attention-output pad40_t plane written from the freed output stage. The
+// epilogue is the record-174 q8_0 `Q8OUT` machinery with a different store
+// layout: one 64-token block of swizzled qs + packed d|ssum per pair of
+// 128-token tile halves, matching quantize_q8_0_pad40_t and the raw-NB
+// consumer's MmqCache lookup. The launcher gates `(nh*hd) % 256 == 0` (whole
+// 8-chunk k-tiles, so nchunk_pad == nchunk); non-256 attention widths keep
+// the standalone prepass.
+int launch_fa_prefill_kv_pad40(
+    const float* q, const void* k, const void* v, float* o,
+    const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
+    int layout, size_t row_bytes,
+    uint8_t* yqs, uint8_t* ysda,
+    cudaStream_t stream
+) {
+    if ((hd != 64 && hd != 128) || mode != ATTN_WIN_CAUSAL
+        || (layout != KV_LAYOUT_F16 && layout != KV_LAYOUT_Q8_0)) {
+        return -1;
+    }
+    if (yqs == nullptr || ysda == nullptr || nt <= 0 || nh <= 0 || nk <= 0
+        || (long long)nh * hd % 256 != 0) {
+        return -1;
+    }
+    const size_t nbuf = layout == KV_LAYOUT_F16
+                            ? (hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64)
+                            : 1;
+    size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
+    const size_t stage = (size_t)FA_TQ * (hd + 4) * 4;
+    if (stage > smem) smem = stage;
+    if (hd == 128) {
+        static bool opted_in = false;
+        if (!opted_in) {
+            if (!fa_optin_hd128()) return -1;
+            opted_in = true;
+        }
+    }
+    dim3 grid((nt + FA_TQ - 1) / FA_TQ, nh, 1);
+    bool launched = false;
+    if (layout == KV_LAYOUT_F16) {
+        if (hd == 64) {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_pad40",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,false,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, false, true><<<grid,
+                minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_pad40", FA_NT),
+                smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_pad40",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,false,true>");
+        } else {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_pad40",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,false,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, false, true><<<grid,
+                minfer_launch_block("launch:fa_prefill_kv__f16_causal_pad40", FA_NT),
+                smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_pad40",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,false,true>");
+        }
+    } else if (hd == 64) {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_hd64_pad40",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,false,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, false, true><<<grid,
+            minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64_pad40", FA_NT),
+            smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                            yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_hd64_pad40",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,false,true>");
+    } else {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_pad40",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,false,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, false, true><<<grid,
+            minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_pad40", FA_NT),
+            smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                            yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_pad40",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,false,true>");
+    }
+    return launched ? 0 : -1;
 }
 
+int launch_fa_prefill_kv_pad40_skip(
+    const float* q, const void* k, const void* v, float* o,
+    const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
+    int layout, size_t row_bytes,
+    uint8_t* yqs, uint8_t* ysda,
+    cudaStream_t stream
+) {
+    if ((hd != 64 && hd != 128) || mode != ATTN_WIN_CAUSAL
+        || (layout != KV_LAYOUT_F16 && layout != KV_LAYOUT_Q8_0)) {
+        return -1;
+    }
+    if (yqs == nullptr || ysda == nullptr || nt <= 0 || nh <= 0 || nk <= 0
+        || (long long)nh * hd % 256 != 0) {
+        return -1;
+    }
+    const size_t nbuf = layout == KV_LAYOUT_F16
+                            ? (hd == 128 ? FA_NBUF_F16_HD128 : FA_NBUF_F16_HD64)
+                            : 1;
+    size_t smem = ((size_t)FA_TQ + 2 * nbuf * FA_TKV) * (hd + 8) * 2;
+    const size_t stage = (size_t)FA_TQ * (hd + 4) * 4;
+    if (stage > smem) smem = stage;
+    if (hd == 128) {
+        static bool opted_in = false;
+        if (!opted_in) {
+            if (!fa_optin_hd128()) return -1;
+            opted_in = true;
+        }
+    }
+    dim3 grid((nt + FA_TQ - 1) / FA_TQ, nh, 1);
+    bool launched = false;
+    if (layout == KV_LAYOUT_F16) {
+        if (hd == 64) {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_pad40_skip",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,true,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, true, true><<<grid,
+                minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_pad40_skip", FA_NT),
+                smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_pad40_skip",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,true,true>");
+        } else {
+            minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_pad40_skip",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,true,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, true, true><<<grid,
+                minfer_launch_block("launch:fa_prefill_kv__f16_causal_pad40_skip", FA_NT),
+                smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_pad40_skip",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,true,true>");
+        }
+    } else if (hd == 64) {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_hd64_pad40_skip",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,true,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, true, true><<<grid,
+            minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64_pad40_skip", FA_NT),
+            smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                            yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_hd64_pad40_skip",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,true,true>");
+    } else {
+        minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_pad40_skip",
+                              "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,true,true>");
+        fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, true, true><<<grid,
+            minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_pad40_skip", FA_NT),
+            smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                            yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+        launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_pad40_skip",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,true,true>");
+    }
+    return launched ? 0 : -1;
+}
+
+}
 
 // ─── #223 pre-warm entry for this translation unit ───────────────────────────
 // This file owns the template instantiations, so the address-taking must
@@ -1026,6 +1263,15 @@ extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, true>));
+    // #1081: the eight pad40-output instantiations (mode 1 + skip).
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, false, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, false, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, false, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, false, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, true, true>));
     // #858: the once-per-layer packed staging pass.
     MINFER_PREWARM_ONE(a, (dequant_kv_q8_0_f16));
     // #865: every hd-128 instantiation is now above the 48 KiB default dynamic-smem

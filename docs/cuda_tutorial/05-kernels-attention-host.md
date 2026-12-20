@@ -145,12 +145,12 @@ Two details that matter when you read the real kernel:
 
 - The **first chunk is special**: `m` starts at `−∞` and `α` would be
   `exp(−∞ − m_new) = 0`, so the code simply skips the rescale on the first tile
-  (see the `fresh0`/`fresh1` flags at `fa_prefill_kv` (`attention_prefill.cu:141`)).
+  (see the `fresh0`/`fresh1` flags at `fa_prefill_kv` (`attention_prefill.cu:142`)).
 - **Masked keys must contribute exactly nothing**: causality forbids attending
   to future positions, so a masked score is forced to `0.0` *after* the max
   reduction, not merely given a tiny weight — otherwise `l` would be polluted and
   the normalization would be subtly wrong (this is the `(gcol[q] < qlim0)`
-  guard at `fa_prefill_kv` (`attention_prefill.cu:141`).
+  guard at `fa_prefill_kv` (`attention_prefill.cu:142`).
 
 ### 2.4 RoPE in two sentences, and why the tail is fused
 
@@ -179,7 +179,7 @@ SM — Streaming Multiprocessor — and can share an on-chip scratchpad called
 streams the whole key/value history for that head through a 32-key tile:
 `grid.x = ceil(nt / 64)` query token tiles, `grid.y = nh` heads,
 128 threads = 4 warps (a warp is 32 threads that execute in lockstep)
-`launch_fa_prefill_kv` (`attention_prefill.cu:732`, the launcher). K/V come from the persistent cache as
+`launch_fa_prefill_kv` (`attention_prefill.cu:817`, the launcher). K/V come from the persistent cache as
 `__half` (16-bit float — the f16 KV cache from chapter 04's bandwidth story);
 q and the output `o` are f32. The kernel is instantiated per head dimension — 64
 and 128, the two the supported models use — see the dispatch note at the end of
@@ -203,7 +203,7 @@ One block per (token, head) re-reads every K row once *per query token*; tiling
 64 queries together amortizes each K row across 64 consumers — chapter 03's GEMM
 tiling reasoning, applied to attention.
 
-    **The tile constants and shared layout** (`attention_prefill.cu:33-34`, the tile constants, and `:147-166`, the
+    **The tile constants and shared layout** (`attention_prefill.cu:33-34`, the tile constants, and `:148-170`, the
 shared layout): `FA_TQ = 64` query rows, `FA_TKV = 32` key columns per iteration;
 shared memory holds the q tile, the K tile, and the V tile, all as `__half` with
 a padded row stride:
@@ -230,7 +230,7 @@ address formula.
 API for tensor-core matmul) multiplies 16×16×16 matrix fragments; a *fragment*
 is the per-lane register layout of a piece of a matrix. The Q·Kᵀ product of a
 16-query-row block against the 32-column K tile is accumulated in fragment
-registers `fa_prefill_kv` (`attention_prefill.cu:141`):
+registers `fa_prefill_kv` (`attention_prefill.cu:142`):
 
 ```c
 wmma::fragment<wmma::accumulator, 16, 16, 16, float> fc[FA_TKV / 16];
@@ -252,14 +252,14 @@ elements at a time (the K dimension of this GEMM), loading an A-fragment
 (16 query rows × 16 dims, row-major) and two B-fragments (16 dims × 16 key
 columns, col-major — `Kᵀ`'s layout falls out of storing `K` row-major) per
 step. The `scale` factor was already folded into q at load
-`fa_prefill_kv` (`attention_prefill.cu:141`), so the scores need no second pass.
+`fa_prefill_kv` (`attention_prefill.cu:142`), so the scores need no second pass.
 
 **The online softmax, fragment-resident.** Now the section-2 machinery, but the
 "row" lives in tensor-core accumulator registers. For an m16n16 f32 accumulator
 each lane holds 8 elements — two fragment rows (`r0`, `r0+8`) × four column
 groups — and four lanes (`l = 0..3`) share one row, so a row max is a local
 loop plus a 2-step butterfly shuffle (`__shfl_xor_sync` exchanges a register
-between lanes) `fa_prefill_kv` (`attention_prefill.cu:141`):
+between lanes) `fa_prefill_kv` (`attention_prefill.cu:142`):
 
 ```c
 float mnew0 = -INFINITY, mnew1 = -INFINITY;
@@ -278,12 +278,12 @@ for (int off = 1; off <= 2; off <<= 1) {
 ```
 
 Note the three validity conditions on every element: **causal masking**
-(`gcol[q] < qlim0` — the per-row *exclusive* limit `fa_prefill_kv` (`attention_prefill.cu:141`) reads
+(`gcol[q] < qlim0` — the per-row *exclusive* limit `fa_prefill_kv` (`attention_prefill.cu:142`) reads
 from the device-side `positions`/`bound` array), **tile-range masking** (`gcol[q] < kv_end` —
 the last KV tile is zero-filled beyond the history end, and zeros must not
 enter the max), and the **window floor** (`CAUSAL || gcol[q] >= win_lo`, E1b).
 Then the classic triple — fresh flags, exponentiate against the new max, running sums —
-`fa_prefill_kv` (`attention_prefill.cu:141`):
+`fa_prefill_kv` (`attention_prefill.cu:142`):
 
 ```c
 const int fresh0 = (m0 == -INFINITY);
@@ -303,7 +303,7 @@ l0 = l0 * a0 + sum0;                               // l ← l·α + new sum
 **The O rescale in code.** The output accumulator is `NOB = hd/16` fragments
 (8 at hd 128, 4 at hd 64 — one per 16-column block of the V product). Each fragment's 8
 elements interleave the two fragment rows, so the per-row α is applied by
-multiplying the right lanes of every fragment `fa_prefill_kv` (`attention_prefill.cu:141`):
+multiplying the right lanes of every fragment `fa_prefill_kv` (`attention_prefill.cu:142`):
 
 ```c
 // rescale O fragments by the per-row alpha (x[0,1,4,5] -> row r0,
@@ -318,16 +318,16 @@ for (int ob = 0; ob < NOB; ob++) {
 
 This is §2.2's `o ← o·α`, 64 rows at a time, entirely in registers. Then P (the
 probabilities — the scaled scores) is packed into an f16 A-fragment *in place*
-`fa_prefill_kv` (`attention_prefill.cu:141`), exploiting that the m16n16 f32 accumulator and the
+`fa_prefill_kv` (`attention_prefill.cu:142`), exploiting that the m16n16 f32 accumulator and the
 m16k16 f16 row-major A-fragment use the same element-per-lane layout), and the
-P·V product is accumulated `fa_prefill_kv` (`attention_prefill.cu:141`). The comment at
-    `attention_prefill.cu:435-438` records the layout facts that make the round trip free — the kind of
+P·V product is accumulated `fa_prefill_kv` (`attention_prefill.cu:142`). The comment at
+    `attention_prefill.cu:439-442` records the layout facts that make the round trip free — the kind of
 thing you verify once with a standalone fragment-layout test, then trust.
 
 **Write-out and K/V staging.** After the KV loop, one final normalize `acc / l`
 and the fragments go to global memory; the last, partially-filled query tile
 stages through shared memory so out-of-range rows can be skipped
-`fa_prefill_kv` (`attention_prefill.cu:141`); rows whose `l` is 0 (fully masked) stay 0. The
+`fa_prefill_kv` (`attention_prefill.cu:142`); rows whose `l` is 0 (fully masked) stay 0. The
 K/V tiles themselves arrive via `fa_stage_kv_async` (`attention_prefill.cu:60`):
 16-byte `cp.async` transfers — an asynchronous copy that lands in shared memory
 without passing through registers — which zero-fill rows beyond `kv_end` by
@@ -337,7 +337,7 @@ softmax treat out-of-range keys uniformly and exclude them with the one
 `gcol < kv_end` test instead of a second control path.
 
 **Which models take this path.** The host wrapper
-`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:363`) gates it:
+`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:415`) gates it:
 
 ```rust
 if nt >= 2
@@ -350,7 +350,7 @@ if nt >= 2
 }
 ```
 
-`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:363`.) Four conditions, each with a reason: `nt >= 2`
+`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:415`.) Four conditions, each with a reason: `nt >= 2`
 (doc 86 lowered the gate from `nt >= 64`, since the kernel masks causally from the positions
 array, so verify-shaped short batches are safe); `hd` **64 or 128** — the two head dimensions the
 supported models use, and the same pair Metal's `prefill_flash_enabled` accepts. The kernel is
@@ -509,7 +509,7 @@ concatenated matmul output (`q = base`, `k = base + nqt`, `v = base + 2·nkt`;
 the Rust arm does this pointer arithmetic at (`cuda_backend.rs:`, the `Op::FusedQKV` section bases), and
 the **mixed-quant class** (e.g. a model where `attn_v` is Q6_K and cannot join
 the concat) points them at three separate matmul outputs
-(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:1756`). One device kernel,
+(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:1802`). One device kernel,
 two graph topologies, zero duplicated math.
 
 ### 3.3 KV in device memory — where the cache actually lives
@@ -561,9 +561,9 @@ appears in the layout — it is only ever *how many leading rows are valid*, and
 that count lives in the on-device boundary array. That is precisely
 AGENTS rule 1, "KV positions are data, not structure" (`AGENTS.md:123` ("Compute Graph — core rules", rule 1)): the
 graph topology is identical at position 0 and position 2000, and the kernels
-    discover the valid range from the data — `attention_prefill.cu:261-263` records
+    discover the valid range from the data — `attention_prefill.cu:265-267` records
 the exclusive per-row limit, and `fa_prefill_kv` computes `kv_end = bound[last_t] + 1`
-at `fa_prefill_kv` (`attention_prefill.cu:141`). Two payoffs we have already met: the
+at `fa_prefill_kv` (`attention_prefill.cu:142`). Two payoffs we have already met: the
 decode graph can be allocated once and replayed (§3.5), and attention never
 needs a host round trip to learn where the history ends.
 
@@ -591,12 +591,12 @@ allocation does not shrink, the bytes written per store and read per attention c
 **Why attention can read the regions directly.** A `KvcacheLoad` node is not a
 copy — its output buffer *is* the K region (`GraphAllocator::node_buffer` (`src/graph/alloc.rs:1121`) maps the node to
 `pair[0]`; the CUDA arm comments "out_buf IS the region — no kernel" at
-(`cuda_backend.rs:1315`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
+(`cuda_backend.rs:1361`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
 attention, next layer — touches pool device memory and crosses no host
 boundary. The one structural guard on that layout: attention requires
 `hd == hd_kv` and `nkt == n_head_kv · hd` (the kernels stride KV rows by
 `nkt`), and violations return `Err`, not a workaround
-`execute_node_inner` (`cuda_backend.rs:1289`); the same guard has a GPU_SAFETY audit entry,
+`execute_node_inner` (`cuda_backend.rs:1335`); the same guard has a GPU_SAFETY audit entry,
 `docs/GPU_SAFETY.md:105` (§3 "Audit findings (2026-08-02) — status", the H1 finding).
 
 ### 3.4 The Rust host side — `cuda_backend.rs` as a `Backend`
@@ -632,11 +632,11 @@ is load-bearing for §3.5: a captured graph bakes in device *pointers*, so any
 pool churn invalidates every capture, and `pool_gen` detects that.
 
 **`execute_node`: the dispatch.** The trait method
-(`execute_node` (`cuda_backend.rs:2894`)) is a thin wrapper: it calls
+(`execute_node` (`cuda_backend.rs:2970`)) is a thin wrapper: it calls
 `execute_node_inner` and, if the node failed *while a capture window was
-open*, aborts the window first (`abort_capture` (`cuda_backend.rs:1273`) — a doomed window
+open*, aborts the window first (`abort_capture` (`cuda_backend.rs:1319`) — a doomed window
 must never be closed into a cached graph). The real dispatch is one big match
-at `execute_node_inner` (`cuda_backend.rs:1289`):
+at `execute_node_inner` (`cuda_backend.rs:1335`):
 
 ```rust
 match &node.op {
@@ -660,14 +660,14 @@ Three representative arms:
   kernel left the GPU idle, 48% of the 7B decode step per nsys), `2..=16` (f16/f32) →
   the batched variant (`cuda_backend.rs:`), `nt > 16` → the prefill kernels
   (`cuda_backend.rs:`), where the host wrapper `gqa_attn_kv_prefill`
-  (`src/cuda/methods/attention.rs:363`) internally routes to the FA prefill kernel.
+  (`src/cuda/methods/attention.rs:415`) internally routes to the FA prefill kernel.
 - `Op::KvcacheStore` (`cuda_backend.rs:`) — the unfused prefill store: verifies the
   output buffer *is* the K region (`cuda_backend.rs:`), derives `nt` from the element
   count, converts the boundary array device-side, and launches the layout's store
   (`store_kv_q8_0`/`store_kv_f16`/`store_kv_f32`, `cuda_backend.rs:`) once per region.
 
 Every arm ends `Ok(())` or returns `Err(String)`; there is no third outcome.
-The match's fallthrough makes the policy explicit `execute_node_inner` (`cuda_backend.rs:1289`):
+The match's fallthrough makes the policy explicit `execute_node_inner` (`cuda_backend.rs:1335`):
 
 ```rust
 op => Err(format!(
@@ -694,19 +694,19 @@ fn alloc_buffer(&mut self, size: usize) -> usize {
 }
 ```
 
-(`alloc_buffer` (`cuda_backend.rs:2841`).) Three conventions to notice. *Exact-size
+(`alloc_buffer` (`cuda_backend.rs:2917`).) Three conventions to notice. *Exact-size
 reuse*: the free list matches byte length, so a recycled buffer is always big
 enough. *`pool_gen` on every path*: fresh alloc or reuse, both bump it, because
 both can change the node→pointer mapping a captured graph depends on. *No
 panics on OOM*: `cuda_malloc` logs and returns null, and the null buffer fails
 cleanly as an `Err` from `ptr_of` at execute time — never a panic inside the
-allocator (`ptr_of` (`cuda_backend.rs:1003`); `stream_guard` is a shim, not a lock).
+allocator (`ptr_of` (`cuda_backend.rs:1049`); `stream_guard` is a shim, not a lock).
 `free_buffer` never calls `cudaFree` — it recycles
-(`free_buffer` (`cuda_backend.rs:2868`)), which is what lets the persistent KV regions
+(`free_buffer` (`cuda_backend.rs:2944`)), which is what lets the persistent KV regions
 and the per-step scratch share one arena; `alloc_fresh`
-(`alloc_fresh` (`cuda_backend.rs:2878`)) bypasses the free list when a buffer's *id* is
+(`alloc_fresh` (`cuda_backend.rs:2954`)) bypasses the free list when a buffer's *id* is
 still referenced elsewhere (cross-backend staging, walkthrough 07 §2.7). Drop
-(`cuda_backend.rs:1232`, the `Drop` impl) frees the pool, the positions scratch, and every
+(`cuda_backend.rs:1278`, the `Drop` impl) frees the pool, the positions scratch, and every
 captured exec. The ownership rule wrapping all of this is AGENTS rule 8:
 "Backends own their buffer pools; the allocator is the single owner"
 (`AGENTS.md:130` ("Compute Graph — core rules", rule 8)) — the `GraphAllocator` decides *which* buffer a node gets and
@@ -723,10 +723,10 @@ fn read_host(&self, _id: usize) -> Option<&[f32]> {
     None
 }
 ```
-(`read_host` (`cuda_backend.rs:2988`).) Reading device memory back to the host is
-*always* an explicit, syncing `copy_to_host` (`cuda_backend.rs:1015`:
+(`read_host` (`cuda_backend.rs:3064`).) Reading device memory back to the host is
+*always* an explicit, syncing `copy_to_host` (`cuda_backend.rs:1061`:
 `state.sync()` then a pinned-staging readback); `write_host`
-(`write_host` (`cuda_backend.rs:2995`)) is the input-fill path — a pinned-staged *async*
+(`write_host` (`cuda_backend.rs:3071`)) is the input-fill path — a pinned-staged *async*
 H2D copy, safe because same-stream ordering means later kernels see the data.
 The rule behind the asymmetry — **never host-copy a GPU-pending buffer** — is
 AGENTS rule 5 (`AGENTS.md:127` ("Compute Graph — core rules", rule 5)), written in the blood of Phase 3. In three
@@ -754,7 +754,7 @@ fn synchronize(&mut self) {
 }
 ```
 
-(`close_capture_or_sync` (`cuda_backend.rs:942`).) `synchronize` takes the blocking form and
+(`close_capture_or_sync` (`cuda_backend.rs:988`).) `synchronize` takes the blocking form and
 `retire` the non-blocking one (#138): memos expire, an open capture window
 closes here, and the actual wait is `CudaState::sync` (`src/cuda/methods/events.rs:143`) —
 `cudaGetLastError` checked, then `cudaStreamSynchronize`, and its error code
@@ -775,17 +775,17 @@ that tax without changing the kernels. The scheduler asks the CUDA backend,
 before executing a split, whether it wants to replay a capture
 (`BackendScheduler::execute` (`src/graph/scheduler.rs:137`); the ask itself is one line,
 `c.graph_replay(graph.uid, split.node_range, …)` at `graph_replay` (`src/graph/scheduler.rs:299`). On
-the backend, `graph_replay_step` (`cuda_backend.rs:828`) runs a three-run
+the backend, `graph_replay_step` (`cuda_backend.rs:874`) runs a three-run
 protocol: the first two executions of a (graph uid, node range) go through
-normal per-node launches (`graph_runs` counter, `graph_replay_step` (`cuda_backend.rs:828`)); on
+normal per-node launches (`graph_runs` counter, `graph_replay_step` (`cuda_backend.rs:874`)); on
 the third, the backend opens a *capture window* (`graph_begin_capture`,
 with **no** stream lock since #188 — the window opens on this backend's own stream,
-in `cudaStreamCaptureModeThreadLocal`, `graph_replay_step` (`cuda_backend.rs:828`) — from then until `synchronize`,
+in `cudaStreamCaptureModeThreadLocal`, `graph_replay_step` (`cuda_backend.rs:874`) — from then until `synchronize`,
 every kernel the dispatch enqueues is *recorded*, not executed. At the
-boundary, `close_capture_or_sync` (`cuda_backend.rs:942`) instantiates
+boundary, `close_capture_or_sync` (`cuda_backend.rs:988`) instantiates
 the recorded graph, launches it once, and caches the exec; every later step
 replays the whole split as **one** `graph_launch_exec` call
-`graph_replay_step` (`cuda_backend.rs:828`). N per-node launches collapse into one.
+`graph_replay_step` (`cuda_backend.rs:874`). N per-node launches collapse into one.
 
 That sounds fragile — it would be, if anything the kernels read could change
 between steps. Two invariants hold it up. First, **positions are data**
@@ -794,14 +794,14 @@ buffer *contents* change, and those are rewritten before replay — TECH-PRIMER
 §8's "why replay is safe in minfer's design"
 (`docs/CUDA-TECH-PRIMER.md:327-332` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
 buffer (re)allocation bumps `pool_gen`, and a replay whose captured `pool_gen`
-differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:828`).
+differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:874`).
 
 **`MINFER_NO_CUDA_GRAPH=1` is the A/B revert.** It forces
-`GraphMode::Disabled` at construction `with_layout` (`cuda_backend.rs:528`), which makes
-`graph_replay_step` (`cuda_backend.rs:828`) return `false` — every step
+`GraphMode::Disabled` at construction `with_layout` (`cuda_backend.rs:573`), which makes
+`graph_replay_step` (`cuda_backend.rs:874`) return `false` — every step
 runs the plain per-node launch path. It is also the *recovery* switch: any
 capture/replay failure disables graphs for the rest of the session with a loud
-message saying exactly that (`cuda_backend.rs:868` and `:914`, the two "graphs disabled for this session" messages). TECH-PRIMER
+message saying exactly that (`cuda_backend.rs:914` and `:914`, the two "graphs disabled for this session" messages). TECH-PRIMER
 §8 calls it "the A/B control used by every graph-adjacent step doc"
 (`docs/CUDA-TECH-PRIMER.md:325-326` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
 capture window may sync — a debug readback corrupts the capture, the 7e②
@@ -855,9 +855,9 @@ whole model to CPU (loudly, at build time, recorded in `CParams.gpu`) or
 admits the graph as fully-GPU. What is *forbidden* is the third option:
 discovering mid-run that a kernel is missing and quietly falling back. If a
 weight lookup still fails inside `execute_node`, it is
-`Err` naming the weight (`execute_node_inner` (`cuda_backend.rs:1289`)); an unhandled op is `Err`
-`execute_node_inner` (`cuda_backend.rs:1289`); a kernel-invariant violation is `Err` with the
-actual values `execute_node_inner` (`cuda_backend.rs:1289`). AGENTS states the contract once:
+`Err` naming the weight (`execute_node_inner` (`cuda_backend.rs:1335`)); an unhandled op is `Err`
+`execute_node_inner` (`cuda_backend.rs:1335`); a kernel-invariant violation is `Err` with the
+actual values `execute_node_inner` (`cuda_backend.rs:1335`). AGENTS states the contract once:
 "kernel-invariant violations return `Err` from `execute_node` — never a
 silent CPU fallback; backend assignment is decided at build time"
 (`AGENTS.md:117` ("GPU Safety", the Err-never-fallback contract)); TECH-PRIMER §7 repeats it
@@ -920,10 +920,10 @@ head) kernel re-read the K history once per query token per head: at 7B @2K
 that was ~132 GB of K traffic *per layer*, 176 ms, 76% of the whole 2K
 prefill. `fa_prefill_kv` amortizes each K row across a 64-query tile and
 stages K/V once per 32-key chunk: **~0.8 GB per layer** — about 165× less
-traffic `fa_prefill_kv` (`attention_prefill.cu:141`). The grid at those shapes is small and
+traffic `fa_prefill_kv` (`attention_prefill.cu:142`). The grid at those shapes is small and
 regular: `ceil(2048/64) = 32` query tiles × 28 heads = 896 blocks of 128
 threads, each asking for `((64 + 2·32) · 136 · 2) = 34,816 B ≈ 34.8 KB` of
-dynamic shared memory `launch_fa_prefill_kv` (`attention_prefill.cu:732`). Both head dims the
+dynamic shared memory `launch_fa_prefill_kv` (`attention_prefill.cu:817`). Both head dims the
 supported models use are instantiated — 64 and 128, #845 — and at hd 64 the same
 tile asks 18 432 B; both are under the 48 KiB default dynamic-smem cap, so the
 launcher issues no `cudaFuncSetAttribute` opt-in at all. Two things still decide
@@ -931,7 +931,7 @@ whether a prompt is *fast*, by construction: a head dim with no instantiation
 takes the legacy path (and a third head dim is refused by the launcher rather than
 mislabelled), and an unpadded shared-memory stride would re-introduce the 8-way
 bank conflicts the `sstr = hd + 8` line exists to prevent `fa_prefill_kv`
-(`attention_prefill.cu:141`).
+(`attention_prefill.cu:142`).
 
 ## 5. Try it / Observe
 

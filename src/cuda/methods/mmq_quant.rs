@@ -210,7 +210,7 @@ impl CudaState {
     /// never be consumed. r52: `dead_write` marks mode-2 entries (the f32
     /// src was NOT written — see the mode-2 refusal guards in
     /// `mmq_quantize_transposed`/`mmq_quantize_native`).
-    fn record_mmq_cache_transposed(
+    pub(super) fn record_mmq_cache_transposed(
         &self,
         src: usize,
         nt: usize,

@@ -129,6 +129,14 @@ pub struct CudaBackend {
     /// pre-swizzled plane (every consumer is a q8_0 MatMul); computed per
     /// graph by `set_fused_a_map`.
     fused_a_q80: std::collections::HashSet<usize>,
+    /// #1081: attention nodes whose output may be written as the K-quant/
+    /// legacy pad40_t plane. Every direct consumer must be a CUDA non-
+    /// transposed Q4_K/Q5_K/Q6_K or legacy raw-NB MatMul with the same
+    /// whole-256 input dim, in the immediately following contiguous window,
+    /// and the producer must not be a graph output. Unlike the loose q8 mode-1
+    /// map, this one is strict for both mode 1 and mode 2: the fused epilogue
+    /// is only useful when every consumer can hit the MmqCache entry.
+    fused_a_pad40: std::collections::HashSet<usize>,
     /// #1006: the strict skip-write subset of `fused_a_q80`. Every direct
     /// consumer must be a CUDA q8_0 MatMul with a registered q8 pad48 plane,
     /// and the consumer group must be the immediately following nodes so the
@@ -312,6 +320,36 @@ impl CudaBackend {
             .filter(|n| graph.fused_a_is_q80_only(n.id))
             .map(|n| n.id)
             .collect();
+        // #1081: attention-output pad40_t fusion. Strict for both mode 1 and
+        // mode 2: every direct consumer must be an eligible K-quant/legacy
+        // raw-NB MatMul with `in_dim == n_head*hd` in the immediately following
+        // window, and the producer must not be a graph output. Anything else
+        // keeps ordinary attention + the standalone prepass.
+        self.fused_a_pad40 = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.op, crate::graph::ops::Op::Attn { .. }))
+            .filter(|n| !graph.outputs.contains(&n.id))
+            .filter(|n| {
+                let dim = match &n.meta {
+                    NodeMeta::Attn(m) => m.n_head * m.hd,
+                    _ => return false,
+                };
+                if dim % 256 != 0 || crate::config::get().mmq_raw_kd != 8 {
+                    return false;
+                }
+                let Some(consumers) = graph.direct_matmul_consumer_window(n.id) else {
+                    return false;
+                };
+                consumers.iter().all(|&cid| {
+                    let NodeMeta::MatMul(m) = &graph.node(cid).meta else {
+                        return false;
+                    };
+                    m.in_dim == dim && self.kquant_skip_consumer_ready(graph, cid)
+                })
+            })
+            .map(|n| n.id)
+            .collect();
         // #1006: the skip-write subset. This is stricter than the q8 mode-1
         // query above: direct MatMul-only contiguous consumer group, every
         // consumer assigned to CUDA, and every consumer weight q8_0 with its
@@ -488,6 +526,13 @@ impl CudaBackend {
         self.fused_a_q80.contains(&node)
     }
 
+    /// #1081: whether the attention output may fuse the pad40_t plane for its
+    /// K-quant/legacy raw-NB MatMul consumers (strict direct/contiguous window).
+    #[inline]
+    pub(crate) fn fused_a_pad40_ok(&self, node: usize) -> bool {
+        self.fused_a_pad40.contains(&node)
+    }
+
     /// #1006: whether the strict skip-write window holds for `node` (see
     /// [`Self::fused_a_q80_panel`]). The runtime mode/window-reader gate is
     /// separate (`mmq_q80_swz_skip_f32_enabled`).
@@ -560,6 +605,7 @@ impl CudaBackend {
             fused_a_transposed: std::collections::HashSet::new(),
             fused_a_kquant_skip: std::collections::HashSet::new(),
             fused_a_q80: std::collections::HashSet::new(),
+            fused_a_pad40: std::collections::HashSet::new(),
             fused_a_q80_panel: std::collections::HashSet::new(),
             capturing: None,
             graphs_mode,
@@ -2377,6 +2423,18 @@ impl CudaBackend {
                     let q80_skip_ok = q80_fuse_ok
                         && self.fused_a_q80_panel_ok(node.id)
                         && self.state.mmq_q80_swz_skip_f32_enabled();
+                    // #1081: the K-quant/legacy attention-output pad40_t plane.
+                    // Strict window (map), whole-256 attention width, causal
+                    // prefill, MMQ A-fuse enabled, and kd=8 (the raw-NB
+                    // consumer path); mode 2 additionally skips the f32 write.
+                    let pad40_fuse_ok = nt > 16
+                        && !windowed
+                        && self.fused_a_pad40_ok(node.id)
+                        && self.state.mmq_a_fuse_mode() != 0
+                        && crate::config::get().mmq_raw_kd == 8
+                        && (meta.hd == 64 || meta.hd == 128)
+                        && (meta.n_head * meta.hd) % 256 == 0;
+                    let pad40_skip_ok = pad40_fuse_ok && self.state.mmq_a_fuse_mode() == 2;
                     // #858: the packed causal staging plane is sized from the KV
                     // region's row capacity. `kv_row_bytes` is one cell's byte
                     // width, so the division is exact for all three layouts; a
@@ -2419,6 +2477,24 @@ impl CudaBackend {
                             nt,
                             kv_rows,
                             q80_skip_ok,
+                        );
+                    } else if pad40_fuse_ok {
+                        self.state.gqa_attn_kv_prefill_pad40(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            self.ptr_of(k_id)?,
+                            self.ptr_of(v_id)?,
+                            self.ptr_of_ref(out_buf)?,
+                            pos,
+                            mode.code(),
+                            self.kv_layout(),
+                            meta.n_head,
+                            meta.n_head_kv,
+                            meta.hd,
+                            meta.scale,
+                            self.kv_row_bytes(meta.nkt),
+                            nt,
+                            kv_rows,
+                            pad40_skip_ok,
                         );
                     } else {
                         self.state.gqa_attn_kv_prefill(

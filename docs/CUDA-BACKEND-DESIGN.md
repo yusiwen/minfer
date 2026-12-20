@@ -679,6 +679,16 @@ windowed prefill keeps the ordinary path. Record
 [180](./cuda_optimization_steps/180-q80-attn-output-fusion.md) carries the bank-conflict and
 shared-memory measurements.
 
+Since [#1081](./cuda_optimization_steps/198-pad40-attn-output-fusion.md) the same causal FA
+epilogue also writes the K-quant/legacy **pad40_t** activation plane for the attention
+output. `fused_a_pad40` admits an attention producer only when its strict direct/contiguous
+consumer window is entirely CUDA raw-NB Q4_K/Q5_K/Q6_K or legacy MatMuls with
+`in_dim == n_head*hd` and whole-256 width (non-256 attention widths, e.g. 0.5B 896, keep the
+standalone prepass — #1084). Mode 2 compiles out the f32 output and records `dead_write`, mode 1
+keeps it; the following `attn_output` MatMul hits the `MmqCache` entry, removing the standalone
+`quantize_q8_0_pad40_t` launch on both A2000 and GB10. The eight pad40 instantiations
+(hd 64/128 × f16/q8_0 × mode 1/skip) are prewarmed and hd-128 opt-in'd.
+
 Since [#1006](https://github.com/yusiwen/minfer/issues/1006), the same producers can also skip their
 f32 output write (record [181](./cuda_optimization_steps/181-q80-skip-f32.md)): `_nw` q8 kernels and
 a `SKIP_F32` `Q8OUT` template remove only the f32 global stores. The runtime skip gate is separate

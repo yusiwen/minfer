@@ -14,6 +14,19 @@ struct AttnQ8Out {
     skip_f32: bool,
 }
 
+#[derive(Clone, Copy)]
+struct AttnPad40Out {
+    yqs: *mut u8,
+    ysda: *mut u8,
+    skip_f32: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AttnOut {
+    Q8(AttnQ8Out),
+    Pad40(AttnPad40Out),
+}
+
 /// #1006: which variant of the fused q8_0 attention-output epilogue ran.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AttnQ8Result {
@@ -117,6 +130,45 @@ extern "C" {
         ys: *mut u32,
         nktile: i32,
         kdr: i32,
+        stream: *mut std::ffi::c_void,
+    ) -> i32;
+    /// #1081: causal f16 / packed q8_0 FA prefill that writes the K-quant/
+    /// legacy pad40_t activation plane for the attention output (mode 1: f32
+    /// output retained; `_skip`: f32 output compiled out).
+    pub(crate) fn launch_fa_prefill_kv_pad40(
+        q: *const f32,
+        k: *const std::ffi::c_void,
+        v: *const std::ffi::c_void,
+        o: *mut f32,
+        bound: *const i32,
+        mode: i32,
+        nh: i32,
+        nk: i32,
+        hd: i32,
+        scale: f32,
+        nt: i32,
+        layout: i32,
+        row_bytes: usize,
+        yqs: *mut u8,
+        ysda: *mut u8,
+        stream: *mut std::ffi::c_void,
+    ) -> i32;
+    pub(crate) fn launch_fa_prefill_kv_pad40_skip(
+        q: *const f32,
+        k: *const std::ffi::c_void,
+        v: *const std::ffi::c_void,
+        o: *mut f32,
+        bound: *const i32,
+        mode: i32,
+        nh: i32,
+        nk: i32,
+        hd: i32,
+        scale: f32,
+        nt: i32,
+        layout: i32,
+        row_bytes: usize,
+        yqs: *mut u8,
+        ysda: *mut u8,
         stream: *mut std::ffi::c_void,
     ) -> i32;
     pub(crate) fn launch_gqa_attn_f32_f16kv(
@@ -474,13 +526,13 @@ impl CudaState {
             row_bytes,
             nt,
             kv_rows,
-            Some(AttnQ8Out {
+            Some(AttnOut::Q8(AttnQ8Out {
                 yq: qa8 as *mut u8,
                 ys: sda as *mut u32,
                 nktile: nktile as i32,
                 kdr,
                 skip_f32,
-            }),
+            })),
         );
         if fused != AttnQ8Result::NotFused {
             crate::testfail::note_checked("cuda_attn_q80_fused");
@@ -494,6 +546,103 @@ impl CudaState {
                 kdr as usize,
                 ntb,
                 nktile,
+                qa8 as usize,
+                sda as usize,
+                fused == AttnQ8Result::FusedSkip,
+            );
+        }
+        fused != AttnQ8Result::NotFused
+    }
+
+    /// #1081: K-quant/legacy attention-output prefill. Always runs the
+    /// prefill; the fused epilogue writes the pad40_t activation plane and
+    /// records it in the MmqCache for the following `attn_output` MatMul, so
+    /// that MatMul's `quantize_q8_0_pad40_t` prepass hits the cache instead
+    /// of launching. Returns true only when the fused epilogue ran.
+    ///
+    /// Only causal f16/packed-q8_0 FA routes with whole-256 attention widths
+    /// can fuse: `quantize_q8_0_pad40_t` pads chunks to whole 8-chunk k-tiles,
+    /// and a non-256 width would need zero-filled tail chunks the head-major
+    /// epilogue does not own. Tail-width models keep the standalone prepass.
+    /// `skip_f32` is an advisory request (mode 2 strict window); launchers fall
+    /// back to the mode-1 kernel, then ordinary attention.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gqa_attn_kv_prefill_pad40(
+        &self,
+        q: *mut std::ffi::c_void,
+        k: *mut std::ffi::c_void,
+        v: *mut std::ffi::c_void,
+        o: *mut std::ffi::c_void,
+        positions: *mut std::ffi::c_void,
+        mode: i32,
+        layout: i32,
+        nh: usize,
+        nk: usize,
+        hd: usize,
+        scale: f32,
+        row_bytes: usize,
+        nt: usize,
+        kv_rows: usize,
+        skip_f32: bool,
+    ) -> bool {
+        let dim = nh * hd;
+        let eligible = mode == AttnWindow::Causal.code()
+            && (layout == crate::cuda::KV_LAYOUT_F16 || layout == crate::cuda::KV_LAYOUT_Q8_0)
+            && nt > 16
+            && (hd == 64 || hd == 128)
+            && !Self::no_fa_prefill()
+            && dim % 256 == 0;
+        if !eligible {
+            let _ = self.gqa_attn_kv_prefill_once(
+                q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,
+                None,
+            );
+            return false;
+        }
+        let nchunk = dim / 32;
+        let nchunk_pad = (nchunk + 7) & !7;
+        let ntb = nt.div_ceil(64);
+        let qbytes = ntb * nchunk_pad * 2048;
+        let sbytes = ntb * nchunk_pad * 256;
+        let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes);
+        let sda = Self::get_or_grow(&self.buf_sda_t, sbytes);
+        if qa8.is_null() || sda.is_null() {
+            let _ = self.gqa_attn_kv_prefill_once(
+                q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,
+                None,
+            );
+            return false;
+        }
+        let fused = self.gqa_attn_kv_prefill_once(
+            q,
+            k,
+            v,
+            o,
+            positions,
+            mode,
+            layout,
+            nh,
+            nk,
+            hd,
+            scale,
+            row_bytes,
+            nt,
+            kv_rows,
+            Some(AttnOut::Pad40(AttnPad40Out {
+                yqs: qa8 as *mut u8,
+                ysda: sda as *mut u8,
+                skip_f32,
+            })),
+        );
+        if fused != AttnQ8Result::NotFused {
+            crate::testfail::note_checked("cuda_attn_pad40_fused");
+            if fused == AttnQ8Result::FusedSkip {
+                crate::testfail::note_checked("cuda_attn_pad40_skip");
+            }
+            self.record_mmq_cache_transposed(
+                o as usize,
+                nt,
+                dim,
                 qa8 as usize,
                 sda as usize,
                 fused == AttnQ8Result::FusedSkip,
@@ -519,7 +668,7 @@ impl CudaState {
         row_bytes: usize,
         nt: usize,
         kv_rows: usize,
-        q8: Option<AttnQ8Out>,
+        out: Option<AttnOut>,
     ) -> AttnQ8Result {
         let stream = self.stream();
         // 8n: prefill (nt >= 64) runs the FA-style tiled attention. The legacy
@@ -642,64 +791,120 @@ impl CudaState {
                 ),
             };
             let mut fused = AttnQ8Result::NotFused;
-            let rc = if let Some(q8) = q8 {
+            let rc = if let Some(out) = out {
                 if mode == AttnWindow::Causal.code()
                     && (llayout == crate::cuda::KV_LAYOUT_F16
                         || llayout == crate::cuda::KV_LAYOUT_Q8_0)
                 {
                     let mut rcf = -1;
-                    if q8.skip_f32 {
-                        rcf = unsafe {
-                            launch_fa_prefill_kv_q8_skip(
-                                q as *const f32,
-                                lk,
-                                lv,
-                                o as *mut f32,
-                                positions as *const i32,
-                                mode,
-                                nh as i32,
-                                nk as i32,
-                                hd as i32,
-                                scale,
-                                nt as i32,
-                                llayout,
-                                lrow,
-                                q8.yq,
-                                q8.ys,
-                                q8.nktile,
-                                q8.kdr,
-                                stream,
-                            )
-                        };
-                        if rcf == 0 {
-                            fused = AttnQ8Result::FusedSkip;
+                    match out {
+                        AttnOut::Q8(q8) => {
+                            if q8.skip_f32 {
+                                rcf = unsafe {
+                                    launch_fa_prefill_kv_q8_skip(
+                                        q as *const f32,
+                                        lk,
+                                        lv,
+                                        o as *mut f32,
+                                        positions as *const i32,
+                                        mode,
+                                        nh as i32,
+                                        nk as i32,
+                                        hd as i32,
+                                        scale,
+                                        nt as i32,
+                                        llayout,
+                                        lrow,
+                                        q8.yq,
+                                        q8.ys,
+                                        q8.nktile,
+                                        q8.kdr,
+                                        stream,
+                                    )
+                                };
+                                if rcf == 0 {
+                                    fused = AttnQ8Result::FusedSkip;
+                                }
+                            }
+                            if fused == AttnQ8Result::NotFused {
+                                rcf = unsafe {
+                                    launch_fa_prefill_kv_q8(
+                                        q as *const f32,
+                                        lk,
+                                        lv,
+                                        o as *mut f32,
+                                        positions as *const i32,
+                                        mode,
+                                        nh as i32,
+                                        nk as i32,
+                                        hd as i32,
+                                        scale,
+                                        nt as i32,
+                                        llayout,
+                                        lrow,
+                                        q8.yq,
+                                        q8.ys,
+                                        q8.nktile,
+                                        q8.kdr,
+                                        stream,
+                                    )
+                                };
+                                if rcf == 0 {
+                                    fused = AttnQ8Result::Fused;
+                                }
+                            }
                         }
-                    }
-                    if fused == AttnQ8Result::NotFused {
-                        rcf = unsafe {
-                            launch_fa_prefill_kv_q8(
-                                q as *const f32,
-                                lk,
-                                lv,
-                                o as *mut f32,
-                                positions as *const i32,
-                                mode,
-                                nh as i32,
-                                nk as i32,
-                                hd as i32,
-                                scale,
-                                nt as i32,
-                                llayout,
-                                lrow,
-                                q8.yq,
-                                q8.ys,
-                                q8.nktile,
-                                q8.kdr,
-                                stream,
-                            )
-                        };
-                        if rcf == 0 {
-                            fused = AttnQ8Result::Fused;
+                        AttnOut::Pad40(p) => {
+                            if p.skip_f32 {
+                                rcf = unsafe {
+                                    launch_fa_prefill_kv_pad40_skip(
+                                        q as *const f32,
+                                        lk,
+                                        lv,
+                                        o as *mut f32,
+                                        positions as *const i32,
+                                        mode,
+                                        nh as i32,
+                                        nk as i32,
+                                        hd as i32,
+                                        scale,
+                                        nt as i32,
+                                        llayout,
+                                        lrow,
+                                        p.yqs,
+                                        p.ysda,
+                                        stream,
+                                    )
+                                };
+                                if rcf == 0 {
+                                    fused = AttnQ8Result::FusedSkip;
+                                }
+                            }
+                            if fused == AttnQ8Result::NotFused {
+                                rcf = unsafe {
+                                    launch_fa_prefill_kv_pad40(
+                                        q as *const f32,
+                                        lk,
+                                        lv,
+                                        o as *mut f32,
+                                        positions as *const i32,
+                                        mode,
+                                        nh as i32,
+                                        nk as i32,
+                                        hd as i32,
+                                        scale,
+                                        nt as i32,
+                                        llayout,
+                                        lrow,
+                                        p.yqs,
+                                        p.ysda,
+                                        stream,
+                                    )
+                                };
+                                if rcf == 0 {
+                                    fused = AttnQ8Result::Fused;
+                                }
+                            }
                         }
                     }
                     rcf

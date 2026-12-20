@@ -2262,6 +2262,27 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)} identities={len(identities)}")
         except Exception as exc:
             check("1072-config-parses", False, repr(exc))
+        for name, want_cells, want_ids, want_nsys, arms in [
+            ("1081-a2000", 6, 4, 6, {"llama", "baseline", "candidate"}),
+            ("1081-gb10", 8, 3, 6, {"baseline", "candidate"}),
+        ]:
+            q = f"{name}-config-parses"
+            try:
+                parsed = load_config(REPO_ROOT / "scripts" / "bench_cells" / f"{name}.toml")
+                cells = parsed.get("cell", [])
+                identities = parsed.get("identity", [])
+                check(q,
+                      len(cells) == want_cells
+                      and len(identities) == want_ids
+                      and len(parsed.get("nsys", [])) == want_nsys
+                      and all({a["label"] for a in c["arm"]} == arms for c in cells)
+                      and all(len(c.get("bars", [])) >= 1 for c in cells)
+                      and all({a["label"] for a in i["arm"]}
+                              == {"baseline", "candidate", "mode1", "unfused"}
+                              for i in identities),
+                      f"cells={len(cells)} identities={len(identities)} nsys={len(parsed.get('nsys', []))}")
+            except Exception as exc:
+                check(q, False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0

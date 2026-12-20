@@ -45,6 +45,11 @@
 > `MINFER_MMQ_Q5K_NB`) moves Q5_K_M to **0.9926× llama / +3.75 % over baseline** (separated);
 > the Q5_1 `FULL` LEG4 experiment was rejected at 0.9920× and Q5_1 remains the accepted residual
 > at 0.9713×. The §4.3 rows stay the 2026-12-17 measurement.
+> **Update 2026-12-20 (#1081, record [198](./198-pad40-attn-output-fusion.md))**: the shared
+> standalone attention-output `quantize_q8_0_pad40_t` prepass (56 launches / two passes) is now
+> fused into the FA prefill epilogue; A2000 0.6B gains Q5_K_M **+2.69 %**, Q5_1 **+2.82 %**
+> (0.9963× llama), Q5_0 +2.54 %, Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10 Q5_K_M +3.46 %,
+> Q4_0 +4.05 % with all controls flat-to-better. The §4.3 prepass rows stay the historical census.
 > **Baseline correction**: the originally planned "pre-#1005 `40d3038^`" is **not** pre-#1005 —
 > `41b189c1` and `40d3038` are the two #1005 fusion commits. The correct pre-#1005 baseline is
 > **`73947b8`** (the #1002 commit, record-179 era); all control/identity/nsys runs were redone
