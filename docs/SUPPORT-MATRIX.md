@@ -143,6 +143,10 @@ of those types (none in the cached 0.5B files) falls back to generic.
 Mode-1 producer fusion and `TAIL8` staging (#1074, record 195) then take the
 0.5B cells to GB10 **1.059× / 1.054× / 1.154×** (Q4_0/Q4_K_M/Q5_K_M) and A2000
 **0.928× / 0.932× / 0.932×** (A2000 residual accepted).
+Q4_0/Q5_0 nibble centering now uses an exact SWAR sequence instead of the
+emulated `__vsubss4`, and whole-tile Q4_0 shapes use a `FULL` staging
+specialization (#1065, record 196): GB10 7B Q4_0 recovers to **1.0008×
+pre-#1039 / 1.0142× master**, with Q5_0 kept on SWAR only.
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell

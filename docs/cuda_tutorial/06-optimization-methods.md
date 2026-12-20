@@ -258,7 +258,7 @@ re-read from DRAM/L2 but eat shared memory, and shared memory per block
 - **Where minfer uses it**: `gemm_f16_nt_kernel_t` (`src/cuda/kernels/gemm_wmma.cu:367`) —
   TN=64 × TM tile, KS=32 k-step, dynamic smem (`extern __shared__` at `src/cuda/kernels/gemm_wmma.cu:376`);
   the MMQ GEMM family tiles the same way with raw quantized bytes
-  (`mmq_raw_nb_kernel`, `src/cuda/kernels/mmq_nb.cu:9`, BT successor `mmq_raw_nb_bt_kernel` `:306`; q6_K variant
+  (`mmq_raw_nb_kernel`, `src/cuda/kernels/mmq_nb.cu:9`, BT successor `mmq_raw_nb_bt_kernel` `:328`; q6_K variant
   `mmq_raw_nb_bt_q6k_kernel` `src/cuda/kernels/mmq_bt_q6k.cu:42`).
 - **Step records**: [02-wmma-f16-prefill-gemm-8m.md](../cuda_optimization_steps/02-wmma-f16-prefill-gemm-8m.md)
   (the 64×64×32 tile turned prefill from 30.7 → 1204 tok/s, 39×, by cutting
@@ -512,7 +512,7 @@ from llama.cpp (the MMQ analysis doc), then re-derived kernel by kernel over
 - **Where minfer uses it**: the A-plane prepass
   (`quantize_q8_0_pad40_t`, `src/cuda/kernels/mmvq_aquant.cu:207` — the pre-transposed,
   64-token-blocked layout), the raw-byte NB/BT GEMM family
-  (`mmq_raw_nb_bt_kernel`, `src/cuda/kernels/mmq_nb.cu:306`; q6_K variant
+  (`mmq_raw_nb_bt_kernel`, `src/cuda/kernels/mmq_nb.cu:328`; q6_K variant
   `mmq_raw_nb_bt_q6k_kernel`, `src/cuda/kernels/mmq_bt_q6k.cu:42`), dispatched for `nt ≥ 9`
   under the `MINFER_MMQ` gate read through `CudaState::mmq_enabled()` — an `EngineConfig` field since #769
   (`src/cuda/methods/policy.rs:19`).
