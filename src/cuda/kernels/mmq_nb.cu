@@ -302,7 +302,29 @@ __device__ __forceinline__ uint32_t mmq_legacy_q5_mask(uint32_t qh, int base) {
     return m;
 }
 
-template <int KDR, bool DSC, bool Q5K = false, int LEG = 0, bool TAIL8 = false>
+// #1065: Q4_0 (LEG == 1) and Q5_0 (LEG == 3) center each B byte like the
+// generic arm. The staged bytes only hold the nibble/5-bit value (0..15 or
+// 0..31), so ptxas emulates __vsubss4's signed saturating per-byte subtract
+// with a long PRMT/LOP3 sequence. On these ranges the exact signed byte is
+// `t + (t & xr) * mul`, where `t = v ^ xr` flips the sign bit and the IMAD
+// sign-extends it to the upper bits; the fields are disjoint, so the add
+// cannot carry across bytes. Byte-identical to the saturating subtract, so
+// the raw/generic bitwise parity (#1039) is preserved.
+template <int LEG>
+__device__ __forceinline__ uint32_t mmq_legacy_center(uint32_t v) {
+    static_assert(LEG == 1 || LEG == 3,
+                  "mmq_legacy_center is only defined for Q4_0/Q5_0");
+    constexpr uint32_t XR = (LEG == 1) ? 0x08080808u : 0x10101010u;
+    constexpr uint32_t MUL = (LEG == 1) ? 0x1Eu : 0x0Eu;
+    const uint32_t t = v ^ XR;
+    return t + (t & XR) * MUL;
+}
+
+// #1065: FULL is the whole-tile Q4_0 staging specialization (no runtime
+// tail/walign branches); TAIL8 is the #1074 8-mod-16 tail specialization.
+// Both are template constants so other instantiations keep their codegen.
+template <int KDR, bool DSC, bool Q5K = false, int LEG = 0, bool TAIL8 = false,
+          bool FULL = false>
 __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     const uint8_t* __restrict__ W, const uint8_t* __restrict__ W_dsc,
     const uint8_t* __restrict__ qa8g,
@@ -358,16 +380,18 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     const int nb32 = id >> 5;
     const int nsb = nb32 >> 3;
     const int nktile = (nchunk + KDR - 1) / KDR;
+    static_assert(!FULL || LEG == 1, "FULL is only instantiated for Q4_0");
     // #1068: mmq_quantize_transposed pads the A planes to whole 8-chunk
     // k-tiles (zero tail), so legacy raw-NB tails (e.g. id=896) can keep the
     // bulk A staging; for whole-256 shapes nchunk_pad == nchunk.
-    const int nchunk_pad = (nchunk + KDR - 1) / KDR * KDR;
+    const int nchunk_pad = FULL ? nchunk : (nchunk + KDR - 1) / KDR * KDR;
     const size_t wrow = (size_t)(LEG ? nchunk : nsb) * BBLK;
     // #1068: a legacy tail shape's row stride (e.g. 28*18 = 504 B) is not
     // 16-byte aligned, so full-tile uint4 loads would fault; pick the widest
     // natural load width that divides the row stride (16/8/4/2 B). Whole-256
     // shapes keep walign == 16 and the existing fast path.
-    const int walign = (wrow & 15) == 0 ? 16
+    const int walign = FULL ? 16
+                     : (wrow & 15) == 0 ? 16
                      : (wrow & 7) == 0 ? 8
                      : (wrow & 3) == 0 ? 4 : 2;
 
@@ -386,7 +410,23 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
     do {                                                                       \
         const int kt_base = (kt) * KDR;                                        \
         const int kt_tail = min(KDR, nchunk - kt_base);                        \
-        if (kt_tail == KDR && walign == 16) {                                  \
+        if (FULL) {                                                            \
+            /* #1065: whole-tile Q4_0 keeps the pre-#1068 fast body (no     */\
+            /* runtime tail/walign branches in the 7B Q4_0 path). The tail  */\
+            /* kernel is a separate instantiation selected by the launcher. */\
+            for (int off = threadIdx.x; off < MMQ_NBJ * (RAW_TILE / 16);       \
+                 off += blockDim.x) {                                          \
+                const int jj = off / (RAW_TILE / 16);                          \
+                const int sl = off % (RAW_TILE / 16);                          \
+                const int j = j0 + jj;                                         \
+                uint4 v = make_uint4(0, 0, 0, 0);                              \
+                if (j < od)                                                    \
+                    v = *(const uint4*)(W + (size_t)j * wrow                   \
+                        + (size_t)(kt) * RAW_TILE + (size_t)sl * 16);          \
+                *(uint4*)(qb_raw + (size_t)jj * RAW_TILE                       \
+                          + (size_t)sl * 16) = v;                              \
+            }                                                                  \
+        } else if (kt_tail == KDR && walign == 16) {                           \
             /* Whole raw k-tile copy: the row's 8 blocks are contiguous and */\
             /* a multiple of 16 B, so the global reads are coalesced (the   */\
             /* earlier per-block u16 staging amplified 7B Q4_0 load sectors */\
@@ -476,7 +516,7 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
         for (int off = threadIdx.x; off < MMQ_NBJ * KDR; off += blockDim.x) {  \
             const int r = off & (MMQ_NBJ - 1), kd = off / MMQ_NBJ;             \
             const int j = j0 + r;                                              \
-            const bool live = j < od && kd < kt_tail;                          \
+            const bool live = FULL ? (j < od) : (j < od && kd < kt_tail);      \
             if (LEG == 4) {                                                    \
                 uint32_t dm = 0;                                               \
                 if (live)                                                      \
@@ -725,10 +765,9 @@ __global__ void __launch_bounds__(256) mmq_raw_nb_bt_kernel(
                         v0 |= mmq_legacy_q5_mask(qh, lm3 * 4);
                         v1 |= mmq_legacy_q5_mask(qh, 16 + lm3 * 4);
                     }
-                    const int bias = (LEG == 1) ? 0x08080808 : (LEG == 3 ? 0x10101010 : 0);
-                    if (bias != 0) {
-                        v0 = (uint32_t)__vsubss4((int)v0, bias);
-                        v1 = (uint32_t)__vsubss4((int)v1, bias);
+                    if constexpr (LEG == 1 || LEG == 3) {
+                        v0 = mmq_legacy_center<LEG>(v0);
+                        v1 = mmq_legacy_center<LEG>(v1);
                     }
                     b[nh][0] = (int)v0;
                     b[nh][1] = (int)v1;
@@ -906,10 +945,18 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     const int leg_bblk = leg == 1 ? 18 : leg == 2 ? 20 : leg == 3 ? 22
                        : leg == 4 ? 24 : 0;
     // #1074: tail row strides that are 8 but not 16 B aligned use the
-    // TAIL8 kernel specialization; full-256 shapes keep the pre-#1074
-    // instantiation and its codegen (measured 7B Q4_0 regression otherwise).
+    // TAIL8 kernel specialization; Q4_0 whole-tile shapes use the #1065
+    // FULL specialization below, and the remaining shapes keep the runtime
+    // tail body.
     const bool tail8 = (leg == 1 || leg == 3)
                        && (((size_t)nchunk * (size_t)leg_bblk) & 15u) == 8;
+    // #1065: whole-tile Q4_0 shapes get the FULL specialization, whose
+    // staging body has no runtime tail/walign branches. Q5_0 keeps the
+    // runtime-tail instantiation: FULL measured -1.8% on 0.6B Q5_0
+    // (25.7k vs 26.3k), while it fixes 7B Q4_0 (4,001 vs 3,962 SWAR-only).
+    // Tail shapes keep the TAIL8 / generic tail instantiations below.
+    const bool leg_full = leg == 1 && nchunk > 0
+                          && (nchunk & 7) == 0;
     const int qb_sz = leg ? MMQ_NBJ * 8 * leg_bblk : MMQ_NBJ * 128;
     const int qh_sz = (!leg && q5k) ? MMQ_NBJ * 32 : 0;
     const int smem = (dbuf_smem ? 2 : 1) * (8 * MMQ_NBI * 32   // qa8
@@ -928,20 +975,32 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     const char* kname;
     const void* kfn;
     if (leg == 1) {
-        kname = tail8 ? "mmq_raw_nb_bt_kernel<8,false,false,1,true>"
-                      : "mmq_raw_nb_bt_kernel<8,false,false,1>";
-        kfn = tail8
-            ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 1, true>)
-            : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 1>);
+        if (leg_full) {
+            kname = "mmq_raw_nb_bt_kernel<8,false,false,1,false,true>";
+            kfn = reinterpret_cast<const void*>(
+                &mmq_raw_nb_bt_kernel<8, false, false, 1, false, true>);
+        } else if (tail8) {
+            kname = "mmq_raw_nb_bt_kernel<8,false,false,1,true>";
+            kfn = reinterpret_cast<const void*>(
+                &mmq_raw_nb_bt_kernel<8, false, false, 1, true>);
+        } else {
+            kname = "mmq_raw_nb_bt_kernel<8,false,false,1>";
+            kfn = reinterpret_cast<const void*>(
+                &mmq_raw_nb_bt_kernel<8, false, false, 1>);
+        }
     } else if (leg == 2) {
         kname = "mmq_raw_nb_bt_kernel<8,false,false,2>";
         kfn = reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 2>);
     } else if (leg == 3) {
-        kname = tail8 ? "mmq_raw_nb_bt_kernel<8,false,false,3,true>"
-                      : "mmq_raw_nb_bt_kernel<8,false,false,3>";
-        kfn = tail8
-            ? reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 3, true>)
-            : reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 3>);
+        if (tail8) {
+            kname = "mmq_raw_nb_bt_kernel<8,false,false,3,true>";
+            kfn = reinterpret_cast<const void*>(
+                &mmq_raw_nb_bt_kernel<8, false, false, 3, true>);
+        } else {
+            kname = "mmq_raw_nb_bt_kernel<8,false,false,3>";
+            kfn = reinterpret_cast<const void*>(
+                &mmq_raw_nb_bt_kernel<8, false, false, 3>);
+        }
     } else if (leg == 4) {
         kname = "mmq_raw_nb_bt_kernel<8,false,false,4>";
         kfn = reinterpret_cast<const void*>(&mmq_raw_nb_bt_kernel<8, false, false, 4>);
@@ -959,7 +1018,11 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     if (!minfer_smem_optin("attr:mmq_raw_nb_bt", kname, kfn, smem)) return 0;
     minfer_launch_prelude("launch:mmq_raw_nb_bt", kname);
     if (leg == 1) {
-        if (tail8) {
+        if (leg_full) {
+            mmq_raw_nb_bt_kernel<8, false, false, 1, false, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_nb_bt", smem), stream>>>(
+                w, 0, qa8g, sdag, c, nt, od, id, nchunk, cpart, ks);
+        } else if (tail8) {
             mmq_raw_nb_bt_kernel<8, false, false, 1, true><<<grid, 256,
                 minfer_launch_smem("launch:mmq_raw_nb_bt", smem), stream>>>(
                 w, 0, qa8g, sdag, c, nt, od, id, nchunk, cpart, ks);
