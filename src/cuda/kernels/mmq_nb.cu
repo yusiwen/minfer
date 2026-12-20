@@ -954,7 +954,9 @@ extern "C" int launch_mmq_raw_nb_bt_nt(
     // staging body has no runtime tail/walign branches. Q5_0 keeps the
     // runtime-tail instantiation: FULL measured -1.8% on 0.6B Q5_0
     // (25.7k vs 26.3k), while it fixes 7B Q4_0 (4,001 vs 3,962 SWAR-only).
-    // Tail shapes keep the TAIL8 / generic tail instantiations below.
+    // Q5_1 keeps the runtime-tail body too: #1072's FULL LEG4 experiment
+    // measured 0.9920x on A2000 Q5_1 and was rejected. Tail shapes keep the
+    // TAIL8 / generic tail instantiations below.
     const bool leg_full = leg == 1 && nchunk > 0
                           && (nchunk & 7) == 0;
     const int qb_sz = leg ? MMQ_NBJ * 8 * leg_bblk : MMQ_NBJ * 128;

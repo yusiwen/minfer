@@ -2240,6 +2240,28 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)} identities={len(identities)}")
         except Exception as exc:
             check("1065-config-parses", False, repr(exc))
+        q5k1072_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1072-a2000.toml"
+        try:
+            parsed = load_config(q5k1072_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            q5km_arms = {a["label"] for a in cells[0]["arm"]} if cells else set()
+            control_arms = {a["label"] for a in cells[1]["arm"]} if len(cells) > 1 else set()
+            check("1072-config-parses",
+                  len(cells) == 6
+                  and q5km_arms == {"llama", "baseline", "candidate", "dsc"}
+                  and control_arms == {"llama", "baseline", "candidate"}
+                  and all({a["label"] for a in c["arm"]} == {"llama", "baseline", "candidate"}
+                          for c in cells[1:])
+                  and all(len(c.get("bars", [])) >= 1 for c in cells)
+                  and len(identities) == 3
+                  and {a["label"] for a in identities[0]["arm"]}
+                  == {"baseline", "candidate", "mode1", "generic"}
+                  and all({a["label"] for a in i["arm"]} == {"baseline", "candidate", "generic"}
+                          for i in identities[1:]),
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1072-config-parses", False, repr(exc))
 
     print(f"bench_matrix selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
