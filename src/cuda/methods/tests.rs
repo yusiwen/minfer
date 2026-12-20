@@ -892,6 +892,234 @@ fn q80_swz_attention_fused_kernel_matches_standalone() {
     }
 }
 
+/// #1081: the K-quant/legacy pad40 attention-output epilogue must be
+/// byte-identical to `quantize_q8_0_pad40_t` over the whole padded plane, for
+/// both head dims, full and tail tiles, and both modes (f32 retained / skipped).
+/// It also covers the token blocks past the last whole 64-token block
+/// (`nt = 130`, where the 128-token tile reaches past `ntb64 * 64`), so an
+/// out-of-bounds write or a missing zero-fill fails.
+#[test]
+fn pad40_attention_fused_kernel_matches_standalone() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let smem_limit = st.optin_smem_limit();
+    let hd128_fa = smem_limit >= crate::cuda::FA_PREFILL_HD128_SMEM_NEED;
+    let (nh, nk, n_ctx) = (4usize, 2usize, 256usize);
+    let positions: Vec<i32> = (0..n_ctx as i32).collect();
+    for nt in [20usize, 64, 65, 130, 200] {
+        for hd in [64usize, 128] {
+            if hd == 128 && !hd128_fa {
+                eprintln!(
+                    "skipping the hd-128 arm: the hd-128 FA prefill needs {} B of opt-in shared \
+                     memory, but this device's queried cudaDevAttrMaxSharedMemoryPerBlockOptin is \
+                     {smem_limit} B",
+                    crate::cuda::FA_PREFILL_HD128_SMEM_NEED
+                );
+                continue;
+            }
+            let nkt = nk * hd;
+            let dim = nh * hd;
+            assert_eq!(
+                dim % 256,
+                0,
+                "pad40 attention epilogue needs whole 256-k rows"
+            );
+            let scale = 1.0f32 / (hd as f32).sqrt();
+            let qs = gen_acts(nt * dim, 0x1081_0000 + hd as u64 + nt as u64);
+            let ks = gen_acts(nt * nkt, 0x1081_0100 + hd as u64);
+            let vs = gen_acts(nt * nkt, 0x1081_0200 + hd as u64);
+            let mut kbytes = vec![0u8; n_ctx * nkt * 2];
+            let mut vbytes = vec![0u8; n_ctx * nkt * 2];
+            kbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&ks));
+            vbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&vs));
+
+            let ntb = nt.div_ceil(64);
+            let nchunk = dim / 32;
+            let nchunk_pad = (nchunk + 7) & !7;
+            assert_eq!(nchunk_pad, nchunk);
+            let qbytes = ntb * nchunk_pad * 2048;
+            let sbytes = ntb * nchunk_pad * 256;
+            let dq = CudaState::cuda_malloc(nt * dim * 4);
+            let dk = CudaState::cuda_malloc(n_ctx * nkt * 2);
+            let dv = CudaState::cuda_malloc(n_ctx * nkt * 2);
+            let dpos = CudaState::cuda_malloc(positions.len() * 4);
+            let dplain = CudaState::cuda_malloc(nt * dim * 4);
+            let dfused = CudaState::cuda_malloc(nt * dim * 4);
+            let dskip = CudaState::cuda_malloc(nt * dim * 4);
+            let q_ref = CudaState::cuda_malloc(qbytes);
+            let s_ref = CudaState::cuda_malloc(sbytes);
+            let q_fused = CudaState::cuda_malloc(qbytes);
+            let s_fused = CudaState::cuda_malloc(sbytes);
+            let q_skip = CudaState::cuda_malloc(qbytes);
+            let s_skip = CudaState::cuda_malloc(sbytes);
+            upload_f32(dq, &qs);
+            upload_bytes(dk, &kbytes);
+            upload_bytes(dv, &vbytes);
+            upload_i32(dpos, &positions);
+            // Fill the planes with a byte the standalone kernel never writes so
+            // missing zero-fill (or a skipped block) shows up in the compare.
+            for p in [q_ref, s_ref, q_fused, s_fused, q_skip, s_skip] {
+                upload_bytes(
+                    p,
+                    &vec![
+                        0x5Au8;
+                        if p == q_ref || p == q_fused || p == q_skip {
+                            qbytes
+                        } else {
+                            sbytes
+                        }
+                    ],
+                );
+            }
+            let sentinel = vec![f32::from_bits(0x5A5A_5A5A); nt * dim];
+            upload_f32(dskip, &sentinel);
+
+            let rc = unsafe {
+                launch_fa_prefill_kv(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dplain as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    st.stream(),
+                )
+            };
+            assert_eq!(rc, 0, "ordinary FA launch failed (hd {hd}, nt {nt})");
+            let rc = unsafe {
+                launch_fa_prefill_kv_pad40(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dfused as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    q_fused as *mut u8,
+                    s_fused as *mut u8,
+                    st.stream(),
+                )
+            };
+            assert_eq!(rc, 0, "pad40 fused FA launch failed (hd {hd}, nt {nt})");
+            let rc = unsafe {
+                launch_fa_prefill_kv_pad40_skip(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dskip as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    q_skip as *mut u8,
+                    s_skip as *mut u8,
+                    st.stream(),
+                )
+            };
+            assert_eq!(rc, 0, "pad40 skip-f32 FA launch failed (hd {hd}, nt {nt})");
+            st.sync();
+
+            assert_bits_eq(
+                &download_f32(dplain, nt * dim),
+                &download_f32(dfused, nt * dim),
+                &format!("pad40 fused f32 output (hd {hd}, nt {nt})"),
+            );
+            assert_bits_eq(
+                &download_f32(dskip, nt * dim),
+                &sentinel,
+                &format!("pad40 skip-f32 sentinel (hd {hd}, nt {nt})"),
+            );
+            unsafe {
+                launch_quantize_q8_0_pad40_t(
+                    dplain as *const f32,
+                    q_ref as *mut u8,
+                    s_ref as *mut u8,
+                    dim as i32,
+                    nt as i32,
+                    nchunk as i32,
+                    ntb as i32,
+                    st.stream(),
+                );
+            }
+            st.sync();
+            let qr = download_bytes(q_ref, qbytes);
+            let sr = download_bytes(s_ref, sbytes);
+            assert_bytes_eq(
+                &qr,
+                &download_bytes(q_fused, qbytes),
+                &format!("pad40 fused qs plane (hd {hd}, nt {nt})"),
+            );
+            assert_bytes_eq(
+                &sr,
+                &download_bytes(s_fused, sbytes),
+                &format!("pad40 fused sda plane (hd {hd}, nt {nt})"),
+            );
+            assert_bytes_eq(
+                &qr,
+                &download_bytes(q_skip, qbytes),
+                &format!("pad40 skip-f32 qs plane (hd {hd}, nt {nt})"),
+            );
+            assert_bytes_eq(
+                &sr,
+                &download_bytes(s_skip, sbytes),
+                &format!("pad40 skip-f32 sda plane (hd {hd}, nt {nt})"),
+            );
+            // A non-256 attention width must be refused before any launch (the
+            // head-major epilogue does not own the padded tail chunks).
+            let bad = unsafe {
+                launch_fa_prefill_kv_pad40(
+                    dq as *const f32,
+                    dk,
+                    dv,
+                    dplain as *mut f32,
+                    dpos as *const i32,
+                    0,
+                    3,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    nt as i32,
+                    crate::cuda::KV_LAYOUT_F16,
+                    2 * nkt,
+                    q_fused as *mut u8,
+                    s_fused as *mut u8,
+                    st.stream(),
+                )
+            };
+            assert_eq!(
+                bad, -1,
+                "pad40 attention epilogue must refuse a non-256 width (hd {hd}, nt {nt})"
+            );
+            for p in [
+                dq, dk, dv, dpos, dplain, dfused, dskip, q_ref, s_ref, q_fused, s_fused, q_skip,
+                s_skip,
+            ] {
+                CudaState::cuda_free(p);
+            }
+        }
+    }
+}
+
 /// #1005 stage-1 latency probe (manual): the actual Qwen3-0.6B attention shape
 /// (nh 16, nk 8, hd 128, nt 2048). It launches the ordinary kernel, the Q8OUT
 /// kernel and the standalone prepass three times each for an Nsight Systems

@@ -21,6 +21,7 @@ mod kv;
 mod matmul;
 mod mmvq;
 mod offload_long_prefill;
+mod pad40_attn;
 mod pool;
 mod prefill;
 mod rope;

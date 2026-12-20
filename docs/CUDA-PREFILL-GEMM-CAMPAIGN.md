@@ -414,6 +414,7 @@ The ticket's P0–P4 phases and their records:
 | [195](./cuda_optimization_steps/195-05b-tail-p3-fusion-staging.md) | #1074 0.5B tail residual | mode-1 tail producer fusion + TAIL8 walign-8 staging: GB10 Q4_0 **1.0588×**, Q4_K_M **1.0538×**, Q5_K_M **1.1542×** vs llama (all ≥1.0 target; 31.1k/29.7k/31.9k); A2000 0.928/0.932/0.932 (0.95 bar missed 1.8–2.2 %, accepted); parity + fused-tail test, identity, regression, suite 687/0/22 |
 | [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md) | #1065 7B Q4_0 centering recovery | exact SWAR centering + Q4_0 whole-tile `FULL` staging: GB10 7B Q4_0 **4,008.0 tok/s** vs pre-#1039 4,005.0 (**1.0008×**) and master 3,951.9 (**1.0142×**); Q5_0 keeps SWAR only; parity, identity, 11-cell regression, suite 687/0/22; A2000 retest: parity/identity/suite 689/0/23 (903/0/64), 7B Q4_0 1.0402× pre / 1.0067× master, 0.6B Q5_0 +2.42%, regression 0.9994–1.0265× |
 | [197](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md) | #1072 A2000 0.6B residual | Q5_K joins K-quant mode-2 skip-write under `MINFER_MMQ_Q5K_NB`: A2000 0.6B Q5_K_M **0.9926× llama** (11,774.8 vs 11,863.1; **+3.75 %** over baseline, separated), Q5_0 1.0034× (already #1065), Q5_1 0.9713× accepted (`FULL` LEG4 rejected at 0.9920×); GB10 regression 0.6B Q5_K_M **1.0841×**, 7B Q5_K_M **1.0853×**, all 11 cells ≥0.98; suite 688/0/22 GB10 + 690/0/23 A2000; no env default/`W_dsc`/format change; default Q5_K_M producer path moves to mode 2 |
+| [198](./cuda_optimization_steps/198-pad40-attn-output-fusion.md) | #1081 pad40 attention-output fusion | `PAD40OUT` FA epilogue + `fused_a_pad40` strict raw-NB consumer window; standalone `quantize_q8_0_pad40_t` **56 → 0 launches** (1,354→1,298; 1,356→1,300). A2000 0.6B: Q5_K_M **+2.69 %** (1.0195× llama), Q5_1 **+2.82 %** (0.9963× llama), Q5_0 +2.54 %, Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10: Q5_K_M **+3.46 %**, Q4_0 **+4.05 %**, Q5_1 +2.15 %, Q5_0 +3.32 %, Q4_1 +3.57 %, Q4_K_M +3.98 %, Q6_K +4.16 %, Q8_0 +0.43 %; all bars pass, identities/kernel byte-identity/packed-KV/fallback tests green; 7B GB10 regression; non-256 widths handed to #1084 |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -495,6 +496,21 @@ attention-output prepass (follow-up issue). GB10's 11-cell regression gains on
 both Q5_K_M cells (**0.6B 1.0841×**, **7B 1.0853×**) with every other cell
 0.9911–1.0010; suite, parity, identity and `nsys` liveness are green. No default
 gate, format or `W_dsc` opt-in decision changed.
+
+**Attention-output pad40_t fusion (2026-12-20, #1081, record
+[198](./cuda_optimization_steps/198-pad40-attn-output-fusion.md)):**
+the standalone `quantize_q8_0_pad40_t` prepass was the shared remainder on every
+non-q8_0 cell (56 launches / two passes; 2.7–3.7 % of kernel time). #1081 adds a
+`PAD40OUT` epilogue to `fa_prefill_kv`, records the plane in `MmqCache`, and
+admits `Op::Attn` producers through the strict `fused_a_pad40` raw-NB window
+(whole-256 width; mode 2 skips the f32 output, mode 1 keeps it). On A2000 the
+0.6B cells gain **+2.54–2.82 %** (Q5_K_M **1.0195× llama**, Q5_1 **0.9963×
+llama**); on GB10 **+2.15–4.16 %** across Q5_K_M/Q4_0/Q5_1/Q5_0/Q4_1/Q4_K_M/Q6_K,
+with Q8_0 flat as the control. All pre-registered bars pass, identities are
+identical across baseline/candidate/mode 1/unfused, the kernel test proves the
+plane byte-identical to the standalone kernel, and the skip-failure fallback and
+packed-q8_0 staged KV route are covered. Non-256 attention widths (0.5B 896)
+remain on the standalone prepass and are handed to #1084.
 
 ## 7. Tickets and records
 

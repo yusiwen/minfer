@@ -816,6 +816,104 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             );
         });
     }
+    // #1081: the four mode-1 and four skip-f32 pad40-output causal
+    // instantiations (f16 and packed q8_0, both head dims).
+    for (hd, layout, token) in [
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_F16,
+            "launch:fa_prefill_kv__f16_causal_hd64_pad40",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_F16,
+            "launch:fa_prefill_kv__f16_causal_pad40",
+        ),
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            "launch:fa_prefill_kv__q8_0_causal_hd64_pad40",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            "launch:fa_prefill_kv__q8_0_causal_pad40",
+        ),
+    ] {
+        let row_bytes = if layout == crate::cuda::KV_LAYOUT_Q8_0 {
+            (2 * hd / 32) * 34
+        } else {
+            2 * 2 * hd
+        };
+        go!(&[token], || unsafe {
+            launch_fa_prefill_kv_pad40(
+                ctx.cf(0),
+                ctx.p(1),
+                ctx.p(2),
+                ctx.f(3),
+                ctx.ci32(4),
+                CAUSAL,
+                4,
+                2,
+                hd as i32,
+                0.125,
+                2,
+                layout,
+                row_bytes,
+                ctx.mu(5),
+                ctx.mu(6),
+                st,
+            );
+        });
+    }
+    for (hd, layout, token) in [
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_F16,
+            "launch:fa_prefill_kv__f16_causal_hd64_pad40_skip",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_F16,
+            "launch:fa_prefill_kv__f16_causal_pad40_skip",
+        ),
+        (
+            64usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            "launch:fa_prefill_kv__q8_0_causal_hd64_pad40_skip",
+        ),
+        (
+            128usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            "launch:fa_prefill_kv__q8_0_causal_pad40_skip",
+        ),
+    ] {
+        let row_bytes = if layout == crate::cuda::KV_LAYOUT_Q8_0 {
+            (2 * hd / 32) * 34
+        } else {
+            2 * 2 * hd
+        };
+        go!(&[token], || unsafe {
+            launch_fa_prefill_kv_pad40_skip(
+                ctx.cf(0),
+                ctx.p(1),
+                ctx.p(2),
+                ctx.f(3),
+                ctx.ci32(4),
+                CAUSAL,
+                4,
+                2,
+                hd as i32,
+                0.125,
+                2,
+                layout,
+                row_bytes,
+                ctx.mu(5),
+                ctx.mu(6),
+                st,
+            );
+        });
+    }
     for (type_id, token) in [
         (0, "launch:dequant_f16__q8_0"),
         (1, "launch:dequant_f16__q4_0"),

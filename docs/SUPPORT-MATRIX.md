@@ -157,6 +157,16 @@ is **1.0034×** (already fixed by #1065's SWAR center), and Q5_1 stays at
 0.9920× and was rejected; the common attention-output prepass is a follow-up).
 GB10's 11-cell regression gains on Q5_K_M 0.6B (**1.0841×**) and 7B
 (**1.0853×**), with the other nine cells 0.9911–1.0010.
+[#1081](https://github.com/yusiwen/minfer/issues/1081) (record 198) then fuses
+the K-quant/legacy attention-output `pad40_t` prepass into the causal FA prefill
+epilogue via `PAD40OUT` and `fused_a_pad40` (strict raw-NB consumer window,
+whole-256 attention width; mode 2 skips the f32 output, mode 1 keeps it). The
+standalone `quantize_q8_0_pad40_t` launches drop **56 → 0** over two passes:
+A2000 Q5_K_M **+2.69 %**, Q5_1 **+2.82 %** (0.9963× llama), Q5_0 +2.54 %,
+Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10 Q5_K_M **+3.46 %**, Q4_0
+**+4.05 %**, Q5_0 +3.32 %, Q4_1 +3.57 %, Q4_K_M +3.98 %, Q6_K +4.16 %, Q5_1
++2.15 %, Q8_0 +0.43 %. All bars pass and identities are identical; non-256
+attention widths (0.5B 896) keep the standalone prepass (#1084).
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell

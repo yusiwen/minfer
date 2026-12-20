@@ -63,7 +63,7 @@ family. Here is the map (file and line):
 | Small helpers | `gather_rows_f32` (`ops_misc.cu:145`), `f32_bits_to_i32` (`ops_elementwise.cu:249`), `convert_f32_f16_kernel` (`gemm_wmma.cu:203`) | glue: format conversion, device-side decodes | **this chapter** (quick-read) |
 | Decode matvec (MMVQ) | `q4_k_q8_mmvq_multi` (`mmvq_multi.cu:25`), `q4_0_q8_mmvq` (`:446`) | one output row per block, dp4a integer dots | ch 04 |
 | Prefill GEMM | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `mmq_nt_kernel` (`mmq_int8.cu:272`) | tiled tensor-core GEMM, f16 or int8 | ch 04 |
-| Attention | `gqa_attn_f32_f16kv` (`attention_decode.cu:18`), `fa_prefill_kv` (`attention_prefill.cu:141`) | GQA attention, flash-style prefill | ch 05 |
+| Attention | `gqa_attn_f32_f16kv` (`attention_decode.cu:18`), `fa_prefill_kv` (`attention_prefill.cu:142`) | GQA attention, flash-style prefill | ch 05 |
 | Fused decode tail | `attn_bias_rope_store_f32` (`kv_store.cu:153`), `attn_rope_store_f32` (`:326`), `attn_rope_store_q8_0` (`:396`) | bias×3 + rope×2 + store×2 in one launch; the `attn_rope_store_*` pair is the no-bias variant | ch 05 |
 | Activation quantize | `quantize_q8_0_pad40_t` (`mmvq_aquant.cu:207`), `rms_norm_quant_f32_t` (`:294`) | f32 activations → q8 blocks for MMQ | ch 04 |
 
@@ -121,7 +121,7 @@ family (the FFI surface, e.g. `launch_add_f32` (`src/cuda/methods/elementwise.rs
 and wraps each in a small safe method on `CudaState`. The graph backend never
 sees kernel names; it sees graph ops. The three call sites this chapter follows:
 
-- `Op::Add` → `CudaState::add_f32` — `src/graph/cuda_backend.rs:1376`
+- `Op::Add` → `CudaState::add_f32` — `src/graph/cuda_backend.rs:1422`
 - the MatMul bias epilogue → `CudaState::add_bias_f32` — `:1514`
 - `Op::GetRows` → `embed_rows_on_gpu` / `gather_rows_f32_on_gpu` — `:972` / `:986`
 
@@ -194,7 +194,7 @@ without global synchronization. #162 brackets each launch with
 The Rust call chain: the backend's `Op::Add` arm checks that both inputs have
 the same element count as the output and calls
 `CudaState::add_f32` (`src/cuda/methods/elementwise.rs`), which is a thin FFI shim.
-The dispatch site is `Op::Add` (`src/graph/cuda_backend.rs:1371`):
+The dispatch site is `Op::Add` (`src/graph/cuda_backend.rs:1417`):
 
 ```rust
 Op::Add => {
@@ -353,7 +353,7 @@ grid has `od * nb` threads. Reading it line by line:
   row-major and each row is exactly `nb` blocks, the flat block index `g` is
   *also* the byte offset in units of 18. This only works because the row
   length `id` is a multiple of 32 — the backend gates it before dispatching:
-  the MatMul arm rejects `id % 32 != 0` (`src/graph/cuda_backend.rs:2096`, the quant-block gate) and the f16
+  the MatMul arm rejects `id % 32 != 0` (`src/graph/cuda_backend.rs:2142`, the quant-block gate) and the f16
   warm path requires `id % 256 == 0` (`warm_w16`, `src/cuda/methods/prefill_f16.rs:89`).
 - **`h2f(...)`** — the shared helper `h2f` (`src/cuda/kernels/common.cuh:101`): reinterpret the
   2 scale bytes as `__half` and convert to f32. The scale is stored f16, read
@@ -519,7 +519,7 @@ matrix picks one row (doc 05's graph excerpt shows the node:
 `embed(3) GetRows — h = one token_embd row per id, [896, nt]`). The output is
 token-major f32 `[nt][896]` — the layout every later kernel assumes.
 
-**Dispatch.** The backend arm `Op::GetRows` (`src/graph/cuda_backend.rs:1335`) matches
+**Dispatch.** The backend arm `Op::GetRows` (`src/graph/cuda_backend.rs:1381`) matches
 `Op::GetRows` on metadata: with `NodeMeta::Embed` it calls
 `embed_rows_on_gpu` (`:972`), with plain metadata it calls the generic
 `gather_rows_f32_on_gpu` (`:986`) — the same `GetRows` node serves the
@@ -553,7 +553,7 @@ that carries the idea.
 | Kernel (file:line) | Purpose | The one interesting line |
 |---|---|---|
 | `convert_f32_f16_kernel` (`gemm_wmma.cu:203`) | f32 activations → f16, feeding the wmma prefill GEMM | `:208` — `base = (…blockIdx.x * blockDim.x + threadIdx.x) * 8`: the thread index is **multiplied by 8**; each thread `float4`-loads 8 f32 and stores 4 `__half2` (`:213`), 8× fewer transactions for the same traffic (the P1 comment at `:206`). Launcher `launch_convert_f16` `:833` sizes the grid over `n/8`. |
-| `f32_bits_to_i32` (`ops_elementwise.cu:249`) | positions/token ids arrive as I32-as-f32 bit patterns; rope/store/attention kernels want raw `int*` | `:256` — `dst[tid] = __float_as_int(src[tid]);` the whole kernel *is* that line: one device-side bit reinterpretation pass, so the per-layer path never syncs with the host (comment `:243`). Rust entry `bits_to_i32` `src/cuda/methods/kvstore.rs:185`, called from `positions_i32` (`cuda_backend.rs:2489`, launch `:2519`). |
+| `f32_bits_to_i32` (`ops_elementwise.cu:249`) | positions/token ids arrive as I32-as-f32 bit patterns; rope/store/attention kernels want raw `int*` | `:256` — `dst[tid] = __float_as_int(src[tid]);` the whole kernel *is* that line: one device-side bit reinterpretation pass, so the per-layer path never syncs with the host (comment `:243`). Rust entry `bits_to_i32` `src/cuda/methods/kvstore.rs:185`, called from `positions_i32` (`cuda_backend.rs:2565`, launch `:2595`). |
 | `gather_rows_f32` (`ops_misc.cu:145`) | the quant-free `GetRows`: `out[t*n+i] = x[ids[t]*n+i]` | `:157` — `out[idx] = src[(long long)id * n + i];` the classic gather: one flat index decoded into `(t, i)`, the id looked up per thread. Same `(1, 18)`-style dispatch you saw in §3.3 is what routes F32 embeddings and the tail-row selects here. |
 
 All three are one-thread-per-element kernels with the usual ceil-div launcher;
