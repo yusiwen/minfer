@@ -417,6 +417,7 @@ The ticket's P0–P4 phases and their records:
 | [198](./cuda_optimization_steps/198-pad40-attn-output-fusion.md) | #1081 pad40 attention-output fusion | `PAD40OUT` FA epilogue + `fused_a_pad40` strict raw-NB consumer window; standalone `quantize_q8_0_pad40_t` **56 → 0 launches** (1,354→1,298; 1,356→1,300). A2000 0.6B: Q5_K_M **+2.69 %** (1.0195× llama), Q5_1 **+2.82 %** (0.9963× llama), Q5_0 +2.54 %, Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10: Q5_K_M **+3.46 %**, Q4_0 **+4.05 %**, Q5_1 +2.15 %, Q5_0 +3.32 %, Q4_1 +3.57 %, Q4_K_M +3.98 %, Q6_K +4.16 %, Q8_0 +0.43 %; all bars pass, identities/kernel byte-identity/packed-KV/fallback tests green; 7B GB10 regression; non-256 widths handed to #1084 |
 | [199](./cuda_optimization_steps/199-pad40-attn-output-tail-fusion.md) | #1084 pad40 attention-output tail fusion | `PAD40TAIL` template zero-fills `[nchunk, nchunk_pad)` for non-256 widths; whole-256 `PAD40OUT` SASS byte-identical to #1081; tail legacy consumers enter a mode-1-only strict window, whole-256 mode-2 skip unchanged. `quantize_q8_0_pad40_t` **48 → 0** (pure legacy; mixed HF Q4_K_M/Q5_K_M 72 → 24). GB10 0.5B: Q4_0 **+1.59 %**, Q5_0 +1.57 %, f6 Q5_1 +1.64 %, Q4_K_M +1.82 %, Q5_K_M +1.45 %; A2000: Q4_0 **+1.27 %**, Q5_0 +1.22 %, f6 Q5_1 +1.44 %, Q4_K_M +1.28 %, Q5_K_M +1.21 %; all bars pass, whole-256 controls 0.998–1.008×, identities/SASS/suites green |
 | [200](./cuda_optimization_steps/200-mixed-attn-norm-producer-fusion.md) | #1087 mixed attn-norm producer | strict mode-1 legacy+Q8_0 direct window (legacy consumers before Q8_0); existing producer writes f32 + `pad40_t`, Q8_0 v panel unchanged. `quantize_q8_0_pad40_t` **24 → 0**, `rms_norm_f32` **24 → 0**, `rms_norm_quant_f32_t` 70 → 94, total launches **1212 → 1188 / 1210 → 1186**. GB10: Q4_K_M 1.0001×, Q5_K_M **1.0114×**; A2000: Q4_K_M 1.0001×, Q5_K_M 1.0035×; controls 0.9959–1.0078×; ≥1.010 mixed-cell bar **MISSED** on A2000 (accepted with attribution; launch-count value); no kernel/SASS/env/format change; dual-plane follow-up #1090 |
+| [201](./cuda_optimization_steps/201-dual-plane-mixed-attn-norm-producer.md) | #1090 dual-plane mixed producer (trial) | one-pass `rms_norm_quant_dual_f32_t` writes `pad40_t` + Q8_0 panel swz and mode 2 skips f32; `quantize_q8_0_a_swz` **24 → 0**, `rms_norm_quant_f32_t` 94 → 70, `rms_norm_quant_dual_f32_t` 0 → 24, total launches **1188 → 1164 / 1186 → 1162**. A2000 Q4_K_M **1.0084×**, Q5_K_M 1.0055× — ≥1.010 mixed-cell bar **MISSED**; GB10 noisy cells rerun 1.0084×/1.0137× with 0.995 controls missed (self-noise 0.9939–1.0094×); existing producer SASS identical; identities/suites/regressions/mutations recorded; **measured no-go, candidate not merged** |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -549,6 +550,20 @@ accepted after owner review with the miss recorded. Controls are unchanged
 regressions are green. The dual-plane producer (also fusing
 `quantize_q8_0_a_swz`, optionally skipping f32) is follow-up #1090; non-256
 Q8OUT remains whole-256-only.
+
+**Dual-plane mixed producer trial (2026-12-21, #1090, record
+[201](./cuda_optimization_steps/201-dual-plane-mixed-attn-norm-producer.md)):** one dual-plane RMSNorm pass
+writes the transposed `pad40_t` plane and the Q8_0 panel swz plane and
+mode 2 skips f32; `quantize_q8_0_a_swz` drops **24 → 0** and total launches
+**1188 → 1164 / 1186 → 1162** (exact on both boxes). The A2000 clean box gains
+only **+0.84 % (Q4_K_M, separated)** and **+0.55 % (Q5_K_M)**: the dual kernel
+still costs 1.82 ms over 24 launches, leaving a net 1.94–2.11 ms (0.71–0.79 %)
+of two-pass prefill, below the pre-registered ≥1.010 mixed-cell bar. GB10’s
+noisy cells rerun showed 1.0084×/1.0137× but missed the 0.995 floor on 0.5B
+Q4_0/Q5_0 and its same-binary noise spans 0.9939–1.0094×. Existing producer
+SASS is byte-identical, identities/regressions/suites/mutations are green, and
+the candidate is **measured no-go, not merged** (trial branch kept for
+provenance); non-256 Q8OUT remains whole-256-only.
 
 ## 7. Tickets and records
 

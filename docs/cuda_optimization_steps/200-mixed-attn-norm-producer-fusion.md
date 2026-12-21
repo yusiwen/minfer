@@ -352,6 +352,12 @@ regression matrices (GB10 0.9929–1.0040×, A2000 0.9993–1.0015×) pass their
 
 ## 7. Hand-off
 
+> **#1090 follow-up update (2026-12-21)**: the dual-plane trial (record
+> [201](./201-dual-plane-mixed-attn-norm-producer.md)) removed the remaining `q8_a_swz` launches
+> (24 → 0) and skipped f32, but the clean A2000 wall gain stayed at
+> +0.84 % / +0.55 % — below the ≥1.010 mixed-cell bar. Measured no-go;
+> candidate not merged.
+
 - **#1090** — trial a dual-plane mixed producer: write the Q8_0 swz panel
   beside `pad40_t` and, if safe, skip f32; this could remove the remaining
   24 `quantize_q8_0_a_swz` launches (0.44–0.98 ms over two passes) and the
