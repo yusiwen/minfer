@@ -24,6 +24,15 @@
 > **Date**: 2026-12-21. **Boxes**: `nuc11btmi7` (RTX A2000 12 GB, CUDA 12.8.93)
 > and `dgxspark` (DGX Spark GB10, CUDA 13.0). **Fixtures**:
 > `scripts/bench_cells/1084-a2000.toml`, `1084-gb10.toml`.
+>
+> **Update 2026-12-21 (#1087, record [200](./200-mixed-attn-norm-producer-fusion.md))**:
+> the mixed HF residual is now fused too. A strict mode-1 legacy+Q8_0 producer
+> window removes the 24 q/k `quantize_q8_0_pad40_t` launches over two passes
+> (**24 → 0**) and `rms_norm_f32` 24 → 0 (`rms_norm_quant_f32_t` 70 → 94,
+> total launches 1212 → 1188 / 1210 → 1186), while the Q8_0 v panel path is
+> unchanged. Wall gain is only 0–0.35 % and the ≥1.010 mixed-cell bar was
+> missed on A2000 (accepted with attribution); the 72 → 24 measurement above
+> stays the historical record.
 
 ## 1. Background — where things stood
 
@@ -155,9 +164,9 @@ launch-site names are unchanged. The skip launcher still rejects
 `(nh*hd) % 256 != 0`.
 
 Graph eligibility and mode
-([cuda_backend.rs](../../src/graph/cuda_backend.rs#L328-L371),
-[L502-L520](../../src/graph/cuda_backend.rs#L502-L520),
-[L652-L664](../../src/graph/cuda_backend.rs#L652-L664)):
+([cuda_backend.rs](../../src/graph/cuda_backend.rs#L333-L376),
+[L507-L525](../../src/graph/cuda_backend.rs#L507-L525),
+[L724-L736](../../src/graph/cuda_backend.rs#L724-L736)):
 
 ```rust
 // mode-1 tail window: strict direct/contiguous, legacy only, exact width

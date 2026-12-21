@@ -416,6 +416,7 @@ The ticket's P0–P4 phases and their records:
 | [197](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md) | #1072 A2000 0.6B residual | Q5_K joins K-quant mode-2 skip-write under `MINFER_MMQ_Q5K_NB`: A2000 0.6B Q5_K_M **0.9926× llama** (11,774.8 vs 11,863.1; **+3.75 %** over baseline, separated), Q5_0 1.0034× (already #1065), Q5_1 0.9713× accepted (`FULL` LEG4 rejected at 0.9920×); GB10 regression 0.6B Q5_K_M **1.0841×**, 7B Q5_K_M **1.0853×**, all 11 cells ≥0.98; suite 688/0/22 GB10 + 690/0/23 A2000; no env default/`W_dsc`/format change; default Q5_K_M producer path moves to mode 2 |
 | [198](./cuda_optimization_steps/198-pad40-attn-output-fusion.md) | #1081 pad40 attention-output fusion | `PAD40OUT` FA epilogue + `fused_a_pad40` strict raw-NB consumer window; standalone `quantize_q8_0_pad40_t` **56 → 0 launches** (1,354→1,298; 1,356→1,300). A2000 0.6B: Q5_K_M **+2.69 %** (1.0195× llama), Q5_1 **+2.82 %** (0.9963× llama), Q5_0 +2.54 %, Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10: Q5_K_M **+3.46 %**, Q4_0 **+4.05 %**, Q5_1 +2.15 %, Q5_0 +3.32 %, Q4_1 +3.57 %, Q4_K_M +3.98 %, Q6_K +4.16 %, Q8_0 +0.43 %; all bars pass, identities/kernel byte-identity/packed-KV/fallback tests green; 7B GB10 regression; non-256 widths handed to #1084 |
 | [199](./cuda_optimization_steps/199-pad40-attn-output-tail-fusion.md) | #1084 pad40 attention-output tail fusion | `PAD40TAIL` template zero-fills `[nchunk, nchunk_pad)` for non-256 widths; whole-256 `PAD40OUT` SASS byte-identical to #1081; tail legacy consumers enter a mode-1-only strict window, whole-256 mode-2 skip unchanged. `quantize_q8_0_pad40_t` **48 → 0** (pure legacy; mixed HF Q4_K_M/Q5_K_M 72 → 24). GB10 0.5B: Q4_0 **+1.59 %**, Q5_0 +1.57 %, f6 Q5_1 +1.64 %, Q4_K_M +1.82 %, Q5_K_M +1.45 %; A2000: Q4_0 **+1.27 %**, Q5_0 +1.22 %, f6 Q5_1 +1.44 %, Q4_K_M +1.28 %, Q5_K_M +1.21 %; all bars pass, whole-256 controls 0.998–1.008×, identities/SASS/suites green |
+| [200](./cuda_optimization_steps/200-mixed-attn-norm-producer-fusion.md) | #1087 mixed attn-norm producer | strict mode-1 legacy+Q8_0 direct window (legacy consumers before Q8_0); existing producer writes f32 + `pad40_t`, Q8_0 v panel unchanged. `quantize_q8_0_pad40_t` **24 → 0**, `rms_norm_f32` **24 → 0**, `rms_norm_quant_f32_t` 70 → 94, total launches **1212 → 1188 / 1210 → 1186**. GB10: Q4_K_M 1.0001×, Q5_K_M **1.0114×**; A2000: Q4_K_M 1.0001×, Q5_K_M 1.0035×; controls 0.9959–1.0078×; ≥1.010 mixed-cell bar **MISSED** on A2000 (accepted with attribution; launch-count value); no kernel/SASS/env/format change; dual-plane follow-up #1090 |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -528,7 +529,26 @@ launches; the mixed HF Q4_K_M/Q5_K_M files drop **72 → 24** (their 12 mixed
 split), all pre-registered bars pass, identities are identical, and the
 kernel byte-identity, forced-mode-2 no-skip, map-strictness and packed-KV tail
 tests are green. Non-256 Q8_0 attention output remains on its own path; the
-mixed q/k prepass is left as a follow-up.
+mixed q/k prepass is taken up in #1087 (record 200).
+
+**Mixed attn-norm producer fusion (2026-12-21, #1087, record
+[200](./cuda_optimization_steps/200-mixed-attn-norm-producer-fusion.md)):**
+the mixed HF Q4_K_M/Q5_K_M files kept 12 q/k `quantize_q8_0_pad40_t` launches
+per pass because their `attn_norm` group mixes legacy q/k with a Q8_0
+`attn_v`. #1087 admits a strict mode-1 direct/contiguous window where every
+legacy consumer precedes the Q8_0 ones, so the existing fused RMSNorm
+producer writes f32 + `pad40_t`: the standalone prepass and `rms_norm_f32`
+drop **24 → 0** over two passes (`rms_norm_quant_f32_t` 70 → 94, total
+launches 1212 → 1188 / 1210 → 1186), while the Q8_0 v panel path
+(`quantize_q8_0_a_swz` 24) is unchanged. The wall gain is only **0–0.35 %**
+(GB10 Q4_K_M 1.0001×, Q5_K_M 1.0114×; A2000 Q4_K_M 1.0001×, Q5_K_M 1.0035×)
+because the fused producer's added cost nearly equals the two removed
+kernels; the pre-registered ≥1.010 mixed-cell bar was **MISSED** on A2000 and
+accepted after owner review with the miss recorded. Controls are unchanged
+(0.9959–1.0078×; same-binary self-noise down to 0.9943×), identities/suites/
+regressions are green. The dual-plane producer (also fusing
+`quantize_q8_0_a_swz`, optionally skipping f32) is follow-up #1090; non-256
+Q8OUT remains whole-256-only.
 
 ## 7. Tickets and records
 

@@ -29,6 +29,13 @@
 > **72 → 24**. GB10 0.5B cells gain +1.45–1.82 % and A2000 +1.21–1.44 % over
 > this record's baseline; the llama-relative residual numbers above stay the
 > historical record.
+>
+> **Update 2026-12-21 (#1087, record [200](./200-mixed-attn-norm-producer-fusion.md))**:
+> the mixed HF residual is now fused too: a strict mode-1 legacy+Q8_0 producer
+> window removes the 24 q/k prepasses over two passes (**24 → 0**) and
+> `rms_norm_f32` 24 → 0, but the wall gain is only 0–0.35 % and the ≥1.010
+> mixed-cell bar was missed on A2000 (accepted with attribution). The
+> 72 → 24 measurement above stays the historical record.
 
 ## 1. Attribution — where the 0.5B gap was
 
