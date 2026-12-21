@@ -1,0 +1,45 @@
+{
+ "generator": "gen_fixtures.py",
+ "base": "今天天气很好我们一起去公园散步吧人工智能的发展正在改变我们的生活方式模型推理的效率取决于内存带宽与计算密度之间的平衡",
+ "base_chars": 58,
+ "zh_chars": 2000,
+ "comma_every": 9,
+ "texts": {
+  "zh-unpunctuated-2000.txt": {
+   "chars": 2000,
+   "bytes": 6000,
+   "sha256": "efa39a26b8c6bd95fa7665ca67ecb8e538efe58c275014164977684f0c5f2160"
+  },
+  "zh-punctuated-2000.txt": {
+   "chars": 2222,
+   "bytes": 6666,
+   "sha256": "232e5cab75c2253cc0d9e2e0648c34c7a92ebf107c7c34a4d44b6ce458b22002"
+  }
+ },
+ "letter_runs": {
+  "500": {
+   "rule": "repeat(\"a\", n)",
+   "sha256": "69206a472a1f384259f2c387211f123d3cb308ec3c29c9892333814c3ebeba22"
+  },
+  "1000": {
+   "rule": "repeat(\"a\", n)",
+   "sha256": "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+  },
+  "2000": {
+   "rule": "repeat(\"a\", n)",
+   "sha256": "c4a700f85b7e9e5cdbdc51170409ee2ad48bebe2f2f0957a067937531a0a3c42"
+  },
+  "4000": {
+   "rule": "repeat(\"a\", n)",
+   "sha256": "82396ec9191a22922e88923ef14b5d225e26e7fc2d1571d0d6cd51920f83880b"
+  },
+  "8192": {
+   "rule": "repeat(\"a\", n)",
+   "sha256": "dd4e6730520932767ec0a9e33fe19c4ce24399d6eba4ff62f13013c9ed30ef87"
+  },
+  "16384": {
+   "rule": "repeat(\"a\", n)",
+   "sha256": "f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"
+  }
+ }
+}
