@@ -113,6 +113,7 @@ impl CudaState {
             ntb,
             stream,
         );
+        crate::testfail::note_checked("cuda_mmq_a_prepass_transposed");
         cache.active = true;
         cache.key = key;
         cache.transposed = true;

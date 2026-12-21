@@ -181,6 +181,19 @@ Q4_0 **+1.59 %**, Q5_0 +1.57 %, f6 Q5_1 +1.64 %, Q4_K_M +1.82 %, Q5_K_M
 F6 pure reference (tied embedding) because the official HF repository has no
 Q5_1 file; non-256 Q8_0 attention output remains on its own path.
 
+[#1087](https://github.com/yusiwen/minfer/issues/1087) (record 200) fuses the
+mixed `attn_norm` producer for the same HF Q4_K_M/Q5_K_M files: a strict
+mode-1 legacy+Q8_0 window lets the existing RMSNorm producer write f32 +
+`pad40_t`, so `quantize_q8_0_pad40_t` and `rms_norm_f32` drop **24 → 0** over
+two passes (total launches 1212 → 1188 / 1210 → 1186) while the Q8_0 v panel
+path is unchanged. The wall gain is only **0–0.35 %** (GB10 Q4_K_M 1.0001×,
+Q5_K_M 1.0114×; A2000 Q4_K_M 1.0001×, Q5_K_M 1.0035×); the pre-registered
+≥1.010 mixed-cell bar was missed on A2000 and accepted on the launch-count
+basis, with the dual-plane follow-up in
+[#1090](https://github.com/yusiwen/minfer/issues/1090). Non-256 Q8_0
+attention output (`Q8OUT`) and non-256 Q8_0 producer fusion remain
+whole-256-only; no 0.5B Q8_0 cell is added.
+
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell
 back to CPU otherwise. The compute-graph path (default) has **no such

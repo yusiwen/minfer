@@ -22,6 +22,13 @@
 > Q4_K_M/Q5_K_M keep **72 → 24** from their mixed q/k groups). GB10 0.5B Q4_0
 > +1.59 %, A2000 Q4_0 +1.27 %, whole-256 controls 0.998–1.008×. The 56 → 0
 > and 0.6B measurements above stay the historical record.
+>
+> **Update 2026-12-21 (#1087, record [200](./200-mixed-attn-norm-producer-fusion.md))**:
+> the mixed HF Q4_K_M/Q5_K_M q/k residual is fused too: the 24
+> `quantize_q8_0_pad40_t` launches over two passes drop to 0 and
+> `rms_norm_f32` 24 → 0, but the wall gain is only 0–0.35 % and the ≥1.010
+> mixed-cell bar was missed on A2000 (accepted with attribution). The 72 → 24
+> measurement above stays the historical record.
 
 ## 1. Fixture, baselines and pre-registered bars
 

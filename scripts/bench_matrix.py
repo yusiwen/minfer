@@ -1868,6 +1868,28 @@ def selftest() -> int:
           and fam["families"]["swiglu_quant_swz_nw"] == 54
           and fam["families"]["fa_prefill_kv"] == 56
           and fam["total_kernel_launches"] == 220, repr(fam))
+    split_rows = parse_nsys_csv(
+        "Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name\n"
+        '40.0,100,24,1,1,1,1,0,"quantize_q8_0_pad40_t(const float *, unsigned char *, unsigned char *, int, int, int, int, int)"\n'
+        '5.0,100,2,1,1,1,1,0,"quantize_q8_0_pad40(const float *, unsigned char *, int, int, int, int)"\n'
+        '25.0,100,24,1,1,1,1,0,"rms_norm_f32(const float *, const float *, float *, int, float, int)"\n'
+        '15.0,100,70,1,1,1,1,0,"rms_norm_quant_f32_t(const float *, const float *, float *, unsigned char *, unsigned char *, int, float, int, int, int, int)"\n'
+    )
+    split = aggregate_nsys(
+        split_rows,
+        {
+            "rms_f32": "^rms_norm_f32",
+            "rms_fused": "^rms_norm_quant_f32_t",
+            "q8_pad40": "^quantize_q8_0_pad40_t",
+        },
+    )
+    check("nsys-csv-split-families",
+          split["families"]["rms_f32"] == 24
+          and split["families"]["rms_fused"] == 70
+          and split["families"]["q8_pad40"] == 24
+          and split["families"]["quantize_q8_0_pad40"] == 2
+          and split["total_kernel_launches"] == 120,
+          repr(split["families"]))
     ident = parse_identity_output("Prompt: 134 tokens\nPrefill: 134 tokens in 0.1s\nhello\n---\nGenerated: 40 tokens in 0.1s\n")
     check("identity-parse", ident["prompt_tokens"] == 134 and ident["text"] == "hello\n---" and ident["sha256"], repr(ident))
     check("identity-empty", parse_identity_output("Prefill: x\n\nGenerated: y\n")["error"] is not None)
@@ -2267,6 +2289,8 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
             ("1081-gb10", 8, 3, 6, {"baseline", "candidate"}),
             ("1084-a2000", 10, 5, 10, {"llama", "baseline", "candidate"}),
             ("1084-gb10", 10, 5, 10, {"baseline", "candidate"}),
+            ("1087-a2000", 10, 5, 4, {"baseline", "candidate"}),
+            ("1087-gb10", 10, 5, 4, {"baseline", "candidate"}),
         ]:
             q = f"{name}-config-parses"
             try:
@@ -2322,6 +2346,48 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                         and all(c["expect"].get("total_kernel_launches") is not None for c in nsys_cases),
                         f"q8_pad40={q8}",
                     )
+            except Exception as exc:
+                check(q, False, repr(exc))
+        for name in ("1087-a2000", "1087-gb10"):
+            q = f"{name}-mixed-nsys-and-bars"
+            try:
+                parsed = load_config(REPO_ROOT / "scripts" / "bench_cells" / f"{name}.toml")
+                cells = parsed.get("cell", [])
+                identities = parsed.get("identity", [])
+                nsys_cases = parsed.get("nsys", [])
+                q8 = [c.get("expect", {}).get("q8_pad40") for c in nsys_cases]
+                rms_f32 = [c.get("expect", {}).get("rms_f32") for c in nsys_cases]
+                rms_fused = [c.get("expect", {}).get("rms_fused") for c in nsys_cases]
+                swz = [c.get("expect", {}).get("quantize_q8_0_a_swz") for c in nsys_cases]
+                fa = [c.get("expect", {}).get("fa_prefill_kv") for c in nsys_cases]
+                tot = [c.get("expect", {}).get("total_kernel_launches") for c in nsys_cases]
+                check(
+                    q,
+                    all(
+                        c.get("families", {}).get("q8_pad40") == "^quantize_q8_0_pad40_t"
+                        and c.get("families", {}).get("rms_f32") == "^rms_norm_f32"
+                        and c.get("families", {}).get("rms_fused")
+                        == "^rms_norm_quant_f32_t"
+                        and "fa_prefill_kv" not in c.get("families", {})
+                        and "quantize_q8_0_a_swz" not in c.get("families", {})
+                        and c.get("env", {}).get("MINFER_BENCH_WARMUP_MS") == "0"
+                        for c in nsys_cases
+                    )
+                    and all(c.get("expected_prompt_tokens") == 155 for c in identities)
+                    and all(
+                        b.get("min_ratio") == 0.995
+                        for c in cells
+                        for b in c.get("bars", [])
+                    )
+                    and q8 == [24, 0, 24, 0]
+                    and rms_f32 == [24, 0, 24, 0]
+                    and rms_fused == [70, 94, 70, 94]
+                    and swz == [24, 24, 24, 24]
+                    and fa == [48, 48, 48, 48]
+                    and tot == [1212, 1188, 1210, 1186],
+                    f"q8_pad40={q8} rms_f32={rms_f32} rms_fused={rms_fused} "
+                    f"swz={swz} fa={fa} total={tot}",
+                )
             except Exception as exc:
                 check(q, False, repr(exc))
 

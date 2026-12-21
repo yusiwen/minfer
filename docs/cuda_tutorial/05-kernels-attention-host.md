@@ -357,7 +357,7 @@ supported models use, and the same pair Metal's `prefill_flash_enabled` accepts.
 *instantiated* once per head dim, so the tile arithmetic (`hd/16` output fragments) and the smem
 budget are compile-time shapes rather than runtime arguments (#845; a third head dim would need a
 new instantiation, which is why the launcher refuses one);
-`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:367`) as the A/B escape hatch; and
+`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:368`) as the A/B escape hatch; and
 `layout != KV_LAYOUT_F32` (the FA tile is `__half`, and the launcher is instantiated only for the f16
 and packed layouts, so a f32 cache keeps the general kernel). The launcher returns `−1` for a head
 dim it has no instantiation for and for a launch it could not issue, and the wrapper then falls
@@ -509,7 +509,7 @@ concatenated matmul output (`q = base`, `k = base + nqt`, `v = base + 2·nkt`;
 the Rust arm does this pointer arithmetic at (`cuda_backend.rs:`, the `Op::FusedQKV` section bases), and
 the **mixed-quant class** (e.g. a model where `attn_v` is Q6_K and cannot join
 the concat) points them at three separate matmul outputs
-(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:1900`). One device kernel,
+(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:1972`). One device kernel,
 two graph topologies, zero duplicated math.
 
 ### 3.3 KV in device memory — where the cache actually lives
@@ -591,12 +591,12 @@ allocation does not shrink, the bytes written per store and read per attention c
 **Why attention can read the regions directly.** A `KvcacheLoad` node is not a
 copy — its output buffer *is* the K region (`GraphAllocator::node_buffer` (`src/graph/alloc.rs:1121`) maps the node to
 `pair[0]`; the CUDA arm comments "out_buf IS the region — no kernel" at
-(`cuda_backend.rs:1459`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
+(`cuda_backend.rs:1531`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
 attention, next layer — touches pool device memory and crosses no host
 boundary. The one structural guard on that layout: attention requires
 `hd == hd_kv` and `nkt == n_head_kv · hd` (the kernels stride KV rows by
 `nkt`), and violations return `Err`, not a workaround
-`execute_node_inner` (`cuda_backend.rs:1433`); the same guard has a GPU_SAFETY audit entry,
+`execute_node_inner` (`cuda_backend.rs:1505`); the same guard has a GPU_SAFETY audit entry,
 `docs/GPU_SAFETY.md:105` (§3 "Audit findings (2026-08-02) — status", the H1 finding).
 
 ### 3.4 The Rust host side — `cuda_backend.rs` as a `Backend`
@@ -632,11 +632,11 @@ is load-bearing for §3.5: a captured graph bakes in device *pointers*, so any
 pool churn invalidates every capture, and `pool_gen` detects that.
 
 **`execute_node`: the dispatch.** The trait method
-(`execute_node` (`cuda_backend.rs:3075`)) is a thin wrapper: it calls
+(`execute_node` (`cuda_backend.rs:3147`)) is a thin wrapper: it calls
 `execute_node_inner` and, if the node failed *while a capture window was
-open*, aborts the window first (`abort_capture` (`cuda_backend.rs:1417`) — a doomed window
+open*, aborts the window first (`abort_capture` (`cuda_backend.rs:1489`) — a doomed window
 must never be closed into a cached graph). The real dispatch is one big match
-at `execute_node_inner` (`cuda_backend.rs:1433`):
+at `execute_node_inner` (`cuda_backend.rs:1505`):
 
 ```rust
 match &node.op {
@@ -667,7 +667,7 @@ Three representative arms:
   (`store_kv_q8_0`/`store_kv_f16`/`store_kv_f32`, `cuda_backend.rs:`) once per region.
 
 Every arm ends `Ok(())` or returns `Err(String)`; there is no third outcome.
-The match's fallthrough makes the policy explicit `execute_node_inner` (`cuda_backend.rs:1433`):
+The match's fallthrough makes the policy explicit `execute_node_inner` (`cuda_backend.rs:1505`):
 
 ```rust
 op => Err(format!(
@@ -694,19 +694,19 @@ fn alloc_buffer(&mut self, size: usize) -> usize {
 }
 ```
 
-(`alloc_buffer` (`cuda_backend.rs:3022`).) Three conventions to notice. *Exact-size
+(`alloc_buffer` (`cuda_backend.rs:3094`).) Three conventions to notice. *Exact-size
 reuse*: the free list matches byte length, so a recycled buffer is always big
 enough. *`pool_gen` on every path*: fresh alloc or reuse, both bump it, because
 both can change the node→pointer mapping a captured graph depends on. *No
 panics on OOM*: `cuda_malloc` logs and returns null, and the null buffer fails
 cleanly as an `Err` from `ptr_of` at execute time — never a panic inside the
-allocator (`ptr_of` (`cuda_backend.rs:1147`); `stream_guard` is a shim, not a lock).
+allocator (`ptr_of` (`cuda_backend.rs:1219`); `stream_guard` is a shim, not a lock).
 `free_buffer` never calls `cudaFree` — it recycles
-(`free_buffer` (`cuda_backend.rs:3049`)), which is what lets the persistent KV regions
+(`free_buffer` (`cuda_backend.rs:3121`)), which is what lets the persistent KV regions
 and the per-step scratch share one arena; `alloc_fresh`
-(`alloc_fresh` (`cuda_backend.rs:3059`)) bypasses the free list when a buffer's *id* is
+(`alloc_fresh` (`cuda_backend.rs:3131`)) bypasses the free list when a buffer's *id* is
 still referenced elsewhere (cross-backend staging, walkthrough 07 §2.7). Drop
-(`cuda_backend.rs:1376`, the `Drop` impl) frees the pool, the positions scratch, and every
+(`cuda_backend.rs:1448`, the `Drop` impl) frees the pool, the positions scratch, and every
 captured exec. The ownership rule wrapping all of this is AGENTS rule 8:
 "Backends own their buffer pools; the allocator is the single owner"
 (`AGENTS.md:130` ("Compute Graph — core rules", rule 8)) — the `GraphAllocator` decides *which* buffer a node gets and
@@ -723,10 +723,10 @@ fn read_host(&self, _id: usize) -> Option<&[f32]> {
     None
 }
 ```
-(`read_host` (`cuda_backend.rs:3169`).) Reading device memory back to the host is
-*always* an explicit, syncing `copy_to_host` (`cuda_backend.rs:1159`:
+(`read_host` (`cuda_backend.rs:3241`).) Reading device memory back to the host is
+*always* an explicit, syncing `copy_to_host` (`cuda_backend.rs:1231`:
 `state.sync()` then a pinned-staging readback); `write_host`
-(`write_host` (`cuda_backend.rs:3176`)) is the input-fill path — a pinned-staged *async*
+(`write_host` (`cuda_backend.rs:3248`)) is the input-fill path — a pinned-staged *async*
 H2D copy, safe because same-stream ordering means later kernels see the data.
 The rule behind the asymmetry — **never host-copy a GPU-pending buffer** — is
 AGENTS rule 5 (`AGENTS.md:127` ("Compute Graph — core rules", rule 5)), written in the blood of Phase 3. In three
@@ -754,7 +754,7 @@ fn synchronize(&mut self) {
 }
 ```
 
-(`close_capture_or_sync` (`cuda_backend.rs:1086`).) `synchronize` takes the blocking form and
+(`close_capture_or_sync` (`cuda_backend.rs:1158`).) `synchronize` takes the blocking form and
 `retire` the non-blocking one (#138): memos expire, an open capture window
 closes here, and the actual wait is `CudaState::sync` (`src/cuda/methods/events.rs:143`) —
 `cudaGetLastError` checked, then `cudaStreamSynchronize`, and its error code
@@ -775,17 +775,17 @@ that tax without changing the kernels. The scheduler asks the CUDA backend,
 before executing a split, whether it wants to replay a capture
 (`BackendScheduler::execute` (`src/graph/scheduler.rs:137`); the ask itself is one line,
 `c.graph_replay(graph.uid, split.node_range, …)` at `graph_replay` (`src/graph/scheduler.rs:299`). On
-the backend, `graph_replay_step` (`cuda_backend.rs:972`) runs a three-run
+the backend, `graph_replay_step` (`cuda_backend.rs:1044`) runs a three-run
 protocol: the first two executions of a (graph uid, node range) go through
-normal per-node launches (`graph_runs` counter, `graph_replay_step` (`cuda_backend.rs:972`)); on
+normal per-node launches (`graph_runs` counter, `graph_replay_step` (`cuda_backend.rs:1044`)); on
 the third, the backend opens a *capture window* (`graph_begin_capture`,
 with **no** stream lock since #188 — the window opens on this backend's own stream,
-in `cudaStreamCaptureModeThreadLocal`, `graph_replay_step` (`cuda_backend.rs:972`) — from then until `synchronize`,
+in `cudaStreamCaptureModeThreadLocal`, `graph_replay_step` (`cuda_backend.rs:1044`) — from then until `synchronize`,
 every kernel the dispatch enqueues is *recorded*, not executed. At the
-boundary, `close_capture_or_sync` (`cuda_backend.rs:1086`) instantiates
+boundary, `close_capture_or_sync` (`cuda_backend.rs:1158`) instantiates
 the recorded graph, launches it once, and caches the exec; every later step
 replays the whole split as **one** `graph_launch_exec` call
-`graph_replay_step` (`cuda_backend.rs:972`). N per-node launches collapse into one.
+`graph_replay_step` (`cuda_backend.rs:1044`). N per-node launches collapse into one.
 
 That sounds fragile — it would be, if anything the kernels read could change
 between steps. Two invariants hold it up. First, **positions are data**
@@ -794,14 +794,14 @@ buffer *contents* change, and those are rewritten before replay — TECH-PRIMER
 §8's "why replay is safe in minfer's design"
 (`docs/CUDA-TECH-PRIMER.md:327-332` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
 buffer (re)allocation bumps `pool_gen`, and a replay whose captured `pool_gen`
-differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:972`).
+differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:1044`).
 
 **`MINFER_NO_CUDA_GRAPH=1` is the A/B revert.** It forces
-`GraphMode::Disabled` at construction `with_layout` (`cuda_backend.rs:670`), which makes
-`graph_replay_step` (`cuda_backend.rs:972`) return `false` — every step
+`GraphMode::Disabled` at construction `with_layout` (`cuda_backend.rs:742`), which makes
+`graph_replay_step` (`cuda_backend.rs:1044`) return `false` — every step
 runs the plain per-node launch path. It is also the *recovery* switch: any
 capture/replay failure disables graphs for the rest of the session with a loud
-message saying exactly that (`cuda_backend.rs:1012` and `:1058`, the two "graphs disabled for this session" messages). TECH-PRIMER
+message saying exactly that (`cuda_backend.rs:1084` and `:1130`, the two "graphs disabled for this session" messages). TECH-PRIMER
 §8 calls it "the A/B control used by every graph-adjacent step doc"
 (`docs/CUDA-TECH-PRIMER.md:325-326` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
 capture window may sync — a debug readback corrupts the capture, the 7e②
@@ -855,9 +855,9 @@ whole model to CPU (loudly, at build time, recorded in `CParams.gpu`) or
 admits the graph as fully-GPU. What is *forbidden* is the third option:
 discovering mid-run that a kernel is missing and quietly falling back. If a
 weight lookup still fails inside `execute_node`, it is
-`Err` naming the weight (`execute_node_inner` (`cuda_backend.rs:1433`)); an unhandled op is `Err`
-`execute_node_inner` (`cuda_backend.rs:1433`); a kernel-invariant violation is `Err` with the
-actual values `execute_node_inner` (`cuda_backend.rs:1433`). AGENTS states the contract once:
+`Err` naming the weight (`execute_node_inner` (`cuda_backend.rs:1505`)); an unhandled op is `Err`
+`execute_node_inner` (`cuda_backend.rs:1505`); a kernel-invariant violation is `Err` with the
+actual values `execute_node_inner` (`cuda_backend.rs:1505`). AGENTS states the contract once:
 "kernel-invariant violations return `Err` from `execute_node` — never a
 silent CPU fallback; backend assignment is decided at build time"
 (`AGENTS.md:117` ("GPU Safety", the Err-never-fallback contract)); TECH-PRIMER §7 repeats it
