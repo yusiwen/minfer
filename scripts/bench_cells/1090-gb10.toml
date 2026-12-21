@@ -1,0 +1,662 @@
+# #1090 — DGX Spark GB10: dual-plane mixed attn_norm producer
+# (pad40_t + Q8_0 panel swz, optional f32 skip; hidden 896, 24 layers).
+#
+# Baseline = current master 70305ac (post-#1087; source-identical to the #1087
+# candidate binary d7bc3639...). Candidate = this branch. Prefill-only
+# (`minfer_n = 0`), pp2048, f16 KV, five strict alternating rounds.
+#
+# Pre-registered bars (issue #1090, before the candidate run):
+#   - Every mixed cell (Q4_K_M, Q5_K_M) candidate/baseline >= 0.995.
+#   - At least one mixed cell per box candidate/baseline >= 1.010 (>=1.0 % gain).
+#     Fixture bars encode the 0.995 no-regression floor; the >=1.010 condition
+#     is checked from the summary ratios and recorded in the step record.
+#   - Pure legacy 0.5B Q4_0/Q5_0 (official HF) and Q5_1 (F6 pure reference,
+#     NOT an official HF file; all 896/4864-wide weights q5_1, token_embd q8_0,
+#     no output.weight, general.name = "Hf Src"; provenance in
+#     tests/fixtures/f6-fixtures.json) candidate/baseline >= 0.995.
+#   - Whole-256 controls 0.6B Q4_0/Q5_1/Q5_K_M/Q8_0 and 7B Q4_0 >= 0.995.
+#
+# Boundary: non-256 Q8_0 attention output (Q8OUT) and non-256 Q8_0 producer
+# fusion remain whole-256-only. No 0.5B Q8_0 cell is added here; the f6
+# qwen2.5-0.5b-q8_0 reference would also expose those Q8_0 producer gaps, so
+# the boundary is stated in record 200 and left to a follow-up.
+#
+# Regression matrices (separate fixtures):
+#   - GB10 11-cell, bars >= 0.98: scripts/bench_cells/1022-regression-gb10.toml
+#   - A2000 5-cell, bars >= 0.99: scripts/bench_cells/1074-regression-nuc11.toml
+#
+# nsys baseline (70305ac, 2 passes = 1 warmup + 1 measured, f16 KV):
+#   Q4_K_M: q8_pad40_t 0, rms_norm_f32 0, rms_norm_quant_f32_t 94,
+#     q8_a_swz 24, rms_norm_quant_dual_f32_t 0, fa_prefill_kv 48, total 1188
+#   Q5_K_M: same counts, total 1186
+#   Candidate (dual, mode 2 default): q8_pad40_t 0, rms_norm_f32 0,
+#     rms_norm_quant_f32_t 70, rms_norm_quant_dual_f32_t 24, q8_a_swz 0,
+#     fa_prefill_kv 48, total 1164 / 1162.
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1090-gb10.toml --out /tmp/bench-1090-gb10 \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/1090-bin/minfer-gb10-baseline \
+#     --binary minfer_candidate=/tmp/1090-bin/minfer-gb10-candidate \
+#     --strict-bars --nsys /usr/local/bin/nsys
+
+[run]
+name = "gb10-1090"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+
+
+# --- 0.5B models (official HF except the f6 Q5_1 reference) ---
+
+[models."qwen2.5-0.5b-q4_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_0.gguf"
+sha256 = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+
+# Official HF Qwen2.5-0.5B-Instruct-GGUF Q5_0 (also used by #1084; not in the
+# 1022/1074/1081 fixtures): all 896-wide/4864-wide block weights q5_0, token_embd
+# q5_0, output q8_0. The nuc11 copy is already present for 1090-a2000.toml.
+[models."qwen2.5-0.5b-q5_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q5_0.gguf"
+sha256 = "925946ab27801fea3eead42933f857b6449c6d299f062e374cee2ac48426f2a5"
+
+# F6 llama-quantize reference from the f16 source, not an official HF release:
+# pure q5_1 on every 896-wide and 4864-wide block weight; token_embd q8_0;
+# no output.weight (tied embedding); general.name = "Hf Src". Absolute path
+# because the F6 reference cache sits outside the HF models_root; the same file
+# is already present at that path on nuc11 (see 1090-a2000.toml notes).
+[models."qwen2.5-0.5b-q5_1-f6"]
+path = "~/.cache/minfer/f6-src/ref/qwen2.5-0.5b-q5_1.gguf"
+sha256 = "2aaf0c7b654034a6286d3678add43a32790ccab547d54d7efa2cdfd741bf7b6d"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-0.5b-q5_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q5_k_m.gguf"
+sha256 = "041474553fcabfc2a2d67903f9d2c2e50bd92528e670da4f33b5d0ce6e59fd55"
+
+
+# --- whole-256 controls (same model files as the 1022/1074/1081 fixtures) ---
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+[models."qwen3-0.6b-q5_1"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_1.gguf"
+sha256 = "65245c9d155d171f19fef1adc4157df46b1a425b909fe2dae78aeae488f4c4a8"
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+
+# --- 0.5B acceptance / diagnostic cells ---
+
+[[cell]]
+name = "gb10-05b-q4_0-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-05b-q5_0-pp2048-f16kv"
+model = "qwen2.5-0.5b-q5_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-05b-q5_1-f6-pp2048-f16kv"
+model = "qwen2.5-0.5b-q5_1-f6"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-05b-q4_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-05b-q5_k_m-pp2048-f16kv"
+model = "qwen2.5-0.5b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- whole-256 control cells ---
+
+[[cell]]
+name = "gb10-06b-q4_0-pp2048-f16kv"
+model = "qwen3-0.6b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-06b-q5_1-pp2048-f16kv"
+model = "qwen3-0.6b-q5_1"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-06b-q5_k_m-pp2048-f16kv"
+model = "qwen3-0.6b-q5_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-06b-q8_0-pp2048-f16kv"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-7b-q4_0-pp2048-f16kv"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1090" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- greedy identity: baseline == candidate == mode 1 == unfused ---
+# 0.5B prompt tokenizes to 155 tokens, not the 0.6B cells' 134.
+
+[[identity]]
+name = "gb10-05b-q4_0-155x20-identity-1090"
+model = "qwen2.5-0.5b-q4_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "mode1"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "0"
+
+[[identity]]
+name = "gb10-05b-q5_0-155x20-identity-1090"
+model = "qwen2.5-0.5b-q5_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "mode1"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "0"
+
+[[identity]]
+name = "gb10-05b-q5_1-f6-155x20-identity-1090"
+model = "qwen2.5-0.5b-q5_1-f6"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "mode1"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "0"
+
+[[identity]]
+name = "gb10-05b-q4_k_m-155x20-identity-1090"
+model = "qwen2.5-0.5b-q4_k_m"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "mode1"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "0"
+
+[[identity]]
+name = "gb10-05b-q5_k_m-155x20-identity-1090"
+model = "qwen2.5-0.5b-q5_k_m"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "mode1"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "1"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_MMQ_A_FUSE = "0"
+
+
+# --- nsys liveness: dual producer removes q8_a_swz + f32, keeps both planes ---
+# Baseline (70305ac = post-#1087 master): Q4_K_M / Q5_K_M have 12 mixed
+# legacy+Q8_0 attn_norm layers per pass, so two passes read
+#   q8_pad40_t 0, rms_norm_f32 0, rms_norm_quant_f32_t 94,
+#   quantize_q8_0_a_swz 24 (v), fa_prefill_kv 48, total 1188 / 1186.
+# Candidate (dual, mode 2 default): q8_a_swz 24 -> 0, the 24 mixed producer
+# launches move from rms_norm_quant_f32_t to rms_norm_quant_dual_f32_t, and the
+# f32 output write is skipped, so
+#   q8_pad40_t 0, rms_norm_f32 0, rms_norm_quant_f32_t 70,
+#   rms_norm_quant_dual_f32_t 24, quantize_q8_0_a_swz 0,
+#   fa_prefill_kv 48, total 1164 / 1162.
+# `MINFER_BENCH_WARMUP_MS=0` makes `bench` execute exactly 1 warmup + 1 measured
+# pass (without it the 2000 ms default warmup budget runs many passes).
+#
+# Custom families: the built-in `quantize_q8_0_pad40` regex matches only the
+# non-transposed kernel, so q8_pad40 needs the `_t` suffix; rms_f32, rms_fused
+# and rms_dual distinguish the standalone RMSNorm, legacy fused producer and
+# dual-plane producer. `fa_prefill_kv` and `quantize_q8_0_a_swz` are built-ins,
+# so they are used in `expect` directly and must not be redefined under
+# `families`.
+
+[[nsys]]
+name = "gb10-1090-q4_k_m-baseline"
+model = "qwen2.5-0.5b-q4_k_m"
+binary = "minfer_baseline"
+pp = 2048
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q8_pad40 = "^quantize_q8_0_pad40_t", rms_f32 = "^rms_norm_f32", rms_fused = "^rms_norm_quant_f32_t", rms_dual = "^rms_norm_quant_dual_f32_t" }
+expect = { q8_pad40 = 0, rms_f32 = 0, rms_fused = 94, rms_dual = 0, quantize_q8_0_a_swz = 24, fa_prefill_kv = 48, total_kernel_launches = 1188 }
+
+[[nsys]]
+name = "gb10-1090-q4_k_m-candidate"
+model = "qwen2.5-0.5b-q4_k_m"
+binary = "minfer_candidate"
+pp = 2048
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q8_pad40 = "^quantize_q8_0_pad40_t", rms_f32 = "^rms_norm_f32", rms_fused = "^rms_norm_quant_f32_t", rms_dual = "^rms_norm_quant_dual_f32_t" }
+expect = { q8_pad40 = 0, rms_f32 = 0, rms_fused = 70, rms_dual = 24, quantize_q8_0_a_swz = 0, fa_prefill_kv = 48, total_kernel_launches = 1164 }
+
+[[nsys]]
+name = "gb10-1090-q5_k_m-baseline"
+model = "qwen2.5-0.5b-q5_k_m"
+binary = "minfer_baseline"
+pp = 2048
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q8_pad40 = "^quantize_q8_0_pad40_t", rms_f32 = "^rms_norm_f32", rms_fused = "^rms_norm_quant_f32_t", rms_dual = "^rms_norm_quant_dual_f32_t" }
+expect = { q8_pad40 = 0, rms_f32 = 0, rms_fused = 94, rms_dual = 0, quantize_q8_0_a_swz = 24, fa_prefill_kv = 48, total_kernel_launches = 1186 }
+
+[[nsys]]
+name = "gb10-1090-q5_k_m-candidate"
+model = "qwen2.5-0.5b-q5_k_m"
+binary = "minfer_candidate"
+pp = 2048
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q8_pad40 = "^quantize_q8_0_pad40_t", rms_f32 = "^rms_norm_f32", rms_fused = "^rms_norm_quant_f32_t", rms_dual = "^rms_norm_quant_dual_f32_t" }
+expect = { q8_pad40 = 0, rms_f32 = 0, rms_fused = 70, rms_dual = 24, quantize_q8_0_a_swz = 0, fa_prefill_kv = 48, total_kernel_launches = 1162 }

@@ -698,6 +698,14 @@ struct MmqCache {
     qa_swz: bool,
     key_swz: (usize, usize, usize, usize),
     a_swz_key: (usize, usize),
+    /// #1090: true when the swz entry lives in the dedicated dual-producer
+    /// scratch (`buf_swz_qa8`/`buf_swz_sda`) instead of `buf_qa8_t`/`buf_sda_t`.
+    /// A dual producer fills both layouts in one pass, so the swz pointers must
+    /// survive beside the transposed pad40 pointers.
+    swz_dedicated: bool,
+    /// Physical swz-plane pointers of the cached dual entry (validated on hit).
+    swz_qa8: usize,
+    swz_sda: usize,
     /// r52: true when the entry was recorded by a mode-2 (skip-write) fused
     /// producer — the f32 src was NEVER written, so the plane is the only
     /// valid form of that activation. Any cache path that would re-quantize
@@ -722,6 +730,9 @@ impl Default for MmqCache {
             qa_swz: false,
             key_swz: (0, 0, 0, 0),
             a_swz_key: (0, 0),
+            swz_dedicated: false,
+            swz_qa8: 0,
+            swz_sda: 0,
             dead_write: false,
             qa8: 0,
             sda: 0,
@@ -901,6 +912,11 @@ pub struct CudaState {
     /// consumed by mmq_raw_nb_bt_kernel's bulk staging (MINFER_MMQ_A_TRANSPOSE).
     buf_qa8_t: StreamScratch,
     buf_sda_t: StreamScratch,
+    /// #1090: dedicated swz-plane scratch for the dual-plane mixed producer.
+    /// Kept separate from `buf_qa8_t`/`buf_sda_t` so one producer pass can
+    /// retain both the transposed pad40_t plane and the q8_0 panel plane.
+    buf_swz_qa8: StreamScratch,
+    buf_swz_sda: StreamScratch,
     /// doc 92: K-split fp32 partials ([ksplit][nt][od]) for the BT GEMM's
     /// block-starvation fix at small nt. Grown on demand like the other
     /// prepass scratches; the reduce kernel consumes it on the same stream.

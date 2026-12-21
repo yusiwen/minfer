@@ -2291,6 +2291,8 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
             ("1084-gb10", 10, 5, 10, {"baseline", "candidate"}),
             ("1087-a2000", 10, 5, 4, {"baseline", "candidate"}),
             ("1087-gb10", 10, 5, 4, {"baseline", "candidate"}),
+            ("1090-a2000", 10, 5, 4, {"baseline", "candidate"}),
+            ("1090-gb10", 10, 5, 4, {"baseline", "candidate"}),
         ]:
             q = f"{name}-config-parses"
             try:
@@ -2387,6 +2389,52 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                     and tot == [1212, 1188, 1210, 1186],
                     f"q8_pad40={q8} rms_f32={rms_f32} rms_fused={rms_fused} "
                     f"swz={swz} fa={fa} total={tot}",
+                )
+            except Exception as exc:
+                check(q, False, repr(exc))
+        for name in ("1090-a2000", "1090-gb10"):
+            q = f"{name}-dual-nsys-and-bars"
+            try:
+                parsed = load_config(REPO_ROOT / "scripts" / "bench_cells" / f"{name}.toml")
+                cells = parsed.get("cell", [])
+                identities = parsed.get("identity", [])
+                nsys_cases = parsed.get("nsys", [])
+                q8 = [c.get("expect", {}).get("q8_pad40") for c in nsys_cases]
+                rms_f32 = [c.get("expect", {}).get("rms_f32") for c in nsys_cases]
+                rms_fused = [c.get("expect", {}).get("rms_fused") for c in nsys_cases]
+                rms_dual = [c.get("expect", {}).get("rms_dual") for c in nsys_cases]
+                swz = [c.get("expect", {}).get("quantize_q8_0_a_swz") for c in nsys_cases]
+                fa = [c.get("expect", {}).get("fa_prefill_kv") for c in nsys_cases]
+                tot = [c.get("expect", {}).get("total_kernel_launches") for c in nsys_cases]
+                check(
+                    q,
+                    all(
+                        c.get("families", {}).get("q8_pad40") == "^quantize_q8_0_pad40_t"
+                        and c.get("families", {}).get("rms_f32") == "^rms_norm_f32"
+                        and c.get("families", {}).get("rms_fused")
+                        == "^rms_norm_quant_f32_t"
+                        and c.get("families", {}).get("rms_dual")
+                        == "^rms_norm_quant_dual_f32_t"
+                        and "fa_prefill_kv" not in c.get("families", {})
+                        and "quantize_q8_0_a_swz" not in c.get("families", {})
+                        and c.get("env", {}).get("MINFER_BENCH_WARMUP_MS") == "0"
+                        for c in nsys_cases
+                    )
+                    and all(c.get("expected_prompt_tokens") == 155 for c in identities)
+                    and all(
+                        b.get("min_ratio") == 0.995
+                        for c in cells
+                        for b in c.get("bars", [])
+                    )
+                    and q8 == [0, 0, 0, 0]
+                    and rms_f32 == [0, 0, 0, 0]
+                    and rms_fused == [94, 70, 94, 70]
+                    and rms_dual == [0, 24, 0, 24]
+                    and swz == [24, 0, 24, 0]
+                    and fa == [48, 48, 48, 48]
+                    and tot == [1188, 1164, 1186, 1162],
+                    f"q8_pad40={q8} rms_f32={rms_f32} rms_fused={rms_fused} "
+                    f"rms_dual={rms_dual} swz={swz} fa={fa} total={tot}",
                 )
             except Exception as exc:
                 check(q, False, repr(exc))

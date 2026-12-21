@@ -110,6 +110,43 @@ extern "C" {
         kdr: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1090: dual-plane mixed producer (pad40_t + q8_0 panel swz in one pass).
+    pub(crate) fn launch_rms_norm_quant_dual_f32_t(
+        x: *const f32,
+        w: *const f32,
+        y: *mut f32,
+        yqs: *mut u8,
+        ysda: *mut u8,
+        yq_swz: *mut u8,
+        ys_swz: *mut u32,
+        d: i32,
+        eps: f32,
+        n: i32,
+        nchunk: i32,
+        nchunk_pad: i32,
+        ntb64: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
+    pub(crate) fn launch_rms_norm_quant_dual_nw_f32_t(
+        x: *const f32,
+        w: *const f32,
+        y: *mut f32,
+        yqs: *mut u8,
+        ysda: *mut u8,
+        yq_swz: *mut u8,
+        ys_swz: *mut u32,
+        d: i32,
+        eps: f32,
+        n: i32,
+        nchunk: i32,
+        nchunk_pad: i32,
+        ntb64: i32,
+        nktile: i32,
+        kdr: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_quantize_q8_0_pad40(
         x: *const f32,
         y: *mut u8,
@@ -224,6 +261,12 @@ impl CudaState {
         c.active = true;
         c.key = (src, nt, id);
         c.transposed = true;
+        c.qa_swz = false;
+        c.swz_dedicated = false;
+        c.swz_qa8 = 0;
+        c.swz_sda = 0;
+        c.key_swz = (0, 0, 0, 0);
+        c.a_swz_key = (0, 0);
         c.dead_write = dead_write;
         c.qa8 = qa8;
         c.sda = sda;
@@ -259,9 +302,53 @@ impl CudaState {
         c.qa_swz = true;
         c.key_swz = (src, id, nt, kdr);
         c.a_swz_key = (ntb, nktile);
+        c.swz_dedicated = false;
         c.dead_write = dead_write;
         c.qa8 = qa8;
         c.sda = sda;
+        c.swz_qa8 = qa8;
+        c.swz_sda = sda;
+        c.q8 = 0;
+    }
+
+    /// #1090: record a dual-plane mixed producer in the MmqCache. The producer
+    /// wrote the transposed pad40_t plane (`pad_qa8`/`pad_sda` in
+    /// `buf_qa8_t`/`buf_sda_t`) and the q8_0 panel swz plane
+    /// (`swz_qa8`/`swz_sda` in the dedicated `buf_swz_*` scratch) in one pass.
+    /// The following legacy q/k consumers hit the transposed entry and the Q8_0
+    /// v consumer hits the swz entry. `dead_write` is true for the mode-2
+    /// variant: both hits must succeed, and any fallback that would re-read the
+    /// unwritten f32 source refuses loudly in the existing guards.
+    pub(super) fn record_mmq_cache_dual(
+        &self,
+        src: usize,
+        nt: usize,
+        id: usize,
+        kdr: usize,
+        ntb: usize,
+        nktile: usize,
+        pad_qa8: usize,
+        pad_sda: usize,
+        swz_qa8: usize,
+        swz_sda: usize,
+        dead_write: bool,
+    ) {
+        let mut map = self.mmq_cache.lock().unwrap();
+        let c = map.entry(current_stream_key()).or_default();
+        c.active = true;
+        c.key = (src, nt, id);
+        c.transposed = true;
+        c.cm = false;
+        c.pad36 = false;
+        c.qa_swz = true;
+        c.key_swz = (src, id, nt, kdr);
+        c.a_swz_key = (ntb, nktile);
+        c.swz_dedicated = true;
+        c.dead_write = dead_write;
+        c.qa8 = pad_qa8;
+        c.sda = pad_sda;
+        c.swz_qa8 = swz_qa8;
+        c.swz_sda = swz_sda;
         c.q8 = 0;
     }
 
@@ -313,6 +400,144 @@ impl CudaState {
         }
         crate::testfail::note_checked("cuda_mmq_a_fuse_rms");
         self.record_mmq_cache_transposed(y as usize, n, d, qa8 as usize, sda as usize, false);
+        Ok(())
+    }
+
+    /// #1090: dual-plane mixed RMSNorm producer (mode 1). Writes the f32 output
+    /// `y` bit-identically to [`Self::rms_norm`], the transposed pad40_t plane
+    /// (for legacy q/k) and the Q8_0 panel swz plane (for v) in one pass, and
+    /// records both cache entries keyed on `y`. The caller gates on `n >= 16`,
+    /// `d % 128 == 0` and the strict mixed producer map; `Err` = plane OOM
+    /// (caller falls back to the mode-1 legacy producer).
+    pub fn rms_norm_quant_dual(
+        &self,
+        x: *mut std::ffi::c_void,
+        w: *mut std::ffi::c_void,
+        y: *mut std::ffi::c_void,
+        d: usize,
+        n: usize,
+        eps: f32,
+    ) -> Result<(), String> {
+        let kdr = if self.mmq_kd <= 4 { 4 } else { 8 };
+        let nchunk = d / 32;
+        let nchunk_pad = (nchunk + 7) & !7;
+        let ntb64 = n.div_ceil(64);
+        let ntb128 = n.div_ceil(128);
+        let nktile = nchunk.div_ceil(kdr as usize);
+        let pad_qbytes = ntb64 * nchunk_pad * 2048;
+        let pad_sbytes = ntb64 * nchunk_pad * 256;
+        let swz_qbytes = ntb128 * nktile * (kdr as usize) * 128 * 32;
+        let swz_sbytes = ntb128 * nktile * (kdr as usize) * 128 * 8;
+        let pad_qa8 = Self::get_or_grow(&self.buf_qa8_t, pad_qbytes);
+        let pad_sda = Self::get_or_grow(&self.buf_sda_t, pad_sbytes);
+        let swz_qa8 = Self::get_or_grow(&self.buf_swz_qa8, swz_qbytes);
+        let swz_sda = Self::get_or_grow(&self.buf_swz_sda, swz_sbytes);
+        if pad_qa8.is_null() || pad_sda.is_null() || swz_qa8.is_null() || swz_sda.is_null() {
+            return Err("cuda: rms_norm_quant_dual plane OOM".to_string());
+        }
+        let stream = self.stream();
+        unsafe {
+            launch_rms_norm_quant_dual_f32_t(
+                x as *const f32,
+                w as *const f32,
+                y as *mut f32,
+                pad_qa8 as *mut u8,
+                pad_sda as *mut u8,
+                swz_qa8 as *mut u8,
+                swz_sda as *mut u32,
+                d as i32,
+                eps,
+                n as i32,
+                nchunk as i32,
+                nchunk_pad as i32,
+                ntb64 as i32,
+                nktile as i32,
+                kdr,
+                stream,
+            );
+        }
+        crate::testfail::note_checked("cuda_mmq_a_fuse_rms_dual");
+        self.record_mmq_cache_dual(
+            y as usize,
+            n,
+            d,
+            kdr as usize,
+            ntb128,
+            nktile,
+            pad_qa8 as usize,
+            pad_sda as usize,
+            swz_qa8 as usize,
+            swz_sda as usize,
+            false,
+        );
+        Ok(())
+    }
+
+    /// #1090: mode-2 (skip-f32) dual-plane producer. The f32 `y` is never
+    /// written; both plane entries are recorded with `dead_write = true`, so
+    /// the q/k transposed hits and the v swz hit must both land and any
+    /// fallback that would re-read `y` refuses loudly.
+    pub fn rms_norm_quant_dual_nw(
+        &self,
+        x: *mut std::ffi::c_void,
+        w: *mut std::ffi::c_void,
+        y: *mut std::ffi::c_void,
+        d: usize,
+        n: usize,
+        eps: f32,
+    ) -> Result<(), String> {
+        let kdr = if self.mmq_kd <= 4 { 4 } else { 8 };
+        let nchunk = d / 32;
+        let nchunk_pad = (nchunk + 7) & !7;
+        let ntb64 = n.div_ceil(64);
+        let ntb128 = n.div_ceil(128);
+        let nktile = nchunk.div_ceil(kdr as usize);
+        let pad_qbytes = ntb64 * nchunk_pad * 2048;
+        let pad_sbytes = ntb64 * nchunk_pad * 256;
+        let swz_qbytes = ntb128 * nktile * (kdr as usize) * 128 * 32;
+        let swz_sbytes = ntb128 * nktile * (kdr as usize) * 128 * 8;
+        let pad_qa8 = Self::get_or_grow(&self.buf_qa8_t, pad_qbytes);
+        let pad_sda = Self::get_or_grow(&self.buf_sda_t, pad_sbytes);
+        let swz_qa8 = Self::get_or_grow(&self.buf_swz_qa8, swz_qbytes);
+        let swz_sda = Self::get_or_grow(&self.buf_swz_sda, swz_sbytes);
+        if pad_qa8.is_null() || pad_sda.is_null() || swz_qa8.is_null() || swz_sda.is_null() {
+            return Err("cuda: rms_norm_quant_dual_nw plane OOM".to_string());
+        }
+        let stream = self.stream();
+        unsafe {
+            launch_rms_norm_quant_dual_nw_f32_t(
+                x as *const f32,
+                w as *const f32,
+                y as *mut f32,
+                pad_qa8 as *mut u8,
+                pad_sda as *mut u8,
+                swz_qa8 as *mut u8,
+                swz_sda as *mut u32,
+                d as i32,
+                eps,
+                n as i32,
+                nchunk as i32,
+                nchunk_pad as i32,
+                ntb64 as i32,
+                nktile as i32,
+                kdr,
+                stream,
+            );
+        }
+        crate::testfail::note_checked("cuda_mmq_a_fuse_rms_dual_nw");
+        self.record_mmq_cache_dual(
+            y as usize,
+            n,
+            d,
+            kdr as usize,
+            ntb128,
+            nktile,
+            pad_qa8 as usize,
+            pad_sda as usize,
+            swz_qa8 as usize,
+            swz_sda as usize,
+            true,
+        );
         Ok(())
     }
 

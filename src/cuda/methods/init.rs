@@ -337,6 +337,8 @@ impl CudaState {
             buf_q8_prefill: StreamScratch::new(),
             buf_qa8_t: StreamScratch::new(),
             buf_sda_t: StreamScratch::new(),
+            buf_swz_qa8: StreamScratch::new(),
+            buf_swz_sda: StreamScratch::new(),
             buf_mmq_ksplit: StreamScratch::new(),
             mmq_cache: Mutex::new(HashMap::new()),
             buf_attn_partial: StreamScratch::new(),

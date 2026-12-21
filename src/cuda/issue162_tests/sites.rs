@@ -290,6 +290,46 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             st,
         );
     });
+    go!(&["launch:rms_norm_quant_dual_f32_t"], || unsafe {
+        launch_rms_norm_quant_dual_f32_t(
+            ctx.cf(0),
+            ctx.cf(1),
+            ctx.f(2),
+            ctx.mu(3),
+            ctx.mu(4),
+            ctx.mu(5),
+            ctx.i32(6) as *mut u32,
+            256,
+            1e-6,
+            8,
+            8,
+            8,
+            1,
+            1,
+            4,
+            st,
+        );
+    });
+    go!(&["launch:rms_norm_quant_dual_nw_f32_t"], || unsafe {
+        launch_rms_norm_quant_dual_nw_f32_t(
+            ctx.cf(0),
+            ctx.cf(1),
+            ctx.f(2),
+            ctx.mu(3),
+            ctx.mu(4),
+            ctx.mu(5),
+            ctx.i32(6) as *mut u32,
+            256,
+            1e-6,
+            8,
+            8,
+            8,
+            1,
+            1,
+            4,
+            st,
+        );
+    });
     go!(&["launch:swiglu_quant_swz_nw"], || unsafe {
         launch_swiglu_quant_swz_nw(
             ctx.cf(0),

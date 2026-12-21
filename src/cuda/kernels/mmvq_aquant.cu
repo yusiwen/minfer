@@ -915,6 +915,187 @@ void launch_swiglu_quant_swz_nw(
 }
 }
 
+// #1090: dual-plane mixed producer. One RMSNorm pass writes BOTH the
+// transposed pad40_t plane (for legacy q/k raw-NB consumers) and the Q8_0
+// panel swz plane (for the Q8_0 v consumer), optionally skipping the f32
+// output (SKIP_F32=true, legal only inside the strict mixed producer window
+// where every consumer reads one of the two planes). The quantized values are
+// shared between the two layouts: one 8-lane group owns one 32-value chunk,
+// emits the same q bytes / dsc as quantize_q8_0_pad40_t and
+// quantize_q8_0_a_swz, and writes both swizzles plus the pad40 d|ssum scale.
+// Every padded row/chunk is zero-filled exactly like the standalone prepasses;
+// the 128-token swz grid can cover rows beyond the 64-token pad40 plane, so
+// pad40 writes are guarded by `row < ntb64 * 64`.
+template <bool SKIP_F32>
+__global__ void rms_norm_quant_dual_f32_t(
+    const float* __restrict__ x,
+    const float* __restrict__ w,
+    float* __restrict__ y,
+    uint8_t* __restrict__ yqs,     // pad40_t [ntb64][nchunk_pad][2048]
+    uint8_t* __restrict__ ysda,    // pad40_t [ntb64][nchunk_pad][256]
+    uint8_t* __restrict__ yq_swz,  // panel swz [ntb128][nktile][kdr][128][32]
+    uint32_t* __restrict__ ys_swz, // panel swz [ntb128][nktile][kdr][128][2]
+    int d, float eps, int n, int nchunk, int nchunk_pad, int ntb64,
+    int nktile, int kdr
+) {
+    const int row = blockIdx.x * RMSQ_RPB + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & (WARP - 1);
+    const int u = lane & 7;
+    const int nb = nchunk;
+    const int chunks = nktile * kdr;
+    const int total_chunks = chunks > nchunk_pad ? chunks : nchunk_pad;
+    const int r64 = row & (MMQ_A_BLK - 1);
+    const int tb64 = row >> 6;
+    const int r128 = row & 127;
+    const int tb128 = row >> 7;
+    const int swizzle_x = (r128 >> 2) & 7;
+    const bool pad_ok = row < ntb64 * MMQ_A_BLK;
+    const int t4 = r64 & 3, grp = r64 & ~3, xswz = (r64 >> 2) & 7;
+    const int g = r64 >> 4, t15 = r64 & 15, qq = t15 & 7, h15 = t15 >> 3;
+    const int rg = g >> 1, gsel = g & 1;
+    const int pad_off = (((t4 * 2 + (u >> 2)) ^ xswz) << 4) + (u & 3) * 4;
+
+    if (row >= n) {
+        // Zero-fill padded rows in both planes, exactly like the two standalone
+        // prepasses (pad40 rows cover ntb64*64; swz rows cover ntb128*128).
+        for (int k = 0; k < total_chunks / 4; k++) {
+            const int c = k * 4 + (lane >> 3);
+            if (c < chunks) {
+                const int kt = c / kdr, kd = c % kdr;
+                const size_t qbase_swz = ((size_t)tb128 * nktile + kt) * (size_t)kdr * 128 * 32
+                                       + (size_t)(kd * 128 + (r128 & ~3)) * 32;
+                const int sw = ((((r128 & 3) << 1) + (u >> 2)) ^ swizzle_x);
+                *reinterpret_cast<uint32_t*>(yq_swz + qbase_swz + (size_t)sw * 16
+                                             + (size_t)(u & 3) * 4) = 0;
+                if (u == 0) {
+                    const size_t sidx = ((size_t)tb128 * nktile + kt) * (size_t)kdr * 128 * 2
+                                      + (size_t)(kd * 128 + (r128 >> 4) * 8 + (r128 & 7)) * 2
+                                      + ((r128 >> 3) & 1);
+                    ys_swz[sidx] = 0;
+                }
+            }
+            if (pad_ok && c < nchunk_pad) {
+                const size_t qbase = ((size_t)tb64 * nchunk_pad + c) * MMQ_A_QASZ + grp * 32;
+                *reinterpret_cast<uint32_t*>(yqs + qbase + pad_off) = 0;
+                if (u == 0) {
+                    const size_t sbase = ((size_t)tb64 * nchunk_pad + c) * MMQ_A_SDASZ
+                                       + (rg * 32 + qq * 4 + gsel * 2 + h15) * 4;
+                    *reinterpret_cast<uint32_t*>(ysda + sbase) = 0;
+                }
+            }
+        }
+        return;
+    }
+
+    // Phase 1: RMSNorm scale (same lane mapping and accumulation order as
+    // rms_norm_quant_swz / rms_norm_quant_f32_t; y is bit-identical).
+    const int d4 = d / 4;
+    const float4* x4 = reinterpret_cast<const float4*>(x + (size_t)row * d);
+    float ss = 0.0f;
+    for (int i = lane; i < d4; i += WARP) {
+        const float4 v = x4[i];
+        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+    }
+    ss = warp_reduce_sum(ss);
+    const float scale = rsqrtf(ss / (float)d + eps);
+    const float4* w4 = reinterpret_cast<const float4*>(w);
+    float4* y4 = reinterpret_cast<float4*>(y + (size_t)row * d);
+
+    // Phase 2: one 8-lane group per 32-value chunk; emit both planes.
+    for (int k = 0; k < total_chunks / 4; k++) {
+        const int c = k * 4 + (lane >> 3);
+        const int i = k * WARP + lane;
+        const bool valid = c < nb;
+        float v0 = 0.0f, v1 = 0.0f, v2 = 0.0f, v3 = 0.0f;
+        if (valid) {
+            const float4 xv = x4[i];
+            const float4 wv = w4[i];
+            v0 = xv.x * scale * wv.x;
+            v1 = xv.y * scale * wv.y;
+            v2 = xv.z * scale * wv.z;
+            v3 = xv.w * scale * wv.w;
+            if (!SKIP_F32) {
+                y4[i] = make_float4(v0, v1, v2, v3);
+            }
+        }
+        float am = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
+        am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+        const float dsc = am / 127.0f;
+        const float di = (dsc != 0.0f) ? 1.0f / dsc : 0.0f;
+        const int q0 = max(-128, min(127, int(rintf(v0 * di))));
+        const int q1 = max(-128, min(127, int(rintf(v1 * di))));
+        const int q2 = max(-128, min(127, int(rintf(v2 * di))));
+        const int q3 = max(-128, min(127, int(rintf(v3 * di))));
+        const uint32_t p = (uint32_t)(uint8_t)(int8_t)q0
+                         | ((uint32_t)(uint8_t)(int8_t)q1 << 8)
+                         | ((uint32_t)(uint8_t)(int8_t)q2 << 16)
+                         | ((uint32_t)(uint8_t)(int8_t)q3 << 24);
+        int ssum = q0 + q1 + q2 + q3;
+        ssum += __shfl_xor_sync(0xffffffffu, ssum, 4);
+        ssum += __shfl_xor_sync(0xffffffffu, ssum, 2);
+        ssum += __shfl_xor_sync(0xffffffffu, ssum, 1);
+
+        if (c < chunks) {
+            const int kt = c / kdr, kd = c % kdr;
+            const size_t qbase_swz = ((size_t)tb128 * nktile + kt) * (size_t)kdr * 128 * 32
+                                   + (size_t)(kd * 128 + (r128 & ~3)) * 32;
+            const int sw = ((((r128 & 3) << 1) + (u >> 2)) ^ swizzle_x);
+            *reinterpret_cast<uint32_t*>(yq_swz + qbase_swz + (size_t)sw * 16
+                                         + (size_t)(u & 3) * 4) = p;
+            if (u == 0) {
+                const size_t sidx = ((size_t)tb128 * nktile + kt) * (size_t)kdr * 128 * 2
+                                  + (size_t)(kd * 128 + (r128 >> 4) * 8 + (r128 & 7)) * 2
+                                  + ((r128 >> 3) & 1);
+                ys_swz[sidx] = __float_as_uint(__half2float(__float2half(dsc)));
+            }
+        }
+        if (pad_ok && c < nchunk_pad) {
+            const size_t qbase = ((size_t)tb64 * nchunk_pad + c) * MMQ_A_QASZ + grp * 32;
+            *reinterpret_cast<uint32_t*>(yqs + qbase + pad_off) = p;
+            if (u == 0) {
+                const size_t sbase = ((size_t)tb64 * nchunk_pad + c) * MMQ_A_SDASZ
+                                   + (rg * 32 + qq * 4 + gsel * 2 + h15) * 4;
+                __half dh = __float2half(dsc);
+                uint16_t dbits = *reinterpret_cast<uint16_t*>(&dh);
+                *reinterpret_cast<uint32_t*>(ysda + sbase) =
+                    (uint32_t)dbits | ((uint32_t)(uint16_t)ssum << 16);
+            }
+        }
+    }
+}
+
+extern "C" {
+
+void launch_rms_norm_quant_dual_f32_t(
+    const float* x, const float* w, float* y,
+    uint8_t* yqs, uint8_t* ysda, uint8_t* yq_swz, uint32_t* ys_swz,
+    int d, float eps, int n, int nchunk, int nchunk_pad, int ntb64,
+    int nktile, int kdr, cudaStream_t stream
+) {
+    int ntb = (n + 127) / 128;
+    int grid = ntb * (128 / RMSQ_RPB);
+    minfer_launch_prelude("launch:rms_norm_quant_dual_f32_t", "rms_norm_quant_dual_f32_t");
+    rms_norm_quant_dual_f32_t<false><<<grid, minfer_launch_block("launch:rms_norm_quant_dual_f32_t", RMSQ_RPB * WARP), 0, stream>>>(
+        x, w, y, yqs, ysda, yq_swz, ys_swz, d, eps, n, nchunk, nchunk_pad, ntb64, nktile, kdr);
+    minfer_launch_ok("launch:rms_norm_quant_dual_f32_t", "rms_norm_quant_dual_f32_t");
+}
+
+void launch_rms_norm_quant_dual_nw_f32_t(
+    const float* x, const float* w, float* y,
+    uint8_t* yqs, uint8_t* ysda, uint8_t* yq_swz, uint32_t* ys_swz,
+    int d, float eps, int n, int nchunk, int nchunk_pad, int ntb64,
+    int nktile, int kdr, cudaStream_t stream
+) {
+    int ntb = (n + 127) / 128;
+    int grid = ntb * (128 / RMSQ_RPB);
+    minfer_launch_prelude("launch:rms_norm_quant_dual_nw_f32_t", "rms_norm_quant_dual_nw_f32_t");
+    rms_norm_quant_dual_f32_t<true><<<grid, minfer_launch_block("launch:rms_norm_quant_dual_nw_f32_t", RMSQ_RPB * WARP), 0, stream>>>(
+        x, w, y, yqs, ysda, yq_swz, ys_swz, d, eps, n, nchunk, nchunk_pad, ntb64, nktile, kdr);
+    minfer_launch_ok("launch:rms_norm_quant_dual_nw_f32_t", "rms_norm_quant_dual_nw_f32_t");
+}
+}
 
 // ─── #223 pre-warm entry for this translation unit ───────────────────────────
 // These kernels are plain `__global__` functions, but their module is loaded
@@ -925,4 +1106,6 @@ extern "C" void minfer_prewarm_mmvq_aquant_kernels(void) {
     MINFER_PREWARM_ONE(a, quantize_q8_0_pad40_t);
     MINFER_PREWARM_ONE(a, rms_norm_quant_swz_nw);
     MINFER_PREWARM_ONE(a, swiglu_quant_swz_nw);
+    MINFER_PREWARM_ONE(a, (rms_norm_quant_dual_f32_t<false>));
+    MINFER_PREWARM_ONE(a, (rms_norm_quant_dual_f32_t<true>));
 }

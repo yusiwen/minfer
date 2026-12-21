@@ -119,6 +119,9 @@ impl CudaState {
         cache.transposed = true;
         cache.pad36 = false;
         cache.qa_swz = false;
+        cache.swz_dedicated = false;
+        cache.swz_qa8 = 0;
+        cache.swz_sda = 0;
         cache.dead_write = false;
         cache.qa8 = qa8 as usize;
         cache.sda = sda as usize;
@@ -180,6 +183,9 @@ impl CudaState {
         cache.qa8 = 0;
         cache.sda = 0;
         cache.qa_swz = false;
+        cache.swz_dedicated = false;
+        cache.swz_qa8 = 0;
+        cache.swz_sda = 0;
         cache.q8 = q8 as usize;
         q8 as usize
     }
@@ -205,9 +211,18 @@ impl CudaState {
         let mut map = self.mmq_cache.lock().unwrap();
         let cache = map.entry(current_stream_key()).or_default();
         if cache.qa_swz && cache.key_swz == key && cache.a_swz_key == (ntb, nktile) {
-            let qa8 = Self::get_or_grow(&self.buf_qa8_t, qbytes) as usize;
-            let sda = Self::get_or_grow(&self.buf_sda_t, sbytes) as usize;
-            if qa8 == cache.qa8 && sda == cache.sda {
+            let (qa8, sda) = if cache.swz_dedicated {
+                (
+                    Self::get_or_grow(&self.buf_swz_qa8, qbytes) as usize,
+                    Self::get_or_grow(&self.buf_swz_sda, sbytes) as usize,
+                )
+            } else {
+                (
+                    Self::get_or_grow(&self.buf_qa8_t, qbytes) as usize,
+                    Self::get_or_grow(&self.buf_sda_t, sbytes) as usize,
+                )
+            };
+            if qa8 == cache.swz_qa8 && sda == cache.swz_sda {
                 return (qa8, sda);
             }
         }
@@ -231,6 +246,7 @@ impl CudaState {
             kdr,
             stream,
         );
+        crate::testfail::note_checked("cuda_mmq_a_prepass_swz");
         cache.active = true;
         cache.transposed = false;
         cache.pad36 = false;
@@ -238,9 +254,12 @@ impl CudaState {
         cache.qa_swz = true;
         cache.key_swz = key;
         cache.a_swz_key = (ntb, nktile);
+        cache.swz_dedicated = false;
         cache.dead_write = false;
         cache.qa8 = qa8 as usize;
         cache.sda = sda as usize;
+        cache.swz_qa8 = qa8 as usize;
+        cache.swz_sda = sda as usize;
         cache.q8 = 0;
         (qa8 as usize, sda as usize)
     }

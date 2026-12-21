@@ -74,7 +74,16 @@ fn register_norm_weight(cb: &CudaBackend, name: &str, d: usize) {
 }
 
 /// Zero-filled map-only weight; only registration and type/dimension matter.
-fn register_map_weight(cb: &CudaBackend, name: &str, id: usize, od: usize, ttype: TensorType) {
+/// Q8_0 gets the pad48 plane unless `pad48` is false (the optional-plane-missing
+/// case for the dual window).
+fn register_map_weight(
+    cb: &CudaBackend,
+    name: &str,
+    id: usize,
+    od: usize,
+    ttype: TensorType,
+    pad48: bool,
+) {
     let (per_row, block) = match ttype {
         TensorType::Q4_0 => (id / 32, 18),
         TensorType::Q4_1 => (id / 32, 20),
@@ -85,8 +94,11 @@ fn register_map_weight(cb: &CudaBackend, name: &str, id: usize, od: usize, ttype
         TensorType::Q6_K => (id / 256, 210),
         other => panic!("mixed_producer: unsupported map weight {other:?}"),
     };
-    cb.state
-        .register_weight(name, &vec![0u8; od * per_row * block]);
+    let raw = vec![0u8; od * per_row * block];
+    cb.state.register_weight(name, &raw);
+    if ttype == TensorType::Q8_0 && pad48 {
+        cb.state.register_weight_q80_pad48(name, &raw, od, id);
+    }
 }
 
 fn register_quant_weight(
@@ -143,6 +155,8 @@ struct MapOpts {
     legacy_transposed: bool,
     interleaved: bool,
     extra_non_matmul: bool,
+    q8_no_pad48: bool,
+    producer_output: bool,
 }
 
 const MAP_NT: usize = 16;
@@ -188,7 +202,7 @@ fn build_map_group_impl(
         if !((ttype == TensorType::Q8_0 && opts.q8_unregistered)
             || (is_legacy && opts.legacy_unregistered))
         {
-            register_map_weight(cb, &name, in_dim, out_dim, ttype);
+            register_map_weight(cb, &name, in_dim, out_dim, ttype, !opts.q8_no_pad48);
         }
         weights.push(weight_tensor(&name, ttype, in_dim, out_dim));
     }
@@ -200,6 +214,9 @@ fn build_map_group_impl(
     } else {
         b.rms_norm(x, None, 1e-6)
     };
+    if opts.producer_output {
+        b.output(rn);
+    }
     if opts.interleaved {
         let unrelated = b.add(x, x);
         b.output(unrelated);
@@ -272,6 +289,10 @@ fn assert_not_mixed(
         !cb.fused_a_q80_ok(rn),
         "{label}: not an all-q8_0 producer group"
     );
+    assert!(
+        !cb.fused_a_dual_ok(rn),
+        "{label}: must not enter the dual-plane window"
+    );
 }
 
 #[test]
@@ -316,6 +337,10 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
             "{label}: mixed [legacy, legacy, Q8_0] must fuse in mode 1"
         );
         assert!(
+            cb.fused_a_dual_ok(rn),
+            "{label}: mixed [legacy, legacy, Q8_0] with pad48 must enter the dual window"
+        );
+        assert!(
             !cb.fused_a_kquant_skip_ok(rn),
             "{label}: mixed group is never skip-eligible"
         );
@@ -340,6 +365,24 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
             crate::config::with_config(cfg1.clone(), || cb.kquant_producer_mode(rn)),
             1,
             "{label}: mode 1 is the effective mode"
+        );
+        assert_eq!(
+            crate::config::with_config(cfg0.clone(), || cb.dual_producer_mode(rn)),
+            0,
+            "{label}: mode 0 disables the dual producer"
+        );
+        assert_eq!(
+            crate::config::with_config(cfg1.clone(), || cb.dual_producer_mode(rn)),
+            1,
+            "{label}: dual mode 1 writes f32 + both planes"
+        );
+        // Dual mode 2 is gated by the q8_0 panel skip gate, not by the K-quant
+        // `nb_bt_only` proof: the strict mixed window itself proves every
+        // consumer reads a plane. No NbBtGuard here.
+        assert_eq!(
+            crate::config::with_config(cfg2.clone(), || cb.dual_producer_mode(rn)),
+            2,
+            "{label}: dual mode 2 is selected without nb_bt_only"
         );
         let _nbt = NbBtGuard::mode2();
         assert_eq!(
@@ -375,6 +418,10 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
         "mixed whole-256 must also fuse in mode 1"
     );
     assert!(
+        cb.fused_a_dual_ok(rn),
+        "mixed whole-256 with pad48 must enter the dual window"
+    );
+    assert!(
         !cb.fused_a_kquant_skip_ok(rn),
         "mixed whole-256 stays out of skip"
     );
@@ -404,6 +451,10 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
     assert!(
         !cb.fused_a_q80_ok(sw),
         "SwiGLU mixed group is not an all-q8_0 fusion"
+    );
+    assert!(
+        !cb.fused_a_dual_ok(sw),
+        "SwiGLU stays on the legacy mixed producer (no dual kernel)"
     );
     let _nbt = NbBtGuard::mode2();
     assert_eq!(
@@ -442,6 +493,10 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
     map_with(&mut cb, &g, &cfg1);
     assert!(cb.fused_a_ok(rn), "pure legacy 896 keeps the mode-1 map");
     assert!(
+        !cb.fused_a_dual_ok(rn),
+        "pure legacy 896 is not a mixed dual group"
+    );
+    assert!(
         !cb.fused_a_kquant_skip_ok(rn),
         "pure legacy 896 stays out of skip"
     );
@@ -459,6 +514,10 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
         cb.fused_a_kquant_skip_ok(rn),
         "pure legacy 512 keeps the skip map"
     );
+    assert!(
+        !cb.fused_a_dual_ok(rn),
+        "pure legacy 512 is not a mixed dual group"
+    );
 
     // Pure Q8_0 groups stay on the q8_0 producer map, not the mixed map.
     let (g, rn, _) = build_map_group(
@@ -472,6 +531,10 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
     assert!(g.fused_a_is_q80_only(rn));
     assert!(!cb.fused_a_ok(rn), "all-Q8_0 stays out of the mixed map");
     assert!(cb.fused_a_q80_ok(rn), "all-Q8_0 keeps the q8_0 map");
+    assert!(
+        !cb.fused_a_dual_ok(rn),
+        "all-Q8_0 is not a mixed dual group"
+    );
 
     // Rejections: Q8_0 before legacy (the swz path would overwrite the
     // transposed cache entry before q/k read it), mixed legacy+Q4_K, width
@@ -607,13 +670,180 @@ fn mixed_producer_window_map_is_strict_and_mode1_only() {
     );
 }
 
+/// #1090: the dual window is stricter than the #1087 legacy mixed window:
+/// it also requires a panel-ready Q8_0 consumer (registered pad48 plane), a
+/// 128-aligned hidden width, and a non-output producer; mode 2 is a runtime
+/// gate (panel enabled, mode 2 requested, no legacy prefill/dump/trace/live
+/// reader), degrading to mode 1 rather than leaving f32 unwritten.
+#[test]
+fn mixed_dual_window_strictness_and_reader_gate() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    if !cb.state.mmq_active() {
+        eprintln!("skipping: device tier has no MMQ");
+        return;
+    }
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let cfg = mixed_base_cfg();
+    let mut cfg0 = cfg.clone();
+    cfg0.mmq_a_fuse = 0;
+    let mut cfg1 = cfg.clone();
+    cfg1.mmq_a_fuse = 1;
+    let mut cfg2 = cfg.clone();
+    cfg2.mmq_a_fuse = 2;
+    let mixed_specs = [
+        (TensorType::Q5_0, 896, 896),
+        (TensorType::Q5_0, 896, 128),
+        (TensorType::Q8_0, 896, 128),
+    ];
+
+    // (1) Q8_0 weight without its optional pad48 plane: the legacy #1087
+    // window still applies (Q8_0 falls back to native/f32), but dual cannot.
+    let (g, rn, _) = build_map_group(
+        &cb,
+        "dual_no_pad48",
+        896,
+        &mixed_specs,
+        MapOpts {
+            q8_no_pad48: true,
+            ..MapOpts::default()
+        },
+    );
+    map_with(&mut cb, &g, &cfg1);
+    assert!(
+        cb.fused_a_ok(rn),
+        "legacy mixed window still admits a native-fallback Q8_0 consumer"
+    );
+    assert!(
+        !cb.fused_a_dual_ok(rn),
+        "dual window requires a registered pad48 plane on every Q8_0 consumer"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg2.clone(), || cb.dual_producer_mode(rn)),
+        0,
+        "no dual map means no dual mode"
+    );
+
+    // (2) Panel route disabled by env: same split.
+    let saved_panel = std::env::var_os("MINFER_MMQ_Q80_PANEL");
+    std::env::set_var("MINFER_MMQ_Q80_PANEL", "0");
+    let (g, rn, _) = build_map_group(
+        &cb,
+        "dual_panel_env_off",
+        896,
+        &mixed_specs,
+        MapOpts::default(),
+    );
+    map_with(&mut cb, &g, &cfg1);
+    let legacy_ok = cb.fused_a_ok(rn);
+    let dual_ok = cb.fused_a_dual_ok(rn);
+    match saved_panel {
+        Some(v) => std::env::set_var("MINFER_MMQ_Q80_PANEL", v),
+        None => std::env::remove_var("MINFER_MMQ_Q80_PANEL"),
+    }
+    assert!(legacy_ok, "panel env off keeps the legacy mixed window");
+    assert!(!dual_ok, "panel env off excludes the dual window");
+
+    // (3) Hidden width not a multiple of 128 (800 = 25 chunks): legacy mixed
+    // window still fuses, dual kernel is excluded.
+    let (g, rn, _) = build_map_group(
+        &cb,
+        "dual_dim_800",
+        800,
+        &[(TensorType::Q5_0, 800, 32), (TensorType::Q8_0, 800, 32)],
+        MapOpts::default(),
+    );
+    map_with(&mut cb, &g, &cfg1);
+    assert!(cb.fused_a_ok(rn), "800 legacy mixed must still fuse");
+    assert!(
+        !cb.fused_a_dual_ok(rn),
+        "800 is not 128-aligned; dual must stay out"
+    );
+
+    // (4) Producer is a graph output: legacy mode-1 fusion remains legal
+    // (it writes f32), but the dual window excludes it so mode 2 can never
+    // leave an output unwritten.
+    let (g, rn, _) = build_map_group(
+        &cb,
+        "dual_producer_output",
+        896,
+        &mixed_specs,
+        MapOpts {
+            producer_output: true,
+            ..MapOpts::default()
+        },
+    );
+    map_with(&mut cb, &g, &cfg1);
+    assert!(
+        cb.fused_a_ok(rn),
+        "legacy mode-1 window does not filter outputs"
+    );
+    assert!(
+        !cb.fused_a_dual_ok(rn),
+        "producer-as-output must be excluded from the dual window"
+    );
+
+    // (5) Mode-2 runtime gate: default mode 2 selects dual skip; a dump reader
+    // or legacy prefill request degrades to mode 1, writing f32.
+    let (g, rn, _) = build_map_group(
+        &cb,
+        "dual_reader_gate",
+        896,
+        &mixed_specs,
+        MapOpts::default(),
+    );
+    map_with(&mut cb, &g, &cfg2);
+    assert!(cb.fused_a_dual_ok(rn));
+    assert_eq!(
+        crate::config::with_config(cfg2.clone(), || cb.dual_producer_mode(rn)),
+        2,
+        "default mode 2 + panel on + no readers selects dual skip"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg0.clone(), || cb.dual_producer_mode(rn)),
+        0,
+        "mode 0 disables dual"
+    );
+    assert_eq!(
+        crate::config::with_config(cfg1.clone(), || cb.dual_producer_mode(rn)),
+        1,
+        "mode 1 keeps f32"
+    );
+    let mut dump = cfg2.clone();
+    dump.graph_dump = Some("/tmp/minfer-1090-unused-graph".to_string());
+    map_with(&mut cb, &g, &dump);
+    assert!(
+        cb.fused_a_dual_ok(rn),
+        "dump reader keeps the map, not skip"
+    );
+    assert_eq!(
+        crate::config::with_config(dump.clone(), || cb.dual_producer_mode(rn)),
+        1,
+        "graph_dump reader must degrade dual mode 2 to mode 1"
+    );
+    let mut no_pf = cfg2.clone();
+    no_pf.no_prefill_gemm = true;
+    map_with(&mut cb, &g, &no_pf);
+    assert!(cb.fused_a_dual_ok(rn));
+    assert_eq!(
+        crate::config::with_config(no_pf.clone(), || cb.dual_producer_mode(rn)),
+        1,
+        "no_prefill_gemm must degrade dual mode 2 to mode 1"
+    );
+}
+
 struct RunOut {
     mid: Vec<f32>,
     q: Vec<f32>,
     k: Vec<f32>,
     v: Vec<f32>,
     prepass: u64,
+    prepass_swz: u64,
     fused_rms: u64,
+    fused_dual: u64,
+    fused_dual_nw: u64,
     raw_legacy: u64,
     q80_panel: u64,
 }
@@ -675,7 +905,10 @@ fn run_group(
         k: cb.copy_to_host(ko).unwrap(),
         v: cb.copy_to_host(vo).unwrap(),
         prepass: crate::testfail::checked("cuda_mmq_a_prepass_transposed"),
+        prepass_swz: crate::testfail::checked("cuda_mmq_a_prepass_swz"),
         fused_rms: crate::testfail::checked("cuda_mmq_a_fuse_rms"),
+        fused_dual: crate::testfail::checked("cuda_mmq_a_fuse_rms_dual"),
+        fused_dual_nw: crate::testfail::checked("cuda_mmq_a_fuse_rms_dual_nw"),
         raw_legacy: crate::testfail::checked("cuda_mmq_raw_nb_bt_legacy"),
         q80_panel: crate::testfail::checked("cuda_mmq_q80_panel"),
     }
@@ -711,10 +944,24 @@ fn mixed_producer_dispatch_matches_unfused_and_keeps_v_path() {
         let rn = ids[0];
         assert!(cb.fused_a_ok(rn), "nt={nt}: mixed producer must be fused");
         assert!(
+            cb.fused_a_dual_ok(rn),
+            "nt={nt}: mixed producer with pad48 must enter the dual window"
+        );
+        assert!(
             !cb.fused_a_kquant_skip_ok(rn),
-            "nt={nt}: mixed producer is mode-1 only"
+            "nt={nt}: mixed producer is never legacy-skip-eligible"
         );
         assert!(!cb.fused_a_q80_ok(rn), "nt={nt}: not an all-q8_0 producer");
+        assert_eq!(
+            crate::config::with_config(cfg1.clone(), || cb.dual_producer_mode(rn)),
+            1,
+            "nt={nt}: mode 1 selects dual mode 1"
+        );
+        assert_eq!(
+            crate::config::with_config(cfg2.clone(), || cb.dual_producer_mode(rn)),
+            2,
+            "nt={nt}: default mode 2 selects dual skip without nb_bt_only"
+        );
 
         let xb = cb.alloc_buffer(d * nt);
         let mid = cb.alloc_buffer(d * nt);
@@ -727,6 +974,8 @@ fn mixed_producer_dispatch_matches_unfused_and_keeps_v_path() {
         cb.write_host(xb, &xs).unwrap();
         let e = sentinel(d * nt);
 
+        // Mode 0: unfused reference (rms_norm_f32 + standalone q/k prepass +
+        // standalone v swz prepass).
         let r0 = run_group(&mut cb, cfg0.clone(), &g, &ids, xb, mid, qo, ko, vo, &e);
         assert!(
             !same_bits(&r0.mid, &e),
@@ -734,18 +983,25 @@ fn mixed_producer_dispatch_matches_unfused_and_keeps_v_path() {
         );
         assert_eq!(
             r0.prepass, 1,
-            "nt={nt}: unfused q/k share one standalone prepass"
+            "nt={nt}: unfused q/k share one standalone pad40_t prepass"
+        );
+        assert_eq!(
+            r0.prepass_swz, 1,
+            "nt={nt}: unfused v runs the standalone swz prepass"
         );
         assert_eq!(
             r0.fused_rms, 0,
             "nt={nt}: mode 0 must not run the fused producer"
         );
+        assert_eq!(r0.fused_dual, 0, "nt={nt}: mode 0 must not run dual");
+        assert_eq!(r0.fused_dual_nw, 0, "nt={nt}: mode 0 must not run dual nw");
         assert_eq!(
             r0.raw_legacy, 2,
             "nt={nt}: q and k run the legacy raw-NB kernel"
         );
         assert_eq!(r0.q80_panel, 1, "nt={nt}: v runs the Q8_0 panel kernel");
 
+        // Mode 1: dual producer writes f32 + pad40_t + swz; both v and q/k hit.
         let r1 = run_group(&mut cb, cfg1.clone(), &g, &ids, xb, mid, qo, ko, vo, &e);
         assert!(
             !same_bits(&r1.mid, &e),
@@ -753,12 +1009,21 @@ fn mixed_producer_dispatch_matches_unfused_and_keeps_v_path() {
         );
         assert_eq!(
             r1.prepass, 0,
-            "nt={nt}: mode 1 must remove the standalone pad40_t prepass"
+            "nt={nt}: dual mode 1 must remove the standalone pad40_t prepass"
         );
         assert_eq!(
-            r1.fused_rms, 1,
-            "nt={nt}: mode 1 must run the fused RMSNorm producer"
+            r1.prepass_swz, 0,
+            "nt={nt}: dual mode 1 must remove the standalone swz prepass"
         );
+        assert_eq!(
+            r1.fused_rms, 0,
+            "nt={nt}: dual mode 1 must not run the legacy fused producer"
+        );
+        assert_eq!(
+            r1.fused_dual, 1,
+            "nt={nt}: dual mode 1 must run the dual-plane producer"
+        );
+        assert_eq!(r1.fused_dual_nw, 0);
         assert_eq!(
             r1.raw_legacy, 2,
             "nt={nt}: mode 1 keeps both legacy raw-NB consumers"
@@ -769,104 +1034,136 @@ fn mixed_producer_dispatch_matches_unfused_and_keeps_v_path() {
         );
         assert!(
             same_bits(&r1.mid, &r0.mid),
-            "nt={nt}: fused f32 output must be bit-identical"
+            "nt={nt}: dual mode-1 f32 output must be bit-identical"
         );
-        assert!(
-            same_bits(&r1.q, &r0.q),
-            "nt={nt}: q output differs from unfused"
-        );
-        assert!(
-            same_bits(&r1.k, &r0.k),
-            "nt={nt}: k output differs from unfused"
-        );
-        assert!(
-            same_bits(&r1.v, &r0.v),
-            "nt={nt}: v output differs from unfused"
-        );
+        assert!(same_bits(&r1.q, &r0.q), "nt={nt}: q output differs");
+        assert!(same_bits(&r1.k, &r0.k), "nt={nt}: k output differs");
+        assert!(same_bits(&r1.v, &r0.v), "nt={nt}: v output differs");
 
-        // Q8_0 panel disabled: v takes its native/f32 path. The mixed producer
-        // must still write f32 and elide the legacy prepass; both consumers
-        // must produce bit-identical results to the unfused pair.
+        // Mode 2 (default config): dual producer skips the f32 write; both
+        // plane consumers still hit and the f32 sentinel stays untouched. No
+        // NbBtGuard: the q8_0 panel skip gate replaces the K-quant proof.
+        let r2 = run_group(&mut cb, cfg2.clone(), &g, &ids, xb, mid, qo, ko, vo, &e);
+        assert!(
+            same_bits(&r2.mid, &e),
+            "nt={nt}: dual mode 2 must not write the f32 output"
+        );
+        assert_eq!(
+            r2.prepass, 0,
+            "nt={nt}: dual mode 2 must not launch a pad40_t prepass"
+        );
+        assert_eq!(
+            r2.prepass_swz, 0,
+            "nt={nt}: dual mode 2 must not launch a swz prepass"
+        );
+        assert_eq!(r2.fused_rms, 0);
+        assert_eq!(r2.fused_dual, 0);
+        assert_eq!(
+            r2.fused_dual_nw, 1,
+            "nt={nt}: dual mode 2 must run the skip-f32 dual kernel"
+        );
+        assert_eq!(r2.raw_legacy, 2, "nt={nt}: legacy raw-NB consumers");
+        assert_eq!(r2.q80_panel, 1, "nt={nt}: q8_0 panel consumer");
+        assert!(same_bits(&r2.q, &r0.q), "nt={nt}: mode 2 q differs");
+        assert!(same_bits(&r2.k, &r0.k), "nt={nt}: mode 2 k differs");
+        assert!(same_bits(&r2.v, &r0.v), "nt={nt}: mode 2 v differs");
+
+        // A f32 reader (graph_dump) must degrade mode 2 to dual mode 1.
+        let mut cfg2_dump = cfg2.clone();
+        cfg2_dump.graph_dump = Some("/tmp/minfer-1090-unused-graph".to_string());
+        map_with(&mut cb, &g, &cfg2_dump);
+        assert_eq!(
+            crate::config::with_config(cfg2_dump.clone(), || cb.dual_producer_mode(rn)),
+            1,
+            "nt={nt}: dump reader degrades dual mode 2 to mode 1"
+        );
+        let r2d = run_group(&mut cb, cfg2_dump, &g, &ids, xb, mid, qo, ko, vo, &e);
+        assert!(
+            !same_bits(&r2d.mid, &e),
+            "nt={nt}: degraded dual mode must write f32"
+        );
+        assert_eq!(r2d.prepass, 0);
+        assert_eq!(r2d.prepass_swz, 0);
+        assert_eq!(r2d.fused_dual, 1, "nt={nt}: degraded run uses dual mode 1");
+        assert_eq!(r2d.fused_dual_nw, 0);
+        assert!(same_bits(&r2d.mid, &r0.mid));
+        assert!(same_bits(&r2d.q, &r0.q));
+        assert!(same_bits(&r2d.k, &r0.k));
+        assert!(same_bits(&r2d.v, &r0.v));
+
+        // Panel route disabled: dual map is absent, so the #1087 legacy mixed
+        // producer runs (f32 + pad40_t), q/k hit it, and v falls back to the
+        // native path reading f32. A mode-2 request still writes f32.
         let mut cfg0_np = cfg0.clone();
         cfg0_np.mmq_q80_pad48 = false;
         let mut cfg1_np = cfg1.clone();
         cfg1_np.mmq_q80_pad48 = false;
+        let mut cfg2_np = cfg2.clone();
+        cfg2_np.mmq_q80_pad48 = false;
         std::env::set_var("MINFER_MMQ_Q80_PANEL", "0");
+        map_with(&mut cb, &g, &cfg1_np);
+        assert!(
+            cb.fused_a_ok(rn),
+            "nt={nt}: legacy mixed window survives panel-off"
+        );
+        assert!(
+            !cb.fused_a_dual_ok(rn),
+            "nt={nt}: dual window is absent when Q8_0 panel is disabled"
+        );
         let r0_np = run_group(&mut cb, cfg0_np, &g, &ids, xb, mid, qo, ko, vo, &e);
         let r1_np = run_group(&mut cb, cfg1_np, &g, &ids, xb, mid, qo, ko, vo, &e);
+        let r2_np = run_group(&mut cb, cfg2_np, &g, &ids, xb, mid, qo, ko, vo, &e);
         std::env::set_var("MINFER_MMQ_Q80_PANEL", "1");
         assert_eq!(
             r0_np.prepass, 1,
-            "nt={nt}: panel-off unfused pair shares one prepass"
+            "nt={nt}: panel-off unfused pair shares one pad40 prepass"
         );
-        assert_eq!(
-            r0_np.q80_panel, 0,
-            "nt={nt}: panel-off v uses the native path"
-        );
+        assert_eq!(r0_np.prepass_swz, 0, "nt={nt}: panel-off v is native");
+        assert_eq!(r0_np.fused_rms, 0);
+        assert_eq!(r0_np.fused_dual, 0);
         assert_eq!(r0_np.raw_legacy, 2);
+        assert_eq!(r0_np.q80_panel, 0);
         assert_eq!(
             r1_np.prepass, 0,
-            "nt={nt}: panel-off mode 1 must still elide the legacy prepass"
+            "nt={nt}: legacy mode 1 must elide the q/k pad40 prepass"
         );
+        assert_eq!(r1_np.prepass_swz, 0);
         assert_eq!(
             r1_np.fused_rms, 1,
-            "nt={nt}: panel-off mode 1 runs the fused producer"
+            "nt={nt}: panel-off mode 1 runs the legacy fused producer"
         );
+        assert_eq!(r1_np.fused_dual, 0);
+        assert_eq!(r1_np.fused_dual_nw, 0);
         assert_eq!(r1_np.raw_legacy, 2);
-        assert_eq!(r1_np.q80_panel, 0, "nt={nt}: panel-off v stays native");
+        assert_eq!(r1_np.q80_panel, 0);
         assert!(
             !same_bits(&r1_np.mid, &e),
-            "nt={nt}: panel-off mode 1 must write f32 for the native v path"
+            "nt={nt}: panel-off mode 1 must write f32 for native v"
         );
         assert!(same_bits(&r1_np.mid, &r0_np.mid));
         assert!(same_bits(&r1_np.q, &r0_np.q));
         assert!(same_bits(&r1_np.k, &r0_np.k));
         assert!(same_bits(&r1_np.v, &r0_np.v));
+        assert_eq!(
+            r2_np.prepass, 0,
+            "nt={nt}: panel-off mode-2 request degrades to legacy mode 1"
+        );
+        assert_eq!(r2_np.fused_rms, 1);
+        assert_eq!(r2_np.fused_dual, 0);
+        assert_eq!(r2_np.fused_dual_nw, 0);
+        assert_eq!(r2_np.q80_panel, 0);
+        assert!(
+            !same_bits(&r2_np.mid, &e),
+            "nt={nt}: no-panel mode-2 request must write f32, not dead-write"
+        );
+        assert!(same_bits(&r2_np.mid, &r0_np.mid));
+        assert!(same_bits(&r2_np.q, &r0_np.q));
+        assert!(same_bits(&r2_np.k, &r0_np.k));
+        assert!(same_bits(&r2_np.v, &r0_np.v));
 
-        let _nbt = NbBtGuard::mode2();
-        assert_eq!(
-            crate::config::with_config(cfg2.clone(), || cb.state.mmq_a_fuse_mode()),
-            2,
-            "nt={nt}: forced mode-2 setup must actually select mode 2"
-        );
-        let r2 = run_group(&mut cb, cfg2.clone(), &g, &ids, xb, mid, qo, ko, vo, &e);
-        drop(_nbt);
-        assert!(
-            !same_bits(&r2.mid, &e),
-            "nt={nt}: forced mode 2 must still write the mixed f32 output"
-        );
-        assert_eq!(
-            r2.prepass, 0,
-            "nt={nt}: forced mode 2 must not add a standalone prepass"
-        );
-        assert_eq!(
-            r2.fused_rms, 1,
-            "nt={nt}: forced mode 2 stays on the mode-1 fused producer"
-        );
-        assert_eq!(
-            r2.raw_legacy, 2,
-            "nt={nt}: forced mode 2 keeps the legacy raw-NB path"
-        );
-        assert_eq!(
-            r2.q80_panel, 1,
-            "nt={nt}: forced mode 2 keeps the Q8_0 v panel path"
-        );
-        assert!(
-            same_bits(&r2.mid, &r0.mid),
-            "nt={nt}: mode 2 f32 differs from unfused"
-        );
-        assert!(
-            same_bits(&r2.q, &r0.q),
-            "nt={nt}: mode 2 q differs from unfused"
-        );
-        assert!(
-            same_bits(&r2.k, &r0.k),
-            "nt={nt}: mode 2 k differs from unfused"
-        );
-        assert!(
-            same_bits(&r2.v, &r0.v),
-            "nt={nt}: mode 2 v differs from unfused"
-        );
+        // Re-arm the panel-on map for the next iteration (new graph rebuilds it
+        // anyway, but keeping the state explicit documents the fallback order).
+        map_with(&mut cb, &g, &cfg1);
     }
 
     match saved_panel {

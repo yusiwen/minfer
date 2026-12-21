@@ -330,6 +330,226 @@ fn q80_swz_fused_producers_match_the_standalone_prepass() {
     }
 }
 
+/// #1090: the dual-plane RMSNorm producer must emit BOTH standalone prepass
+/// images byte-for-byte (pad40_t for q/k, panel swz for v) and the same f32
+/// output, while the skip-f32 variant leaves its f32 buffer untouched. Shapes
+/// cover the 0.5B 896 tail (28 chunks padded to 32 in pad40; swz padded chunks
+/// at KDR 8), 640 (pad40 pad beyond the swz chunk count), whole-256 512, and
+/// partial 128/64-token tiles so every padded row and chunk is compared.
+#[test]
+fn dual_plane_rms_norm_producer_matches_both_standalone_prepasses() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let eps = 1e-6f32;
+    let shapes = [(896usize, 130usize), (896, 17), (640, 65), (512, 131)];
+    let guard = 4096usize;
+    for (d, n) in shapes {
+        let x = gen_acts(n * d, 0x1090_0001 ^ ((d as u64) << 16) ^ n as u64);
+        let w = gen_acts(d, 0x1090_0002 ^ d as u64);
+        let dx = CudaState::cuda_malloc(n * d * 4);
+        let dw = CudaState::cuda_malloc(d * 4);
+        let dy_plain = CudaState::cuda_malloc(n * d * 4);
+        let dy_fused = CudaState::cuda_malloc(n * d * 4);
+        let dy_skip = CudaState::cuda_malloc(n * d * 4);
+        upload_f32(dx, &x);
+        upload_f32(dw, &w);
+        let f32_sentinel = vec![f32::from_bits(0x5A5A_5A5A); n * d];
+
+        for kdr in [4i32, 8] {
+            let nchunk = d / 32;
+            let nchunk_pad = (nchunk + 7) & !7;
+            let ntb64 = n.div_ceil(64);
+            let ntb128 = n.div_ceil(128);
+            let nktile = nchunk.div_ceil(kdr as usize);
+            let pad_qbytes = ntb64 * nchunk_pad * 2048;
+            let pad_sbytes = ntb64 * nchunk_pad * 256;
+            let swz_qbytes = ntb128 * nktile * (kdr as usize) * 128 * 32;
+            let swz_sbytes = ntb128 * nktile * (kdr as usize) * 128 * 8;
+
+            let pad_q_ref = CudaState::cuda_malloc(pad_qbytes + guard);
+            let pad_s_ref = CudaState::cuda_malloc(pad_sbytes + guard);
+            let swz_q_ref = CudaState::cuda_malloc(swz_qbytes + guard);
+            let swz_s_ref = CudaState::cuda_malloc(swz_sbytes + guard);
+            let pad_q_fused = CudaState::cuda_malloc(pad_qbytes + guard);
+            let pad_s_fused = CudaState::cuda_malloc(pad_sbytes + guard);
+            let swz_q_fused = CudaState::cuda_malloc(swz_qbytes + guard);
+            let swz_s_fused = CudaState::cuda_malloc(swz_sbytes + guard);
+            let pad_q_skip = CudaState::cuda_malloc(pad_qbytes + guard);
+            let pad_s_skip = CudaState::cuda_malloc(pad_sbytes + guard);
+            let swz_q_skip = CudaState::cuda_malloc(swz_qbytes + guard);
+            let swz_s_skip = CudaState::cuda_malloc(swz_sbytes + guard);
+
+            // q planes: sentinel guard after the exact plane; sda planes: zero
+            // the used image (the sda layout has unwritten padding words that
+            // both arms leave alone) and sentinel the guard.
+            let q_init = vec![0xA5u8; pad_qbytes + guard];
+            let sq_init = vec![0xA5u8; swz_qbytes + guard];
+            let pad_s_init = {
+                let mut v = vec![0u8; pad_sbytes + guard];
+                v[pad_sbytes..].fill(0xA5);
+                v
+            };
+            let swz_s_init = {
+                let mut v = vec![0u8; swz_sbytes + guard];
+                v[swz_sbytes..].fill(0xA5);
+                v
+            };
+            for p in [pad_q_ref, pad_q_fused, pad_q_skip] {
+                upload_bytes(p, &q_init);
+            }
+            for p in [swz_q_ref, swz_q_fused, swz_q_skip] {
+                upload_bytes(p, &sq_init);
+            }
+            for p in [pad_s_ref, pad_s_fused, pad_s_skip] {
+                upload_bytes(p, &pad_s_init);
+            }
+            for p in [swz_s_ref, swz_s_fused, swz_s_skip] {
+                upload_bytes(p, &swz_s_init);
+            }
+            upload_f32(dy_skip, &f32_sentinel);
+            let stream = st.stream();
+            unsafe {
+                // Reference: plain RMSNorm -> standalone pad40_t + swz prepasses.
+                st.rms_norm(dx, Some(dw), dy_plain, d, n, eps);
+                launch_quantize_q8_0_pad40_t(
+                    dy_plain as *const f32,
+                    pad_q_ref as *mut u8,
+                    pad_s_ref as *mut u8,
+                    d as i32,
+                    n as i32,
+                    nchunk as i32,
+                    ntb64 as i32,
+                    stream,
+                );
+                launch_quantize_q8_0_a_swz(
+                    dy_plain as *const f32,
+                    swz_q_ref as *mut u8,
+                    swz_s_ref as *mut u32,
+                    d as i32,
+                    n as i32,
+                    ntb128 as i32,
+                    nktile as i32,
+                    kdr,
+                    stream,
+                );
+                // Mode 1: both planes + f32.
+                launch_rms_norm_quant_dual_f32_t(
+                    dx as *const f32,
+                    dw as *const f32,
+                    dy_fused as *mut f32,
+                    pad_q_fused as *mut u8,
+                    pad_s_fused as *mut u8,
+                    swz_q_fused as *mut u8,
+                    swz_s_fused as *mut u32,
+                    d as i32,
+                    eps,
+                    n as i32,
+                    nchunk as i32,
+                    nchunk_pad as i32,
+                    ntb64 as i32,
+                    nktile as i32,
+                    kdr,
+                    stream,
+                );
+                // Mode 2: both planes, f32 untouched.
+                launch_rms_norm_quant_dual_nw_f32_t(
+                    dx as *const f32,
+                    dw as *const f32,
+                    dy_skip as *mut f32,
+                    pad_q_skip as *mut u8,
+                    pad_s_skip as *mut u8,
+                    swz_q_skip as *mut u8,
+                    swz_s_skip as *mut u32,
+                    d as i32,
+                    eps,
+                    n as i32,
+                    nchunk as i32,
+                    nchunk_pad as i32,
+                    ntb64 as i32,
+                    nktile as i32,
+                    kdr,
+                    stream,
+                );
+            }
+            st.sync();
+            let tag = format!("d={d} n={n} kdr={kdr}");
+            assert_bits_eq(
+                &download_f32(dy_fused, n * d),
+                &download_f32(dy_plain, n * d),
+                &format!("{tag}: dual f32 output"),
+            );
+            assert_bits_eq(
+                &download_f32(dy_skip, n * d),
+                &f32_sentinel,
+                &format!("{tag}: skip-f32 sentinel"),
+            );
+            for (label, fused, skip, reference, bytes) in [
+                (
+                    "pad40 qs",
+                    pad_q_fused,
+                    pad_q_skip,
+                    pad_q_ref,
+                    pad_qbytes + guard,
+                ),
+                (
+                    "pad40 sda",
+                    pad_s_fused,
+                    pad_s_skip,
+                    pad_s_ref,
+                    pad_sbytes + guard,
+                ),
+                (
+                    "swz qs",
+                    swz_q_fused,
+                    swz_q_skip,
+                    swz_q_ref,
+                    swz_qbytes + guard,
+                ),
+                (
+                    "swz sda",
+                    swz_s_fused,
+                    swz_s_skip,
+                    swz_s_ref,
+                    swz_sbytes + guard,
+                ),
+            ] {
+                let want = download_bytes(reference, bytes);
+                assert_bytes_eq(
+                    &download_bytes(fused, bytes),
+                    &want,
+                    &format!("{tag}: mode-1 {label}"),
+                );
+                assert_bytes_eq(
+                    &download_bytes(skip, bytes),
+                    &want,
+                    &format!("{tag}: mode-2 {label}"),
+                );
+            }
+            for p in [
+                pad_q_ref,
+                pad_s_ref,
+                swz_q_ref,
+                swz_s_ref,
+                pad_q_fused,
+                pad_s_fused,
+                swz_q_fused,
+                swz_s_fused,
+                pad_q_skip,
+                pad_s_skip,
+                swz_q_skip,
+                swz_s_skip,
+            ] {
+                CudaState::cuda_free(p);
+            }
+        }
+        for p in [dx, dw, dy_plain, dy_fused, dy_skip] {
+            CudaState::cuda_free(p);
+        }
+    }
+}
+
 /// #1002: the host wrappers record the panel plane under the consumer's key,
 /// and the panel GEMM's `mmq_quantize_a_swz` hits that entry (a cache hit must
 /// not launch the standalone prepass — proven with a sentinel pattern placed
@@ -435,6 +655,194 @@ fn q80_swz_fused_producers_record_the_panel_cache() {
     );
     st.clear_mmq_cache();
     for p in [dx, dw, dy, dgate, dup, dsw] {
+        CudaState::cuda_free(p);
+    }
+}
+
+/// #1090: one dual producer pass records BOTH cache entries (transposed
+/// pad40_t and panel swz) under `y`; q/k and v hits read their own planes and
+/// do not overwrite a sentinel; the mode-2 variant records `dead_write`, leaves
+/// the f32 buffer untouched, serves both hits, and refuses a miss loudly.
+#[test]
+fn dual_producer_records_both_cache_entries_and_serves_both_paths() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let (d, n) = (896usize, 130usize);
+    let eps = 1e-6f32;
+    let kdr = if st.mmq_kd <= 4 { 4usize } else { 8 };
+    let nchunk = d / 32;
+    let ntb64 = n.div_ceil(64);
+    let ntb128 = n.div_ceil(128);
+    let nktile = nchunk.div_ceil(kdr);
+    let x = gen_acts(n * d, 0x1090_1001);
+    let w = gen_acts(d, 0x1090_1002);
+    let dx = CudaState::cuda_malloc(n * d * 4);
+    let dw = CudaState::cuda_malloc(d * 4);
+    let dy = CudaState::cuda_malloc(n * d * 4);
+    upload_f32(dx, &x);
+    upload_f32(dw, &w);
+
+    let read_entry = || {
+        let map = st.mmq_cache.lock().unwrap();
+        *map.get(&current_stream_key())
+            .expect("dual producer must record a cache entry")
+    };
+
+    st.clear_mmq_cache();
+    st.rms_norm_quant_dual(dx, dw, dy, d, n, eps)
+        .expect("rms_norm_quant_dual");
+    st.sync();
+    let c = read_entry();
+    assert!(c.active && c.transposed && c.qa_swz && c.swz_dedicated && !c.dead_write);
+    assert_eq!(c.key, (dy as usize, n, d));
+    assert_eq!(c.key_swz, (dy as usize, d, n, kdr));
+    assert_eq!(c.a_swz_key, (ntb128, nktile));
+    assert_ne!(c.qa8, 0);
+    assert_ne!(c.sda, 0);
+    assert_ne!(c.swz_qa8, 0);
+    assert_ne!(c.swz_sda, 0);
+    assert_ne!(
+        c.qa8, c.swz_qa8,
+        "dual planes live in distinct scratch buffers"
+    );
+    let (pad_q, pad_s, swz_q, swz_s) = (c.qa8, c.sda, c.swz_qa8, c.swz_sda);
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_transposed(
+                dy as *const f32,
+                d as i32,
+                n as i32,
+                nchunk as i32,
+                ntb64 as i32,
+                st.stream(),
+            )
+        },
+        (pad_q, pad_s),
+        "legacy q/k must hit the transposed pad40 plane"
+    );
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_a_swz(
+                dy as *const f32,
+                d as i32,
+                n as i32,
+                st.stream(),
+                kdr as i32,
+            )
+        },
+        (swz_q, swz_s),
+        "Q8_0 v must hit the dedicated swz plane"
+    );
+    let sentinel = vec![0x5Au8; 16];
+    upload_bytes(swz_q as *mut std::ffi::c_void, &sentinel);
+    st.sync();
+    let hit_s = unsafe {
+        st.mmq_quantize_a_swz(
+            dy as *const f32,
+            d as i32,
+            n as i32,
+            st.stream(),
+            kdr as i32,
+        )
+    };
+    assert_eq!(hit_s, (swz_q, swz_s));
+    st.sync();
+    assert_bytes_eq(
+        &download_bytes(swz_q as *mut std::ffi::c_void, 16),
+        &sentinel,
+        "dual swz hit must not overwrite the recorded plane",
+    );
+
+    // Mode 2: f32 untouched, both hits still served, misses refuse.
+    let f32_sentinel = vec![f32::from_bits(0x5A5A_5A5A); n * d];
+    upload_f32(dy, &f32_sentinel);
+    st.clear_mmq_cache();
+    st.rms_norm_quant_dual_nw(dx, dw, dy, d, n, eps)
+        .expect("rms_norm_quant_dual_nw");
+    st.sync();
+    let c = read_entry();
+    assert!(c.active && c.transposed && c.qa_swz && c.swz_dedicated && c.dead_write);
+    assert_eq!(c.key, (dy as usize, n, d));
+    assert_eq!(c.key_swz, (dy as usize, d, n, kdr));
+    assert_eq!(c.a_swz_key, (ntb128, nktile));
+    assert_bits_eq(
+        &download_f32(dy, n * d),
+        &f32_sentinel,
+        "mode-2 dual producer must not write f32",
+    );
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_transposed(
+                dy as *const f32,
+                d as i32,
+                n as i32,
+                nchunk as i32,
+                ntb64 as i32,
+                st.stream(),
+            )
+        },
+        (c.qa8, c.sda),
+        "mode-2 transposed hit"
+    );
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_a_swz(
+                dy as *const f32,
+                d as i32,
+                n as i32,
+                st.stream(),
+                kdr as i32,
+            )
+        },
+        (c.swz_qa8, c.swz_sda),
+        "mode-2 swz hit"
+    );
+    let nt_miss = n + 1;
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_transposed(
+                dy as *const f32,
+                d as i32,
+                nt_miss as i32,
+                nchunk as i32,
+                nt_miss.div_ceil(64) as i32,
+                st.stream(),
+            )
+        },
+        (0, 0),
+        "mode-2 transposed miss must refuse to re-read the dead f32 source"
+    );
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_a_swz(
+                dy as *const f32,
+                d as i32,
+                nt_miss as i32,
+                st.stream(),
+                kdr as i32,
+            )
+        },
+        (0, 0),
+        "mode-2 swz miss must refuse to re-read the dead f32 source"
+    );
+    assert_eq!(
+        unsafe {
+            st.mmq_quantize_native(
+                dy as *const f32,
+                d as i32,
+                n as i32,
+                st.stream(),
+                false,
+                false,
+            )
+        },
+        0,
+        "mode-2 native fallback must refuse to re-read the dead f32 source"
+    );
+    st.clear_mmq_cache();
+    for p in [dx, dw, dy] {
         CudaState::cuda_free(p);
     }
 }

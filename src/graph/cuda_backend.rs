@@ -145,6 +145,13 @@ pub struct CudaBackend {
     /// they always run mode 1 (f32 output written) even under a global mode-2
     /// request. Computed per graph by `set_fused_a_map`.
     fused_a_pad40_skip: std::collections::HashSet<usize>,
+    /// #1090: RmsNorm mixed producers eligible for the dual-plane kernel
+    /// (transposed `pad40_t` + Q8_0 panel swz in one pass, mode 1 or mode 2).
+    /// Strict mixed legacy-before-Q8_0 window, `d % 128 == 0`, every Q8_0
+    /// consumer panel-ready (registered pad48 plane), panel fusion enabled,
+    /// and the producer not a graph output. A subset of `fused_a_transposed`.
+    /// Computed per graph by `set_fused_a_map`.
+    fused_a_dual: std::collections::HashSet<usize>,
     /// #1006: the strict skip-write subset of `fused_a_q80`. Every direct
     /// consumer must be a CUDA q8_0 MatMul with a registered q8 pad48 plane,
     /// and the consumer group must be the immediately following nodes so the
@@ -293,6 +300,19 @@ impl CudaBackend {
                     || self.legacy_raw_group_ready(graph, n.id)
                     || self.legacy_mixed_window_ready(graph, n.id)
             })
+            .map(|n| n.id)
+            .collect();
+        // #1090: dual-plane mixed producer (pad40_t + Q8_0 panel swz). RmsNorm
+        // only; the strict mixed legacy-before-Q8_0 window plus every Q8_0
+        // consumer panel-ready, `d % 128 == 0`, panel fusion enabled, and the
+        // producer not a graph output (so mode 2 may safely skip f32). This is
+        // a subset of `fused_a_transposed`.
+        self.fused_a_dual = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.op, crate::graph::ops::Op::RmsNorm { .. }))
+            .filter(|n| !graph.outputs.contains(&n.id))
+            .filter(|n| self.mixed_dual_window_ready(graph, n.id))
             .map(|n| n.id)
             .collect();
         // #1013: the strict K-quant mode-2 window. `fused_a_transposed` stays
@@ -627,6 +647,99 @@ impl CudaBackend {
         saw_legacy && saw_q80
     }
 
+    /// #1090: strict window for the dual-plane mixed producer. The same
+    /// legacy-before-Q8_0 consumer window as [`Self::legacy_mixed_window_ready`],
+    /// tightened for the one-pass kernel:
+    /// - `d % 128 == 0` (the swz kernel's 8-lane/chunk loop covers whole
+    ///   128-token blocks and all 32-value chunks without a remainder);
+    /// - every Q8_0 consumer is panel-ready at this tail shape (registered
+    ///   pad48 plane, `in_dim % 32 == 0`) so the Q8_0 path reads the swz plane
+    ///   and never falls back to re-quantizing f32;
+    /// - q8_0 panel fusion is enabled (MMQ, A-fuse requested, pad48 enabled,
+    ///   panel route not disabled by env);
+    /// - the producer is not a graph output (mode 2 may skip f32 only when no
+    ///   external reader exists; the base map does not see graph outputs).
+    ///
+    /// The host additionally checks the mode-2 runtime gate
+    /// (`mmq_q80_swz_skip_f32_enabled`: no legacy prefill, dump/trace/live).
+    /// Pure legacy, pure Q8_0 and SwiGLU groups are unchanged.
+    fn mixed_dual_window_ready(&self, graph: &crate::graph::ComputeGraph, id: NodeId) -> bool {
+        if !Self::legacy_raw_gates_on() || !self.state.mmq_q80_swz_fusion_enabled() {
+            return false;
+        }
+        let dim = graph.node(id).out_shape[0];
+        if dim == 0 || dim % 128 != 0 {
+            return false;
+        }
+        let Some(consumers) = graph.direct_matmul_consumer_window(id) else {
+            return false;
+        };
+        let mut saw_legacy = false;
+        let mut saw_q80 = false;
+        for &cid in &consumers {
+            let cn = graph.node(cid);
+            if cn.backend != Some(BackendTag::CUDA) {
+                return false;
+            }
+            if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+                return false;
+            }
+            let NodeMeta::MatMul(m) = &cn.meta else {
+                return false;
+            };
+            if m.in_dim != dim || self.state.get_weight_ptr(&m.weight_name).is_none() {
+                return false;
+            }
+            match m.weight_ttype {
+                crate::tensor::TensorType::Q4_0
+                | crate::tensor::TensorType::Q4_1
+                | crate::tensor::TensorType::Q5_0
+                | crate::tensor::TensorType::Q5_1 => {
+                    if saw_q80 || !self.legacy_raw_consumer_ready(graph, cid) {
+                        return false;
+                    }
+                    saw_legacy = true;
+                }
+                crate::tensor::TensorType::Q8_0 => {
+                    if !self.q80_panel_tail_ready(graph, cid) {
+                        return false;
+                    }
+                    saw_q80 = true;
+                }
+                _ => return false,
+            }
+        }
+        saw_legacy && saw_q80
+    }
+
+    /// #1090: tail-aware Q8_0 panel readiness — the consumer is a CUDA
+    /// non-transposed Q8_0 MatMul (`in_dim % 32 == 0`, registered weight) with
+    /// a registered 48-byte padded plane, so the panel arm will serve it and
+    /// read the producer's swz plane. [`Self::q80_panel_consumer_ready`] keeps
+    /// its whole-256 contract for the existing #1006 skip map.
+    fn q80_panel_tail_ready(&self, graph: &crate::graph::ComputeGraph, cid: NodeId) -> bool {
+        let cn = graph.node(cid);
+        if cn.backend != Some(BackendTag::CUDA) {
+            return false;
+        }
+        if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+            return false;
+        }
+        let NodeMeta::MatMul(m) = &cn.meta else {
+            return false;
+        };
+        if m.weight_ttype != crate::tensor::TensorType::Q8_0 || m.in_dim == 0 || m.in_dim % 32 != 0
+        {
+            return false;
+        }
+        let Some(wptr) = self.state.get_weight_ptr(&m.weight_name) else {
+            return false;
+        };
+        self.state
+            .q80_pad48_plane(wptr as usize, m.out_dim, m.in_dim)
+            .is_some()
+    }
+
     /// #1006: is `cid` a CUDA q8_0 MatMul whose weight can take the panel
     /// route (registered 48-byte padded plane)? A consumer that would fall
     /// back to the native q8 or f32 path forbids skipping the producer's f32
@@ -660,6 +773,13 @@ impl CudaBackend {
     #[inline]
     pub(crate) fn fused_a_ok(&self, node: usize) -> bool {
         self.fused_a_transposed.contains(&node)
+    }
+
+    /// #1090: whether `node` may run the dual-plane mixed producer (pad40_t +
+    /// Q8_0 panel swz in one pass). A subset of [`Self::fused_a_ok`].
+    #[inline]
+    pub(crate) fn fused_a_dual_ok(&self, node: usize) -> bool {
+        self.fused_a_dual.contains(&node)
     }
 
     /// Whether the q8_0 panel-A fused producer may run for `node` (only when
@@ -712,6 +832,27 @@ impl CudaBackend {
             2
         } else {
             1
+        }
+    }
+
+    /// #1090: effective dual-plane mixed producer mode for `node`: 0 = no
+    /// dual producer, 1 = fused + f32 + both planes, 2 = fused + both planes
+    /// with the f32 output skipped. The dual window itself proves every
+    /// consumer reads a plane, so mode 2 does **not** need the K-quant
+    /// `nb_bt_only` gate; it uses the q8_0 panel skip gate instead (mode 2
+    /// requested, panel enabled, no legacy prefill, no dump/trace/live reader).
+    /// A mode-2 request with any reader active degrades to mode 1.
+    fn dual_producer_mode(&self, node: usize) -> u8 {
+        if !Self::legacy_raw_gates_on()
+            || !self.fused_a_dual_ok(node)
+            || !self.state.mmq_q80_swz_fusion_enabled()
+        {
+            return 0;
+        }
+        match crate::config::get().mmq_a_fuse {
+            0 => 0,
+            2 if self.state.mmq_q80_swz_skip_f32_enabled() => 2,
+            _ => 1,
         }
     }
 
@@ -776,6 +917,7 @@ impl CudaBackend {
             fused_a_q80: std::collections::HashSet::new(),
             fused_a_pad40: std::collections::HashSet::new(),
             fused_a_pad40_skip: std::collections::HashSet::new(),
+            fused_a_dual: std::collections::HashSet::new(),
             fused_a_q80_panel: std::collections::HashSet::new(),
             capturing: None,
             graphs_mode,
@@ -1770,6 +1912,42 @@ impl CudaBackend {
                 let q80_skip_ok = q80_fuse_ok
                     && self.fused_a_q80_panel_ok(node.id)
                     && self.state.mmq_q80_swz_skip_f32_enabled();
+                // #1090: dual-plane mixed producer — writes the pad40_t plane
+                // and the Q8_0 panel swz plane in one pass. Mode 2 also skips
+                // the f32 write; the strict map proves every consumer reads a
+                // plane, and `mmq_q80_swz_skip_f32_enabled` excludes debug/
+                // trace/dump/live readers. If a dual launch fails (plane OOM),
+                // fall back to the mode-1 legacy producer (f32 + pad40) so the
+                // Q8_0 v consumer can still run its standalone prepass.
+                let dual_mode = if n >= 16 && d % 128 == 0 {
+                    self.dual_producer_mode(node.id)
+                } else {
+                    0
+                };
+                if dual_mode != 0 {
+                    let xptr = self.ptr_of_ref(in_bufs[0])?;
+                    let yptr = self.ptr_of_ref(out_buf)?;
+                    let dual_ok = match dual_mode {
+                        2 => self
+                            .state
+                            .rms_norm_quant_dual_nw(xptr, wptr, yptr, d, n, *eps)
+                            .is_ok(),
+                        _ => self
+                            .state
+                            .rms_norm_quant_dual(xptr, wptr, yptr, d, n, *eps)
+                            .is_ok(),
+                    };
+                    if dual_ok {
+                        return Ok(());
+                    }
+                    if self
+                        .state
+                        .rms_norm_quant(xptr, wptr, yptr, d, n, *eps)
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
                 if n >= 16 && d % 256 == 0 && q80_fuse_ok {
                     if q80_skip_ok
                         && self
