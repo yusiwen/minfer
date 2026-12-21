@@ -20,7 +20,7 @@
 > Q4_0 1.0127× (A2000) and 1.0159× (GB10); all ten cells per box pass and
 > `bar_misses = 0` in both `bench_matrix` summaries.
 >
-> **Commit**: `fc1c007` (tail isolation; implementation `704a39a`).
+> **Commit**: `d696f6b` (tail isolation; implementation `4925a40`).
 > **Date**: 2026-12-21. **Boxes**: `nuc11btmi7` (RTX A2000 12 GB, CUDA 12.8.93)
 > and `dgxspark` (DGX Spark GB10, CUDA 13.0). **Fixtures**:
 > `scripts/bench_cells/1084-a2000.toml`, `1084-gb10.toml`.
