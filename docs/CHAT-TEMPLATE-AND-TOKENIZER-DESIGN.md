@@ -605,6 +605,54 @@ Measured on the cached GGUFs (dgxspark, 2026-10-15): the five Qwen-family models
 `[936, 59958]` composed, `[936, 1897, 54939]` decomposed, which is what both references
 return.
 
+### 3.7 The BPE merge loop is compiled and heap-driven (#1092)
+
+The merge table is no longer a `HashMap<(String, String), usize>` scanned once per
+adjacent pair per round. `Tokenizer::merges` is a `BpeMerges`: each merge operand
+and result is interned once, rules are keyed by the two `u32` symbol ids, and a
+character that appears in no rule is left as a literal boundary (no merge can
+cross it). The replay keeps a doubly-linked symbol list and a min-heap of
+`(rank, left, right)` candidates; stale entries are discarded lazily. Lowest rank
+wins, a tie goes to the leftmost occurrence, and the whole piece is O(L log L)
+instead of the old scan-and-splice O(L²). The byte-level (`qwen2`, `llama-bpe`, …)
+and raw-UTF-8 (`gemma4`) paths share that loop; `ignore_merges`, the pre-tokenizer
+boundaries, and both byte fallbacks are unchanged.
+
+The cost fixtures are committed under `tests/fixtures/tokenizer/cost/`: the two
+2,000-character Chinese texts (`zh-unpunctuated-2000.txt` is one pre-tokenizer
+piece, 931 reference ids; `zh-punctuated-2000.txt` is the same text with `，`
+every 9 characters), `manifest.json` with every SHA-256, and `reference_ids.json`
+from transformers 5.17.0 / tokenizers 0.23.3 on the model family's own
+`tokenizer.json` (sha256 `c0382117…`). The ignored test
+`tokenizer::tests::cost_fixtures_match_the_reference_and_the_1092_bars` asserts
+every reference id and the four acceptance bars; run it in release on the
+measurement box:
+
+```text
+cargo test --release -p minfer --lib cost_fixtures_match_the_reference_and_the_1092_bars -- --ignored --nocapture
+```
+
+Measured on DGX Spark GB10 (`aarch64`), the pinned `rustc 1.97.1`, release,
+Qwen2.5-0.5B-Instruct q4_k_m (`sha256 74a4da8c…`), median of five, ids asserted on
+every run. The "before" column is the fixture workspace's pre-change record on this
+box (minfer `70305ac`, same toolchain; the merge loop is byte-identical between
+that commit and the branch); "after" is this change:
+
+| fixture | before (#1092 baseline) | after |
+|---|---:|---:|
+| `"a" * 8192` | 1,172.1 ms | 1.39 ms |
+| `"a" * 16384` | 4,692.8 ms | 2.85 ms |
+| ratio 16384/8192 | 4.00× | 2.04× |
+| `zh-unpunctuated-2000` | 642.3 ms | 0.68 ms |
+| `zh-punctuated-2000` (control) | 3.83 ms | 0.60 ms |
+
+The unpunctuated text is the committed fixture (931 ids); the issue's earlier
+498.5 ms row used a different 2,000-character text. This is a request-path cost
+before prefill: `minfer bench` and `scripts/bench_matrix.py` pass token ids and
+never call `encode`, so the pp/tg (prefill/decode) comparison is unaffected. The
+book's Chapter 11 quote of the old loop is tracked in
+[yusiwen/llm-inference-book#13](https://github.com/yusiwen/llm-inference-book/issues/13).
+
 ## 4. Gates
 
 | Gate | Where | Reference |
