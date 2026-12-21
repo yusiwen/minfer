@@ -21,6 +21,14 @@
 > this PR's branch (GB10 binary `5676e552…`, A2000 `b709234d…`). **Fixtures**:
 > `1074-05b-attrib-nuc11.toml`, `1074-regression-nuc11.toml`, `1068-05b-tail-gb10.toml`,
 > `1068-regression-gb10.toml`.
+>
+> **Update 2026-12-21 (#1084, record [199](./199-pad40-attn-output-tail-fusion.md))**:
+> the 24-per-pass attention-output prepass listed as residual above is now fused
+> for the 0.5B 896 width too. Pure-legacy Q4_0/Q5_0/Q5_1 drop **48 → 0**
+> `quantize_q8_0_pad40_t` launches over two passes; mixed HF Q4_K_M/Q5_K_M drop
+> **72 → 24**. GB10 0.5B cells gain +1.45–1.82 % and A2000 +1.21–1.44 % over
+> this record's baseline; the llama-relative residual numbers above stay the
+> historical record.
 
 ## 1. Attribution — where the 0.5B gap was
 

@@ -203,7 +203,7 @@ One block per (token, head) re-reads every K row once *per query token*; tiling
 64 queries together amortizes each K row across 64 consumers — chapter 03's GEMM
 tiling reasoning, applied to attention.
 
-    **The tile constants and shared layout** (`attention_prefill.cu:33-34`, the tile constants, and `:148-170`, the
+    **The tile constants and shared layout** (`attention_prefill.cu:33-34`, the tile constants, and `:148-172`, the
 shared layout): `FA_TQ = 64` query rows, `FA_TKV = 32` key columns per iteration;
 shared memory holds the q tile, the K tile, and the V tile, all as `__half` with
 a padded row stride:
@@ -321,7 +321,7 @@ probabilities — the scaled scores) is packed into an f16 A-fragment *in place*
 `fa_prefill_kv` (`attention_prefill.cu:142`), exploiting that the m16n16 f32 accumulator and the
 m16k16 f16 row-major A-fragment use the same element-per-lane layout), and the
 P·V product is accumulated `fa_prefill_kv` (`attention_prefill.cu:142`). The comment at
-    `attention_prefill.cu:439-442` records the layout facts that make the round trip free — the kind of
+    `attention_prefill.cu:441-444` records the layout facts that make the round trip free — the kind of
 thing you verify once with a standalone fragment-layout test, then trust.
 
 **Write-out and K/V staging.** After the KV loop, one final normalize `acc / l`
@@ -509,7 +509,7 @@ concatenated matmul output (`q = base`, `k = base + nqt`, `v = base + 2·nkt`;
 the Rust arm does this pointer arithmetic at (`cuda_backend.rs:`, the `Op::FusedQKV` section bases), and
 the **mixed-quant class** (e.g. a model where `attn_v` is Q6_K and cannot join
 the concat) points them at three separate matmul outputs
-(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:1802`). One device kernel,
+(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:1900`). One device kernel,
 two graph topologies, zero duplicated math.
 
 ### 3.3 KV in device memory — where the cache actually lives
@@ -561,7 +561,7 @@ appears in the layout — it is only ever *how many leading rows are valid*, and
 that count lives in the on-device boundary array. That is precisely
 AGENTS rule 1, "KV positions are data, not structure" (`AGENTS.md:123` ("Compute Graph — core rules", rule 1)): the
 graph topology is identical at position 0 and position 2000, and the kernels
-    discover the valid range from the data — `attention_prefill.cu:265-267` records
+    discover the valid range from the data — `attention_prefill.cu:267-269` records
 the exclusive per-row limit, and `fa_prefill_kv` computes `kv_end = bound[last_t] + 1`
 at `fa_prefill_kv` (`attention_prefill.cu:142`). Two payoffs we have already met: the
 decode graph can be allocated once and replayed (§3.5), and attention never
@@ -591,7 +591,7 @@ allocation does not shrink, the bytes written per store and read per attention c
 **Why attention can read the regions directly.** A `KvcacheLoad` node is not a
 copy — its output buffer *is* the K region (`GraphAllocator::node_buffer` (`src/graph/alloc.rs:1121`) maps the node to
 `pair[0]`; the CUDA arm comments "out_buf IS the region — no kernel" at
-(`cuda_backend.rs:1361`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
+(`cuda_backend.rs:1459`, the `KvcacheLoad` arm comment). So the whole path — matmul, fused tail, cache,
 attention, next layer — touches pool device memory and crosses no host
 boundary. The one structural guard on that layout: attention requires
 `hd == hd_kv` and `nkt == n_head_kv · hd` (the kernels stride KV rows by
@@ -706,7 +706,7 @@ allocator (`ptr_of` (`cuda_backend.rs:1147`); `stream_guard` is a shim, not a lo
 and the per-step scratch share one arena; `alloc_fresh`
 (`alloc_fresh` (`cuda_backend.rs:3059`)) bypasses the free list when a buffer's *id* is
 still referenced elsewhere (cross-backend staging, walkthrough 07 §2.7). Drop
-(`cuda_backend.rs:1278`, the `Drop` impl) frees the pool, the positions scratch, and every
+(`cuda_backend.rs:1376`, the `Drop` impl) frees the pool, the positions scratch, and every
 captured exec. The ownership rule wrapping all of this is AGENTS rule 8:
 "Backends own their buffer pools; the allocator is the single owner"
 (`AGENTS.md:130` ("Compute Graph — core rules", rule 8)) — the `GraphAllocator` decides *which* buffer a node gets and
@@ -801,7 +801,7 @@ differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:972`)
 `graph_replay_step` (`cuda_backend.rs:972`) return `false` — every step
 runs the plain per-node launch path. It is also the *recovery* switch: any
 capture/replay failure disables graphs for the rest of the session with a loud
-message saying exactly that (`cuda_backend.rs:914` and `:960`, the two "graphs disabled for this session" messages). TECH-PRIMER
+message saying exactly that (`cuda_backend.rs:1012` and `:1058`, the two "graphs disabled for this session" messages). TECH-PRIMER
 §8 calls it "the A/B control used by every graph-adjacent step doc"
 (`docs/CUDA-TECH-PRIMER.md:325-326` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
 capture window may sync — a debug readback corrupts the capture, the 7e②

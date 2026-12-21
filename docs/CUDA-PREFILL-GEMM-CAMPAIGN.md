@@ -415,6 +415,7 @@ The ticket's P0–P4 phases and their records:
 | [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md) | #1065 7B Q4_0 centering recovery | exact SWAR centering + Q4_0 whole-tile `FULL` staging: GB10 7B Q4_0 **4,008.0 tok/s** vs pre-#1039 4,005.0 (**1.0008×**) and master 3,951.9 (**1.0142×**); Q5_0 keeps SWAR only; parity, identity, 11-cell regression, suite 687/0/22; A2000 retest: parity/identity/suite 689/0/23 (903/0/64), 7B Q4_0 1.0402× pre / 1.0067× master, 0.6B Q5_0 +2.42%, regression 0.9994–1.0265× |
 | [197](./cuda_optimization_steps/197-a2000-06b-q5k-mode2.md) | #1072 A2000 0.6B residual | Q5_K joins K-quant mode-2 skip-write under `MINFER_MMQ_Q5K_NB`: A2000 0.6B Q5_K_M **0.9926× llama** (11,774.8 vs 11,863.1; **+3.75 %** over baseline, separated), Q5_0 1.0034× (already #1065), Q5_1 0.9713× accepted (`FULL` LEG4 rejected at 0.9920×); GB10 regression 0.6B Q5_K_M **1.0841×**, 7B Q5_K_M **1.0853×**, all 11 cells ≥0.98; suite 688/0/22 GB10 + 690/0/23 A2000; no env default/`W_dsc`/format change; default Q5_K_M producer path moves to mode 2 |
 | [198](./cuda_optimization_steps/198-pad40-attn-output-fusion.md) | #1081 pad40 attention-output fusion | `PAD40OUT` FA epilogue + `fused_a_pad40` strict raw-NB consumer window; standalone `quantize_q8_0_pad40_t` **56 → 0 launches** (1,354→1,298; 1,356→1,300). A2000 0.6B: Q5_K_M **+2.69 %** (1.0195× llama), Q5_1 **+2.82 %** (0.9963× llama), Q5_0 +2.54 %, Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10: Q5_K_M **+3.46 %**, Q4_0 **+4.05 %**, Q5_1 +2.15 %, Q5_0 +3.32 %, Q4_1 +3.57 %, Q4_K_M +3.98 %, Q6_K +4.16 %, Q8_0 +0.43 %; all bars pass, identities/kernel byte-identity/packed-KV/fallback tests green; 7B GB10 regression; non-256 widths handed to #1084 |
+| [199](./cuda_optimization_steps/199-pad40-attn-output-tail-fusion.md) | #1084 pad40 attention-output tail fusion | `PAD40TAIL` template zero-fills `[nchunk, nchunk_pad)` for non-256 widths; whole-256 `PAD40OUT` SASS byte-identical to #1081; tail legacy consumers enter a mode-1-only strict window, whole-256 mode-2 skip unchanged. `quantize_q8_0_pad40_t` **48 → 0** (pure legacy; mixed HF Q4_K_M/Q5_K_M 72 → 24). GB10 0.5B: Q4_0 **+1.59 %**, Q5_0 +1.57 %, f6 Q5_1 +1.64 %, Q4_K_M +1.82 %, Q5_K_M +1.45 %; A2000: Q4_0 **+1.27 %**, Q5_0 +1.22 %, f6 Q5_1 +1.44 %, Q4_K_M +1.28 %, Q5_K_M +1.21 %; all bars pass, whole-256 controls 0.998–1.008×, identities/SASS/suites green |
 
 At the end of the rewrite project (#977), the same-session comparison (`pp2048`, 0.6B Q8_0) was
 **minfer 24 216 tok/s, llama 23 295** → the q8_0 prefill GEMM was **1.04× faster** than llama.cpp
@@ -511,6 +512,23 @@ identical across baseline/candidate/mode 1/unfused, the kernel test proves the
 plane byte-identical to the standalone kernel, and the skip-failure fallback and
 packed-q8_0 staged KV route are covered. Non-256 attention widths (0.5B 896)
 remain on the standalone prepass and are handed to #1084.
+
+**Pad40 tail fusion for non-256 widths (2026-12-21, #1084, record
+[199](./cuda_optimization_steps/199-pad40-attn-output-tail-fusion.md)):**
+the 0.5B hidden-896 attention output left 24-prepas launches per pass outside
+#1081's whole-256 gate. #1084 zero-fills the padded tail chunks in a separate
+`PAD40TAIL` template (the whole-256 `PAD40OUT` SASS stays byte-identical to
+#1081) and admits legacy raw-NB tail consumers through a mode-1-only strict
+window; whole-256 mode-2 skip, `kquant_skip_consumer_ready` and the weight
+gates are unchanged. Pure-legacy 0.5B Q4_0/Q5_0/Q5_1 drop **48 → 0** prepass
+launches; the mixed HF Q4_K_M/Q5_K_M files drop **72 → 24** (their 12 mixed
+`attn_v` layers keep a q/k prepass). GB10 gains **+1.45–1.82 %** and A2000
+**+1.21–1.44 %** across the 0.5B cells; whole-256 controls return to
+0.998–1.008× (a runtime tail branch had cost 0.4–0.7 % before the template
+split), all pre-registered bars pass, identities are identical, and the
+kernel byte-identity, forced-mode-2 no-skip, map-strictness and packed-KV tail
+tests are green. Non-256 Q8_0 attention output remains on its own path; the
+mixed q/k prepass is left as a follow-up.
 
 ## 7. Tickets and records
 
