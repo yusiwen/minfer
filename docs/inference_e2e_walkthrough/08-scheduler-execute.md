@@ -310,7 +310,7 @@ is drained by the *next* boundary's sync. The replay is keyed on
 And `capture` (trace/viz per-node readback) forces `replayed = false`: a
 readback inside a recorded capture would be recorded *into* the graph and
 corrupt it — the same rule as GPU_SAFETY CUDA rule 2. The capture mechanics
-live in `graph_replay_step` (`src/graph/cuda_backend.rs:874`):
+live in `graph_replay_step` (`src/graph/cuda_backend.rs:972`):
 executions 1–2 of a split run direct (warmup), the 3rd records, later ones
 replay; the `nt_hint` gate (`capture_nt_hint`, `src/graph/mod.rs:224`)
 restricts capture to decode-shaped graphs. Docs 14/15 cover the rest; this

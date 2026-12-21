@@ -554,18 +554,21 @@ impl CudaState {
         fused != AttnQ8Result::NotFused
     }
 
-    /// #1081: K-quant/legacy attention-output prefill. Always runs the
+    /// #1081/#1084: K-quant/legacy attention-output prefill. Always runs the
     /// prefill; the fused epilogue writes the pad40_t activation plane and
     /// records it in the MmqCache for the following `attn_output` MatMul, so
     /// that MatMul's `quantize_q8_0_pad40_t` prepass hits the cache instead
     /// of launching. Returns true only when the fused epilogue ran.
     ///
-    /// Only causal f16/packed-q8_0 FA routes with whole-256 attention widths
-    /// can fuse: `quantize_q8_0_pad40_t` pads chunks to whole 8-chunk k-tiles,
-    /// and a non-256 width would need zero-filled tail chunks the head-major
-    /// epilogue does not own. Tail-width models keep the standalone prepass.
-    /// `skip_f32` is an advisory request (mode 2 strict window); launchers fall
-    /// back to the mode-1 kernel, then ordinary attention.
+    /// Causal f16/packed-q8_0 FA routes with any whole-32 attention width can
+    /// fuse in mode 1. When `nchunk_pad > nchunk` (e.g. 0.5B 896 = 28 chunks
+    /// padded to 32), the kernel epilogue also zero-fills the padded tail
+    /// chunks `[nchunk, nchunk_pad)` for every allocated 64-token block, so the
+    /// plane stays byte-identical to `quantize_q8_0_pad40_t`. Mode 2
+    /// (`skip_f32`) remains whole-256 only: tail widths force the mode-1 kernel
+    /// (f32 output written) here, and the skip launcher refuses them.
+    /// `skip_f32` is otherwise an advisory request over the strict mode-2
+    /// window; launchers fall back to mode 1, then ordinary attention.
     #[allow(clippy::too_many_arguments)]
     pub fn gqa_attn_kv_prefill_pad40(
         &self,
@@ -586,12 +589,17 @@ impl CudaState {
         skip_f32: bool,
     ) -> bool {
         let dim = nh * hd;
+        // #1084: tail chunks are mode-1 only; the skip launcher stays whole-256.
+        let skip_f32 = skip_f32 && dim % 256 == 0;
         let eligible = mode == AttnWindow::Causal.code()
             && (layout == crate::cuda::KV_LAYOUT_F16 || layout == crate::cuda::KV_LAYOUT_Q8_0)
             && nt > 16
             && (hd == 64 || hd == 128)
+            && nh > 0
+            && nk > 0
+            && nh % nk == 0
             && !Self::no_fa_prefill()
-            && dim % 256 == 0;
+            && dim % 32 == 0;
         if !eligible {
             let _ = self.gqa_attn_kv_prefill_once(
                 q, k, v, o, positions, mode, layout, nh, nk, hd, scale, row_bytes, nt, kv_rows,

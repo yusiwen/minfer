@@ -129,14 +129,19 @@ pub struct CudaBackend {
     /// pre-swizzled plane (every consumer is a q8_0 MatMul); computed per
     /// graph by `set_fused_a_map`.
     fused_a_q80: std::collections::HashSet<usize>,
-    /// #1081: attention nodes whose output may be written as the K-quant/
-    /// legacy pad40_t plane. Every direct consumer must be a CUDA non-
-    /// transposed Q4_K/Q5_K/Q6_K or legacy raw-NB MatMul with the same
-    /// whole-256 input dim, in the immediately following contiguous window,
-    /// and the producer must not be a graph output. Unlike the loose q8 mode-1
-    /// map, this one is strict for both mode 1 and mode 2: the fused epilogue
-    /// is only useful when every consumer can hit the MmqCache entry.
+    /// #1081/#1084: attention nodes whose output may be written as the K-quant/
+    /// legacy pad40_t plane in mode 1. The whole-256 strict window requires
+    /// every direct consumer to be a CUDA non-transposed Q4_K/Q5_K/Q6_K or
+    /// legacy raw-NB MatMul with `in_dim == n_head*hd` in the immediately
+    /// following contiguous window, and the producer not a graph output.
+    /// #1084 adds legacy-only tail windows (`in_dim % 32 == 0`,
+    /// `in_dim % 256 != 0`) to this mode-1 set; they are never skip-eligible.
     fused_a_pad40: std::collections::HashSet<usize>,
+    /// #1084: the strict whole-256 skip-write subset of `fused_a_pad40`. Tail
+    /// attention nodes (`(n_head*hd) % 256 != 0`) are deliberately absent, so
+    /// they always run mode 1 (f32 output written) even under a global mode-2
+    /// request. Computed per graph by `set_fused_a_map`.
+    fused_a_pad40_skip: std::collections::HashSet<usize>,
     /// #1006: the strict skip-write subset of `fused_a_q80`. Every direct
     /// consumer must be a CUDA q8_0 MatMul with a registered q8 pad48 plane,
     /// and the consumer group must be the immediately following nodes so the
@@ -320,36 +325,50 @@ impl CudaBackend {
             .filter(|n| graph.fused_a_is_q80_only(n.id))
             .map(|n| n.id)
             .collect();
-        // #1081: attention-output pad40_t fusion. Strict for both mode 1 and
-        // mode 2: every direct consumer must be an eligible K-quant/legacy
-        // raw-NB MatMul with `in_dim == n_head*hd` in the immediately following
-        // window, and the producer must not be a graph output. Anything else
-        // keeps ordinary attention + the standalone prepass.
-        self.fused_a_pad40 = graph
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.op, crate::graph::ops::Op::Attn { .. }))
-            .filter(|n| !graph.outputs.contains(&n.id))
-            .filter(|n| {
+        // #1081/#1084: attention-output pad40_t fusion. The mode-1 map is the
+        // union of two strict direct/contiguous windows, both non-output:
+        //   * whole-256: every consumer is an eligible K-quant/legacy raw-NB
+        //     MatMul with `in_dim == n_head*hd` (also the only skip-eligible set);
+        //   * tail (#1084): every consumer is a legacy raw-NB MatMul with
+        //     `in_dim == dim` and `dim % 32 == 0 && dim % 256 != 0` (e.g.
+        //     0.5B hidden 896) — mode 1 only, never skip.
+        // Anything outside keeps ordinary attention + the standalone prepass.
+        let mut pad40_mode1 = std::collections::HashSet::new();
+        let mut pad40_skip = std::collections::HashSet::new();
+        if crate::config::get().mmq_raw_kd == 8 {
+            for n in &graph.nodes {
+                if !matches!(n.op, crate::graph::ops::Op::Attn { .. })
+                    || graph.outputs.contains(&n.id)
+                {
+                    continue;
+                }
                 let dim = match &n.meta {
                     NodeMeta::Attn(m) => m.n_head * m.hd,
-                    _ => return false,
+                    _ => continue,
                 };
-                if dim % 256 != 0 || crate::config::get().mmq_raw_kd != 8 {
-                    return false;
-                }
-                let Some(consumers) = graph.direct_matmul_consumer_window(n.id) else {
-                    return false;
-                };
-                consumers.iter().all(|&cid| {
-                    let NodeMeta::MatMul(m) = &graph.node(cid).meta else {
-                        return false;
+                if dim % 256 == 0 {
+                    let Some(consumers) = graph.direct_matmul_consumer_window(n.id) else {
+                        continue;
                     };
-                    m.in_dim == dim && self.kquant_skip_consumer_ready(graph, cid)
-                })
-            })
-            .map(|n| n.id)
-            .collect();
+                    let ready = consumers.iter().all(|&cid| {
+                        let NodeMeta::MatMul(m) = &graph.node(cid).meta else {
+                            return false;
+                        };
+                        m.in_dim == dim && self.kquant_skip_consumer_ready(graph, cid)
+                    });
+                    if ready {
+                        pad40_mode1.insert(n.id);
+                        pad40_skip.insert(n.id);
+                    }
+                } else if dim % 32 == 0 && self.legacy_tail_window_ready(graph, n.id, dim) {
+                    // Tail never enters pad40_skip: padded tail chunks must
+                    // never be handed to a dead-write skip consumer window.
+                    pad40_mode1.insert(n.id);
+                }
+            }
+        }
+        self.fused_a_pad40 = pad40_mode1;
+        self.fused_a_pad40_skip = pad40_skip;
         // #1006: the skip-write subset. This is stricter than the q8 mode-1
         // query above: direct MatMul-only contiguous consumer group, every
         // consumer assigned to CUDA, and every consumer weight q8_0 with its
@@ -435,6 +454,71 @@ impl CudaBackend {
         self.state.get_weight_ptr(&m.weight_name).is_some()
     }
 
+    /// Legacy raw-NB gates shared by the loose mode-1 group query and the
+    /// strict #1084 tail attention window.
+    fn legacy_raw_gates_on() -> bool {
+        let cfg = crate::config::get();
+        cfg.mmq_legacy_nb
+            && cfg.mmq_raw
+            && cfg.mmq_raw_nb
+            && cfg.mmq_a_transpose
+            && cfg.mmq_raw_kd == 8
+    }
+
+    /// Is `cid` a CUDA non-transposed MatMul whose legacy raw-NB weight
+    /// (Q4_0/Q4_1/Q5_0/Q5_1) is registered and has a whole-32-value-block
+    /// input? This is the single-consumer predicate shared by the loose
+    /// mode-1 `legacy_raw_group_ready` query (which also matches the type
+    /// returned by its `matmul_consumers` traversal) and the strict #1084 tail
+    /// window; callers own the legacy gate check.
+    fn legacy_raw_consumer_ready(&self, graph: &crate::graph::ComputeGraph, cid: NodeId) -> bool {
+        let cn = graph.node(cid);
+        if cn.backend != Some(BackendTag::CUDA) {
+            return false;
+        }
+        if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+            return false;
+        }
+        let NodeMeta::MatMul(m) = &cn.meta else {
+            return false;
+        };
+        if !matches!(
+            m.weight_ttype,
+            crate::tensor::TensorType::Q4_0
+                | crate::tensor::TensorType::Q4_1
+                | crate::tensor::TensorType::Q5_0
+                | crate::tensor::TensorType::Q5_1
+        ) {
+            return false;
+        }
+        m.in_dim > 0 && m.in_dim % 32 == 0 && self.state.get_weight_ptr(&m.weight_name).is_some()
+    }
+
+    /// #1084: strict direct/contiguous tail window for an attention producer.
+    /// Every direct consumer must be an eligible CUDA legacy raw-NB MatMul
+    /// with `in_dim == dim`, and `dim` is a non-256 whole-32-block width (e.g.
+    /// 0.5B hidden 896). This is mode-1 only: tail nodes never enter
+    /// `fused_a_pad40_skip`.
+    fn legacy_tail_window_ready(
+        &self,
+        graph: &crate::graph::ComputeGraph,
+        id: NodeId,
+        dim: usize,
+    ) -> bool {
+        if !Self::legacy_raw_gates_on() {
+            return false;
+        }
+        let Some(consumers) = graph.direct_matmul_consumer_window(id) else {
+            return false;
+        };
+        consumers.iter().all(|&cid| {
+            let NodeMeta::MatMul(m) = &graph.node(cid).meta else {
+                return false;
+            };
+            m.in_dim == dim && self.legacy_raw_consumer_ready(graph, cid)
+        })
+    }
+
     /// #1022 phase 2: is `id` a producer whose MatMul consumers all take the
     /// legacy raw-NB path (Q4_0/Q4_1/Q5_0/Q5_1)? Mode-1 producer fusion writes
     /// the transposed q8_0 A plane beside the f32 output, so the following
@@ -449,14 +533,12 @@ impl CudaBackend {
     /// the f32 output is still written in mode 1. The map is only widened when
     /// the legacy raw gate is on and every consumer is an eligible CUDA
     /// MatMul, so mixed or Q8_0 groups keep their existing producer choice.
+    ///
+    /// This loose mode-1 query (the `matmul_consumers` traversal and the
+    /// absence of a producer-output filter) is deliberately preserved for
+    /// RMSNorm/SwiGLU; attention uses [`Self::legacy_tail_window_ready`] instead.
     fn legacy_raw_group_ready(&self, graph: &crate::graph::ComputeGraph, id: NodeId) -> bool {
-        let cfg = crate::config::get();
-        if !(cfg.mmq_legacy_nb
-            && cfg.mmq_raw
-            && cfg.mmq_raw_nb
-            && cfg.mmq_a_transpose
-            && cfg.mmq_raw_kd == 8)
-        {
+        if !Self::legacy_raw_gates_on() {
             return false;
         }
         let consumers = graph.matmul_consumers(id);
@@ -470,18 +552,7 @@ impl CudaBackend {
                             | crate::tensor::TensorType::Q5_0
                             | crate::tensor::TensorType::Q5_1
                     )
-                ) && {
-                    let cn = graph.node(cid);
-                    cn.backend == Some(BackendTag::CUDA)
-                        && matches!(&cn.op, Op::MatMul { transpose_b: false })
-                        && matches!(
-                            &cn.meta,
-                            NodeMeta::MatMul(m)
-                                if m.in_dim > 0
-                                    && m.in_dim % 32 == 0
-                                    && self.state.get_weight_ptr(&m.weight_name).is_some()
-                        )
-                }
+                ) && self.legacy_raw_consumer_ready(graph, cid)
             })
     }
 
@@ -526,11 +597,19 @@ impl CudaBackend {
         self.fused_a_q80.contains(&node)
     }
 
-    /// #1081: whether the attention output may fuse the pad40_t plane for its
-    /// K-quant/legacy raw-NB MatMul consumers (strict direct/contiguous window).
+    /// #1081/#1084: whether the attention output may fuse the pad40_t plane in
+    /// mode 1 (whole-256 strict window or the legacy-only tail window).
     #[inline]
     pub(crate) fn fused_a_pad40_ok(&self, node: usize) -> bool {
         self.fused_a_pad40.contains(&node)
+    }
+
+    /// #1084: whether `node` may skip its f32 output on the pad40 path: only
+    /// whole-256 strict-window nodes are in this subset; tail nodes are
+    /// mode-1 only. The runtime mode/window-reader gate is applied separately.
+    #[inline]
+    pub(crate) fn fused_a_pad40_skip_ok(&self, node: usize) -> bool {
+        self.fused_a_pad40_skip.contains(&node)
     }
 
     /// #1006: whether the strict skip-write window holds for `node` (see
@@ -558,6 +637,24 @@ impl CudaBackend {
             return 0;
         }
         if requested == 2 && self.fused_a_kquant_skip_ok(node) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// #1084: effective pad40 attention producer mode for `node`: 0 = unfused,
+    /// 1 = fused + f32 output (mode 1), 2 = fused + skip-write (mode 2). A
+    /// global mode-2 request only selects skip for nodes in the whole-256
+    /// strict skip subset, so tail nodes always fall back to mode 1 (f32
+    /// output written). The dispatch still owns the runtime prefill gates
+    /// (nt > 16, causal, hd 64/128, dim % 32 == 0, kd == 8).
+    fn pad40_producer_mode(&self, node: usize) -> u8 {
+        let requested = self.state.mmq_a_fuse_mode();
+        if requested == 0 || !self.fused_a_pad40_ok(node) {
+            return 0;
+        }
+        if requested == 2 && self.fused_a_pad40_skip_ok(node) {
             2
         } else {
             1
@@ -606,6 +703,7 @@ impl CudaBackend {
             fused_a_kquant_skip: std::collections::HashSet::new(),
             fused_a_q80: std::collections::HashSet::new(),
             fused_a_pad40: std::collections::HashSet::new(),
+            fused_a_pad40_skip: std::collections::HashSet::new(),
             fused_a_q80_panel: std::collections::HashSet::new(),
             capturing: None,
             graphs_mode,
@@ -2423,18 +2521,25 @@ impl CudaBackend {
                     let q80_skip_ok = q80_fuse_ok
                         && self.fused_a_q80_panel_ok(node.id)
                         && self.state.mmq_q80_swz_skip_f32_enabled();
-                    // #1081: the K-quant/legacy attention-output pad40_t plane.
-                    // Strict window (map), whole-256 attention width, causal
-                    // prefill, MMQ A-fuse enabled, and kd=8 (the raw-NB
-                    // consumer path); mode 2 additionally skips the f32 write.
-                    let pad40_fuse_ok = nt > 16
+                    // #1081/#1084: the K-quant/legacy attention-output
+                    // pad40_t plane. The map is mode-1 eligible (whole-256
+                    // strict window or #1084 legacy tail window); only
+                    // whole-256 nodes are in the skip subset, so a tail node
+                    // takes mode 1 even when the global policy requests mode 2.
+                    // Runtime gates stay causal prefill, nt>16, hd 64/128,
+                    // dim%32==0 and kd=8 (the raw-NB consumer path).
+                    let pad40_mode = if nt > 16
                         && !windowed
-                        && self.fused_a_pad40_ok(node.id)
-                        && self.state.mmq_a_fuse_mode() != 0
                         && crate::config::get().mmq_raw_kd == 8
                         && (meta.hd == 64 || meta.hd == 128)
-                        && (meta.n_head * meta.hd) % 256 == 0;
-                    let pad40_skip_ok = pad40_fuse_ok && self.state.mmq_a_fuse_mode() == 2;
+                        && (meta.n_head * meta.hd) % 32 == 0
+                    {
+                        self.pad40_producer_mode(node.id)
+                    } else {
+                        0
+                    };
+                    let pad40_fuse_ok = pad40_mode != 0;
+                    let pad40_skip_ok = pad40_mode == 2;
                     // #858: the packed causal staging plane is sized from the KV
                     // region's row capacity. `kv_row_bytes` is one cell's byte
                     // width, so the division is exact for all three layouts; a
