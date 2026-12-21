@@ -19,6 +19,7 @@ mod elementwise;
 mod kquant_skip;
 mod kv;
 mod matmul;
+mod mixed_producer;
 mod mmvq;
 mod offload_long_prefill;
 mod pad40_attn;

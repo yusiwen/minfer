@@ -115,7 +115,10 @@ pub struct CudaBackend {
     /// execution enters capture (llama.cpp warms up twice).
     graph_runs: std::collections::HashMap<(u64, (usize, usize)), u32>,
     /// #878 step 4: nodes whose fused A producer is safe (every consumer reads
-    /// the transposed plane); computed per graph by `set_fused_a_map`.
+    /// the transposed plane); computed per graph by `set_fused_a_map`. #1087
+    /// also admits the strict mixed legacy+Q8_0 window (mode 1 only): the
+    /// transposed plane serves the legacy consumers, while the Q8_0 consumers
+    /// read the f32 output the producer still writes.
     fused_a_transposed: std::collections::HashSet<usize>,
     /// #1013/#1072: the strict skip-write subset of `fused_a_transposed`. Every
     /// direct consumer must be a CUDA Q4_K/Q5_K/Q6_K MatMul (non-transposed B,
@@ -286,7 +289,9 @@ impl CudaBackend {
                 )
             })
             .filter(|n| {
-                graph.fused_a_is_transposed_only(n.id) || self.legacy_raw_group_ready(graph, n.id)
+                graph.fused_a_is_transposed_only(n.id)
+                    || self.legacy_raw_group_ready(graph, n.id)
+                    || self.legacy_mixed_window_ready(graph, n.id)
             })
             .map(|n| n.id)
             .collect();
@@ -532,7 +537,9 @@ impl CudaBackend {
     /// Consumers that fall back to the generic/native path ignore the plane;
     /// the f32 output is still written in mode 1. The map is only widened when
     /// the legacy raw gate is on and every consumer is an eligible CUDA
-    /// MatMul, so mixed or Q8_0 groups keep their existing producer choice.
+    /// MatMul; pure Q8_0 groups keep their existing producer choice, and mixed
+    /// legacy+Q8_0 groups enter through the separate strict
+    /// [`Self::legacy_mixed_window_ready`] window (#1087).
     ///
     /// This loose mode-1 query (the `matmul_consumers` traversal and the
     /// absence of a producer-output filter) is deliberately preserved for
@@ -554,6 +561,70 @@ impl CudaBackend {
                     )
                 ) && self.legacy_raw_consumer_ready(graph, cid)
             })
+    }
+
+    /// #1087: mode-1-only strict producer window for a mixed legacy+Q8_0
+    /// consumer group (Qwen2.5-0.5B HF Q4_K_M/Q5_K_M `attn_norm`: q/k legacy,
+    /// v Q8_0). The fused producer writes the f32 output (which the Q8_0
+    /// consumers keep reading through their existing panel/native path) and
+    /// the transposed pad40_t plane (which the legacy raw-NB consumers read
+    /// from `MmqCache`).
+    ///
+    /// Every direct consumer must be a CUDA non-transposed MatMul in the
+    /// immediately following contiguous window, with a registered weight and
+    /// `in_dim == dim`. Consumer types must be legacy raw-NB or Q8_0, with at
+    /// least one of each. Legacy consumers must all precede the Q8_0 ones:
+    /// the Q8_0 path overwrites the MmqCache with its swz plane, so a legacy
+    /// consumer after it would miss the producer's transposed entry and launch
+    /// a standalone prepass (the producer's plane would be wasted).
+    ///
+    /// Never skip-eligible: the Q8_0 consumers read the f32 output, and
+    /// `kquant_skip_consumer_ready` rejects them, so `fused_a_kquant_skip`
+    /// cannot contain a mixed node and `kquant_producer_mode` degrades any
+    /// mode-2 request to mode 1. Pure legacy and pure Q8_0 groups keep their
+    /// existing maps unchanged.
+    fn legacy_mixed_window_ready(&self, graph: &crate::graph::ComputeGraph, id: NodeId) -> bool {
+        if !Self::legacy_raw_gates_on() {
+            return false;
+        }
+        let dim = graph.node(id).out_shape[0];
+        if dim == 0 || dim % 32 != 0 {
+            return false;
+        }
+        let Some(consumers) = graph.direct_matmul_consumer_window(id) else {
+            return false;
+        };
+        let mut saw_legacy = false;
+        let mut saw_q80 = false;
+        for &cid in &consumers {
+            let cn = graph.node(cid);
+            if cn.backend != Some(BackendTag::CUDA) {
+                return false;
+            }
+            if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+                return false;
+            }
+            let NodeMeta::MatMul(m) = &cn.meta else {
+                return false;
+            };
+            if m.in_dim != dim || self.state.get_weight_ptr(&m.weight_name).is_none() {
+                return false;
+            }
+            match m.weight_ttype {
+                crate::tensor::TensorType::Q4_0
+                | crate::tensor::TensorType::Q4_1
+                | crate::tensor::TensorType::Q5_0
+                | crate::tensor::TensorType::Q5_1 => {
+                    if saw_q80 || !self.legacy_raw_consumer_ready(graph, cid) {
+                        return false;
+                    }
+                    saw_legacy = true;
+                }
+                crate::tensor::TensorType::Q8_0 => saw_q80 = true,
+                _ => return false,
+            }
+        }
+        saw_legacy && saw_q80
     }
 
     /// #1006: is `cid` a CUDA q8_0 MatMul whose weight can take the panel
@@ -583,8 +654,9 @@ impl CudaBackend {
             .is_some()
     }
 
-    /// Whether the fused A producer may run for `node` (only when every consumer
-    /// reads the transposed `_t` plane, i.e. a K-quant GEMM).
+    /// Whether the fused A producer may run for `node` in mode 1: every consumer
+    /// reads the transposed `_t` plane (K-quant/legacy), or the strict #1087
+    /// mixed legacy+Q8_0 window holds (legacy reads the plane, Q8_0 reads f32).
     #[inline]
     pub(crate) fn fused_a_ok(&self, node: usize) -> bool {
         self.fused_a_transposed.contains(&node)
