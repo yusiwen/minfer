@@ -892,55 +892,123 @@ fn q80_swz_attention_fused_kernel_matches_standalone() {
     }
 }
 
-/// #1081: the K-quant/legacy pad40 attention-output epilogue must be
+/// #1081/#1084: the K-quant/legacy pad40 attention-output epilogue must be
 /// byte-identical to `quantize_q8_0_pad40_t` over the whole padded plane, for
-/// both head dims, full and tail tiles, and both modes (f32 retained / skipped).
-/// It also covers the token blocks past the last whole 64-token block
-/// (`nt = 130`, where the 128-token tile reaches past `ntb64 * 64`), so an
-/// out-of-bounds write or a missing zero-fill fails.
+/// whole-256 and non-256 (tail-chunk) attention widths, both head dims, full
+/// and partial 128-token tiles, and both modes (f32 retained / skipped).
+/// It covers the official 0.5B 896 geometry (nh 14, nk 2, hd 64: 28 chunks
+/// padded to 32), an hd-128 tail, edge tail distributions (T > nh and T=2/4/6),
+/// and nt 20/64/65/129/130/192/200/2048. Planes are filled with 0x5A and
+/// followed by a one-token-block guard so a missing tail zero-fill or an
+/// out-of-bounds write (e.g. writing a second 64-token block of a partial last
+/// tile) fails.
 #[test]
 fn pad40_attention_fused_kernel_matches_standalone() {
+    fn assert_filled(bytes: &[u8], value: u8, what: &str) {
+        if let Some(i) = bytes.iter().position(|&b| b != value) {
+            panic!(
+                "{what}: first unexpected byte at {i}: {:#04x} (expected {value:#04x})",
+                bytes[i]
+            );
+        }
+    }
+
     let Some(st) = device() else {
         eprintln!("skipping: no CUDA device");
         return;
     };
     let smem_limit = st.optin_smem_limit();
     let hd128_fa = smem_limit >= crate::cuda::FA_PREFILL_HD128_SMEM_NEED;
-    let (nh, nk, n_ctx) = (4usize, 2usize, 256usize);
-    let positions: Vec<i32> = (0..n_ctx as i32).collect();
-    for nt in [20usize, 64, 65, 130, 200] {
-        for hd in [64usize, 128] {
-            if hd == 128 && !hd128_fa {
-                eprintln!(
-                    "skipping the hd-128 arm: the hd-128 FA prefill needs {} B of opt-in shared \
-                     memory, but this device's queried cudaDevAttrMaxSharedMemoryPerBlockOptin is \
-                     {smem_limit} B",
-                    crate::cuda::FA_PREFILL_HD128_SMEM_NEED
-                );
-                continue;
-            }
-            let nkt = nk * hd;
-            let dim = nh * hd;
-            assert_eq!(
-                dim % 256,
+    const PLANE_FILL: u8 = 0x5A;
+    // (label, nh, nk, hd, expected tail chunks nchunk_pad - nchunk)
+    let shapes = [
+        ("0.5b-896-hd64", 14usize, 2usize, 64usize, 4usize),
+        ("896-hd128", 7, 1, 128, 4),
+        ("tail6-gt-nh", 1, 1, 64, 6),
+        ("tail4-gt-nh", 2, 1, 64, 4),
+        ("tail2", 3, 1, 64, 2),
+        ("384-hd128-tail", 3, 1, 128, 4),
+        ("whole-256-hd64", 4, 2, 64, 0),
+        ("whole-512-hd128", 4, 2, 128, 0),
+    ];
+    let nts = [20usize, 64, 65, 129, 130, 192, 200, 2048];
+
+    // Launcher precondition: GQA groups must be integral (nh % nk == 0).
+    {
+        let dummy = CudaState::cuda_malloc(4096);
+        let bad = unsafe {
+            launch_fa_prefill_kv_pad40(
+                dummy as *const f32,
+                dummy,
+                dummy,
+                dummy as *mut f32,
+                dummy as *const i32,
                 0,
-                "pad40 attention epilogue needs whole 256-k rows"
+                7,
+                2,
+                128,
+                0.125,
+                20,
+                crate::cuda::KV_LAYOUT_F16,
+                256,
+                dummy as *mut u8,
+                dummy as *mut u8,
+                st.stream(),
+            )
+        };
+        assert_eq!(bad, -1, "non-integral GQA (nh=7, nk=2) must be refused");
+        CudaState::cuda_free(dummy);
+    }
+
+    for (label, nh, nk, hd, want_tail) in shapes {
+        if hd == 128 && !hd128_fa {
+            eprintln!(
+                "skipping the hd-128 shape {label}: the hd-128 FA prefill needs {} B of \
+                 opt-in shared memory, but this device's queried \
+                 cudaDevAttrMaxSharedMemoryPerBlockOptin is {smem_limit} B",
+                crate::cuda::FA_PREFILL_HD128_SMEM_NEED
             );
-            let scale = 1.0f32 / (hd as f32).sqrt();
-            let qs = gen_acts(nt * dim, 0x1081_0000 + hd as u64 + nt as u64);
-            let ks = gen_acts(nt * nkt, 0x1081_0100 + hd as u64);
-            let vs = gen_acts(nt * nkt, 0x1081_0200 + hd as u64);
-            let mut kbytes = vec![0u8; n_ctx * nkt * 2];
-            let mut vbytes = vec![0u8; n_ctx * nkt * 2];
-            kbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&ks));
-            vbytes[..nt * nkt * 2].copy_from_slice(&f16_bytes(&vs));
+            continue;
+        }
+        assert!(
+            nh > 0 && nk > 0 && nh % nk == 0,
+            "{label}: integral GQA required"
+        );
+        let nkt = nk * hd;
+        let dim = nh * hd;
+        let scale = 1.0f32 / (hd as f32).sqrt();
+        let nchunk = dim / 32;
+        let nchunk_pad = (nchunk + 7) & !7;
+        let tail = nchunk_pad - nchunk;
+        assert_eq!(tail, want_tail, "{label}: tail chunks");
+        assert_eq!(
+            dim % 256 == 0,
+            tail == 0,
+            "{label}: whole-256 and tail-exhaustive shapes are the intended cases"
+        );
+
+        for nt in nts {
+            // n_ctx == nt is enough for the direct FA launches below; 2048
+            // therefore exercises a 2048-token KV arena too.
+            let n_ctx = nt;
+            let positions: Vec<i32> = (0..nt as i32).collect();
+            let shape_seed = ((nh as u64) << 16) | ((nk as u64) << 8) | hd as u64;
+            let qs = gen_acts(nt * dim, 0x1084_0000 ^ shape_seed ^ (nt as u64));
+            let ks = gen_acts(nt * nkt, 0x1084_0100 ^ shape_seed);
+            let vs = gen_acts(nt * nkt, 0x1084_0200 ^ shape_seed);
+            let kbytes = f16_bytes(&ks);
+            let vbytes = f16_bytes(&vs);
 
             let ntb = nt.div_ceil(64);
-            let nchunk = dim / 32;
-            let nchunk_pad = (nchunk + 7) & !7;
-            assert_eq!(nchunk_pad, nchunk);
             let qbytes = ntb * nchunk_pad * 2048;
             let sbytes = ntb * nchunk_pad * 256;
+            // One full padded token block of guard catches a write past the
+            // last allocated 64-token block (e.g. tb = ntb).
+            let q_guard = nchunk_pad * 2048;
+            let s_guard = nchunk_pad * 256;
+            let q_total = qbytes + q_guard;
+            let s_total = sbytes + s_guard;
+
             let dq = CudaState::cuda_malloc(nt * dim * 4);
             let dk = CudaState::cuda_malloc(n_ctx * nkt * 2);
             let dv = CudaState::cuda_malloc(n_ctx * nkt * 2);
@@ -948,35 +1016,29 @@ fn pad40_attention_fused_kernel_matches_standalone() {
             let dplain = CudaState::cuda_malloc(nt * dim * 4);
             let dfused = CudaState::cuda_malloc(nt * dim * 4);
             let dskip = CudaState::cuda_malloc(nt * dim * 4);
-            let q_ref = CudaState::cuda_malloc(qbytes);
-            let s_ref = CudaState::cuda_malloc(sbytes);
-            let q_fused = CudaState::cuda_malloc(qbytes);
-            let s_fused = CudaState::cuda_malloc(sbytes);
-            let q_skip = CudaState::cuda_malloc(qbytes);
-            let s_skip = CudaState::cuda_malloc(sbytes);
+            let q_ref = CudaState::cuda_malloc(q_total);
+            let s_ref = CudaState::cuda_malloc(s_total);
+            let q_fused = CudaState::cuda_malloc(q_total);
+            let s_fused = CudaState::cuda_malloc(s_total);
+            let q_skip = CudaState::cuda_malloc(q_total);
+            let s_skip = CudaState::cuda_malloc(s_total);
             upload_f32(dq, &qs);
             upload_bytes(dk, &kbytes);
             upload_bytes(dv, &vbytes);
             upload_i32(dpos, &positions);
-            // Fill the planes with a byte the standalone kernel never writes so
-            // missing zero-fill (or a skipped block) shows up in the compare.
-            for p in [q_ref, s_ref, q_fused, s_fused, q_skip, s_skip] {
-                upload_bytes(
-                    p,
-                    &vec![
-                        0x5Au8;
-                        if p == q_ref || p == q_fused || p == q_skip {
-                            qbytes
-                        } else {
-                            sbytes
-                        }
-                    ],
-                );
+            // Fill planes (including guards) with a byte the kernels never write
+            // so a missing zero-fill, a skipped block, or an out-of-bounds write
+            // shows up in the comparisons.
+            for p in [q_ref, q_fused, q_skip] {
+                upload_bytes(p, &vec![PLANE_FILL; q_total]);
+            }
+            for p in [s_ref, s_fused, s_skip] {
+                upload_bytes(p, &vec![PLANE_FILL; s_total]);
             }
             let sentinel = vec![f32::from_bits(0x5A5A_5A5A); nt * dim];
             upload_f32(dskip, &sentinel);
 
-            let rc = unsafe {
+            let rc_plain = unsafe {
                 launch_fa_prefill_kv(
                     dq as *const f32,
                     dk,
@@ -994,8 +1056,8 @@ fn pad40_attention_fused_kernel_matches_standalone() {
                     st.stream(),
                 )
             };
-            assert_eq!(rc, 0, "ordinary FA launch failed (hd {hd}, nt {nt})");
-            let rc = unsafe {
+            assert_eq!(rc_plain, 0, "{label}: ordinary FA launch failed (nt {nt})");
+            let rc_fused = unsafe {
                 launch_fa_prefill_kv_pad40(
                     dq as *const f32,
                     dk,
@@ -1015,8 +1077,11 @@ fn pad40_attention_fused_kernel_matches_standalone() {
                     st.stream(),
                 )
             };
-            assert_eq!(rc, 0, "pad40 fused FA launch failed (hd {hd}, nt {nt})");
-            let rc = unsafe {
+            assert_eq!(
+                rc_fused, 0,
+                "{label}: pad40 fused FA launch failed (nt {nt})"
+            );
+            let rc_skip = unsafe {
                 launch_fa_prefill_kv_pad40_skip(
                     dq as *const f32,
                     dk,
@@ -1036,18 +1101,10 @@ fn pad40_attention_fused_kernel_matches_standalone() {
                     st.stream(),
                 )
             };
-            assert_eq!(rc, 0, "pad40 skip-f32 FA launch failed (hd {hd}, nt {nt})");
-            st.sync();
-
-            assert_bits_eq(
-                &download_f32(dplain, nt * dim),
-                &download_f32(dfused, nt * dim),
-                &format!("pad40 fused f32 output (hd {hd}, nt {nt})"),
-            );
-            assert_bits_eq(
-                &download_f32(dskip, nt * dim),
-                &sentinel,
-                &format!("pad40 skip-f32 sentinel (hd {hd}, nt {nt})"),
+            assert_eq!(
+                rc_skip,
+                if tail == 0 { 0 } else { -1 },
+                "{label}: skip-f32 must stay whole-256 (nt {nt})"
             );
             unsafe {
                 launch_quantize_q8_0_pad40_t(
@@ -1062,54 +1119,89 @@ fn pad40_attention_fused_kernel_matches_standalone() {
                 );
             }
             st.sync();
-            let qr = download_bytes(q_ref, qbytes);
-            let sr = download_bytes(s_ref, sbytes);
+
+            // Ordinary attention and the mode-1 fused epilogue must produce the
+            // same f32 output (and skip-f32 must leave its buffer untouched).
+            assert_bits_eq(
+                &download_f32(dplain, nt * dim),
+                &download_f32(dfused, nt * dim),
+                &format!("{label}: pad40 fused f32 output (nt {nt})"),
+            );
+            assert_bits_eq(
+                &download_f32(dskip, nt * dim),
+                &sentinel,
+                &format!("{label}: skip-f32 sentinel (nt {nt})"),
+            );
+
+            let qr = download_bytes(q_ref, q_total);
+            let sr = download_bytes(s_ref, s_total);
+            assert_filled(
+                &qr[qbytes..],
+                PLANE_FILL,
+                &format!("{label}: standalone qs guard (nt {nt})"),
+            );
+            assert_filled(
+                &sr[sbytes..],
+                PLANE_FILL,
+                &format!("{label}: standalone sda guard (nt {nt})"),
+            );
+            let qf = download_bytes(q_fused, q_total);
+            let sf = download_bytes(s_fused, s_total);
             assert_bytes_eq(
-                &qr,
-                &download_bytes(q_fused, qbytes),
-                &format!("pad40 fused qs plane (hd {hd}, nt {nt})"),
+                &qr[..qbytes],
+                &qf[..qbytes],
+                &format!("{label}: pad40 fused qs plane (nt {nt})"),
             );
             assert_bytes_eq(
-                &sr,
-                &download_bytes(s_fused, sbytes),
-                &format!("pad40 fused sda plane (hd {hd}, nt {nt})"),
+                &sr[..sbytes],
+                &sf[..sbytes],
+                &format!("{label}: pad40 fused sda plane (nt {nt})"),
             );
-            assert_bytes_eq(
-                &qr,
-                &download_bytes(q_skip, qbytes),
-                &format!("pad40 skip-f32 qs plane (hd {hd}, nt {nt})"),
+            assert_filled(
+                &qf[qbytes..],
+                PLANE_FILL,
+                &format!("{label}: fused qs guard (nt {nt})"),
             );
-            assert_bytes_eq(
-                &sr,
-                &download_bytes(s_skip, sbytes),
-                &format!("pad40 skip-f32 sda plane (hd {hd}, nt {nt})"),
+            assert_filled(
+                &sf[sbytes..],
+                PLANE_FILL,
+                &format!("{label}: fused sda guard (nt {nt})"),
             );
-            // A non-256 attention width must be refused before any launch (the
-            // head-major epilogue does not own the padded tail chunks).
-            let bad = unsafe {
-                launch_fa_prefill_kv_pad40(
-                    dq as *const f32,
-                    dk,
-                    dv,
-                    dplain as *mut f32,
-                    dpos as *const i32,
-                    0,
-                    3,
-                    nk as i32,
-                    hd as i32,
-                    scale,
-                    nt as i32,
-                    crate::cuda::KV_LAYOUT_F16,
-                    2 * nkt,
-                    q_fused as *mut u8,
-                    s_fused as *mut u8,
-                    st.stream(),
-                )
-            };
-            assert_eq!(
-                bad, -1,
-                "pad40 attention epilogue must refuse a non-256 width (hd {hd}, nt {nt})"
-            );
+            let qsk = download_bytes(q_skip, q_total);
+            let ssk = download_bytes(s_skip, s_total);
+            if tail == 0 {
+                assert_bytes_eq(
+                    &qr[..qbytes],
+                    &qsk[..qbytes],
+                    &format!("{label}: skip-f32 qs plane (nt {nt})"),
+                );
+                assert_bytes_eq(
+                    &sr[..sbytes],
+                    &ssk[..sbytes],
+                    &format!("{label}: skip-f32 sda plane (nt {nt})"),
+                );
+                assert_filled(
+                    &qsk[qbytes..],
+                    PLANE_FILL,
+                    &format!("{label}: skip-f32 qs guard (nt {nt})"),
+                );
+                assert_filled(
+                    &ssk[sbytes..],
+                    PLANE_FILL,
+                    &format!("{label}: skip-f32 sda guard (nt {nt})"),
+                );
+            } else {
+                assert_filled(
+                    &qsk,
+                    PLANE_FILL,
+                    &format!("{label}: refused tail skip qs plane (nt {nt})"),
+                );
+                assert_filled(
+                    &ssk,
+                    PLANE_FILL,
+                    &format!("{label}: refused tail skip sda plane (nt {nt})"),
+                );
+            }
             for p in [
                 dq, dk, dv, dpos, dplain, dfused, dskip, q_ref, s_ref, q_fused, s_fused, q_skip,
                 s_skip,

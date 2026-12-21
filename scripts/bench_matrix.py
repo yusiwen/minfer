@@ -2265,6 +2265,8 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
         for name, want_cells, want_ids, want_nsys, arms in [
             ("1081-a2000", 6, 4, 6, {"llama", "baseline", "candidate"}),
             ("1081-gb10", 8, 3, 6, {"baseline", "candidate"}),
+            ("1084-a2000", 10, 5, 10, {"llama", "baseline", "candidate"}),
+            ("1084-gb10", 10, 5, 10, {"baseline", "candidate"}),
         ]:
             q = f"{name}-config-parses"
             try:
@@ -2281,6 +2283,45 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                               == {"baseline", "candidate", "mode1", "unfused"}
                               for i in identities),
                       f"cells={len(cells)} identities={len(identities)} nsys={len(parsed.get('nsys', []))}")
+            except Exception as exc:
+                check(q, False, repr(exc))
+        for name, require_expect in [("1084-gb10", True), ("1084-a2000", False)]:
+            q = f"{name}-nsys-and-bars"
+            try:
+                parsed = load_config(REPO_ROOT / "scripts" / "bench_cells" / f"{name}.toml")
+                cells = parsed.get("cell", [])
+                identities = parsed.get("identity", [])
+                nsys_cases = parsed.get("nsys", [])
+                q4 = [c for c in cells if c.get("model") == "qwen2.5-0.5b-q4_0"]
+                check(
+                    q,
+                    all(
+                        c.get("families", {}).get("q8_pad40") == "^quantize_q8_0_pad40_t"
+                        and "fa_prefill_kv" not in c.get("families", {})
+                        and c.get("env", {}).get("MINFER_BENCH_WARMUP_MS") == "0"
+                        for c in nsys_cases
+                    )
+                    and all(c.get("expected_prompt_tokens") == 155 for c in identities)
+                    and len(q4) == 1
+                    and q4[0].get("bars", [{}])[0].get("min_ratio") == 1.010
+                    and all(
+                        b.get("min_ratio") == 0.995
+                        for c in cells
+                        if c is not q4[0]
+                        for b in c.get("bars", [])
+                    ),
+                    f"nsys={len(nsys_cases)} q4={len(q4)} identities={len(identities)}",
+                )
+                if require_expect:
+                    q8 = [c.get("expect", {}).get("q8_pad40") for c in nsys_cases]
+                    check(
+                        f"{name}-nsys-expects",
+                        all("expect" in c for c in nsys_cases)
+                        and q8 == [48, 0, 48, 0, 48, 0, 72, 24, 72, 24]
+                        and all(c["expect"].get("fa_prefill_kv") == 48 for c in nsys_cases)
+                        and all(c["expect"].get("total_kernel_launches") is not None for c in nsys_cases),
+                        f"q8_pad40={q8}",
+                    )
             except Exception as exc:
                 check(q, False, repr(exc))
 

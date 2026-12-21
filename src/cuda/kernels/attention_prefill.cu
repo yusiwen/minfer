@@ -589,15 +589,20 @@ __global__ void fa_prefill_kv(
             // #1081: the K-quant/legacy counterpart of the #1005 q8 epilogue.
             // Every block covers one head's CH chunks for its 128-token tile;
             // the pad40_t plane is indexed in 64-token blocks ([ntb][nchunk_pad]
-            // [2048] qs + [256] packed d|ssum), so a tile spans two blocks and
-            // each block writes its head's chunk range into both. Rows past nt
-            // are zero-filled; rows past the last whole 64-token block are left
-            // alone (the standalone prepass never allocates them either). The
-            // launcher gates `(nh*hd) % 256 == 0`, so nchunk_pad == nchunk and
-            // no tail chunks need zeroing here.
+            // [2048] qs + [256] packed d|ssum), so a tile spans up to two blocks
+            // and each block writes its head's chunk range into both. Rows past
+            // nt are zero-filled; rows past the last whole 64-token block are
+            // left alone (the standalone prepass never allocates them either).
+            // #1084: when nchunk_pad > nchunk (e.g. 0.5B 896 = 28 chunks padded
+            // to 32), the tail chunks belong to no head and are all-zero in the
+            // standalone plane. Each tail chunk is zeroed once, by the head
+            // `j % nh`, as contiguous uint4 writes of its per-block qs/sda
+            // regions (all-zero is swizzle-invariant). Whole-256 shapes have
+            // tail == 0 and skip this branch.
             const int nchunk = nh * HD / 32;
             const int nchunk_pad = (nchunk + 7) & ~7;
-            const int t_limit = ((nt + 63) >> 6) << 6;
+            const int ntb = (nt + 63) >> 6;
+            const int t_limit = ntb << 6;
             uint8_t* ysda = reinterpret_cast<uint8_t*>(ys);
             for (int task = tid; task < FA_TQ * CH; task += FA_NT) {
                 const int rr = task / CH;
@@ -653,6 +658,32 @@ __global__ void fa_prefill_kv(
                 const uint16_t dbits = *reinterpret_cast<const uint16_t*>(&dh);
                 *reinterpret_cast<uint32_t*>(ysda + sbase) =
                     (uint32_t)dbits | ((uint32_t)(uint16_t)ssum << 16);
+            }
+            // #1084: zero the padded tail chunks [nchunk, nchunk_pad) for every
+            // allocated 64-token block of this tile. Tail chunk j belongs to
+            // head j % nh; clip tb to ntb so a partial last tile (nt = 20/130)
+            // never writes an unallocated block.
+            const int tail = nchunk_pad - nchunk;
+            if (tail > 0 && h < tail) {
+                const int my_tail = (tail - 1 - h) / nh + 1;
+                const int tb0 = tq0 >> 6;
+                const int ntb_tile = min(2, ntb - tb0);
+                for (int tbi = 0; tbi < ntb_tile; ++tbi) {
+                    const int tb = tb0 + tbi;
+                    for (int ti = 0; ti < my_tail; ++ti) {
+                        const int b = nchunk + h + ti * nh;
+                        const size_t qoff =
+                            ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ;
+                        const size_t soff =
+                            ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ;
+                        for (int w = tid; w < MMQ_A_QASZ / 16; w += FA_NT)
+                            *reinterpret_cast<uint4*>(yq + qoff + (size_t)w * 16) =
+                                make_uint4(0, 0, 0, 0);
+                        for (int w = tid; w < MMQ_A_SDASZ / 16; w += FA_NT)
+                            *reinterpret_cast<uint4*>(ysda + soff + (size_t)w * 16) =
+                                make_uint4(0, 0, 0, 0);
+                    }
+                }
             }
         } else {
             const int tb = tq0 >> 7;
@@ -1077,14 +1108,15 @@ int launch_fa_prefill_kv_q8_skip(
     return launched ? 0 : -1;
 }
 
-// #1081: causal f16 / packed-q8_0 FA prefill with the K-quant/legacy
+// #1081/#1084: causal f16 / packed-q8_0 FA prefill with the K-quant/legacy
 // attention-output pad40_t plane written from the freed output stage. The
 // epilogue is the record-174 q8_0 `Q8OUT` machinery with a different store
 // layout: one 64-token block of swizzled qs + packed d|ssum per pair of
 // 128-token tile halves, matching quantize_q8_0_pad40_t and the raw-NB
-// consumer's MmqCache lookup. The launcher gates `(nh*hd) % 256 == 0` (whole
-// 8-chunk k-tiles, so nchunk_pad == nchunk); non-256 attention widths keep
-// the standalone prepass.
+// consumer's MmqCache lookup. Mode 1 accepts any whole-32 attention width: the
+// epilogue zero-fills the padded tail chunks `[nchunk, nchunk_pad)` so non-256
+// widths (e.g. 0.5B 896) match the standalone prepass byte-for-byte. The skip
+// launcher below keeps its whole-256 gate (tail widths never request skip).
 int launch_fa_prefill_kv_pad40(
     const float* q, const void* k, const void* v, float* o,
     const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
@@ -1097,7 +1129,7 @@ int launch_fa_prefill_kv_pad40(
         return -1;
     }
     if (yqs == nullptr || ysda == nullptr || nt <= 0 || nh <= 0 || nk <= 0
-        || (long long)nh * hd % 256 != 0) {
+        || nh % nk != 0 || (long long)nh * hd % 32 != 0) {
         return -1;
     }
     const size_t nbuf = layout == KV_LAYOUT_F16
@@ -1157,6 +1189,8 @@ int launch_fa_prefill_kv_pad40(
     return launched ? 0 : -1;
 }
 
+// #1081/#1084: whole-256-only skip-write variant. Tail widths keep the mode-1
+// kernel (f32 output written), so they are refused here before any launch.
 int launch_fa_prefill_kv_pad40_skip(
     const float* q, const void* k, const void* v, float* o,
     const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
@@ -1169,7 +1203,7 @@ int launch_fa_prefill_kv_pad40_skip(
         return -1;
     }
     if (yqs == nullptr || ysda == nullptr || nt <= 0 || nh <= 0 || nk <= 0
-        || (long long)nh * hd % 256 != 0) {
+        || nh % nk != 0 || (long long)nh * hd % 256 != 0) {
         return -1;
     }
     const size_t nbuf = layout == KV_LAYOUT_F16
