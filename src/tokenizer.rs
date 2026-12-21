@@ -3,8 +3,9 @@
 
 use crate::gguf::{GgufContext, GgufType};
 use regex::Regex;
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::{Arc, OnceLock};
 
 // ---------------------------------------------------------------------------
 // Pre-tokenization (F7, #50)
@@ -976,6 +977,185 @@ pub const MAX_BREAKER_CHARS: usize = 40;
 /// tokenization to this many tokens, minfer refuses it.
 pub const MAX_BREAKER_TAIL_TOKENS: usize = 20;
 
+/// One compiled BPE merge rule: its rank and the symbol it produces.
+#[derive(Clone, Copy)]
+struct MergeRule {
+    rank: usize,
+    merged: u32,
+}
+
+/// The BPE merge table compiled for the encode loop (#1092).
+///
+/// The GGUF stores merges as `"left right"` strings, and the old table kept a
+/// `(String, String)` key and cloned both halves for every adjacent pair on
+/// every pass. Here each operand/result is interned once and the hot loop only
+/// looks up a pair of `u32` symbol ids. `symbol_ids` is kept so the synthetic
+/// tokenizers in the unit tests can still call `insert` after construction.
+///
+/// A symbol is any string that appears as a merge operand or a merge result.
+/// The merge loop starts from single characters, so a character that appears in
+/// no merge rule cannot participate in a merge: `char_symbols` is also the
+/// complete initial alphabet.
+#[derive(Clone, Default)]
+pub struct BpeMerges {
+    /// Symbol id → text.
+    symbols: Vec<Arc<str>>,
+    /// Text → symbol id, for insertion.
+    symbol_ids: HashMap<Arc<str>, u32>,
+    /// Single-character symbols: the only possible initial symbols of a merge.
+    char_symbols: HashMap<char, u32>,
+    /// `(left << 32) | right` → rank and merged symbol.
+    rules: HashMap<u64, MergeRule>,
+}
+
+impl BpeMerges {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Insert one merge rule. Later duplicates overwrite the earlier rank,
+    /// matching the `HashMap::insert` the loader used before #1092.
+    pub fn insert(&mut self, pair: (String, String), rank: usize) {
+        let left = self.intern(&pair.0);
+        let right = self.intern(&pair.1);
+        let mut merged = String::with_capacity(pair.0.len() + pair.1.len());
+        merged.push_str(&pair.0);
+        merged.push_str(&pair.1);
+        let merged = self.intern(&merged);
+        self.rules
+            .insert(pair_key(left, right), MergeRule { rank, merged });
+    }
+
+    fn intern(&mut self, text: &str) -> u32 {
+        if let Some(&id) = self.symbol_ids.get(text) {
+            return id;
+        }
+        let id = u32::try_from(self.symbols.len())
+            .expect("tokenizer merge table exceeds the u32 symbol-id space");
+        let text: Arc<str> = Arc::from(text);
+        self.symbols.push(Arc::clone(&text));
+        let single = {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(c),
+                _ => None,
+            }
+        };
+        self.symbol_ids.insert(text, id);
+        if let Some(c) = single {
+            self.char_symbols.insert(c, id);
+        }
+        id
+    }
+
+    fn char_symbol(&self, c: char) -> Option<u32> {
+        self.char_symbols.get(&c).copied()
+    }
+
+    fn rule(&self, left: u32, right: u32) -> Option<MergeRule> {
+        self.rules.get(&pair_key(left, right)).copied()
+    }
+
+    fn symbol_text(&self, symbol: u32) -> &str {
+        self.symbols[symbol as usize].as_ref()
+    }
+
+    /// Replay the merge rules over `symbols`.
+    ///
+    /// Candidates sit in a min-heap keyed `(rank, left, right)`: lowest rank
+    /// first, leftmost occurrence on a tie (the old scan kept the first index
+    /// whose rank was strictly lower). Entries are invalidated lazily: a pop
+    /// whose endpoints are gone, no longer adjacent, or whose pair no longer
+    /// has that rank is stale. A merge only touches its two neighbouring pairs,
+    /// so the whole piece is O(L log L) instead of the old O(L²).
+    fn merge_symbols(&self, symbols: &[u32]) -> Vec<u32> {
+        struct Node {
+            symbol: u32,
+            prev: Option<usize>,
+            next: Option<usize>,
+            alive: bool,
+        }
+
+        let n = symbols.len();
+        if n <= 1 {
+            return symbols.to_vec();
+        }
+        let mut nodes: Vec<Node> = symbols
+            .iter()
+            .enumerate()
+            .map(|(i, &symbol)| Node {
+                symbol,
+                prev: (i > 0).then_some(i - 1),
+                next: (i + 1 < n).then_some(i + 1),
+                alive: true,
+            })
+            .collect();
+        let mut heap: BinaryHeap<Reverse<(usize, usize, usize)>> = BinaryHeap::new();
+        for i in 0..n - 1 {
+            if let Some(rule) = self.rule(nodes[i].symbol, nodes[i + 1].symbol) {
+                heap.push(Reverse((rule.rank, i, i + 1)));
+            }
+        }
+
+        while let Some(Reverse((rank, left, right))) = heap.pop() {
+            if !nodes[left].alive || !nodes[right].alive {
+                continue;
+            }
+            if nodes[left].next != Some(right) || nodes[right].prev != Some(left) {
+                continue;
+            }
+            let Some(rule) = self.rule(nodes[left].symbol, nodes[right].symbol) else {
+                continue;
+            };
+            if rule.rank != rank {
+                continue;
+            }
+
+            nodes[left].symbol = rule.merged;
+            nodes[right].alive = false;
+            let next = nodes[right].next;
+            nodes[left].next = next;
+            if let Some(next) = next {
+                nodes[next].prev = Some(left);
+            }
+
+            if let Some(prev) = nodes[left].prev {
+                if let Some(rule) = self.rule(nodes[prev].symbol, nodes[left].symbol) {
+                    heap.push(Reverse((rule.rank, prev, left)));
+                }
+            }
+            if let Some(next) = nodes[left].next {
+                if let Some(rule) = self.rule(nodes[left].symbol, nodes[next].symbol) {
+                    heap.push(Reverse((rule.rank, left, next)));
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(n);
+        let mut cur = Some(0usize);
+        while let Some(i) = cur {
+            let node = &nodes[i];
+            if node.alive {
+                out.push(node.symbol);
+            }
+            cur = node.next;
+        }
+        out
+    }
+}
+
+fn pair_key(left: u32, right: u32) -> u64 {
+    ((left as u64) << 32) | right as u64
+}
+
 #[derive(Clone)]
 pub struct Tokenizer {
     pub id_to_token: Vec<String>,
@@ -1000,7 +1180,7 @@ pub struct Tokenizer {
     #[allow(dead_code)]
     pub id_to_type: Vec<i32>,
     pub vocab: HashMap<String, u32>,
-    pub merges: HashMap<(String, String), usize>,
+    pub merges: BpeMerges,
     byte_to_unicode: HashMap<u8, char>,
     /// Reverse mapping for decode
     unicode_to_byte: HashMap<char, u8>,
@@ -1101,7 +1281,7 @@ impl Tokenizer {
             id_to_score: Vec::new(),
             id_to_type: Vec::new(),
             vocab: HashMap::new(),
-            merges: HashMap::new(),
+            merges: BpeMerges::new(),
             byte_to_unicode: HashMap::new(),
             unicode_to_byte: HashMap::new(),
             special_tokens: HashMap::new(),
@@ -1147,7 +1327,7 @@ impl Tokenizer {
             id_to_score: vec![0.0; n],
             id_to_type: vec![1; n],
             vocab,
-            merges: HashMap::new(),
+            merges: BpeMerges::new(),
             byte_to_unicode,
             unicode_to_byte,
             special_tokens: HashMap::new(),
@@ -1221,8 +1401,9 @@ impl Tokenizer {
             vocab.insert(token.clone(), id as u32);
         }
 
-        // Load BPE merge ranks
-        let mut merges = HashMap::new();
+        // Load and compile BPE merge ranks (#1092): the encode loop must not
+        // hash two freshly cloned strings per adjacent pair per pass.
+        let mut merges = BpeMerges::new();
         for kv in &gguf.kv {
             if kv.key == "tokenizer.ggml.merges" && kv.is_array {
                 for i in 0..kv.get_ne() {
@@ -1734,46 +1915,70 @@ impl Tokenizer {
     /// that has no rank, and transformers splits it). llama.cpp's shortcut is
     /// gated on `tokenizer_ignore_merges`, which none of the Qwen rules set.
     fn bpe_encode(&self, token: &str) -> Vec<u32> {
-        // Split into characters
-        let mut word: Vec<String> = token.chars().map(|c| c.to_string()).collect();
+        self.bpe_merge_encode(token, false)
+    }
 
-        loop {
-            // Find the best merge (lowest rank)
-            let mut best_rank: Option<usize> = None;
-            let mut best_idx: Option<usize> = None;
-
-            for i in 0..word.len().saturating_sub(1) {
-                let pair = (word[i].clone(), word[i + 1].clone());
-                if let Some(&rank) = self.merges.get(&pair) {
-                    if best_rank.is_none() || rank < best_rank.unwrap() {
-                        best_rank = Some(rank);
-                        best_idx = Some(i);
-                    }
+    /// The shared merge loop for byte-level and raw-UTF-8 pieces (#1092).
+    ///
+    /// A character with no symbol in the merge table cannot be an operand of
+    /// any rule, so it is a literal boundary: no merge can cross it and its
+    /// output is the ordinary vocabulary/fallback lookup. Every other character
+    /// becomes a symbol id, and the compiled table's heap-driven replay
+    /// replaces the old `O(L²)` scan-and-splice.
+    fn bpe_merge_encode(&self, piece: &str, raw: bool) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut run: Vec<u32> = Vec::new();
+        for c in piece.chars() {
+            match self.merges.char_symbol(c) {
+                Some(symbol) => run.push(symbol),
+                None => {
+                    self.flush_bpe_run(&mut run, raw, &mut out);
+                    let mut buf = [0u8; 4];
+                    self.emit_bpe_text(c.encode_utf8(&mut buf), raw, &mut out);
                 }
             }
-
-            if best_idx.is_none() {
-                break;
-            }
-
-            // Merge at best_idx
-            let idx = best_idx.unwrap();
-            let merged = format!("{}{}", word[idx], word[idx + 1]);
-            word.splice(idx..=idx + 1, std::iter::once(merged));
         }
-
-        // Look up each merged piece; a piece with no token is emitted byte by
-        // byte (byte-level BPE maps every byte to a vocabulary entry — `load`
-        // refuses a vocabulary where that is not true, so this never drops
-        // bytes silently, unlike the old `unwrap_or(0)`).
-        let mut out = Vec::with_capacity(word.len());
-        for piece in &word {
-            match self.vocab.get(piece) {
-                Some(&id) => out.push(id),
-                None => out.extend(self.byte_fallback(piece)),
-            }
-        }
+        self.flush_bpe_run(&mut run, raw, &mut out);
         out
+    }
+
+    fn flush_bpe_run(&self, run: &mut Vec<u32>, raw: bool, out: &mut Vec<u32>) {
+        if run.is_empty() {
+            return;
+        }
+        let merged = self.merges.merge_symbols(run);
+        run.clear();
+        for symbol in merged {
+            self.emit_bpe_symbol(symbol, raw, out);
+        }
+    }
+
+    fn emit_bpe_symbol(&self, symbol: u32, raw: bool, out: &mut Vec<u32>) {
+        self.emit_bpe_text(self.merges.symbol_text(symbol), raw, out);
+    }
+
+    /// One final token lookup, with the engine's own fallback on a miss.
+    fn emit_bpe_text(&self, text: &str, raw: bool, out: &mut Vec<u32>) {
+        if let Some(&id) = self.vocab.get(text) {
+            out.push(id);
+        } else if raw {
+            self.emit_raw_bytes(text, out);
+        } else {
+            out.extend(self.byte_fallback(text));
+        }
+    }
+
+    /// One `<0xXX>` byte token per raw UTF-8 byte (the gemma4 fallback).
+    fn emit_raw_bytes(&self, text: &str, out: &mut Vec<u32>) {
+        for b in text.as_bytes() {
+            match self.spm_byte_to_id.get(b) {
+                Some(&id) => out.push(id),
+                None => panic!(
+                    "tokenizer invariant violated: no byte token for <0x{b:02X}>; \
+                     Tokenizer::load verifies all 256"
+                ),
+            }
+        }
     }
 
     /// One token per byte of a byte-encoded piece.
@@ -2323,42 +2528,7 @@ impl Tokenizer {
     /// BPE over a raw UTF-8 piece: the merge loop on characters, a vocabulary
     /// lookup per merged piece, and one `<0xXX>` byte token per byte otherwise.
     fn bpe_encode_raw(&self, piece: &str) -> Vec<u32> {
-        let mut word: Vec<String> = piece.chars().map(|c| c.to_string()).collect();
-        loop {
-            let mut best_rank: Option<usize> = None;
-            let mut best_idx: Option<usize> = None;
-            for i in 0..word.len().saturating_sub(1) {
-                let pair = (word[i].clone(), word[i + 1].clone());
-                if let Some(&rank) = self.merges.get(&pair) {
-                    if best_rank.is_none() || rank < best_rank.unwrap() {
-                        best_rank = Some(rank);
-                        best_idx = Some(i);
-                    }
-                }
-            }
-            let Some(idx) = best_idx else { break };
-            let merged = format!("{}{}", word[idx], word[idx + 1]);
-            word.splice(idx..=idx + 1, std::iter::once(merged));
-        }
-
-        let mut out = Vec::with_capacity(word.len());
-        for w in &word {
-            match self.vocab.get(w) {
-                Some(&id) => out.push(id),
-                None => {
-                    for b in w.as_bytes() {
-                        match self.spm_byte_to_id.get(b) {
-                            Some(&id) => out.push(id),
-                            None => panic!(
-                                "tokenizer invariant violated: no byte token for <0x{b:02X}>; \
-                                 Tokenizer::load verifies all 256"
-                            ),
-                        }
-                    }
-                }
-            }
-        }
-        out
+        self.bpe_merge_encode(piece, true)
     }
 
     /// The byte length of the UTF-8 sequence that starts with `b` (llama.cpp's

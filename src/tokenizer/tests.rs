@@ -35,7 +35,7 @@ fn test_tokenizer() -> Tokenizer {
         id_to_score: vec![0.0; 3],
         id_to_type: vec![1; 3],
         vocab: HashMap::new(),
-        merges: HashMap::new(),
+        merges: BpeMerges::new(),
         dna: None,
         ignore_merges: false,
         byte_to_unicode,
@@ -1676,6 +1676,272 @@ fn token_ids_match_the_reference() {
             },
             raw = tok.encode_raw("cafe\u{0301}")
         );
+    }
+}
+
+/// #1092: the tokenizer-cost fixtures and the ticket's acceptance bars.
+///
+/// The committed `reference_ids.json` is the reference for the two Chinese
+/// fixtures and the `"a" * L` runs; the four bars are the ticket's:
+/// `encode("a" * 8192)` ≤ 15 ms, `encode("a" * 16384)` ≤ 30 ms, their ratio
+/// ≤ 2.4, and the 2,000-character unpunctuated Chinese piece ≤ 5 ms. Ignored
+/// because it needs the cached Qwen2.5-0.5B GGUF and a release build:
+///
+///   cargo test --release -p minfer --lib \
+///     cost_fixtures_match_the_reference_and_the_1092_bars -- --ignored --nocapture
+#[test]
+#[ignore = "requires the cached Qwen2.5-0.5B-Instruct GGUF and a release build"]
+fn cost_fixtures_match_the_reference_and_the_1092_bars() {
+    use std::time::Instant;
+
+    let model = expand_home(
+        "~/.cache/minfer/models/hf/Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    );
+    if !model.exists() {
+        eprintln!("{} not cached; skipping", model.display());
+        return;
+    }
+    let gguf = crate::gguf::load_gguf_model(&model).expect("parse GGUF");
+    let tok = Tokenizer::load(&gguf.parts[0].ctx).expect("tokenizer load");
+
+    let fx: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/tokenizer/cost/reference_ids.json"
+    ))
+    .expect("cost reference ids");
+    let zh_unpunctuated =
+        include_str!("../../tests/fixtures/tokenizer/cost/zh-unpunctuated-2000.txt");
+    let zh_punctuated = include_str!("../../tests/fixtures/tokenizer/cost/zh-punctuated-2000.txt");
+
+    let mut wants: HashMap<&str, Vec<u32>> = HashMap::new();
+    for f in fx["fixtures"].as_array().expect("fixtures array") {
+        let name = f["name"].as_str().expect("fixture name");
+        let text = match name {
+            "zh-unpunctuated-2000" => zh_unpunctuated.to_string(),
+            "zh-punctuated-2000" => zh_punctuated.to_string(),
+            _ => {
+                let n: usize = name
+                    .strip_prefix("a-")
+                    .and_then(|n| n.parse().ok())
+                    .expect("a-<n> fixture name");
+                "a".repeat(n)
+            }
+        };
+        assert_eq!(
+            text.chars().count() as u64,
+            f["chars"].as_u64().expect("chars"),
+            "{name}: committed text length changed"
+        );
+        let digest = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(text.as_bytes());
+            format!("{:x}", hasher.finalize())
+        };
+        assert_eq!(
+            digest,
+            f["sha256"].as_str().expect("sha256"),
+            "{name}: committed text no longer matches the reference hash"
+        );
+        let want: Vec<u32> = f["ids"]
+            .as_array()
+            .expect("ids")
+            .iter()
+            .map(|v| v.as_u64().expect("id") as u32)
+            .collect();
+        assert_eq!(
+            want.len() as u64,
+            f["n_ids"].as_u64().expect("n_ids"),
+            "{name}: reference id count"
+        );
+        assert_eq!(
+            tok.encode(&text),
+            want,
+            "{name}: token ids differ from the reference"
+        );
+        wants.insert(name, want);
+    }
+
+    let measure = |name: &str, text: &str| -> f64 {
+        let want = wants.get(name).expect("measured fixture has a reference");
+        // Warm up once, untimed; every encode asserts the same id stream.
+        assert_eq!(tok.encode(text), *want, "{name}: ids changed on warmup");
+        let mut samples = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            let ids = tok.encode(text);
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(ids, *want, "{name}: ids changed while timing");
+            samples.push(ms);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = samples[2];
+        eprintln!("{name}: median {median:.3} ms (samples {samples:.3?})");
+        median
+    };
+
+    let a8192 = "a".repeat(8192);
+    let a16384 = "a".repeat(16384);
+    let t8192 = measure("a-8192", &a8192);
+    let t16384 = measure("a-16384", &a16384);
+    let tzh = measure("zh-unpunctuated-2000", zh_unpunctuated);
+    // Control for ordinary split text (no acceptance bar): the punctuated
+    // fixture is 2,222 characters cut into ~250 pieces.
+    let _ = measure("zh-punctuated-2000", zh_punctuated);
+
+    assert!(t8192 <= 15.0, "a-8192 median {t8192:.3} ms exceeds 15 ms");
+    assert!(
+        t16384 <= 30.0,
+        "a-16384 median {t16384:.3} ms exceeds 30 ms"
+    );
+    let ratio = t16384 / t8192;
+    assert!(
+        ratio <= 2.4,
+        "a-16384/a-8192 median ratio {ratio:.3} exceeds 2.4"
+    );
+    assert!(
+        tzh <= 5.0,
+        "zh-unpunctuated-2000 median {tzh:.3} ms exceeds 5 ms"
+    );
+}
+
+/// #1092: the heap-driven merge loop must reproduce the naive rank replay on
+/// every input, including the leftmost tie and the literal-character boundaries.
+/// The oracle below is the pre-#1092 loop, kept here as a test-only reference.
+#[test]
+fn bpe_merge_loop_matches_the_naive_rule_replay() {
+    use std::collections::HashMap;
+
+    fn naive_bpe(
+        t: &Tokenizer,
+        token: &str,
+        merges: &HashMap<(String, String), usize>,
+    ) -> Vec<u32> {
+        let mut word: Vec<String> = token.chars().map(|c| c.to_string()).collect();
+        loop {
+            let mut best: Option<(usize, usize)> = None;
+            for i in 0..word.len().saturating_sub(1) {
+                let pair = (word[i].clone(), word[i + 1].clone());
+                if let Some(&rank) = merges.get(&pair) {
+                    if best.is_none() || rank < best.unwrap().0 {
+                        best = Some((rank, i));
+                    }
+                }
+            }
+            let Some((_, idx)) = best else { break };
+            let merged = format!("{}{}", word[idx], word[idx + 1]);
+            word.splice(idx..=idx + 1, std::iter::once(merged));
+        }
+        let mut out = Vec::new();
+        for piece in &word {
+            match t.vocab.get(piece) {
+                Some(&id) => out.push(id),
+                None => out.extend(t.byte_fallback(piece)),
+            }
+        }
+        out
+    }
+
+    let pairs: &[(&str, &str)] = &[
+        ("a", "b"),
+        ("b", "c"),
+        ("a", "a"),
+        ("b", "b"),
+        ("c", "c"),
+        ("ab", "c"),
+        ("a", "bc"),
+        ("ab", "ab"),
+        ("aa", "a"),
+        ("a", "aa"),
+        ("ba", "c"),
+        ("a", "ba"),
+        ("ca", "a"),
+        ("a", "ca"),
+        ("c", "a"),
+        ("abc", "a"),
+        ("a", "abc"),
+        ("abca", "b"),
+        ("b", "ab"),
+    ];
+
+    let mut t = test_tokenizer();
+    t.vocab.clear();
+    fill_byte_tokens(&mut t);
+    t.merges.clear();
+    let mut merges = HashMap::new();
+    for (rank, &(left, right)) in pairs.iter().enumerate() {
+        let pair = (left.to_string(), right.to_string());
+        merges.insert(pair.clone(), rank);
+        t.merges.insert(pair, rank);
+    }
+
+    // Every string over a,b,c up to length 6 is a possible merged piece. One
+    // (`abc`) is deliberately left out of the vocabulary to exercise fallback;
+    // `x` is in no merge rule, so it exercises the literal-character boundary.
+    let alphabet = ['a', 'b', 'c'];
+    let mut layer = vec![String::new()];
+    let mut next_id = 5000u32;
+    for len in 1..=6 {
+        let mut next = Vec::new();
+        for s in &layer {
+            for c in alphabet {
+                let mut s = s.clone();
+                s.push(c);
+                next.push(s);
+            }
+        }
+        layer = next;
+        if len >= 2 {
+            for s in &layer {
+                if s != "abc" {
+                    t.vocab.insert(s.clone(), next_id);
+                    next_id += 1;
+                }
+            }
+        }
+    }
+
+    let check = |text: &str| {
+        assert_eq!(
+            t.bpe_encode(text),
+            naive_bpe(&t, text, &merges),
+            "merge replay diverged on {text:?}"
+        );
+    };
+
+    // Exhaustive over the merge alphabet plus a non-mergeable literal.
+    let input_alphabet = ['a', 'b', 'c', 'x'];
+    let mut layer = vec![String::new()];
+    for _ in 1..=5 {
+        let mut next = Vec::new();
+        for s in &layer {
+            for c in input_alphabet {
+                let mut s = s.clone();
+                s.push(c);
+                next.push(s);
+            }
+        }
+        layer = next;
+        for s in &layer {
+            check(s);
+        }
+    }
+
+    // Longer pieces check that stale heap entries and chains of merges agree
+    // with the naive replay; `x` splits the mergeable runs.
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..500 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let len = 8 + (seed >> 33) as usize % 57;
+        let mut s = String::new();
+        for _ in 0..len {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            s.push(input_alphabet[(seed >> 33) as usize % input_alphabet.len()]);
+        }
+        check(&s);
     }
 }
 

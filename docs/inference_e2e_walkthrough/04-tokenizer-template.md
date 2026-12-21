@@ -4,12 +4,12 @@
 > build (05). The weights are registered; nothing has run yet. This stage turns
 > the string you typed into the integer token list that every later document
 > operates on — the raw material of the whole rest of the series.
-> **Code**: `src/tokenizer.rs` (`Tokenizer::load` :1186, `encode` :1873,
-> `decode_bytes` :2755), `src/template.rs` (`render_single_turn` :1330,
+> **Code**: `src/tokenizer.rs` (`Tokenizer::load` :1366, `encode` :2078,
+> `decode_bytes` :2925), `src/template.rs` (`render_single_turn` :1330,
 > `render_template` :1303, `render_messages` :956),
 > `crates/minfer-cli/src/main.rs` (template block :1517-1548,
 > `get_chat_template` :2479); the decode loop this chapter used to cite moved to
-> `src/engine/generate.rs` (doc 12). Lines verified at `0f95fb8` (2026-12-04).
+> `src/engine/generate.rs` (doc 12). Lines verified at `dfd269d` (2026-12-21).
 
 ## 1. Background — where this stage sits
 
@@ -269,7 +269,7 @@ They get special treatment at both ends of the pipeline:
 | `tokenizer.ggml.tokens` | string array (~151,936 entries for Qwen) | `id_to_token: Vec<String>`, inverted into `vocab: HashMap<String,u32>` |
 | `tokenizer.ggml.scores` | f32 array | `id_to_score` (loaded for llama.cpp parity, unused) |
 | `tokenizer.ggml.token_type` | i32 array (1 normal, 2 unknown, 3 control, 4 user-defined) | `id_to_type`, drives the special-token table |
-| `tokenizer.ggml.merges` | string array `"A B"` per merge, in rank order | `merges: HashMap<(String,String), usize>` — pair → rank |
+| `tokenizer.ggml.merges` | string array `"A B"` per merge, in rank order | `merges: BpeMerges` — a compiled symbol-id table: pair → (rank, merged symbol id), plus the symbol strings (#1092) |
 | `tokenizer.ggml.pre` | string (`qwen2`, `llama-bpe`, `gemma4`, …) | `pre: PreTokenizer` — which rule `split()` applies (F7/#50). Read only by the byte-level BPE engines (`gpt2` / `hybriddna` / `whitespace`); `gemma4` forces its rule (the file carries no key), and the SentencePiece/WordPiece engines never read it. An unknown value for an engine that reads it refuses the load |
 | `tokenizer.ggml.bos_token_id` / `eos_token_id` | u32 | `bos_token` / `eos_token` |
 | `tokenizer.chat_template` | one long string | passed to minijinja verbatim |
@@ -381,7 +381,7 @@ Special tokens need one more data structure, and its comment explains the
 invariant:
 
 ```rust
-// src/tokenizer.rs:685 (`special_index`) — group by first char with
+// src/tokenizer.rs:686 (`special_index`) — group by first char with
 // longest-first ordering inside each group (an earliest-position,
 // longest-match scan needs both).
 fn special_index(special_tokens: &HashMap<String, u32>) -> HashMap<char, Vec<(String, u32)>> {
@@ -412,10 +412,10 @@ at instead of testing every pattern against every position.
 
 The top-level encode is a loop over "segments": text up to the next special
 token goes through BPE, the special token becomes a single id, repeat
-(`encode`, `src/tokenizer.rs:1873`):
+(`encode`, `src/tokenizer.rs:2078`):
 
 ```rust
-// src/tokenizer.rs (encode at :1873)
+// src/tokenizer.rs (encode at :2078)
 let mut prev_special = true;
 loop {
     // Find the earliest position where any special token starts.
@@ -474,20 +474,22 @@ Then the merge loop, and the lookup that turns each surviving piece into an id:
 
 <!-- source: src/tokenizer.rs -->
 ```rust
-{{#include ../../src/tokenizer.rs:1740:1743}}
+{{#include ../../src/tokenizer.rs:1921:1943}}
 ...
-{{#include ../../src/tokenizer.rs:1745:1753}}
+{{#include ../../src/tokenizer.rs:1071:1078}}
+{{#include ../../src/tokenizer.rs:1108:1140}}
 ...
-{{#include ../../src/tokenizer.rs:1755:1757}}
-...
-{{#include ../../src/tokenizer.rs:1759:1763}}
-...
-{{#include ../../src/tokenizer.rs:1765:1775}}
+{{#include ../../src/tokenizer.rs:1960:1969}}
 ```
 
-Read it as: loop {scan every adjacent pair, keep the lowest-rank one, splice
-it}, until no pair is in the merge table. The last range is the step the id comes
-out of: `vocab.get(piece)` is the id, and a miss takes the `byte_fallback` arm. `ignore_merges` (set by the `llama-bpe` family and `lfm2`) **is** a
+Read it as: each piece is cut into symbol ids for the characters that appear in
+a merge rule; a character in no rule cannot be merged, so it is a literal
+boundary whose output is the ordinary vocabulary/fallback lookup. The merge
+replay keeps a doubly-linked symbol list and a min-heap of candidates keyed
+`(rank, left, right)`: it pops the lowest rank (leftmost on a tie) and lazily
+discards entries whose endpoints died or whose pair changed. The last range is
+the step the id comes out of: `vocab.get(piece)` is the id, and a miss takes the
+`byte_fallback` arm. `ignore_merges` (set by the `llama-bpe` family and `lfm2`) **is** a
 whole-piece shortcut: a pre-split piece that is itself a vocabulary entry is
 emitted whole before the merge ranks (`llama-vocab.cpp:626-630`). For the
 engines with the flag off, the loop starts from single characters, exactly like
@@ -497,21 +499,24 @@ producing it — so a global shortcut would disagree with every reference. After
 vocab, and a piece that is not there falls back **one token per byte**
 (`byte_fallback`), which `Tokenizer::load` guarantees is possible by refusing a
 vocabulary that lacks any of the 256 byte tokens. The old tail mapped such a
-piece to id 0 (`unwrap_or(0)`) — see §3.4 for why that was a bug. Complexity is
-O(pieces²) per word with tiny constants; tokenization runs once per prompt, so
-it is not a hot path.
+piece to id 0 (`unwrap_or(0)`) — see §3.4 for why that was a bug. Since #1092
+the replay is O(L log L) in the symbol count of a piece and allocates no
+`String` per adjacent pair per round; the old O(L²) scan made one long
+pre-tokenizer piece — unpunctuated CJK, DNA, a long identifier — cost seconds
+before any prefill. Tokenization still runs once per prompt, but the quadratic
+term is gone.
 
 #### 3.2.4 Decode: ids → bytes → streamed text
 
 <!-- source: src/tokenizer.rs -->
 ```rust
-{{#include ../../src/tokenizer.rs:2755:2755}}
+{{#include ../../src/tokenizer.rs:2925:2925}}
 ...
-{{#include ../../src/tokenizer.rs:2821:2827}}
+{{#include ../../src/tokenizer.rs:2991:2997}}
 ...
-{{#include ../../src/tokenizer.rs:2829:2840}}
+{{#include ../../src/tokenizer.rs:2999:3010}}
 ...
-{{#include ../../src/tokenizer.rs:2842:2843}}
+{{#include ../../src/tokenizer.rs:3012:3013}}
 ```
 
 Two quiet robustness choices: out-of-range ids are skipped — a corrupted
