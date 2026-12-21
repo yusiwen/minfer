@@ -866,6 +866,65 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             );
         });
     }
+    // #1084: the four mode-1 tail-chunk pad40 instantiations. The widths are
+    // non-256 (896 = 14*64 = 7*128), so the launch selects PAD40TAIL=true;
+    // hd64 uses nh=14/nk=2 and hd128 uses nh=7/nk=1 (both 896-wide).
+    for (hd, nh, nk, layout, token) in [
+        (
+            64usize,
+            14usize,
+            2usize,
+            crate::cuda::KV_LAYOUT_F16,
+            "launch:fa_prefill_kv__f16_causal_hd64_pad40_tail",
+        ),
+        (
+            128usize,
+            7usize,
+            1usize,
+            crate::cuda::KV_LAYOUT_F16,
+            "launch:fa_prefill_kv__f16_causal_pad40_tail",
+        ),
+        (
+            64usize,
+            14usize,
+            2usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            "launch:fa_prefill_kv__q8_0_causal_hd64_pad40_tail",
+        ),
+        (
+            128usize,
+            7usize,
+            1usize,
+            crate::cuda::KV_LAYOUT_Q8_0,
+            "launch:fa_prefill_kv__q8_0_causal_pad40_tail",
+        ),
+    ] {
+        let row_bytes = if layout == crate::cuda::KV_LAYOUT_Q8_0 {
+            ((nk * hd) / 32) * 34
+        } else {
+            2 * nk * hd
+        };
+        go!(&[token], || unsafe {
+            launch_fa_prefill_kv_pad40(
+                ctx.cf(0),
+                ctx.p(1),
+                ctx.p(2),
+                ctx.f(3),
+                ctx.ci32(4),
+                CAUSAL,
+                nh as i32,
+                nk as i32,
+                hd as i32,
+                0.125,
+                2,
+                layout,
+                row_bytes,
+                ctx.mu(5),
+                ctx.mu(6),
+                st,
+            );
+        });
+    }
     for (hd, layout, token) in [
         (
             64usize,

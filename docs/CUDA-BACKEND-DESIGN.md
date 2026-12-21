@@ -691,11 +691,14 @@ keeps it; the following `attn_output` MatMul hits the `MmqCache` entry, removing
 [#1084](./cuda_optimization_steps/199-pad40-attn-output-tail-fusion.md) the epilogue also
 zero-fills the padded tail chunks `[nchunk, nchunk_pad)` for non-256 attention widths
 (e.g. Qwen2.5-0.5B hidden 896: 28 chunks padded to 32), matching the standalone prepass
-byte-for-byte. `fused_a_pad40` now unions the whole-256 window with a legacy-only tail window
-(strict direct/contiguous consumers, Q4_0/Q4_1/Q5_0/Q5_1, `in_dim == n_head*hd`, raw-NB gates on);
-tail nodes never enter `fused_a_pad40_skip`, so a global mode-2 request still runs them as mode 1
-(f32 output written), and the skip launcher keeps its whole-256 gate. Mixed/whole-256 K-quant and
-Q8_0 consumers are unchanged.
+byte-for-byte. That zero-fill lives in four new mode-1 `PAD40TAIL=true` instantiations
+(hd 64/128 × f16/q8_0), selected by the mode-1 launcher when `(n_head*hd) % 256 != 0`; the eight
+whole-256 instantiations emit no tail code and keep the #1081 SASS/register allocation exactly.
+`fused_a_pad40` now unions the whole-256 window with a legacy-only tail window (strict
+direct/contiguous consumers, Q4_0/Q4_1/Q5_0/Q5_1, `in_dim == n_head*hd`, raw-NB gates on); tail
+nodes never enter `fused_a_pad40_skip`, so a global mode-2 request still runs them as mode 1 (f32
+output written), and the skip launcher keeps its whole-256 gate. Mixed/whole-256 K-quant and Q8_0
+consumers are unchanged.
 
 Since [#1006](https://github.com/yusiwen/minfer/issues/1006), the same producers can also skip their
 f32 output write (record [181](./cuda_optimization_steps/181-q80-skip-f32.md)): `_nw` q8 kernels and

@@ -138,7 +138,7 @@ __device__ __forceinline__ void fa_stage_kv_async(
 // the supported models use — the same pair Metal's `prefill_flash_enabled`
 // accepts — and the launcher refuses anything else.
 template <bool CAUSAL, bool MAP, int LAYOUT, int HD, bool Q8OUT = false, bool SKIP_F32 = false,
-          bool PAD40OUT = false>
+          bool PAD40OUT = false, bool PAD40TAIL = false>
 __global__ void fa_prefill_kv(
     const float* __restrict__ q,
     const void* __restrict__ k,
@@ -158,6 +158,8 @@ __global__ void fa_prefill_kv(
     static_assert(!PAD40OUT || Q8OUT, "PAD40OUT requires the Q8OUT staging epilogue");
     static_assert(!PAD40OUT || (CAUSAL && !MAP),
                   "PAD40OUT is instantiated for the causal prefill only");
+    static_assert(!PAD40TAIL || (PAD40OUT && CAUSAL && !MAP && !SKIP_F32),
+                  "PAD40TAIL is the mode-1 tail-chunk prefill only");
     extern __shared__ __align__(256) uint8_t smem[];
     constexpr int hd = HD;
     constexpr int NOB = HD / 16; // O fragments: 4 at hd 64, 8 at hd 128
@@ -589,20 +591,15 @@ __global__ void fa_prefill_kv(
             // #1081: the K-quant/legacy counterpart of the #1005 q8 epilogue.
             // Every block covers one head's CH chunks for its 128-token tile;
             // the pad40_t plane is indexed in 64-token blocks ([ntb][nchunk_pad]
-            // [2048] qs + [256] packed d|ssum), so a tile spans up to two blocks
-            // and each block writes its head's chunk range into both. Rows past
-            // nt are zero-filled; rows past the last whole 64-token block are
-            // left alone (the standalone prepass never allocates them either).
-            // #1084: when nchunk_pad > nchunk (e.g. 0.5B 896 = 28 chunks padded
-            // to 32), the tail chunks belong to no head and are all-zero in the
-            // standalone plane. Each tail chunk is zeroed once, by the head
-            // `j % nh`, as contiguous uint4 writes of its per-block qs/sda
-            // regions (all-zero is swizzle-invariant). Whole-256 shapes have
-            // tail == 0 and skip this branch.
+            // [2048] qs + [256] packed d|ssum), so a tile spans two blocks and
+            // each block writes its head's chunk range into both. Rows past nt
+            // are zero-filled; rows past the last whole 64-token block are left
+            // alone (the standalone prepass never allocates them either). The
+            // whole-256 instantiations (PAD40TAIL=false) keep this #1081 shape
+            // exactly: nchunk_pad == nchunk and no tail chunks exist.
             const int nchunk = nh * HD / 32;
             const int nchunk_pad = (nchunk + 7) & ~7;
-            const int ntb = (nt + 63) >> 6;
-            const int t_limit = ntb << 6;
+            const int t_limit = ((nt + 63) >> 6) << 6;
             uint8_t* ysda = reinterpret_cast<uint8_t*>(ys);
             for (int task = tid; task < FA_TQ * CH; task += FA_NT) {
                 const int rr = task / CH;
@@ -659,29 +656,35 @@ __global__ void fa_prefill_kv(
                 *reinterpret_cast<uint32_t*>(ysda + sbase) =
                     (uint32_t)dbits | ((uint32_t)(uint16_t)ssum << 16);
             }
-            // #1084: zero the padded tail chunks [nchunk, nchunk_pad) for every
-            // allocated 64-token block of this tile. Tail chunk j belongs to
-            // head j % nh; clip tb to ntb so a partial last tile (nt = 20/130)
-            // never writes an unallocated block.
-            const int tail = nchunk_pad - nchunk;
-            if (tail > 0 && h < tail) {
-                const int my_tail = (tail - 1 - h) / nh + 1;
-                const int tb0 = tq0 >> 6;
-                const int ntb_tile = min(2, ntb - tb0);
-                for (int tbi = 0; tbi < ntb_tile; ++tbi) {
-                    const int tb = tb0 + tbi;
-                    for (int ti = 0; ti < my_tail; ++ti) {
-                        const int b = nchunk + h + ti * nh;
-                        const size_t qoff =
-                            ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ;
-                        const size_t soff =
-                            ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ;
-                        for (int w = tid; w < MMQ_A_QASZ / 16; w += FA_NT)
-                            *reinterpret_cast<uint4*>(yq + qoff + (size_t)w * 16) =
-                                make_uint4(0, 0, 0, 0);
-                        for (int w = tid; w < MMQ_A_SDASZ / 16; w += FA_NT)
-                            *reinterpret_cast<uint4*>(ysda + soff + (size_t)w * 16) =
-                                make_uint4(0, 0, 0, 0);
+            if constexpr (PAD40TAIL) {
+                // #1084: when nchunk_pad > nchunk (e.g. 0.5B 896 = 28 chunks
+                // padded to 32), the tail chunks belong to no head and are
+                // all-zero in the standalone plane. Each tail chunk is zeroed
+                // once, by the head `j % nh`, as contiguous uint4 writes of its
+                // per-block qs/sda regions (all-zero is swizzle-invariant).
+                // Clipping tb to ntb keeps a partial last tile (nt=20/130) from
+                // writing an unallocated block.
+                const int ntb = t_limit >> 6;
+                const int tail = nchunk_pad - nchunk;
+                if (tail > 0 && h < tail) {
+                    const int my_tail = (tail - 1 - h) / nh + 1;
+                    const int tb0 = tq0 >> 6;
+                    const int ntb_tile = min(2, ntb - tb0);
+                    for (int tbi = 0; tbi < ntb_tile; ++tbi) {
+                        const int tb = tb0 + tbi;
+                        for (int ti = 0; ti < my_tail; ++ti) {
+                            const int b = nchunk + h + ti * nh;
+                            const size_t qoff =
+                                ((size_t)tb * nchunk_pad + b) * MMQ_A_QASZ;
+                            const size_t soff =
+                                ((size_t)tb * nchunk_pad + b) * MMQ_A_SDASZ;
+                            for (int w = tid; w < MMQ_A_QASZ / 16; w += FA_NT)
+                                *reinterpret_cast<uint4*>(yq + qoff + (size_t)w * 16) =
+                                    make_uint4(0, 0, 0, 0);
+                            for (int w = tid; w < MMQ_A_SDASZ / 16; w += FA_NT)
+                                *reinterpret_cast<uint4*>(ysda + soff + (size_t)w * 16) =
+                                    make_uint4(0, 0, 0, 0);
+                        }
                     }
                 }
             }
@@ -824,6 +827,11 @@ static bool fa_optin_hd128(void) {
                       ",128,true," #SKIP ",true>",                                           \
                       (const void*)&fa_prefill_kv<C, M, L, 128, true, SKIP, true>,           \
                       (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
+#define FA_OPTIN_PAD40_TAIL(C, M, L)                                                         \
+    minfer_smem_optin("attr:fa_prefill_kv_pad40_tail",                                       \
+                      "fa_prefill_kv<" #C "," #M "," #L ",128,true,false,true,true>",        \
+                      (const void*)&fa_prefill_kv<C, M, L, 128, true, false, true, true>,    \
+                      (L == KV_LAYOUT_F16) ? smem_f16_out : smem_q8_out)
     bool ok = FA_OPTIN(true, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, false, KV_LAYOUT_F16);
     ok = ok && FA_OPTIN(false, true, KV_LAYOUT_F16);
@@ -838,10 +846,13 @@ static bool fa_optin_hd128(void) {
     ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_Q8_0, false);
     ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_F16, true);
     ok = ok && FA_OPTIN_PAD40(true, false, KV_LAYOUT_Q8_0, true);
+    ok = ok && FA_OPTIN_PAD40_TAIL(true, false, KV_LAYOUT_F16);
+    ok = ok && FA_OPTIN_PAD40_TAIL(true, false, KV_LAYOUT_Q8_0);
 #undef FA_OPTIN
 #undef FA_OPTIN_Q8
 #undef FA_OPTIN_Q8_SKIP
 #undef FA_OPTIN_PAD40
+#undef FA_OPTIN_PAD40_TAIL
     return ok;
 }
 
@@ -1113,10 +1124,12 @@ int launch_fa_prefill_kv_q8_skip(
 // epilogue is the record-174 q8_0 `Q8OUT` machinery with a different store
 // layout: one 64-token block of swizzled qs + packed d|ssum per pair of
 // 128-token tile halves, matching quantize_q8_0_pad40_t and the raw-NB
-// consumer's MmqCache lookup. Mode 1 accepts any whole-32 attention width: the
-// epilogue zero-fills the padded tail chunks `[nchunk, nchunk_pad)` so non-256
-// widths (e.g. 0.5B 896) match the standalone prepass byte-for-byte. The skip
-// launcher below keeps its whole-256 gate (tail widths never request skip).
+// consumer's MmqCache lookup. Mode 1 accepts any whole-32 attention width:
+// whole-256 widths launch the #1081 `PAD40TAIL=false` instantiation unchanged,
+// while non-256 widths (e.g. 0.5B 896) launch `PAD40TAIL=true`, whose epilogue
+// zero-fills the padded tail chunks `[nchunk, nchunk_pad)` so the plane matches
+// the standalone prepass byte-for-byte. The skip launcher below keeps its
+// whole-256 gate (tail widths never request skip).
 int launch_fa_prefill_kv_pad40(
     const float* q, const void* k, const void* v, float* o,
     const int* bound, int mode, int nh, int nk, int hd, float scale, int nt,
@@ -1147,7 +1160,51 @@ int launch_fa_prefill_kv_pad40(
     }
     dim3 grid((nt + FA_TQ - 1) / FA_TQ, nh, 1);
     bool launched = false;
-    if (layout == KV_LAYOUT_F16) {
+    const bool tail = (long long)nh * hd % 256 != 0;
+    if (tail) {
+        // #1084: non-256 attention widths own padded tail chunks; keep their
+        // zero-fill in the PAD40TAIL=true instances so the whole-256 kernels
+        // keep the #1081 code shape and register count.
+        if (layout == KV_LAYOUT_F16) {
+            if (hd == 64) {
+                minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_pad40_tail",
+                                      "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,false,true,true>");
+                fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, false, true, true><<<grid,
+                    minfer_launch_block("launch:fa_prefill_kv__f16_causal_hd64_pad40_tail", FA_NT),
+                    smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                    yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+                launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_hd64_pad40_tail",
+                                                "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,false,true,true>");
+            } else {
+                minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_pad40_tail",
+                                      "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,false,true,true>");
+                fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, false, true, true><<<grid,
+                    minfer_launch_block("launch:fa_prefill_kv__f16_causal_pad40_tail", FA_NT),
+                    smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                    yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+                launched = minfer_launch_ok_opt("launch:fa_prefill_kv__f16_causal_pad40_tail",
+                                                "fa_prefill_kv<true,false,KV_LAYOUT_F16,128,true,false,true,true>");
+            }
+        } else if (hd == 64) {
+            minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_hd64_pad40_tail",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,false,true,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, false, true, true><<<grid,
+                minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_hd64_pad40_tail", FA_NT),
+                smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_hd64_pad40_tail",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,64,true,false,true,true>");
+        } else {
+            minfer_launch_prelude("launch:fa_prefill_kv__q8_0_causal_pad40_tail",
+                                  "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,false,true,true>");
+            fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, false, true, true><<<grid,
+                minfer_launch_block("launch:fa_prefill_kv__q8_0_causal_pad40_tail", FA_NT),
+                smem, stream>>>(q, k, v, o, bound, nh, nk, scale, nt, row_bytes,
+                                yqs, reinterpret_cast<uint32_t*>(ysda), 0, 0);
+            launched = minfer_launch_ok_opt("launch:fa_prefill_kv__q8_0_causal_pad40_tail",
+                                            "fa_prefill_kv<true,false,KV_LAYOUT_Q8_0,128,true,false,true,true>");
+        }
+    } else if (layout == KV_LAYOUT_F16) {
         if (hd == 64) {
             minfer_launch_prelude("launch:fa_prefill_kv__f16_causal_hd64_pad40",
                                   "fa_prefill_kv<true,false,KV_LAYOUT_F16,64,true,false,true>");
@@ -1306,6 +1363,11 @@ extern "C" void minfer_prewarm_attention_prefill_kernels(void) {
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, true, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, true, true>));
     MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, true, true>));
+    // #1084: the four mode-1 tail-chunk instantiations (hd 64/128 x f16/q8_0).
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 64, true, false, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_F16, 128, true, false, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 64, true, false, true, true>));
+    MINFER_PREWARM_ONE(a, (fa_prefill_kv<true, false, KV_LAYOUT_Q8_0, 128, true, false, true, true>));
     // #858: the once-per-layer packed staging pass.
     MINFER_PREWARM_ONE(a, (dequant_kv_q8_0_f16));
     // #865: every hd-128 instantiation is now above the 48 KiB default dynamic-smem
