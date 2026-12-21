@@ -13,6 +13,15 @@
 > proves the fused `pad40_t` plane byte-identical to the standalone kernel for
 > hd 64/128 and nt 20/64/65/130/200. A2000 Q5_1 reaches **0.9963× llama**
 > (from 0.9690×); Q5_K_M reaches **1.0195×**.
+>
+> **Update 2026-12-21 (#1084, record [199](./199-pad40-attn-output-tail-fusion.md))**:
+> non-256 attention widths (0.5B 896) now fuse too. A separate `PAD40TAIL`
+> template zero-fills the padded tail chunks so the whole-256 `PAD40OUT` SASS
+> stays byte-identical to this record; pure-legacy 0.5B
+> `quantize_q8_0_pad40_t` drops **48 → 0** over two passes (mixed HF
+> Q4_K_M/Q5_K_M keep **72 → 24** from their mixed q/k groups). GB10 0.5B Q4_0
+> +1.59 %, A2000 Q4_0 +1.27 %, whole-256 controls 0.998–1.008×. The 56 → 0
+> and 0.6B measurements above stay the historical record.
 
 ## 1. Fixture, baselines and pre-registered bars
 

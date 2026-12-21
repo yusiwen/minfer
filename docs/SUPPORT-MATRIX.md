@@ -167,6 +167,19 @@ Q4_0 +2.67 %, Q4_1 +2.79 %, Q8_0 +0.08 %; GB10 Q5_K_M **+3.46 %**, Q4_0
 **+4.05 %**, Q5_0 +3.32 %, Q4_1 +3.57 %, Q4_K_M +3.98 %, Q6_K +4.16 %, Q5_1
 +2.15 %, Q8_0 +0.43 %. All bars pass and identities are identical; non-256
 attention widths (0.5B 896) keep the standalone prepass (#1084).
+[#1084](https://github.com/yusiwen/minfer/issues/1084) (record 199) extends the
+same epilogue to non-256 attention widths: a separate `PAD40TAIL` template
+zero-fills the padded tail chunks so Qwen2.5-0.5B (hidden 896) can fuse its
+legacy raw-NB `attn_output` mode 1, while the whole-256 `PAD40OUT` kernels keep
+byte-identical SASS and mode-2 skip. Pure-legacy 0.5B Q4_0/Q5_0/Q5_1 drop
+`quantize_q8_0_pad40_t` **48 → 0** launches; the mixed HF Q4_K_M/Q5_K_M files
+drop **72 → 24** (their 12 Q8_0 `attn_v` layers keep a q/k prepass). GB10 0.5B:
+Q4_0 **+1.59 %**, Q5_0 +1.57 %, f6 Q5_1 +1.64 %, Q4_K_M +1.82 %, Q5_K_M
++1.45 %; A2000: Q4_0 **+1.27 %**, Q5_0 +1.22 %, f6 Q5_1 +1.44 %, Q4_K_M
++1.28 %, Q5_K_M +1.21 %. All pre-registered bars pass; whole-256 controls
+0.998–1.008×, identities, SASS identity and tests green. The Q5_1 cell uses the
+F6 pure reference (tied embedding) because the official HF repository has no
+Q5_1 file; non-256 Q8_0 attention output remains on its own path.
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
 weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell
