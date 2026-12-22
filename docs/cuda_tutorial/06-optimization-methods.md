@@ -408,7 +408,7 @@ counted the difference.
   counts before/after (launches deleted are the point), then the A/B gate:
   `MINFER_NO_FUSE_QKV=1` / `MINFER_NO_FUSE_FFN=1` flip the same binary to the
   unfused topology (they are part of the graph-reuse identity — the rebuild is
-  forced for you; `try_reuse` (`src/graph/cache.rs:69`).
+  forced for you; `try_reuse` (`src/graph/cache.rs:80`).
 
 ### 3.7 CUDA Graph launch amortization (`MINFER_NO_CUDA_GRAPH=1`)
 

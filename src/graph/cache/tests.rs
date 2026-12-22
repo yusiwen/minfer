@@ -120,6 +120,14 @@ fn switching_between_cached_graphs_re_maps_instead_of_rebuilding() {
         seen[1].1, seen[3].1,
         "graph B maps to the same slots every time"
     );
+    // #1100: each of those four switches re-mapped once. A hit on the graph that is
+    // already current (p2, after the loop) must not re-map: doing so would re-run
+    // `alloc_graph` → `alloc_in_pool` → `memory_budget` → `cudaMemGetInfo` per node
+    // on every decode step.
+    assert_eq!(cache.remaps(), 4, "four switches, four re-maps");
+    assert!(cache.try_reuse(&p2).unwrap());
+    assert_eq!(cache.remaps(), 4, "a current-graph hit must not re-map");
+    assert_eq!(cache.stats(), (2, 5), "one more reuse, no build or re-map");
 }
 
 #[test]
