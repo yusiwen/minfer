@@ -206,7 +206,7 @@ Chapters in §2 follow this table row by row.
 
 > **Historical snapshot (2026-09 campaign).** Current defaults measured on
 > 2026-12-22 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
-> [record 203](./cuda_optimization_steps/203-readme-performance-refresh.md) (the README Performance source);
+> [record 204](./cuda_optimization_steps/204-qwen3-readme-performance.md) (the README Performance source; the six-row window is record 203);
 > the per-step remap regression that sat between the two is record 202 (#1100).
 
 llama.cpp reference: llama-bench @ `ca3d5a3e1` (upstream build), 8 threads,

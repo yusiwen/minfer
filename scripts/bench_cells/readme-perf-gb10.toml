@@ -1,6 +1,6 @@
-# README Performance refresh — DGX Spark GB10, CUDA default path.
+# README Performance refresh — DGX Spark GB10, CUDA default path (Qwen2.5 + Qwen3).
 #
-# Protocol (record 203):
+# Protocol (record 204):
 #   - one binary for every minfer arm: current master at the record's commit
 #     (includes the #1100 remap fix), built with Rust 1.97.1 + CUDA 13.0
 #     (`cargo build --release --features cuda`);
@@ -14,20 +14,20 @@
 #
 # Run from the repository root:
 #   python3 scripts/bench_matrix.py preflight \
-#     --config scripts/bench_cells/readme-perf-gb10.toml --out /tmp/bench-readme-fix \
+#     --config scripts/bench_cells/readme-perf-gb10.toml --out /tmp/bench-readme-qwen3 \
 #     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
 #     --models-root ~/.cache/minfer/models/hf/Qwen \
 #     --binary llama=/tmp/llama-ca3d5a3e1/build/bin/llama-bench \
 #     --cuda-home /usr/local/cuda-13.0
 #   python3 scripts/bench_matrix.py run \
-#     --config scripts/bench_cells/readme-perf-gb10.toml --out /tmp/bench-readme-fix \
+#     --config scripts/bench_cells/readme-perf-gb10.toml --out /tmp/bench-readme-qwen3 \
 #     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
 #     --models-root ~/.cache/minfer/models/hf/Qwen \
 #     --binary llama=/tmp/llama-ca3d5a3e1/build/bin/llama-bench \
 #     --cuda-home /usr/local/cuda-13.0
 #
 # Memory accounting is measured separately from the server metrics surface
-# (`minfer_memory_weights_bytes` after one request); see record 203 and
+# (`minfer_memory_weights_bytes` after one request); see record 204 and
 # `docs/MEMORY-POLICY-DESIGN.md` §1.1 for the plane classes it includes.
 
 [run]
@@ -79,6 +79,19 @@ parts = [
   { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00002-of-00003.gguf", sha256 = "76381062629fd77990317093fbcd7ac3e5883520ecc55bfd21ceb7114ae2cd4b" },
   { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00003-of-00003.gguf", sha256 = "56d56b6972c706341bd3fac4c9b64a9c91d18f0ede448213344d35ce57ed9ade" },
 ]
+
+
+# Qwen3-0.6B rows (record 204): Q8_0 is the canonical cross-architecture parity
+# model; Q4_K_M is the common K-quant mix. Both files are pinned in earlier
+# fixtures (1022-regression-gb10.toml, 1084-gb10.toml).
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen3-0.6b-q4_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_k_m.gguf"
+sha256 = "b172ec24bfbc98eb63b89afc4935071eb46b23a9c83238080f9054beb33cfa0f"
 
 
 # --- prefill: pp2048 (minfer -n 0; llama-bench -p 2048 -n 0) ---
@@ -342,6 +355,103 @@ MINFER_CACHE_TYPE = "f16"
 [[cell]]
 name = "gb10-14b-q4km-tg128"
 model = "qwen2.5-14b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+# --- Qwen3-0.6B rows (record 204): same pp2048/tg128 protocol ---
+
+[[cell]]
+name = "gb10-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-06b-q4km-pp2048"
+model = "qwen3-0.6b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-06b-q4km-tg128"
+model = "qwen3-0.6b-q4_k_m"
 mode = "decode"
 pp = 0
 minfer_n = 128

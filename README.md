@@ -34,7 +34,7 @@
 - **Self-contained BPE tokenizer** — from GGUF metadata, no tiktoken; special-token templates match llama.cpp exactly
 - **CPU: AVX2 / NEON+SDOT** — all 8 quant dots SIMD'd on NEON+SDOT, 5 of 8 on AVX2 (Q4_0, Q8_0, Q4_K/Q5_K/Q6_K) + persistent thread pool
 - **GPU: Metal** — fused flash attention, simdgroup GEMM, precompiled `.metallib`, f16 KV cache
-- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,128 tok/s @7B q4_K_M prefill (pp2048) = 1.195× llama.cpp**, 53.2 tok/s decode (1.139×); CUDA Graph capture, flash attention, memory/speed opt-out gates
+- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,099 tok/s @7B q4_K_M prefill (pp2048) = 1.194× llama.cpp**, 53.0 tok/s decode (1.137×); Qwen2.5 and Qwen3 rows below; CUDA Graph capture, flash attention, memory/speed opt-out gates
 - **Qwen2 / Qwen3 / Llama 3.x** — GQA, SwiGLU, RoPE, RMSNorm; Qwen3 decoupled head dim + per-head Q/K norm; Llama 3.x tied lm_head, no attention bias and its own stop set
 - **Model download** — Hugging Face Hub / Ollama, resumable
 - **Multi-turn conversation CLI** (`--cnv`) — incremental prefill, session persistence
@@ -144,26 +144,32 @@ generation), decode is `tg128` from an empty KV context; medians of 3 reps × 5
 strict alternating rounds. `Weights+planes` is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
 activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).
-Raw medians, ranges and commands: [record 203](docs/cuda_optimization_steps/203-readme-performance-refresh.md).
+Raw medians, ranges and commands: [record 204](docs/cuda_optimization_steps/204-qwen3-readme-performance.md)
+(the six-row Qwen2.5 window is [record 203](docs/cuda_optimization_steps/203-readme-performance-refresh.md)).
 
 | Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
 |-------|------------------|--------------|----------------|-----------------|----------------|
-| Qwen2.5-0.5B-Instruct Q4_K_M | 31,284 tok/s | 1.115× (llama 28,054) | 339.6 tok/s | 0.883× (llama 384.4) | 0.90 GiB |
-| Qwen2.5-7B-Instruct Q4_K_M | **4,128 tok/s** | **1.195×** (llama 3,455) | **53.2 tok/s** | **1.139×** (llama 46.8) | 8.91 GiB |
-| Qwen2.5-7B-Instruct Q5_K_M | 3,722 tok/s | 1.104× (llama 3,371) | 35.4 tok/s | 0.867× (llama 40.8) | 8.23 GiB |
-| Qwen2.5-7B-Instruct Q4_0 | 4,014 tok/s | 1.056× (llama 3,802) | 57.0 tok/s | 1.048× (llama 54.4) | 5.44 GiB |
-| Qwen2.5-7B-Instruct Q8_0 | 4,118 tok/s | 1.101× (llama 3,740) | 30.1 tok/s | 0.982× (llama 30.6) | 26.17 GiB |
-| Qwen2.5-14B-Instruct Q4_K_M | **2,059 tok/s** | **1.207×** (llama 1,706) | **25.5 tok/s** | **1.065×** (llama 23.9) | 20.37 GiB |
+| Qwen2.5-0.5B-Instruct Q4_K_M | 31,210 tok/s | 1.112× (llama 28,062) | 338.9 tok/s | 0.882× (llama 384.4) | 0.90 GiB |
+| Qwen3-0.6B Q8_0 | 27,690 tok/s | 1.224× (llama 22,625) | 253.7 tok/s | 0.891× (llama 284.8) | 1.86 GiB |
+| Qwen3-0.6B Q4_K_M | 28,843 tok/s | 1.312× (llama 21,990) | 273.4 tok/s | 0.764× (llama 357.8) | 1.00 GiB |
+| Qwen2.5-7B-Instruct Q4_K_M | **4,099 tok/s** | **1.194×** (llama 3,432) | **53.0 tok/s** | **1.137×** (llama 46.6) | 8.91 GiB |
+| Qwen2.5-7B-Instruct Q5_K_M | 3,708 tok/s | 1.104× (llama 3,360) | 35.2 tok/s | 0.867× (llama 40.6) | 8.23 GiB |
+| Qwen2.5-7B-Instruct Q4_0 | 3,996 tok/s | 1.055× (llama 3,788) | 56.7 tok/s | 1.047× (llama 54.2) | 5.44 GiB |
+| Qwen2.5-7B-Instruct Q8_0 | 4,101 tok/s | 1.104× (llama 3,716) | 30.1 tok/s | 0.986× (llama 30.5) | 26.17 GiB |
+| Qwen2.5-14B-Instruct Q4_K_M | **2,044 tok/s** | **1.205×** (llama 1,696) | **25.3 tok/s** | **1.066×** (llama 23.8) | 20.37 GiB |
 
-![minfer vs llama.cpp on Qwen2.5 (NVIDIA GB10): prefill pp2048 is 1.06–1.21× and decode tg128 is 0.87–1.14× across the six measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
+![minfer vs llama.cpp on Qwen2.5 and Qwen3 (NVIDIA GB10): prefill pp2048 is 1.05–1.31× and decode tg128 is 0.76–1.14× across the eight measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
 
 *Median throughput ÷ llama.cpp (`ca3d5a3e1`) in the same window; 1.00× = parity. Absolute tok/s and resident weights+planes are in the table above.*
 
-Prefill is ahead of llama.cpp on every row (**1.056–1.207×**). Decode is ahead on
-7B Q4_K_M (**1.139×**), 7B Q4_0 (**1.048×**) and 14B Q4_K_M (**1.065×**), at
-parity on 7B Q8_0 (0.982×), and behind on 0.5B Q4_K_M (0.883×) and 7B Q5_K_M
-(0.867×). The earlier pp3314 protocol measured 7B Q4_K_M at ~3,581 tok/s / 1.080×
-(the 8.1×-from-441-tok/s r-series campaign, [CUDA_OPTIMIZATION.md](docs/CUDA_OPTIMIZATION.md) §1.1);
+Prefill is ahead of llama.cpp on every row (**1.055–1.312×**). Decode is ahead on
+7B Q4_K_M (**1.137×**), 7B Q4_0 (**1.047×**) and 14B Q4_K_M (**1.066×**), at
+parity on 7B Q8_0 (0.986×), and behind on 0.5B Q4_K_M (0.882×), 7B Q5_K_M
+(0.867×), Qwen3-0.6B Q8_0 (0.891×) and Qwen3-0.6B Q4_K_M (0.764×). The Qwen3-0.6B
+rows exercise Qwen3's per-head Q/K norm and decoupled head geometry; prefill is
+1.224× (Q8_0) / 1.312× (Q4_K_M) ahead while decode is below llama.cpp. The earlier
+pp3314 protocol measured 7B Q4_K_M at ~3,581 tok/s / 1.080× (the
+8.1×-from-441-tok/s r-series campaign, [CUDA_OPTIMIZATION.md](docs/CUDA_OPTIMIZATION.md) §1.1);
 long-context decode from that campaign (7B @1.6K 1.052×, 14B @3.3K 0.950×) is in
 [record 76](docs/cuda_optimization_steps/76-d4-4-dpl-q6k-final.md) and was not
 re-measured here.
@@ -175,9 +181,10 @@ planes, `MINFER_NO_Q80_P32=1` opt-out) + split-KV attention + fused-QKV kernels;
 planes are pre-expansion/scale copies with a raw fallback and a budget gate —
 per-class sizes and opt-outs are in [MEMORY-POLICY-DESIGN.md §1.1](docs/MEMORY-POLICY-DESIGN.md);
 `MINFER_MMQ_Q6K_EXP=0` drops the q6_K `W_exp`/`W_dsc` planes and
-`MINFER_MMQ_Q4K_DSC=0` drops the q4_K `W_dsc` plane. Q8_0's weights+planes total
-(26.17 GiB) is mostly its p32 + pad48 planes. Speculative decoding (0.5B draft,
-adaptive depth; campaign records [94](docs/cuda_optimization_steps/94-greedy-identity-and-d8-crossing.md),
+`MINFER_MMQ_Q4K_DSC=0` drops the q4_K `W_dsc` plane. Q8_0's weights+planes totals
+(26.17 GiB for 7B, 1.86 GiB for Qwen3-0.6B) are mostly their p32 + pad48 planes.
+Speculative decoding (0.5B draft, adaptive depth; campaign records
+[94](docs/cuda_optimization_steps/94-greedy-identity-and-d8-crossing.md),
 [101](docs/cuda_optimization_steps/101-steady-state-method.md),
 [104](docs/cuda_optimization_steps/104-q80-p32-split-plane.md)) measured
 35.9/44.8 tok/s on 14B (prose/code) and 79.0 tok/s on 7B Q8_0; it is not part of
