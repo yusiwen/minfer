@@ -11,13 +11,13 @@
 > stop gates `special.is_stop` (`src/models/mod.rs:350`) and
 > `sampler::match_stop_suffix` (`src/sampler.rs:120`)); the cached forward
 > `src/models/qwen2/graph.rs::forward_cached` (:469); the reuse decision
-> `src/graph/cache.rs::try_reuse` (:69); the params `src/graph/params.rs`
+> `src/graph/cache.rs::try_reuse` (:80); the params `src/graph/params.rs`
 > (`GraphParams` :88); the allocator's persistent KV regions `src/graph/alloc.rs`
 > (`alloc_graph` :513, `ensure_kv` :1003); the per-step execution
 > `BackendScheduler::execute` (:137); and the multi-turn session
 > `src/conversation.rs` (`user_turn` :803, `generate_assistant_with_logits`
 > :1379). The CLI's own half is the call and the presentation:
-> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `e09e232`
+> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `1f20e3512ef5cadf60fe80dff4f9c128228f9f10`
 > (2026-12-18).
 
 ## 1. Background — where this stage sits
