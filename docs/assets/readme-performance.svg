@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" width="900" height="520" role="img" aria-label="minfer versus llama.cpp on Qwen2.5 on NVIDIA GB10, throughput ratio (minfer divided by llama.cpp; 1.00x is parity). Prefill pp2048: Qwen2.5-0.5B Q4_K_M 1.115x, Qwen2.5-7B Q4_K_M 1.195x, Qwen2.5-7B Q5_K_M 1.104x, Qwen2.5-7B Q4_0 1.056x, Qwen2.5-7B Q8_0 1.101x, Qwen2.5-14B Q4_K_M 1.207x. Decode tg128: Qwen2.5-0.5B Q4_K_M 0.883x, Qwen2.5-7B Q4_K_M 1.139x, Qwen2.5-7B Q5_K_M 0.867x, Qwen2.5-7B Q4_0 1.048x, Qwen2.5-7B Q8_0 0.982x, Qwen2.5-14B Q4_K_M 1.065x. Absolute tok/s and resident weights plus planes are in the README table below.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 602" width="900" height="602" role="img" aria-label="minfer versus llama.cpp on Qwen2.5 and Qwen3 on NVIDIA GB10, throughput ratio (minfer divided by llama.cpp; 1.00x is parity). Prefill pp2048: Qwen2.5-0.5B Q4_K_M 1.112x, Qwen3-0.6B Q8_0 1.224x, Qwen3-0.6B Q4_K_M 1.312x, Qwen2.5-7B Q4_K_M 1.194x, Qwen2.5-7B Q5_K_M 1.104x, Qwen2.5-7B Q4_0 1.055x, Qwen2.5-7B Q8_0 1.104x, Qwen2.5-14B Q4_K_M 1.205x. Decode tg128: Qwen2.5-0.5B Q4_K_M 0.882x, Qwen3-0.6B Q8_0 0.891x, Qwen3-0.6B Q4_K_M 0.764x, Qwen2.5-7B Q4_K_M 1.137x, Qwen2.5-7B Q5_K_M 0.867x, Qwen2.5-7B Q4_0 1.047x, Qwen2.5-7B Q8_0 0.986x, Qwen2.5-14B Q4_K_M 1.066x. Absolute tok/s and resident weights plus planes are in the README table below.">
   <!-- Self-contained for README: GitHub strips inline SVG and CSS custom properties do not cross an <img> boundary, so the two colour modes are literal colours behind prefers-color-scheme (same convention as docs/assets/architecture.svg). -->
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -41,8 +41,8 @@
       .foot { fill: #8b949e; }
     }
   </style>
-  <rect class="bg" x="0.5" y="0.5" width="899" height="519" rx="14"/>
-  <text class="title" x="28" y="35">minfer vs llama.cpp on Qwen2.5 — NVIDIA GB10</text>
+  <rect class="bg" x="0.5" y="0.5" width="899" height="601" rx="14"/>
+  <text class="title" x="28" y="35">minfer vs llama.cpp on Qwen2.5 + Qwen3 — NVIDIA GB10</text>
   <text class="sub" x="28" y="57">Default CUDA path · f16 KV · n_ctx 4096 · median of 5 alternating rounds × 3 reps · llama.cpp ca3d5a3e1</text>
   <circle class="dot-a" cx="34" cy="81" r="4.5"/>
   <text class="legend" x="44" y="85">minfer ahead of llama.cpp</text>
@@ -54,75 +54,85 @@
   <line class="rule" x1="28" y1="96" x2="872" y2="96"/>
   <text class="panel" x="245" y="121">Prefill pp2048</text>
   <text class="panel-sub" x="245" y="137">minfer ÷ llama.cpp (1.00 = parity)</text>
-  <line class="grid" x1="263.0" y1="166" x2="263.0" y2="454"/>
-  <text class="tick" x="263.0" y="160" text-anchor="middle">0.95</text>
-  <line class="grid" x1="307.8" y1="166" x2="307.8" y2="454"/>
-  <text class="tick" x="307.8" y="160" text-anchor="middle">1.00</text>
-  <line class="grid" x1="352.7" y1="166" x2="352.7" y2="454"/>
-  <text class="tick" x="352.7" y="160" text-anchor="middle">1.05</text>
-  <line class="grid" x1="397.5" y1="166" x2="397.5" y2="454"/>
-  <text class="tick" x="397.5" y="160" text-anchor="middle">1.10</text>
-  <line class="grid" x1="442.3" y1="166" x2="442.3" y2="454"/>
-  <text class="tick" x="442.3" y="160" text-anchor="middle">1.15</text>
-  <line class="grid" x1="487.2" y1="166" x2="487.2" y2="454"/>
-  <text class="tick" x="487.2" y="160" text-anchor="middle">1.20</text>
-  <line class="grid" x1="532.0" y1="166" x2="532.0" y2="454"/>
-  <text class="tick" x="532.0" y="160" text-anchor="middle">1.25</text>
-  <line class="parity" x1="307.8" y1="162" x2="307.8" y2="454"/>
-  <line class="stem-a" x1="307.8" y1="188" x2="411.1" y2="188"/>
-  <circle class="dot-a" cx="411.1" cy="188" r="5.5"/>
-  <text class="val-a" x="411.1" y="177" text-anchor="middle">1.115×</text>
-  <line class="stem-a" x1="307.8" y1="238" x2="482.4" y2="238"/>
-  <circle class="dot-a" cx="482.4" cy="238" r="5.5"/>
-  <text class="val-a" x="482.4" y="227" text-anchor="middle">1.195×</text>
-  <line class="stem-a" x1="307.8" y1="288" x2="401.2" y2="288"/>
-  <circle class="dot-a" cx="401.2" cy="288" r="5.5"/>
-  <text class="val-a" x="401.2" y="277" text-anchor="middle">1.104×</text>
-  <line class="stem-a" x1="307.8" y1="338" x2="357.7" y2="338"/>
-  <circle class="dot-a" cx="357.7" cy="338" r="5.5"/>
-  <text class="val-a" x="357.7" y="327" text-anchor="middle">1.056×</text>
-  <line class="stem-a" x1="307.8" y1="388" x2="398.4" y2="388"/>
-  <circle class="dot-a" cx="398.4" cy="388" r="5.5"/>
-  <text class="val-a" x="398.4" y="377" text-anchor="middle">1.101×</text>
-  <line class="stem-a" x1="307.8" y1="438" x2="493.1" y2="438"/>
-  <circle class="dot-a" cx="493.1" cy="438" r="5.5"/>
-  <text class="val-a" x="493.1" y="427" text-anchor="middle">1.207×</text>
+  <line class="grid" x1="296.6" y1="166" x2="296.6" y2="530"/>
+  <text class="tick" x="296.6" y="160" text-anchor="middle">1.00</text>
+  <line class="grid" x1="363.9" y1="166" x2="363.9" y2="530"/>
+  <text class="tick" x="363.9" y="160" text-anchor="middle">1.10</text>
+  <line class="grid" x1="431.1" y1="166" x2="431.1" y2="530"/>
+  <text class="tick" x="431.1" y="160" text-anchor="middle">1.20</text>
+  <line class="grid" x1="498.4" y1="166" x2="498.4" y2="530"/>
+  <text class="tick" x="498.4" y="160" text-anchor="middle">1.30</text>
+  <line class="parity" x1="296.6" y1="162" x2="296.6" y2="532"/>
+  <line class="stem-a" x1="296.6" y1="182" x2="372.1" y2="182"/>
+  <circle class="dot-a" cx="372.1" cy="182" r="5.5"/>
+  <text class="val-a" x="372.1" y="171" text-anchor="middle">1.112×</text>
+  <line class="stem-a" x1="296.6" y1="228" x2="447.2" y2="228"/>
+  <circle class="dot-a" cx="447.2" cy="228" r="5.5"/>
+  <text class="val-a" x="447.2" y="217" text-anchor="middle">1.224×</text>
+  <line class="stem-a" x1="296.6" y1="274" x2="506.2" y2="274"/>
+  <circle class="dot-a" cx="506.2" cy="274" r="5.5"/>
+  <text class="val-a" x="506.2" y="263" text-anchor="middle">1.312×</text>
+  <line class="stem-a" x1="296.6" y1="320" x2="427.3" y2="320"/>
+  <circle class="dot-a" cx="427.3" cy="320" r="5.5"/>
+  <text class="val-a" x="427.3" y="309" text-anchor="middle">1.194×</text>
+  <line class="stem-a" x1="296.6" y1="366" x2="366.3" y2="366"/>
+  <circle class="dot-a" cx="366.3" cy="366" r="5.5"/>
+  <text class="val-a" x="366.3" y="355" text-anchor="middle">1.104×</text>
+  <line class="stem-a" x1="296.6" y1="412" x2="333.6" y2="412"/>
+  <circle class="dot-a" cx="333.6" cy="412" r="5.5"/>
+  <text class="val-a" x="333.6" y="401" text-anchor="middle">1.055×</text>
+  <line class="stem-a" x1="296.6" y1="458" x2="366.4" y2="458"/>
+  <circle class="dot-a" cx="366.4" cy="458" r="5.5"/>
+  <text class="val-a" x="366.4" y="447" text-anchor="middle">1.104×</text>
+  <line class="stem-a" x1="296.6" y1="504" x2="434.7" y2="504"/>
+  <circle class="dot-a" cx="434.7" cy="504" r="5.5"/>
+  <text class="val-a" x="434.7" y="493" text-anchor="middle">1.205×</text>
   <text class="panel" x="610" y="121">Decode tg128</text>
   <text class="panel-sub" x="610" y="137">minfer ÷ llama.cpp (1.00 = parity)</text>
-  <line class="grid" x1="628.0" y1="166" x2="628.0" y2="454"/>
-  <text class="tick" x="628.0" y="160" text-anchor="middle">0.80</text>
-  <line class="grid" x1="696.3" y1="166" x2="696.3" y2="454"/>
-  <text class="tick" x="696.3" y="160" text-anchor="middle">0.90</text>
-  <line class="grid" x1="764.6" y1="166" x2="764.6" y2="454"/>
-  <text class="tick" x="764.6" y="160" text-anchor="middle">1.00</text>
-  <line class="grid" x1="832.9" y1="166" x2="832.9" y2="454"/>
-  <text class="tick" x="832.9" y="160" text-anchor="middle">1.10</text>
-  <line class="parity" x1="764.6" y1="162" x2="764.6" y2="454"/>
-  <line class="stem-b" x1="764.6" y1="188" x2="685.0" y2="188"/>
-  <circle class="dot-b" cx="685.0" cy="188" r="5.5"/>
-  <text class="val-b" x="685.0" y="177" text-anchor="middle">0.883×</text>
-  <line class="stem-a" x1="764.6" y1="238" x2="859.2" y2="238"/>
-  <circle class="dot-a" cx="859.2" cy="238" r="5.5"/>
-  <text class="val-a" x="859.2" y="227" text-anchor="middle">1.139×</text>
-  <line class="stem-b" x1="764.6" y1="288" x2="673.8" y2="288"/>
-  <circle class="dot-b" cx="673.8" cy="288" r="5.5"/>
-  <text class="val-b" x="673.8" y="277" text-anchor="middle">0.867×</text>
-  <line class="stem-a" x1="764.6" y1="338" x2="797.2" y2="338"/>
-  <circle class="dot-a" cx="797.2" cy="338" r="5.5"/>
-  <text class="val-a" x="797.2" y="327" text-anchor="middle">1.048×</text>
-  <line class="stem-b" x1="764.6" y1="388" x2="752.1" y2="388"/>
-  <circle class="dot-b" cx="752.1" cy="388" r="5.5"/>
-  <text class="val-b" x="752.1" y="377" text-anchor="middle">0.982×</text>
-  <line class="stem-a" x1="764.6" y1="438" x2="809.1" y2="438"/>
-  <circle class="dot-a" cx="809.1" cy="438" r="5.5"/>
-  <text class="val-a" x="809.1" y="427" text-anchor="middle">1.065×</text>
-  <text class="row" x="28" y="192">Qwen2.5-0.5B Q4_K_M</text>
-  <text class="row" x="28" y="242">Qwen2.5-7B Q4_K_M</text>
-  <text class="row" x="28" y="292">Qwen2.5-7B Q5_K_M</text>
-  <text class="row" x="28" y="342">Qwen2.5-7B Q4_0</text>
-  <text class="row" x="28" y="392">Qwen2.5-7B Q8_0</text>
-  <text class="row" x="28" y="442">Qwen2.5-14B Q4_K_M</text>
-  <line class="rule" x1="28" y1="466" x2="872" y2="466"/>
-  <text class="foot" x="28" y="484">Source: docs/cuda_optimization_steps/203-readme-performance-refresh.md · same-window medians; absolute tok/s and resident weights+planes are in the README table.</text>
-  <text class="foot" x="28" y="501">Prefill pp2048 = 2,048-token prompt, no generation; decode tg128 = 128 generated tokens from an empty KV context; default env, 5 alternating rounds × 3 reps.</text>
+  <line class="grid" x1="628.0" y1="166" x2="628.0" y2="530"/>
+  <text class="tick" x="628.0" y="160" text-anchor="middle">0.70</text>
+  <line class="grid" x1="681.1" y1="166" x2="681.1" y2="530"/>
+  <text class="tick" x="681.1" y="160" text-anchor="middle">0.80</text>
+  <line class="grid" x1="734.2" y1="166" x2="734.2" y2="530"/>
+  <text class="tick" x="734.2" y="160" text-anchor="middle">0.90</text>
+  <line class="grid" x1="787.3" y1="166" x2="787.3" y2="530"/>
+  <text class="tick" x="787.3" y="160" text-anchor="middle">1.00</text>
+  <line class="grid" x1="840.4" y1="166" x2="840.4" y2="530"/>
+  <text class="tick" x="840.4" y="160" text-anchor="middle">1.10</text>
+  <line class="parity" x1="787.3" y1="162" x2="787.3" y2="532"/>
+  <line class="stem-b" x1="787.3" y1="182" x2="724.4" y2="182"/>
+  <circle class="dot-b" cx="724.4" cy="182" r="5.5"/>
+  <text class="val-b" x="724.4" y="171" text-anchor="middle">0.882×</text>
+  <line class="stem-b" x1="787.3" y1="228" x2="729.3" y2="228"/>
+  <circle class="dot-b" cx="729.3" cy="228" r="5.5"/>
+  <text class="val-b" x="729.3" y="217" text-anchor="middle">0.891×</text>
+  <line class="stem-b" x1="787.3" y1="274" x2="662.0" y2="274"/>
+  <circle class="dot-b" cx="662.0" cy="274" r="5.5"/>
+  <text class="val-b" x="662.0" y="263" text-anchor="middle">0.764×</text>
+  <line class="stem-a" x1="787.3" y1="320" x2="860.4" y2="320"/>
+  <circle class="dot-a" cx="860.4" cy="320" r="5.5"/>
+  <text class="val-a" x="860.4" y="309" text-anchor="middle">1.137×</text>
+  <line class="stem-b" x1="787.3" y1="366" x2="716.9" y2="366"/>
+  <circle class="dot-b" cx="716.9" cy="366" r="5.5"/>
+  <text class="val-b" x="716.9" y="355" text-anchor="middle">0.867×</text>
+  <line class="stem-a" x1="787.3" y1="412" x2="812.3" y2="412"/>
+  <circle class="dot-a" cx="812.3" cy="412" r="5.5"/>
+  <text class="val-a" x="812.3" y="401" text-anchor="middle">1.047×</text>
+  <line class="stem-b" x1="787.3" y1="458" x2="780.1" y2="458"/>
+  <circle class="dot-b" cx="780.1" cy="458" r="5.5"/>
+  <text class="val-b" x="780.1" y="447" text-anchor="middle">0.986×</text>
+  <line class="stem-a" x1="787.3" y1="504" x2="822.2" y2="504"/>
+  <circle class="dot-a" cx="822.2" cy="504" r="5.5"/>
+  <text class="val-a" x="822.2" y="493" text-anchor="middle">1.066×</text>
+  <text class="row" x="28" y="186">Qwen2.5-0.5B Q4_K_M</text>
+  <text class="row" x="28" y="232">Qwen3-0.6B Q8_0</text>
+  <text class="row" x="28" y="278">Qwen3-0.6B Q4_K_M</text>
+  <text class="row" x="28" y="324">Qwen2.5-7B Q4_K_M</text>
+  <text class="row" x="28" y="370">Qwen2.5-7B Q5_K_M</text>
+  <text class="row" x="28" y="416">Qwen2.5-7B Q4_0</text>
+  <text class="row" x="28" y="462">Qwen2.5-7B Q8_0</text>
+  <text class="row" x="28" y="508">Qwen2.5-14B Q4_K_M</text>
+  <line class="rule" x1="28" y1="542" x2="872" y2="542"/>
+  <text class="foot" x="28" y="560">Source: docs/cuda_optimization_steps/204-qwen3-readme-performance.md · same-window medians; absolute tok/s and resident weights+planes are in the README table.</text>
+  <text class="foot" x="28" y="577">Prefill pp2048 = 2,048-token prompt, no generation; decode tg128 = 128 generated tokens from an empty KV context; default env, 5 alternating rounds × 3 reps.</text>
 </svg>

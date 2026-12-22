@@ -1,5 +1,9 @@
 # 203 · #1099 — README CUDA Performance refresh: GB10 pp2048/tg128, llama.cpp `ca3d5a3e1`, SVG summary
 
+> **Extended:** the full 8-row Qwen2.5 + Qwen3 table, re-measured in one later window, is
+> [record 204](./204-qwen3-readme-performance.md); the six-row Qwen2.5 numbers below remain
+> this record's window and the historical reference.
+
 > **Result**: the README Performance section is refreshed to one current protocol and one
 > window: GB10, **pp2048 prefill + tg128 decode**, f16 KV, `n_ctx=4096`, default env,
 > 3 reps × 5 strict alternating rounds (medians), against llama.cpp `ca3d5a3e1`. Six models
