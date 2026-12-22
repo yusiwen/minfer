@@ -34,7 +34,7 @@
 - **Self-contained BPE tokenizer** — from GGUF metadata, no tiktoken; special-token templates match llama.cpp exactly
 - **CPU: AVX2 / NEON+SDOT** — all 8 quant dots SIMD'd on NEON+SDOT, 5 of 8 on AVX2 (Q4_0, Q8_0, Q4_K/Q5_K/Q6_K) + persistent thread pool
 - **GPU: Metal** — fused flash attention, simdgroup GEMM, precompiled `.metallib`, f16 KV cache
-- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **~3581 tok/s @7B q4_K_m prefill = 1.080× llama.cpp**; CUDA Graph capture, flash attention, memory/speed opt-out gates
+- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,128 tok/s @7B q4_K_M prefill (pp2048) = 1.195× llama.cpp**, 53.2 tok/s decode (1.139×); CUDA Graph capture, flash attention, memory/speed opt-out gates
 - **Qwen2 / Qwen3 / Llama 3.x** — GQA, SwiGLU, RoPE, RMSNorm; Qwen3 decoupled head dim + per-head Q/K norm; Llama 3.x tied lm_head, no attention bias and its own stop set
 - **Model download** — Hugging Face Hub / Ollama, resumable
 - **Multi-turn conversation CLI** (`--cnv`) — incremental prefill, session persistence
@@ -135,41 +135,54 @@ f16/bf16 weights, and F32/F16 norms & biases.
 
 ## Performance
 
-**CUDA — NVIDIA GB10 (DGX Spark, sm_121), default path (2026-09-14):**
+**CUDA — NVIDIA GB10 (DGX Spark, sm_121), default path (2026-12-22):**
 
-| Model | Prefill (pp3314) | vs llama.cpp | Decode (tg128) | Decode @long KV | Device mem |
-|-------|------------------|--------------|----------------|-----------------|------------|
-| Qwen2.5-7B-Instruct Q4_K_M | **~3581 tok/s** | **1.080×** (llama-bench 3323.3, same shape) | **~51.2 tok/s** (**1.074×**) | **50.2 tok/s** @1.6K (**1.052×**) | ~10.4 GB |
-| Qwen2.5-14B-Instruct Q4_K_M | **~1830 tok/s** | **1.12×** (llama-bench 1634, same window) | **24.6 tok/s** (**1.018×**) | 22.9 tok/s @3.3K (0.950×) | ~14.1 GB |
-| Qwen2.5-7B-Instruct Q4_0 | — | — | **56.8 tok/s** (**1.045×**, llama 54.39) | — | ~4.3 GB |
-| Qwen2.5-7B-Instruct Q8_0 | — | — | **~32.0 tok/s** (**~1.00×**, llama 32.05) | — | ~14.6 GB |
+One window on GB10: minfer at this tree (Rust 1.97.1, CUDA 13.0; includes the
+[#1100](https://github.com/yusiwen/minfer/issues/1100) decode fix) vs `llama-bench`
+at `ca3d5a3e1`, default env, f16 KV, `n_ctx=4096`. Prefill is `pp2048` (no
+generation), decode is `tg128` from an empty KV context; medians of 3 reps × 5
+strict alternating rounds. `Weights+planes` is resident CUDA weight memory
+(`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
+activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).
+Raw medians, ranges and commands: [record 203](docs/cuda_optimization_steps/203-readme-performance-refresh.md).
 
-Decode numbers are same-window matched-anchor pairs against llama-bench
-(ca3d5a3e1) on the shared GPU; window drift between sessions is ±2%. The
-Q4_0/Q8_0 rows are interleaved steady-state A/B from docs 103–104 (±0.05
-tok/s error bars). Both engines are bounded by the same ~253–266 GB/s
-weight-streaming ceiling at these shapes.
+| Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
+|-------|------------------|--------------|----------------|-----------------|----------------|
+| Qwen2.5-0.5B-Instruct Q4_K_M | 31,284 tok/s | 1.115× (llama 28,054) | 339.6 tok/s | 0.883× (llama 384.4) | 0.90 GiB |
+| Qwen2.5-7B-Instruct Q4_K_M | **4,128 tok/s** | **1.195×** (llama 3,455) | **53.2 tok/s** | **1.139×** (llama 46.8) | 8.91 GiB |
+| Qwen2.5-7B-Instruct Q5_K_M | 3,722 tok/s | 1.104× (llama 3,371) | 35.4 tok/s | 0.867× (llama 40.8) | 8.23 GiB |
+| Qwen2.5-7B-Instruct Q4_0 | 4,014 tok/s | 1.056× (llama 3,802) | 57.0 tok/s | 1.048× (llama 54.4) | 5.44 GiB |
+| Qwen2.5-7B-Instruct Q8_0 | 4,118 tok/s | 1.101× (llama 3,740) | 30.1 tok/s | 0.982× (llama 30.6) | 26.17 GiB |
+| Qwen2.5-14B-Instruct Q4_K_M | **2,059 tok/s** | **1.207×** (llama 1,706) | **25.5 tok/s** | **1.065×** (llama 23.9) | 20.37 GiB |
 
-The int8 tensor-core MMQ path is **default-on** in CUDA builds — ~3581 tok/s is
-8.1× over the 441 tok/s where the path started, with every optimization step
-(measurement, gates and commit) documented in the history table of
-**[`docs/CUDA_OPTIMIZATION.md`](docs/CUDA_OPTIMIZATION.md)**.
-Decode runs the dp4a MMVQ family (q4_K/q5_K/q6_K; q4_0/q8_0 since doc 103 —
-q8_0 on p32 split planes with 16B-aligned `uint4` weight loads, byte-equal
-outputs, `MINFER_NO_Q80_P32=1` opt-out) + split-KV attention + fused-QKV
-kernels: 7B Q4_K_M decode is **ahead of llama.cpp at every measured context
-length**; 14B is ahead at short context with the remaining ~5% gap at 3.3K KV
-in attention structure (the D/D4-series campaign record is §2D); the legacy
-quants close at q4_0 **1.045× faster** and q8_0 parity (docs 103–104).
-Speculative decoding (0.5B Q4_K_M draft, adaptive depth): 14B target = 35.9
-prose / 44.8 code tok/s adaptive (1.42×/1.77× sequential); 7B Q8_0 target =
-**79.0 tok/s = 2.47× sequential**.
-`MINFER_MMQ=0` restores the legacy f16 path; `MINFER_MMQ_Q6K_EXP=0` /
-`MINFER_MMQ_Q4K_DSC=0` trade ~6% prefill for ~3.3 GB of device memory;
-`MINFER_NO_Q40_MMVQ=1` / `MINFER_NO_Q80_MMVQ=1` / `MINFER_NO_Q80_P32=1`
-revert the legacy-quant decode paths. Dispatch gates resolve from a cc-keyed
-device-tier table (`MINFER_DEVICE_TIER=<key>` forces a row for soak testing;
-docs 105–106).
+![minfer vs llama.cpp on Qwen2.5 (NVIDIA GB10): prefill pp2048 is 1.06–1.21× and decode tg128 is 0.87–1.14× across the six measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
+
+*Median throughput ÷ llama.cpp (`ca3d5a3e1`) in the same window; 1.00× = parity. Absolute tok/s and resident weights+planes are in the table above.*
+
+Prefill is ahead of llama.cpp on every row (**1.056–1.207×**). Decode is ahead on
+7B Q4_K_M (**1.139×**), 7B Q4_0 (**1.048×**) and 14B Q4_K_M (**1.065×**), at
+parity on 7B Q8_0 (0.982×), and behind on 0.5B Q4_K_M (0.883×) and 7B Q5_K_M
+(0.867×). The earlier pp3314 protocol measured 7B Q4_K_M at ~3,581 tok/s / 1.080×
+(the 8.1×-from-441-tok/s r-series campaign, [CUDA_OPTIMIZATION.md](docs/CUDA_OPTIMIZATION.md) §1.1);
+long-context decode from that campaign (7B @1.6K 1.052×, 14B @3.3K 0.950×) is in
+[record 76](docs/cuda_optimization_steps/76-d4-4-dpl-q6k-final.md) and was not
+re-measured here.
+
+Decode runs the dp4a MMVQ family (q4_K/q5_K/q6_K; q4_0/q8_0 — q8_0 on p32 split
+planes, `MINFER_NO_Q80_P32=1` opt-out) + split-KV attention + fused-QKV kernels;
+`MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
+`MINFER_NO_Q80_MMVQ=1` revert the legacy-quant decode paths. The optional weight
+planes are pre-expansion/scale copies with a raw fallback and a budget gate —
+per-class sizes and opt-outs are in [MEMORY-POLICY-DESIGN.md §1.1](docs/MEMORY-POLICY-DESIGN.md);
+`MINFER_MMQ_Q6K_EXP=0` drops the q6_K `W_exp`/`W_dsc` planes and
+`MINFER_MMQ_Q4K_DSC=0` drops the q4_K `W_dsc` plane. Q8_0's weights+planes total
+(26.17 GiB) is mostly its p32 + pad48 planes. Speculative decoding (0.5B draft,
+adaptive depth; campaign records [94](docs/cuda_optimization_steps/94-greedy-identity-and-d8-crossing.md),
+[101](docs/cuda_optimization_steps/101-steady-state-method.md),
+[104](docs/cuda_optimization_steps/104-q80-p32-split-plane.md)) measured
+35.9/44.8 tok/s on 14B (prose/code) and 79.0 tok/s on 7B Q8_0; it is not part of
+this refresh. Dispatch gates resolve from a cc-keyed device-tier table
+(`MINFER_DEVICE_TIER=<key>` forces a row for soak testing; docs 105–106).
 
 **Metal — Apple M4 Pro (2026-08-21, compute-graph path):**
 

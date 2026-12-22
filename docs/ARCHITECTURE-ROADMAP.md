@@ -23,9 +23,9 @@ supports: eight quantized weight types on CPU, Metal and CUDA; int8 MMQ
 (quantized matrix-vector multiply) decode on CUDA; simdgroup GEMM
 (general matrix-multiply) and flash attention on Metal; speculative decoding
 with adaptive draft depth. On the measured CUDA target, 7B Q4_K_M reaches
-~3581 tok/s prefill and ~51.2 tok/s decode; on Metal, 7B decode is at parity and
-prefill reaches ~0.82–0.85× of the achievable ceiling, with the residual
-measured as not source-addressable.
+~4,128 tok/s prefill (pp2048) and ~53.2 tok/s decode (record 203); on Metal,
+7B decode is at parity and prefill reaches ~0.82–0.85× of the achievable
+ceiling, with the residual measured as not source-addressable.
 
 The remaining work is at the **system layer**, and three items dominate it:
 

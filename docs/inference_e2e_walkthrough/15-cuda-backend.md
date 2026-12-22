@@ -74,9 +74,10 @@ replay → 7e polish, all recorded in `docs/CUDA-BACKEND-DESIGN.md`), and then a
 long measurement-driven optimization campaign (Phase 8 and the r-series,
 recorded in `docs/CUDA_OPTIMIZATION.md` plus one document per step in
 `docs/cuda_optimization_steps/`) turned a working backend that ran 7B prefill
-at 30.7 tok/s into the current default path at ~3,581 tok/s — 1.080×
-llama.cpp on the same hardware and model. §2.3 and §3.3 cite that record
-where a design decision needs its measurement.
+at 30.7 tok/s into the r-series close at ~3,581 tok/s pp3314 — 1.080×
+llama.cpp on the same hardware and model; the current pp2048 table in
+README/record 203 measures 4,128 tok/s (1.195×). §2.3 and §3.3 cite that
+record where a design decision needs its measurement.
 
 ## 2. Principle — how it works and why
 
@@ -132,14 +133,14 @@ difference. Recall the two phases (docs 09 and 13):
   VRAM bandwidth, not FLOPs.
 
 The engine's own numbers make both limits visible. The 7B Q4_K_M model's
-weights total ~4.4 GB; measured decode is ~51.2 tok/s (`README.md`
-performance table), which is ~225 GB/s of sustained weight streaming —
+weights total ~4.4 GB; measured decode is ~53.2 tok/s (`README.md`
+performance table, record 203), which is ~232 GB/s of sustained weight streaming —
 exactly the "200–225 GB/s class" the dispatch comments in `cuda.rs` report
 for the decode kernels. That also shows why quantization matters just as much
 on a GPU as on a CPU (doc 10 §2.1): the same model in f32 weights would move
 4× the bytes per token and stream 4× slower, and would not fit next to the
-KV cache on most GPUs anyway (14B Q4_K_M already occupies ~14.1 GB of device
-memory). Decode reads **every weight byte per token from VRAM** — "weight
+KV cache on most GPUs anyway (14B Q4_K_M already occupies ~20.4 GiB of resident
+weights+planes, record 203). Decode reads **every weight byte per token from VRAM** — "weight
 streaming" — so bits-per-weight converts 1:1 into tokens-per-second.
 
 Prefill is the opposite trade. Once `nt` is large enough, the weight bytes
