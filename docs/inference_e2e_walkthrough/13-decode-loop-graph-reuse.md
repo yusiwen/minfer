@@ -11,13 +11,13 @@
 > stop gates `special.is_stop` (`src/models/mod.rs:350`) and
 > `sampler::match_stop_suffix` (`src/sampler.rs:120`)); the cached forward
 > `src/models/qwen2/graph.rs::forward_cached` (:469); the reuse decision
-> `src/graph/cache.rs::try_reuse` (:69); the params `src/graph/params.rs`
+> `src/graph/cache.rs::try_reuse` (:80); the params `src/graph/params.rs`
 > (`GraphParams` :88); the allocator's persistent KV regions `src/graph/alloc.rs`
 > (`alloc_graph` :513, `ensure_kv` :1003); the per-step execution
 > `BackendScheduler::execute` (:137); and the multi-turn session
 > `src/conversation.rs` (`user_turn` :803, `generate_assistant_with_logits`
 > :1379). The CLI's own half is the call and the presentation:
-> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `e09e232`
+> `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified at `1f20e3512ef5cadf60fe80dff4f9c128228f9f10`
 > (2026-12-18).
 
 ## 1. Background — where this stage sits
@@ -283,7 +283,7 @@ is worth checking each one `GraphParams` (`params.rs:`), defined below in §3.2)
   `fuse_qkv` / `fuse_ffn` (the A/B env toggles must reliably force a
   rebuild, hence they live inside `cparams` and inside the equality check —
   the test `fuse_flags_are_part_of_the_reuse_identity` pins this,
-  `verify_structural` (`cache.rs:134`).
+  `verify_structural` (`cache.rs:160`).
 - **`weights_version`** — the future LoRA/reload hook: bumped whenever
   weights change, invalidating every cached graph (`params.rs:`, the `weights_version` field).
 
@@ -1332,12 +1332,12 @@ the evidence is on stderr of any plain run.
   (128 f32) — which is the append-only KV made tangible; the per-step logits
   dumps let you diff GPU vs CPU decode runs layer by layer.
 - **Unit tests.** `src/graph/cache.rs` covers the reuse contract directly:
-  `reuse_requires_equal_params` (`cache/tests.rs:126` — n_tokens / gtype /
+  `reuse_requires_equal_params` (`cache/tests.rs:134` — n_tokens / gtype /
   weights_version changes all force rebuilds),
-  `allocator_survives_rebuild` (`cache/tests.rs:159` — a persistent region
+  `allocator_survives_rebuild` (`cache/tests.rs:167` — a persistent region
   registered before a rebuild is still there after),
   `fuse_flags_are_part_of_the_reuse_identity` (`cache/tests.rs:36`), and
-  `structural_check_detects_different_graph` (`cache/tests.rs:176`). On the
+  `structural_check_detects_different_graph` (`cache/tests.rs:184`). On the
   model side, `forward_cached_isolates_kv_between_caches`
   `forward_cached_isolates_kv_between_caches` (`src/models/qwen2/graph/tests/batching.rs:743`) proves two caches don't share KV. The
   conversation state machine is tested without a model via a mock engine:

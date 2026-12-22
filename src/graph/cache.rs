@@ -42,6 +42,12 @@ pub struct GraphCache {
     /// Builds vs reuses, for the gate that proves a switch stopped rebuilding.
     builds: usize,
     reuses: usize,
+    /// How many `try_reuse` hits actually re-mapped the allocator (#1100).
+    /// A hit on the graph that is already current is a no-op: re-mapping it
+    /// would re-run `alloc_graph` and, on CUDA, the per-node memory-budget
+    /// `cudaMemGetInfo` query for every decode step.
+    #[cfg(any(test, feature = "test-hooks"))]
+    remaps: usize,
 }
 
 impl Default for GraphCache {
@@ -57,12 +63,17 @@ impl GraphCache {
             alloc: GraphAllocator::new(),
             builds: 0,
             reuses: 0,
+            #[cfg(any(test, feature = "test-hooks"))]
+            remaps: 0,
         }
     }
 
     /// Params-only reuse check. On success a **cached** graph with these params becomes
-    /// current — and the allocator is re-mapped onto it (`alloc_graph`: liveness + slots, the
-    /// assign half) instead of rebuilding. The caller then refreshes input data.
+    /// current. A hit on another cached graph re-maps the allocator onto it (`alloc_graph`:
+    /// liveness + slots, the assign half). A hit on the graph that is **already current**
+    /// returns without a re-map: the mapping cannot have moved, and re-running `alloc_graph`
+    /// would call `alloc_in_pool` → `memory_budget` → `cudaMemGetInfo` once per node on every
+    /// decode step (#1100). The caller then refreshes input data.
     ///
     /// E4 S3: matching is over the whole cache, not just the previous graph, so alternating
     /// two shapes hits from the second switch on.
@@ -74,6 +85,11 @@ impl GraphCache {
         else {
             return Ok(false);
         };
+        if pos == 0 {
+            // Already current: MRU order and the allocator mapping are unchanged.
+            self.reuses += 1;
+            return Ok(true);
+        }
         let (_, graph) = self.graphs.remove(pos);
         // The re-map can fail (the budget gate), and a failed switch must not silently leave
         // the allocator pointing at the old graph's buffers — the error is returned to the
@@ -81,6 +97,10 @@ impl GraphCache {
         self.alloc.alloc_graph(&graph)?;
         self.graphs.insert(0, (params.clone(), graph));
         self.reuses += 1;
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            self.remaps += 1;
+        }
         Ok(true)
     }
 
@@ -90,6 +110,12 @@ impl GraphCache {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn stats(&self) -> (usize, usize) {
         (self.builds, self.reuses)
+    }
+
+    /// How many `try_reuse` hits actually re-mapped the allocator (#1100).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn remaps(&self) -> usize {
+        self.remaps
     }
 
     fn params_match(a: &GraphParams, b: &GraphParams) -> bool {

@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `2ae4e0cbaccc8754450dd23980192ef2780be953` (2026-12-19).
+> Lines verified at `1f20e3512ef5cadf60fe80dff4f9c128228f9f10` (2026-12-22).
 
 ## 1. Background — where this stage sits
 
@@ -452,7 +452,7 @@ builds a new graph and — **keeping the allocator** —
 That is the entire reason the KV regions survive: the regions live inside the
 allocator, the allocator lives inside the cache, and rebuilds replace only the
 graph. The unit test `allocator_survives_rebuild` pins this contract with a
-planted persistent region `allocator_survives_rebuild` (`cache/tests.rs:159`).
+planted persistent region `allocator_survives_rebuild` (`cache/tests.rs:167`).
 
 ## 3. Implementation
 
@@ -982,7 +982,7 @@ longer matters.
   assert the two liveness behaviors of §2.2; `kv_regions_two_per_layer`
   asserts store and load share the K region, V is a sibling, and exactly two
   persistent regions exist for one layer; `cycle_graph_allocation_fails`
-  proves the acyclicity check is live. `allocator_survives_rebuild` (`src/graph/cache/tests.rs:159`) pins
+  proves the acyclicity check is live. `allocator_survives_rebuild` (`src/graph/cache/tests.rs:167`) pins
   "persistent regions survive rebuilds". Filter with
   `cargo test liveness` / `cargo test kv_regions`.
 - **`MINFER_TRACE=/tmp/t.json ./target/release/minfer model.gguf "Hello"`** —
