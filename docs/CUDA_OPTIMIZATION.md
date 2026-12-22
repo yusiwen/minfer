@@ -564,8 +564,8 @@ single-sourced in `CudaState::mmq_gate_on`.
 | `MINFER_MMQ_Q5K_NB` | on | Q5_K raw-NB kernel off → generic Q5_K path; Q5_K consumers leave mode 2 (mode-1 fallback) | #1022 phase 1, #1072 |
 | `MINFER_MMQ_LEGACY_NB` | on | legacy raw-NB kernel off (Q4_0/Q4_1/Q5_0/Q5_1) → generic legacy path; also disables legacy producer fusion/mode-2 | #1022 phase 2 |
 | `MINFER_MMQ_A_FUSE` | absent = mode 2 (skip-write) | off (mode 1 = "1": fused producers write plane AND f32; "2" = skip-write override) | r51/r52, r60 |
-| `MINFER_MMQ_Q6K_EXP` | on | q6_K W_exp plane not built (−1.52 GB, ~−5% prefill) → EXP=false r41 path | r54 |
-| `MINFER_MMQ_Q4K_DSC` | on | q4_K/q6_K W_dsc planes not built (−1.46 GB) → in-kernel decode | r59 |
+| `MINFER_MMQ_Q6K_EXP` | on | q6_K W_exp and W_dsc planes not built (−1.52 GB + −0.36 GB on 7B, ~−5% prefill) → EXP=false r41 path; also drops `q6k_dsc` | r54, r56 |
+| `MINFER_MMQ_Q4K_DSC` | on | q4_K W_dsc plane not built (−1.46 GB on 7B Q4_K_M) → in-kernel decode; q6_K W_dsc is independent and rides `MINFER_MMQ_Q6K_EXP`/`Q6K_NB` | r59 |
 | `MINFER_Q6K_DPL` | on | dense split-plane q6_K decode planes not built (−2.0 GB 14B / −0.9 GB 7B) → padded-224B MMVQ path (bitwise) | D4-4 |
 
 **Overrides / debug (opt-in "1"):** `MINFER_MMQ_RAW_KD` (default 8; any

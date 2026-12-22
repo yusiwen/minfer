@@ -132,7 +132,9 @@ Every graph-referenced tensor is uploaded once at model load and referenced by n
   split plane (`register_weight_q80_p32`); Q6_K/Q4_K optionally build pre-expanded / pre-decoded
   planes (`register_weight_q6k_exp`, `register_weight_q6k_dsc`, `register_weight_q4k_dsc`, and the
   D4-4 `{name}__dpl` dense split plane). Plane maps are keyed by the weight's device pointer and
-  looked up inside `prefill_mmq`.
+  looked up inside `prefill_mmq`. The complete set of eight optional-plane classes — each with its
+  size formula, consumer, default gate and per-class record link — is tabulated in
+  [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md).
 - **The q4_K `W_dsc` plane is admitted for q4_K and only q4_K** (`src/q4k_dsc.rs`,
   `q4k_dsc_plane_admitted` — issue [#165](https://github.com/yusiwen/minfer/issues/165)). The rule
   has two halves: the *type* gate (`TensorType::Q4_K` is the one type `mmq_raw_nb_bt` dispatches the
@@ -195,9 +197,10 @@ The contract, in the four states an allocation can be in:
 
 `weights_bytes()` sums **the ledger** (retired allocations included), not the name
 map, so E4's weights term and `cudaMemGetInfo` describe the same memory. The
-companion planes (q6_K exp/dsc/dpl, q4_K dsc, q8_0 p32) and the lazily-built f16
-prefill cache are ledger entries too — they are freed with the weight, not left for
-the process lifetime. The two device gates are
+companion planes (q6_K exp/dsc/dpl, q4_K/q5_K dsc, q8_0 p32/kmajor/pad48; see the
+eight-class table in [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md)) and
+the lazily-built f16 prefill cache are ledger entries too — they are freed with the
+weight, not left for the process lifetime. The two device gates are
 `a_cuda_reload_frees_the_first_models_device_weights` (free bytes return to the
 pre-reload baseline within 128 MiB, outputs differ) and
 `a_cuda_release_is_retained_while_a_capture_is_live` (the named `Retained` outcome,
