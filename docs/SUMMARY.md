@@ -367,6 +367,9 @@
         - [202 — #1100: skip the no-op decode remap — a current-graph hit no longer re-runs `alloc_graph`, removing ~239 `cudaMemGetInfo` calls/token; 7B Q4_K_M tg128 47.83→53.24 (1.139× llama), 0.5B 228→339.6, 7B Q4_0 51.49→56.99, 7B Q8_0 28.32→30.08, 14B 23.39→25.48; prefill +0.3–3.0 %](./cuda_optimization_steps/202-decode-remap-memgetinfo.md)
         - [203 — #1099: README CUDA Performance refresh — GB10 pp2048/tg128, six Qwen2.5 rows, same-window llama.cpp ca3d5a3e1 and a self-contained SVG ratio chart; post-#1100 prefill 1.056–1.207×, decode 7B Q4_K_M 1.139× / 7B Q4_0 1.048× / 14B 1.065× / 7B Q8_0 0.982× / 0.5B 0.883× / 7B Q5_K_M 0.867×; weights+planes memory column, command/fixture, doc gates and SVG light/dark checks](./cuda_optimization_steps/203-readme-performance-refresh.md)
         - [204 — #1103: Qwen3-0.6B rows in README Performance — full 8-model/16-cell window (pp2048/tg128, llama.cpp ca3d5a3e1); Qwen3-0.6B prefill 1.224× (Q8_0) / 1.312× (Q4_K_M), decode 0.891× / 0.764×; Qwen2.5 refreshed same-window (7B Q4_K_M 4,099 tok/s = 1.194×/53.0 = 1.137×); weights+planes 1.86/1.00 GiB; 8-row SVG and live-doc sync; Qwen3 decode gap follow-up #1105](./cuda_optimization_steps/204-qwen3-readme-performance.md)
+        - [205 — #1107: decode gate probe — lowering only the nt==1 MMVQ shape gates lifts Qwen3-0.6B Q4_K_M 273→310, Q8_0 254→280, 0.5B 339→356, 7B Q5_K_M 35.2→39.3 (v1 42.6); controls +0.4–0.8 %; direction-only, not landed; decode campaign capstone + figures 151.1/151.2](./cuda_optimization_steps/205-decode-gate-probe.md)
+
+- [The CUDA decode campaign — problem, principles, what is left](./CUDA-DECODE-CAMPAIGN.md)
 
 # Sampling and Chat Templates
 

@@ -190,6 +190,7 @@ Speculative decoding (0.5B draft, adaptive depth; campaign records
 35.9/44.8 tok/s on 14B (prose/code) and 79.0 tok/s on 7B Q8_0; it is not part of
 this refresh. Dispatch gates resolve from a cc-keyed device-tier table
 (`MINFER_DEVICE_TIER=<key>` forces a row for soak testing; docs 105–106).
+Decode analysis, principles and open fronts: [CUDA decode campaign](docs/CUDA-DECODE-CAMPAIGN.md).
 
 **Metal — Apple M4 Pro (2026-08-21, compute-graph path):**
 

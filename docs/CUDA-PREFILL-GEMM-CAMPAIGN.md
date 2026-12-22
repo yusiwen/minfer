@@ -677,5 +677,5 @@ provenance); non-256 Q8OUT remains whole-256-only.
   `cuda_prefill_mmq_parity` and a 65/65 dump comparison; every reverted one was bit-exact too, which is why
   the verdicts are about performance and never about correctness.
 
-<- [Index of the step records](./cuda_optimization_steps/index.md) · [Backend design](./CUDA-BACKEND-DESIGN.md) ·
-[llama.cpp MMQ analysis](./LLAMA-CPP-MMQ-ANALYSIS.md)
+<- [Index of the step records](./cuda_optimization_steps/index.md) · [Decode campaign](./CUDA-DECODE-CAMPAIGN.md) ·
+[Backend design](./CUDA-BACKEND-DESIGN.md) · [llama.cpp MMQ analysis](./LLAMA-CPP-MMQ-ANALYSIS.md)

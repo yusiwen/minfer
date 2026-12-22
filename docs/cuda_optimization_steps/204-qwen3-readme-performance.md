@@ -158,6 +158,9 @@ names record 204; record 203 remains the six-row window.
   speculative decode remain out of scope. The Qwen3 decode gap is recorded as follow-up
   [#1105](https://github.com/yusiwen/minfer/issues/1105).
 
+> **Decode analysis:** the decode campaign capstone and the 2026-12-22 shape-gate probe are
+> [`CUDA-DECODE-CAMPAIGN.md`](../CUDA-DECODE-CAMPAIGN.md) and [record 205](./205-decode-gate-probe.md).
+
 [Index](./index.md) · [#1103](https://github.com/yusiwen/minfer/issues/1103) ·
 [#1105](https://github.com/yusiwen/minfer/issues/1105) ·
 [record 203](./203-readme-performance-refresh.md) · [record 202](./202-decode-remap-memgetinfo.md)

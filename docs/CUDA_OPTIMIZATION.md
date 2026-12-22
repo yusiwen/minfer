@@ -14,6 +14,11 @@
 > that is too small**, and the open work is the arithmetic that follows from it (row-axis tile growth,
 > 48-byte bank-conflict-free rows, panel-wide staging). Full argument, principles and the candidate list
 > with their ceilings: [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md).
+>
+> **Decode side (2026-12-22).** The README decode ledger is record
+> [204](./cuda_optimization_steps/204-qwen3-readme-performance.md); the model, landed/falsified levers
+> and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md), with the shape-gate probe
+> in record [205](./cuda_optimization_steps/205-decode-gate-probe.md) and tickets #1105, #1107–#1111.
 
 # CUDA Inference Path — Optimization History and Current State
 

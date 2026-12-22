@@ -10,7 +10,9 @@ Records number their figures by the record's own number (`39-…svg` → "Figure
 chapter's figures by the chapter number. This page is a **synthesis chapter with no chapter number**, and the
 record space (1–139, still growing) is owned by the records — so it owns **150** (`150-<slug>.svg` →
 "Figure 150.1"). The number is reserved here so a future record cannot claim it silently; if the book ever
-numbers this page, renumber its figures in one commit.
+numbers this page, renumber its figures in one commit. The decode synthesis chapter
+(`docs/CUDA-DECODE-CAMPAIGN.md`) is the second such page and owns **151** (`151-dcp-<slug>.svg` →
+"Figure 151.M").
 
 ## The plan
 
@@ -57,7 +59,7 @@ Each batch ships with the page editing the include in, the caption line under it
 | planned | 8 | rows in the table above |
 | drawn | 8 | `ls docs/figures/150-*.svg 2>/dev/null \| wc -l` |
 | pages carrying a campaign figure | 1 | `grep -rl 'figures/150-' docs/ \| wc -l` |
-| figures already in the book | 33 | `ls docs/figures/*.svg \| wc -l` |
+| figures already in the book | 52 | `ls docs/figures/*.svg \| wc -l` |
 
 ## Gate note
 
@@ -71,3 +73,23 @@ python3 <skill-dir>/scripts/figcheck.py --root . --strict
 
 by hand and the rendered page is inspected in at least one dark and one light theme (`mdbook build`, then
 look at it — the build stays green through every figure defect).
+
+
+## The decode campaign figures (151)
+
+`docs/CUDA-DECODE-CAMPAIGN.md` is the second synthesis chapter and owns **151** (`151-dcp-<slug>.svg` → "Figure 151.M"). Both figures quote record [204](./cuda_optimization_steps/204-qwen3-readme-performance.md) (README window) and record [205](./cuda_optimization_steps/205-decode-gate-probe.md) (gate probe).
+
+| Fig | File | Pri | Shape | Lesson | What it teaches (the `aria-label` draft) |
+|---|---|---|---|---|---|
+| 151.1 | `151-dcp-effective-bandwidth.svg` | **P0** | **DRAWN** | horizontal bars against a roofline | L1 | The four large-shape decode rows sit at 83-92 % of the 273 GB/s roofline; 7B Q5_K_M (70 %) and the three small models (39-60 %) are not DRAM-bound. |
+| 151.2 | `151-dcp-gate-probe.svg` | **P0** | **DRAWN** | paired bars, baseline vs probe, parity line | L1 | Lowering only the nt==1 MMVQ shape gates moves the four behind rows 5-13 % toward parity while the two controls move at most 0.8 %; direction-only, not correctness-validated. |
+
+**Numbers rule.** 151.1 derives effective GB/s from record 204's raw offload and decode tok/s (same denominator for both engines; embedding rows are not streamed except tied Qwen3, and the figure says so); 151.2 quotes the baseline/probe medians from record 205 and its controls. Both figures carry the direction-only caveat in their notes; neither claims a landed optimization.
+
+**Current state (decode figures).**
+
+| | count | command |
+|---|---:|---|
+| planned | 2 | rows in the decode table above |
+| drawn | 2 | `ls docs/figures/151-dcp-*.svg 2>/dev/null \| wc -l` |
+| pages carrying a decode campaign figure | 1 | `grep -rl 'figures/151-dcp-' docs/ \| wc -l` |
