@@ -92,7 +92,7 @@ and mostly *enabled* by fixing (1) and (2) first.
 ### 1.2 Landed surface
 
 Compute graph (build → assign → fuse → alloc → execute) with params-only reuse
-(`graph/cache.rs:47`, `graph/params.rs:51`); per-op backend assignment
+(`graph/cache.rs:53`, `graph/params.rs:51`); per-op backend assignment
 (`graph/scheduler.rs:60`); liveness allocator with persistent per-layer KV
 regions (`graph/alloc.rs:165`, `:385`); eight quantized weight types
 (`Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K`) on CPU + Metal + CUDA; two model
@@ -305,7 +305,7 @@ backend assignment).
 **Today.** Each layer owns two persistent contiguous regions, K and V, created
 on first use by `ensure_kv(layer, backend, size)` (`alloc.rs:`), sized
 `n_kv_embd × n_ctx` f32 (or f16 when the type flag is set). They live in the
-allocator inside `GraphCache` and survive graph rebuilds (`graph/cache.rs:69`).
+allocator inside `GraphCache` and survive graph rebuilds (`graph/cache.rs:80`).
 Positions are *data*, injected per step through the `positions` input node, so
 the topology never depends on `n_past` (`ops.rs:`,
 `COMPUTE-GRAPH-DESIGN.md §1.4`).
