@@ -1,0 +1,73 @@
+<svg viewBox="0 0 800 356" role="img" aria-label="Lowering only the nt==1 MMVQ shape gates moves the four behind rows toward parity: Qwen3-0.6B Q4_K_M 0.764x to 0.866x, Qwen3-0.6B Q8_0 0.891x to 0.983x, Qwen2.5-0.5B Q4_K_M 0.882x to 0.925x and Qwen2.5-7B Q5_K_M 0.867x to 0.969x; controls Qwen2.5-7B Q4_K_M 1.137x to 1.146x and 14B Q4_K_M 1.066x to 1.070x move by at most 0.8 percent.">
+<style>
+  .fig-t    { fill: var(--fg, var(--foreground, #24313d)); font-size: 12.5px; font-weight: 600; }
+  .fig-s    { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11.5px; opacity: .90; }
+  .fig-cap  { fill: var(--fg, var(--foreground, #3b4a57)); font-size: 11px; letter-spacing: .10em; opacity: .90; }
+  .fig-card { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-alt  { fill: var(--table-alternate-bg, #eef1f4); stroke: var(--quote-border, #c9d2da); stroke-width: 1; }
+  .fig-a-ok   { fill: #3f8f6f; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-gap  { fill: #c4736a; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-base { fill: #6f8496; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-probe { fill: #3f8f6f; stroke: var(--quote-border, #274357); stroke-width: 1; }
+  .fig-a-roof { stroke: #8f7ad1; stroke-width: 2; stroke-dasharray: 5 4; fill: none; }
+  .fig-a-ink  { fill: #10151a; font-size: 11.5px; font-weight: 600; }
+</style>
+<text class="fig-cap" x="10" y="16">GATE PROBE / ONLY nt==1 MMVQ SHAPE GATES LOWERED / RATIO TO LLAMA</text>
+<text class="fig-s" x="10" y="32">baseline = record 204 (5 alternating rounds x 3 reps); probe = scratch worktree off 31766d2, 3 reps x 1 run; f16 KV, n_ctx 4096</text>
+<line class="fig-a-roof" x1="474.0" y1="52" x2="474.0" y2="264"/>
+<text class="fig-s" x="474.0" y="48" text-anchor="middle">parity 1.00x</text>
+<rect class="fig-alt" x="8" y="53" width="784" height="34" rx="2"/>
+<text class="fig-t" x="16" y="75">Qwen3-0.6B Q4_K_M</text>
+<rect class="fig-a-base" x="210.0" y="57" width="56.3" height="10" rx="2"/>
+<text class="fig-s" x="271.3" y="65">0.764x</text>
+<rect class="fig-a-probe" x="210.0" y="70" width="146.1" height="12" rx="2"/>
+<text class="fig-s" x="361.1" y="79">0.866x</text>
+<text class="fig-t" x="16" y="109">Qwen3-0.6B Q8_0</text>
+<rect class="fig-a-base" x="210.0" y="91" width="168.1" height="10" rx="2"/>
+<text class="fig-s" x="383.1" y="99">0.891x</text>
+<rect class="fig-a-probe" x="210.0" y="104" width="249.0" height="12" rx="2"/>
+<text class="fig-s" x="464.0" y="113">0.983x</text>
+<rect class="fig-alt" x="8" y="121" width="784" height="34" rx="2"/>
+<text class="fig-t" x="16" y="143">Qwen2.5-0.5B Q4_K_M</text>
+<rect class="fig-a-base" x="210.0" y="125" width="160.2" height="10" rx="2"/>
+<text class="fig-s" x="375.2" y="133">0.882x</text>
+<rect class="fig-a-probe" x="210.0" y="138" width="198.0" height="12" rx="2"/>
+<text class="fig-s" x="413.0" y="147">0.925x</text>
+<text class="fig-t" x="16" y="177">Qwen2.5-7B Q5_K_M</text>
+<rect class="fig-a-base" x="210.0" y="159" width="147.0" height="10" rx="2"/>
+<text class="fig-s" x="362.0" y="167">0.867x</text>
+<rect class="fig-a-probe" x="210.0" y="172" width="236.7" height="12" rx="2"/>
+<text class="fig-s" x="451.7" y="181">0.969x</text>
+<rect class="fig-alt" x="8" y="189" width="784" height="34" rx="2"/>
+<text class="fig-t" x="16" y="211">Qwen2.5-7B Q4_K_M (control)</text>
+<rect class="fig-a-base" x="210.0" y="193" width="384.6" height="10" rx="2"/>
+<text class="fig-s" x="599.6" y="201">1.137x</text>
+<rect class="fig-a-probe" x="210.0" y="206" width="392.5" height="12" rx="2"/>
+<text class="fig-s" x="607.5" y="215">1.146x</text>
+<text class="fig-t" x="16" y="245">Qwen2.5-14B Q4_K_M (control)</text>
+<rect class="fig-a-base" x="210.0" y="227" width="322.1" height="10" rx="2"/>
+<text class="fig-s" x="537.1" y="235">1.066x</text>
+<rect class="fig-a-probe" x="210.0" y="240" width="325.6" height="12" rx="2"/>
+<text class="fig-s" x="540.6" y="249">1.070x</text>
+<line class="fig-a-roof" x1="210" y1="270" x2="650" y2="270"/>
+<line class="fig-a-roof" x1="210.0" y1="270" x2="210.0" y2="276"/>
+<text class="fig-s" x="210.0" y="291" text-anchor="middle">0.70</text>
+<line class="fig-a-roof" x1="298.0" y1="270" x2="298.0" y2="276"/>
+<text class="fig-s" x="298.0" y="291" text-anchor="middle">0.80</text>
+<line class="fig-a-roof" x1="386.0" y1="270" x2="386.0" y2="276"/>
+<text class="fig-s" x="386.0" y="291" text-anchor="middle">0.90</text>
+<line class="fig-a-roof" x1="474.0" y1="270" x2="474.0" y2="276"/>
+<text class="fig-s" x="474.0" y="291" text-anchor="middle">1.00</text>
+<line class="fig-a-roof" x1="562.0" y1="270" x2="562.0" y2="276"/>
+<text class="fig-s" x="562.0" y="291" text-anchor="middle">1.10</text>
+<line class="fig-a-roof" x1="650.0" y1="270" x2="650.0" y2="276"/>
+<text class="fig-s" x="650.0" y="291" text-anchor="middle">1.20</text>
+<rect class="fig-a-base" x="210" y="302" width="10" height="10" rx="2"/>
+<text class="fig-s" x="226" y="311">baseline (record 204)</text>
+<rect class="fig-a-probe" x="392" y="302" width="10" height="10" rx="2"/>
+<text class="fig-s" x="408" y="311">gate probe (3 reps x 1 run)</text>
+<line class="fig-a-roof" x1="606" y1="307" x2="628" y2="307"/>
+<text class="fig-s" x="634" y="311">parity 1.00x</text>
+<text class="fig-s" x="10" y="334">Affected: Qwen3-0.6B Q4_K_M 0.764 -&gt; 0.866; Qwen3-0.6B Q8_0 0.891 -&gt; 0.983; 0.5B 0.882 -&gt; 0.925; 7B Q5_K_M 0.867 -&gt; 0.969.</text>
+<text class="fig-s" x="10" y="349">Controls move +0.8% / +0.4% (window drift); 7B Q5_K_M reaches 1.051x with MINFER_MMVQ_V1=1. Not correctness-validated.</text>
+</svg>
