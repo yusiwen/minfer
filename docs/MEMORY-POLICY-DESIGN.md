@@ -12,6 +12,8 @@ offload plan is resolved. Both sections are decisions (E4, E5) whose per-ticket 
 
 **Optional weight expansion planes (#1038).** The CUDA backend's optional planes (q6_K `dpl`/`exp`/`dsc`, q4_K/q5_K `dsc`, q8_0 `p32`/`kmajor`/`pad48`) are caching or pre-expansion copies, not required weights: every consumer has a raw fallback. They must not consume the memory the raw weights, persistent KV or activation pool need. Direct registrations without a loader plan use the per-plane fallback `free > extra + extra/4 + free/4` (`allocplan::optional_plane_admitted`). A loader path sizes a per-load cap before the first registration: `CudaState::begin_optional_plane_plan(raw_device_bytes)` computes `free at load start - raw device weight bytes - free_at_load_start/4`, where `raw_device_bytes` (`weight_reg::cuda_registered_weight_bytes`) counts every on-device tensor at its registered size, including q6_K's 224-byte padding and the fused QKV/FFN concat copies. Every optional plane is charged against that cap, so an early plane cannot make a later raw registration fail; the first skip per family prints the tensor, need, used/cap, raw bytes, reserve and current free, and the raw path serves that tensor. The reserve denominator is **free**, not total: GB10's unified memory can show only ~43 GB free of 124 GB under page-cache pressure, and a quarter of total would reject planes the device can hold; with a quarter of free, all 7B planes fit on GB10 and 0.6B/7B Q4_K_M stay unchanged, while A2000/2080 Ti planes fit or are skipped with a recorded reason instead of exhausting VRAM. §1.1 tabulates the eight classes.
 
+Admission is additionally **consumer- and type-aware** where a plane has only MatMul consumers: the three Q8_0 planes (`q80_p32`/`q80_pad48`/`q80_kmajor`) and the Q5_K `W_dsc` plane are not built for an embedding-only `token_embd.weight` or a non-matching weight type (#1031, #1116).
+
 ### 1.1 The eight optional weight planes
 
 The list above is exhaustive: the eight `plane_budget_ok` tags in `src/cuda` are
@@ -29,17 +31,20 @@ bytes.
 | `q6k_dsc` | Q6_K prefill f32 `d·sc` pair plane (2 f32 per 32 weights) | `(id / 32) * od * 8` | q6_K prefill NB-BT dsc staging (`mmq_raw_nb_bt_q6k_kernel`) | on; rides the `q6k_exp` gate; `id % 256 == 0`, `od % 2 == 0` | [record 59](./cuda_optimization_steps/59-r56-q6k-a-cpasync-wdsc.md) |
 | `q4k_dsc` | Q4_K prefill f32-pair `W_dsc` plane (2 f32 per 32 weights) | `(id / 32) * od * 8` | q4_K prefill raw-NB BT (`mmq_raw_nb_bt_kernel` q4_K arm) | on; `MINFER_MMQ_Q4K_DSC` (`=0` off) + raw-NB/A-transpose on; `od % 2 == 0`, exact q4_K payload | [record 62](./cuda_optimization_steps/62-r59-q4k-wdsc-plane.md), [ADR-0035](./adr/0035-the-q4k-dsc-plane-admission-is-two-gates.md) |
 | `q5k_dsc` | Q5_K prefill f32-pair `W_dsc` plane (2 f32 per 32 weights) | `(id / 32) * od * 8` | q5_K prefill raw-NB DSC=true arm | **off** (opt-in `MINFER_MMQ_Q5K_DSC=1`); Q5_K MatMul only, MMQ device, raw-NB/A-transpose; `id % 256 == 0`, `od % 2 == 0`, exact payload | [record 184](./cuda_optimization_steps/184-q5k-raw-decode.md), [ADR-0085](./adr/0085-the-q5k-dsc-plane-is-matmul-only-and-stays-opt-in.md) |
-| `q80_p32` | Q8_0 decode split pair: 32-B payload + 2-B scale per 34-B block (two buffers, one class) | `od * nb * 34` | q8_0 decode MMVQ (`q8_0_p32_q8_mmvq*`) | on for `id >= 2048`; `MINFER_NO_Q80_P32=1` off | [record 104](./cuda_optimization_steps/104-q80-p32-split-plane.md), [record 125](./cuda_optimization_steps/125-q80-gemm-p32-plane.md) |
-| `q80_kmajor` | Q8_0 chunk-major permutation of the same 34-B blocks (chunk-contiguous B staging) | `od * nb * 34` | q8_0 prefill B staging (`mmq_stage_b` TYPE 0, when pad48 is absent) | effectively off: `q80_pad48` (on) wins; registers only with `MINFER_MMQ_Q80_PAD48=0` and `MINFER_MMQ_Q80_KMAJOR` not `=0` (`from_env` on; `EngineConfig::default` false) | [record 126](./cuda_optimization_steps/126-q80-gemm-chunk-major.md) |
-| `q80_pad48` | Q8_0 48-B padded block: 32-B payload + f16 scale + 14-B zero pad | `od * nb * 48` | q8_0 panel prefill (`mmq_raw_wide_nt` q8_0 arm) | on; `MINFER_MMQ_Q80_PAD48=0` off (falls back to `q80_kmajor` when allowed, else raw) | [record 148](./cuda_optimization_steps/148-pad48-plane-p0.md), [record 149](./cuda_optimization_steps/149-pad48-plane-p1.md), [record 152](./cuda_optimization_steps/152-q80-panel-default.md) |
+| `q80_p32` | Q8_0 decode split pair: 32-B payload + 2-B scale per 34-B block (two buffers, one class) | `od * nb * 34` | q8_0 decode MMVQ (`q8_0_p32_q8_mmvq*`) | on for a Q8_0 **MatMul** weight with `id >= 2048`; embedding-only `token_embd` gets none (#1116); `MINFER_NO_Q80_P32=1` off | [record 104](./cuda_optimization_steps/104-q80-p32-split-plane.md), [record 125](./cuda_optimization_steps/125-q80-gemm-p32-plane.md), [record 206](./cuda_optimization_steps/206-q80-plane-consumer.md) |
+| `q80_kmajor` | Q8_0 chunk-major permutation of the same 34-B blocks (chunk-contiguous B staging) | `od * nb * 34` | q8_0 prefill B staging (`mmq_stage_b` TYPE 0, when pad48 is absent) | effectively off: `q80_pad48` (on) wins; registers only for a Q8_0 MatMul weight with `MINFER_MMQ_Q80_PAD48=0` and `MINFER_MMQ_Q80_KMAJOR` not `=0` (`from_env` on; `EngineConfig::default` false); embedding-only `token_embd` gets none (#1116) | [record 126](./cuda_optimization_steps/126-q80-gemm-chunk-major.md), [record 206](./cuda_optimization_steps/206-q80-plane-consumer.md) |
+| `q80_pad48` | Q8_0 48-B padded block: 32-B payload + f16 scale + 14-B zero pad | `od * nb * 48` | q8_0 panel prefill (`mmq_raw_wide_nt` q8_0 arm) | on for a Q8_0 **MatMul** weight; embedding-only `token_embd` gets none (#1116); `MINFER_MMQ_Q80_PAD48=0` off (falls back to `q80_kmajor` when allowed, else raw) | [record 148](./cuda_optimization_steps/148-pad48-plane-p0.md), [record 149](./cuda_optimization_steps/149-pad48-plane-p1.md), [record 152](./cuda_optimization_steps/152-q80-panel-default.md), [record 206](./cuda_optimization_steps/206-q80-plane-consumer.md) |
 
 `q6k_dsc` is gated by `q6k_exp`/`q6k_nb`, not by
 `MINFER_MMQ_Q4K_DSC` (which gates only `q4k_dsc`). `q80_kmajor` and
 `q80_pad48` are alternatives (pad48 is preferred); `q80_p32` is registered
-independently of that choice. All Q8_0 planes require `id % 32 == 0`; the
-Q5_K `W_dsc` gates are the full consumer-aware set in `q5k_dsc_plane_admitted`
-(ADR-0085). Registration, ledger ownership and the gate family are described in
-[CUDA-BACKEND-DESIGN.md](./CUDA-BACKEND-DESIGN.md).
+independently of that choice. All Q8_0 planes require `id % 32 == 0`, and all
+three are **MatMul-only and Q8_0-only**: an embedding-only `token_embd.weight`
+(a separate `output.weight` exists) gets none, while tied embeddings keep them
+for the lm_head; a non-Q8_0 tensor gets none either (#1116). This is the same
+consumer-aware admission as the Q5_K `W_dsc` gates
+(`q5k_dsc_plane_admitted`, ADR-0085). Registration, ledger ownership and the
+gate family are described in [CUDA-BACKEND-DESIGN.md](./CUDA-BACKEND-DESIGN.md).
 
 ## 2. Layer offload is one plan read in three places (E5)
 

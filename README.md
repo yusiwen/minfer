@@ -144,8 +144,10 @@ generation), decode is `tg128` from an empty KV context; medians of 3 reps × 5
 strict alternating rounds. `Weights+planes` is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
 activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).
-Raw medians, ranges and commands: [record 204](docs/cuda_optimization_steps/204-qwen3-readme-performance.md)
-(the six-row Qwen2.5 window is [record 203](docs/cuda_optimization_steps/203-readme-performance-refresh.md)).
+Raw medians, ranges and commands: [record 204](docs/cuda_optimization_steps/204-qwen3-readme-performance.md);
+the six-row Qwen2.5 window is [record 203](docs/cuda_optimization_steps/203-readme-performance-refresh.md).
+The 7B Q8_0 `Weights+planes` cell reflects the #1116 consumer-aware plane fix
+([record 206](docs/cuda_optimization_steps/206-q80-plane-consumer.md)); its throughput stays this window's.
 
 | Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
 |-------|------------------|--------------|----------------|-----------------|----------------|
@@ -155,7 +157,7 @@ Raw medians, ranges and commands: [record 204](docs/cuda_optimization_steps/204-
 | Qwen2.5-7B-Instruct Q4_K_M | **4,099 tok/s** | **1.194×** (llama 3,432) | **53.0 tok/s** | **1.137×** (llama 46.6) | 8.91 GiB |
 | Qwen2.5-7B-Instruct Q5_K_M | 3,708 tok/s | 1.104× (llama 3,360) | 35.2 tok/s | 0.867× (llama 40.6) | 8.23 GiB |
 | Qwen2.5-7B-Instruct Q4_0 | 3,996 tok/s | 1.055× (llama 3,788) | 56.7 tok/s | 1.047× (llama 54.2) | 5.44 GiB |
-| Qwen2.5-7B-Instruct Q8_0 | 4,101 tok/s | 1.104× (llama 3,716) | 30.1 tok/s | 0.986× (llama 30.5) | 26.17 GiB |
+| Qwen2.5-7B-Instruct Q8_0 | 4,101 tok/s | 1.104× (llama 3,716) | 30.1 tok/s | 0.986× (llama 30.5) | 24.87 GiB |
 | Qwen2.5-14B-Instruct Q4_K_M | **2,044 tok/s** | **1.205×** (llama 1,696) | **25.3 tok/s** | **1.066×** (llama 23.8) | 20.37 GiB |
 
 ![minfer vs llama.cpp on Qwen2.5 and Qwen3 (NVIDIA GB10): prefill pp2048 is 1.05–1.31× and decode tg128 is 0.76–1.14× across the eight measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
@@ -182,7 +184,8 @@ planes are pre-expansion/scale copies with a raw fallback and a budget gate —
 per-class sizes and opt-outs are in [MEMORY-POLICY-DESIGN.md §1.1](docs/MEMORY-POLICY-DESIGN.md);
 `MINFER_MMQ_Q6K_EXP=0` drops the q6_K `W_exp`/`W_dsc` planes and
 `MINFER_MMQ_Q4K_DSC=0` drops the q4_K `W_dsc` plane. Q8_0's weights+planes totals
-(26.17 GiB for 7B, 1.86 GiB for Qwen3-0.6B) are mostly their p32 + pad48 planes.
+(24.87 GiB for 7B after #1116, 1.86 GiB for Qwen3-0.6B) are mostly their p32 + pad48 planes;
+the 7B total excludes the embedding-only `token_embd` planes that #1116 no longer builds.
 Speculative decoding (0.5B draft, adaptive depth; campaign records
 [94](docs/cuda_optimization_steps/94-greedy-identity-and-d8-crossing.md),
 [101](docs/cuda_optimization_steps/101-steady-state-method.md),
