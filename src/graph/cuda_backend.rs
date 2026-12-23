@@ -374,11 +374,11 @@ impl CudaBackend {
         }
         self.fused_a_pad40 = pad40_mode1;
         self.fused_a_pad40_skip = pad40_skip;
-        // #1006: the skip-write subset. This is stricter than the q8 mode-1
-        // query above: direct MatMul-only contiguous consumer group, every
-        // consumer assigned to CUDA, and every consumer weight q8_0 with its
-        // pad48 plane already registered. The runtime gate (mode 2, window
-        // readers off, legacy prefill off) is applied at dispatch.
+        // #1006/#1121: skip-write subset, narrower than the mode-1 query above:
+        // direct MatMul-only contiguous CUDA consumers whose q8_0 weights are
+        // panel-ready (registered pad48 plane, or the raw-panel fallback when no
+        // plane was admitted). The runtime gate (mode 2, window readers off,
+        // legacy prefill off) is applied at dispatch.
         self.fused_a_q80_panel = graph
             .nodes
             .iter()
@@ -627,10 +627,10 @@ impl CudaBackend {
         saw_legacy && saw_q80
     }
 
-    /// #1006: is `cid` a CUDA q8_0 MatMul whose weight can take the panel
-    /// route (registered 48-byte padded plane)? A consumer that would fall
-    /// back to the native q8 or f32 path forbids skipping the producer's f32
-    /// output.
+    /// #1006/#1121: is `cid` a CUDA q8_0 MatMul whose weight takes the panel
+    /// route? A registered pad48 plane uses the padded panel; a planeless weight
+    /// uses the raw-panel fallback (#1070), the same wide schedule and swz-cache
+    /// consumer. The runtime skip gate carries MMQ/panel/mode-2/reader checks.
     fn q80_panel_consumer_ready(&self, graph: &crate::graph::ComputeGraph, cid: NodeId) -> bool {
         let cn = graph.node(cid);
         if cn.backend != Some(BackendTag::CUDA) {
@@ -646,12 +646,12 @@ impl CudaBackend {
         {
             return false;
         }
-        let Some(wptr) = self.state.get_weight_ptr(&m.weight_name) else {
+        let Some(_wptr) = self.state.get_weight_ptr(&m.weight_name) else {
             return false;
         };
-        self.state
-            .q80_pad48_plane(wptr as usize, m.out_dim, m.in_dim)
-            .is_some()
+        // #1121: pad48 plane -> padded panel; planeless -> raw fallback.
+        // The runtime skip gate decides whether the panel route is active.
+        true
     }
 
     /// Whether the fused A producer may run for `node` in mode 1: every consumer

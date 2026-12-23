@@ -144,9 +144,10 @@ fn q80_skip_policy_requires_mode2_and_no_window_readers() {
     }
 }
 
-/// #1006: the strict backend map requires every consumer to be a CUDA q8_0
-/// MatMul with a registered pad48 plane, and forbids a producer that is itself
-/// a graph output (an external f32 reader).
+/// #1006/#1121: the strict backend map requires every consumer to be a CUDA
+/// q8_0 MatMul that is panel-ready (registered pad48 plane, or the raw-panel
+/// fallback), and forbids a producer that is itself a graph output (an external
+/// f32 reader).
 #[test]
 fn q80_skip_map_requires_cuda_panel_ready_consumers_and_no_output_reader() {
     let Some(mut cb) = pool() else {
@@ -177,7 +178,8 @@ fn q80_skip_map_requires_cuda_panel_ready_consumers_and_no_output_reader() {
         "the fully panel-ready CUDA consumer group is the skip window"
     );
 
-    // Missing padded plane: raw q8 weight only. Mode 1 may still fuse, skip may not.
+    // Missing padded plane: the raw q8 weight takes the raw-panel fallback,
+    // which is panel-ready for the skip-write window too (#1121).
     let name = "skipf32_nopanel_q8";
     register_q8_weight(&cb, name, d, od, false);
     let mut b = GraphBuilder::new();
@@ -190,8 +192,8 @@ fn q80_skip_map_requires_cuda_panel_ready_consumers_and_no_output_reader() {
     cb.set_fused_a_map(&g);
     assert!(cb.fused_a_q80_ok(rn));
     assert!(
-        !cb.fused_a_q80_panel_ok(rn),
-        "a consumer without a pad48 plane must stay mode 1"
+        cb.fused_a_q80_panel_ok(rn),
+        "the raw-panel fallback is skip-write ready"
     );
 
     // Missing weight registration entirely.
@@ -445,10 +447,9 @@ fn run_attention_skip_case(
     cb.set_fused_a_map(&g);
     assert!(g.fused_a_is_q80_only(at));
     assert!(cb.fused_a_q80_ok(at));
-    assert_eq!(
+    assert!(
         cb.fused_a_q80_panel_ok(at),
-        panel_ready,
-        "{name}: panel map readiness"
+        "{name}: raw-panel fallback makes the attention consumer panel-ready"
     );
 
     let xb_q = cb.alloc_buffer(dim * nt);
@@ -594,9 +595,30 @@ fn q80_attention_skip_f32_covers_routes_and_policy_fallbacks() {
         true,
     );
 
-    // Fallback arm: missing pad48 plane, mode 1, legacy prefill, and debug
-    // readers must keep the f32 write.
-    run_attention_skip_case("no_panel", true, 64, 64, false, base.clone(), false, false);
+    // Raw-panel fallback: a planeless q8 weight now takes the raw panel and
+    // can skip the f32 write; mode 1 keeps the f32 write on the same raw path.
+    run_attention_skip_case(
+        "no_panel_raw",
+        true,
+        64,
+        64,
+        false,
+        base.clone(),
+        true,
+        false,
+    );
+    let mut mode1_np = base.clone();
+    mode1_np.mmq_a_fuse = 1;
+    run_attention_skip_case(
+        "no_panel_mode1",
+        true,
+        64,
+        64,
+        false,
+        mode1_np,
+        false,
+        false,
+    );
     let mut mode1 = base.clone();
     mode1.mmq_a_fuse = 1;
     run_attention_skip_case("mode1", true, 64, 64, true, mode1, false, false);

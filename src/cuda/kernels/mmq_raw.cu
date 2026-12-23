@@ -395,21 +395,56 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
                              + (size_t)r * MMQ_WBQ;                            \
                 if (j < od && c < nchunk) {                                    \
                     if constexpr (RAW) {                                       \
-                        /* #1070: raw row-major GGUF 34-B blocks; payload at   \
-                         * +2, two u16 loads per 32-bit word (get_int_b2). */  \
-                        const uint16_t* ps = reinterpret_cast<const uint16_t*>(\
-                            W + ((size_t)j * nb32 + (size_t)c) * 34 + 2);      \
+                        /* #1070/#1121: raw row-major GGUF 34-B blocks. A       \
+                         * 4-byte aligned u32 load needs nb32 even: c odd has  \
+                         * its payload 4-aligned at blk+2; c even loads 9 u32  \
+                         * at the 4-aligned blk and shifts the payload out. */ \
+                        const uint8_t* blk =                                   \
+                            W + ((size_t)j * nb32 + (size_t)c) * 34;           \
                         uint4 v0, v1;                                          \
-                        v0.x = (uint32_t)ps[0]  | ((uint32_t)ps[1]  << 16);    \
-                        v0.y = (uint32_t)ps[2]  | ((uint32_t)ps[3]  << 16);    \
-                        v0.z = (uint32_t)ps[4]  | ((uint32_t)ps[5]  << 16);    \
-                        v0.w = (uint32_t)ps[6]  | ((uint32_t)ps[7]  << 16);    \
-                        v1.x = (uint32_t)ps[8]  | ((uint32_t)ps[9]  << 16);    \
-                        v1.y = (uint32_t)ps[10] | ((uint32_t)ps[11] << 16);    \
-                        v1.z = (uint32_t)ps[12] | ((uint32_t)ps[13] << 16);    \
-                        v1.w = (uint32_t)ps[14] | ((uint32_t)ps[15] << 16);    \
+                        uint16_t dsc = 0;                                      \
+                        if ((nb32 & 1) == 0) {                                 \
+                            if ((c & 1) == 0) {                                \
+                                const uint32_t* p32 =                          \
+                                    reinterpret_cast<const uint32_t*>(blk);    \
+                                uint32_t w[9];                                 \
+                                _Pragma("unroll")                              \
+                                for (int i = 0; i < 9; ++i) w[i] = p32[i];     \
+                                v0.x = (w[0] >> 16) | (w[1] << 16);            \
+                                v0.y = (w[1] >> 16) | (w[2] << 16);            \
+                                v0.z = (w[2] >> 16) | (w[3] << 16);            \
+                                v0.w = (w[3] >> 16) | (w[4] << 16);            \
+                                v1.x = (w[4] >> 16) | (w[5] << 16);            \
+                                v1.y = (w[5] >> 16) | (w[6] << 16);            \
+                                v1.z = (w[6] >> 16) | (w[7] << 16);            \
+                                v1.w = (w[7] >> 16) | (w[8] << 16);            \
+                                dsc = (uint16_t)(w[0] & 0xffffu);              \
+                            } else {                                           \
+                                const uint32_t* p32 =                          \
+                                    reinterpret_cast<const uint32_t*>(blk + 2);\
+                                v0.x = p32[0]; v0.y = p32[1];                  \
+                                v0.z = p32[2]; v0.w = p32[3];                  \
+                                v1.x = p32[4]; v1.y = p32[5];                  \
+                                v1.z = p32[6]; v1.w = p32[7];                  \
+                                dsc = *(const uint16_t*)blk;                   \
+                            }                                                  \
+                        } else {                                               \
+                            const uint16_t* ps = reinterpret_cast<const uint16_t*>(\
+                                blk + 2);                                      \
+                            v0.x = (uint32_t)ps[0]  | ((uint32_t)ps[1]  << 16);\
+                            v0.y = (uint32_t)ps[2]  | ((uint32_t)ps[3]  << 16);\
+                            v0.z = (uint32_t)ps[4]  | ((uint32_t)ps[5]  << 16);\
+                            v0.w = (uint32_t)ps[6]  | ((uint32_t)ps[7]  << 16);\
+                            v1.x = (uint32_t)ps[8]  | ((uint32_t)ps[9]  << 16);\
+                            v1.y = (uint32_t)ps[10] | ((uint32_t)ps[11] << 16);\
+                            v1.z = (uint32_t)ps[12] | ((uint32_t)ps[13] << 16);\
+                            v1.w = (uint32_t)ps[14] | ((uint32_t)ps[15] << 16);\
+                            dsc = *(const uint16_t*)blk;                       \
+                        }                                                      \
                         *(uint4*)(dst)      = v0;                              \
                         *(uint4*)(dst + 16) = v1;                              \
+                        sds[(size_t)sg * MMQ_WBJ + r] =                        \
+                            make_float2(h2f(dsc), 0.0f);                       \
                     } else {                                                   \
                         const uint8_t* src =                                   \
                             wpad + ((size_t)c * od + (size_t)j) * 48;          \
@@ -419,6 +454,9 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
                 } else {                                                       \
                     *(uint4*)(dst)      = make_uint4(0, 0, 0, 0);               \
                     *(uint4*)(dst + 16) = make_uint4(0, 0, 0, 0);               \
+                    if constexpr (RAW)                                         \
+                        sds[(size_t)sg * MMQ_WBJ + r] =                        \
+                            make_float2(0.0f, 0.0f);                           \
                 }                                                                \
             }                                                                \
         } else {                                                        \
@@ -455,6 +493,7 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
         }                                                                      \
         }                                                                      \
         }                                                                      \
+        if constexpr (!(Q80 && RAW)) {                                         \
         for (int x = threadIdx.x; x < MMQ_WBJ * KDR; x += blockDim.x) {          \
             int r = x % MMQ_WBJ, kd = x / MMQ_WBJ;                              \
             int j = j0 + r, c = (kt) * KDR + kd;                             \
@@ -464,9 +503,10 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
             if (j < od && c < nchunk) {                                       \
             if constexpr (Q80) {                                               \
                 if constexpr (RAW) {                                           \
-                    const uint8_t* blk =                                       \
-                        W + ((size_t)j * nb32 + (size_t)c) * 34;               \
-                    dv = h2f(*(const uint16_t*)blk);                           \
+                    const uint8_t* dscp =                                      \
+                        qb8 + (size_t)kd * (MMQ_WBJ * MMQ_WBQ)                 \
+                            + (size_t)r * MMQ_WBQ + 32;                        \
+                    dv = h2f(*(const uint16_t*)dscp);                          \
                 } else {                                                       \
                     const uint8_t* blk =                                       \
                         wpad + ((size_t)c * od + (size_t)j) * 48;              \
@@ -485,6 +525,7 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
             }                                                                \
             }                                                                \
             sds[(size_t)kd * MMQ_WBJ + r] = make_float2(dv, mv);               \
+        }                                                                      \
         }                                                                      \
     } while (0)
 
