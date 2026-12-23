@@ -823,7 +823,7 @@ tensor's bytes), the q6_K `W_exp` dense plane (~1.52 GB on 7B), the q4_K/q6_K `W
 (~1.46 GB), and the D4-4 q6_K dense split plane. Each has an opt-out gate (§5, env-gate reference in
 `CUDA_OPTIMIZATION.md` Appendix A); the complete class table, sizes and defaults are in
 [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md), and the current weights+planes totals and
-prefill/decode table are in README Performance / record 204.
+prefill/decode table are in README Performance / record 204 (7B Q8_0 totals now record 206).
 
 **KV layout.** The persistent K/V regions keep their f32 IR shape, but the store/attention kernels
 run one of three layouts, tagged by `crate::cuda::KV_LAYOUT_F32/F16/Q8_0` — the same `0/1/2` codes

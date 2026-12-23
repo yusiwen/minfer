@@ -30,8 +30,11 @@ pub(crate) enum CudaWeightReg {
     /// Register the bytes as they are (`CudaState::register_weight`), plus any extras
     /// below. The plain raw registration is what every non-padded kernel reads.
     Raw {
-        /// q8_0: also register the p32 split planes the decode MMVQ reads (doc 104).
-        q80_p32: bool,
+        /// q8_0: also register the optional MatMul-only planes — the decode p32
+        /// split pair and the prefill pad48/kmajor plane — when a MatMul consumes
+        /// this tensor (#1116). An embedding-only `token_embd.weight` gets none;
+        /// tied embeddings keep them because the same tensor is the lm_head input.
+        q80_planes: bool,
         /// This weight is not NB-BT-consumable, so the r60 mode-2 skip-write producer
         /// upstream is unsound for it: clear the process-wide flag (see
         /// `CudaState::clear_mmq_nb_bt_only`). Any such weight in any loaded model
@@ -46,14 +49,19 @@ pub(crate) enum CudaWeightReg {
     Q6kPadded,
 }
 
-/// #1031: is this tensor a **MatMul consumer** for the Q5_K `W_dsc` plane?
+/// #1031/#1116: is this tensor a **MatMul consumer** for the optional
+/// MatMul-only planes?
 ///
-/// Only a MatMul reads the plane: the raw-NB kernel looks it up by the weight's
-/// device pointer. A separate `output.weight` means `token_embd.weight` serves
-/// only the embedding lookup; with tied embeddings (no `output.weight`) the same
-/// tensor is also the lm_head MatMul input, so its plane is consumed and kept.
-/// Every other tensor is assumed to be a MatMul weight; the Q5_K type gate still
-/// keeps norms, biases and non-Q5_K data out.
+/// Only a MatMul reads these planes: the Q5_K `W_dsc` plane (#1031) and the
+/// Q8_0 p32/pad48/kmajor planes (#1116) are looked up by the weight's device
+/// pointer inside the MatMul kernels. A separate `output.weight` means
+/// `token_embd.weight` serves only the embedding lookup; with tied embeddings
+/// (no `output.weight`) the same tensor is also the lm_head MatMul input, so its
+/// planes are consumed and kept. Every other tensor is assumed to be a MatMul
+/// weight; the type gates still keep norms, biases and non-matching types out.
+///
+/// The `q5k_` name predates #1116 (the predicate was introduced for the Q5_K
+/// `W_dsc` gate) and is kept so record 184 and ADR-0085 stay exact.
 pub(crate) fn q5k_matmul_consumer(tensor_name: &str, has_separate_output: bool) -> bool {
     if tensor_name == "token_embd.weight" {
         !has_separate_output
@@ -103,6 +111,10 @@ pub(crate) fn q5k_dsc_plane_admitted(
 /// * `od`, `id` — the GGUF geometry: `ne[1]` (output rows) and `ne[0]` (input width).
 /// * `dsc_gates_on` — the r59 dispatch gates (`MINFER_MMQ_RAW_NB` + `MINFER_MMQ_A_TRANSPOSE`
 ///   + `MINFER_MMQ_Q4K_DSC != "0"`). Passed in, not read here, so this stays environment-free.
+/// * `matmul_consumer` — whether any MatMul reads this weight; `false` for an
+///   embedding-only `token_embd.weight` when a separate `output.weight` exists
+///   (`q5k_matmul_consumer`). Every Q8_0 optional plane is MatMul-only, so this
+///   gates them (#1116).
 ///
 /// The quantized set mirrors the loader `matches!` it replaces; F16 and F32 are separate
 /// arms because neither is a block-quant payload and neither may reach the dsc plane.
@@ -113,6 +125,7 @@ pub(crate) fn cuda_weight_reg(
     od: usize,
     id: usize,
     dsc_gates_on: bool,
+    matmul_consumer: bool,
 ) -> CudaWeightReg {
     let quantized = matches!(
         ttype,
@@ -130,7 +143,7 @@ pub(crate) fn cuda_weight_reg(
             return CudaWeightReg::Q6kPadded;
         }
         return CudaWeightReg::Raw {
-            q80_p32: ttype == TensorType::Q8_0,
+            q80_planes: ttype == TensorType::Q8_0 && matmul_consumer,
             clear_nb_bt_only: !matches!(ttype, TensorType::Q4_K | TensorType::Q6_K),
             // `od % 2 == 0` is the r59 row-pair cp.async staging requirement, not a
             // payload property, which is why it is here and not in the payload contract.
@@ -146,7 +159,7 @@ pub(crate) fn cuda_weight_reg(
         // is actually saved. Deliberately not in the quantized set above: that arm's dsc
         // plane gate would build a plane out of f16 bytes no kernel can read.
         return CudaWeightReg::Raw {
-            q80_p32: false,
+            q80_planes: false,
             // r60: f16 is not NB-BT-consumable — its GEMM reads the f32 activations, so
             // a mode-2 skip-write producer upstream would feed it a dead buffer.
             clear_nb_bt_only: true,
@@ -155,7 +168,7 @@ pub(crate) fn cuda_weight_reg(
     }
     if ttype == TensorType::F32 {
         return CudaWeightReg::Raw {
-            q80_p32: false,
+            q80_planes: false,
             // r60: a 2-D F32 weight is a matmul weight (norms/biases are 1-D) — its GEMM
             // reads the f32 A directly, so a mode-2 skip-write producer upstream would
             // feed it a dead buffer.
@@ -187,7 +200,7 @@ pub(crate) fn cuda_weight_reg(
         // half (PR #323), so a bf16 GGUF runs on Metal too; this module is the CUDA
         // side's shared rule.
         return CudaWeightReg::Raw {
-            q80_p32: false,
+            q80_planes: false,
             clear_nb_bt_only: true,
             q4k_dsc: false,
         };
@@ -236,28 +249,39 @@ pub(crate) fn register_cuda_weight(
         && cfg.mmq_raw_nb
         && cfg.mmq_a_transpose
         && cuda.mmq_active();
-    match cuda_weight_reg(ttype, rank, data.len(), od, id, dsc_gates_on) {
+    match cuda_weight_reg(
+        ttype,
+        rank,
+        data.len(),
+        od,
+        id,
+        dsc_gates_on,
+        matmul_consumer,
+    ) {
         CudaWeightReg::None => {}
         CudaWeightReg::Q6kPadded => {
             cuda.register_weight_q6k_padded(reg_name, data, od, id);
         }
         CudaWeightReg::Raw {
-            q80_p32,
+            q80_planes,
             clear_nb_bt_only,
             q4k_dsc,
         } => {
             cuda.register_weight(reg_name, data);
-            if q80_p32 {
+            // #1116: every Q8_0 optional plane is read only from a MatMul, so an
+            // embedding-only token_embd registers none; tied embeddings and
+            // output.weight keep them. The raw registration above is unchanged.
+            if q80_planes {
                 cuda.register_weight_q80_p32(reg_name, data, od, id);
-            }
-            // record 126: the prefill GEMM's chunk-major plane (opt-in, so the
-            // default memory footprint is unchanged). #955 P1: the padded plane
-            // replaces it when enabled — registering both would double the holding
-            // record 148 measured.
-            if crate::config::get().mmq_q80_pad48 {
-                cuda.register_weight_q80_pad48(reg_name, data, od, id);
-            } else if crate::config::get().mmq_q80_kmajor {
-                cuda.register_weight_q80_kmajor(reg_name, data, od, id);
+                // record 126: the prefill GEMM's chunk-major plane (opt-in, so the
+                // default memory footprint is unchanged). #955 P1: the padded plane
+                // replaces it when enabled — registering both would double the holding
+                // record 148 measured.
+                if cfg.mmq_q80_pad48 {
+                    cuda.register_weight_q80_pad48(reg_name, data, od, id);
+                } else if cfg.mmq_q80_kmajor {
+                    cuda.register_weight_q80_kmajor(reg_name, data, od, id);
+                }
             }
             if q4k_dsc {
                 cuda.register_weight_q4k_dsc(reg_name, data, od, id);

@@ -1,0 +1,224 @@
+# #1116 Q8_0 plane consumer-aware gating — GB10 A/B and greedy identity.
+#
+# The fix removes the `q80_p32` / `q80_pad48` / `q80_kmajor` planes for an
+# embedding-only `token_embd.weight` (`output.weight` is separate). No kernel or
+# layout changes; the GB10 path is expected to be performance-neutral (every
+# consumed plane is still admitted) while the resident weight footprint drops by
+# 1,331.9 MiB on Qwen2.5-7B Q8_0. Qwen3-0.6B Q8_0 is tied (its token_embd is the
+# lm_head) and is the unchanged control; Qwen2.5-7B Q4_K_M is the K-quant control.
+#
+# Protocol: same session, 3 strict alternating rounds, 3 reps, f16 KV, n_ctx 4096;
+# prefill = pp2048 (`-n 0`), decode = tg128 (`-p 0 -n 128`); the pre-registered
+# no-regression bar is candidate/baseline >= 0.99 on every cell. Memory is measured
+# separately from the server's `/metrics` (`minfer_memory_weights_bytes` after one
+# tiny request), as in records 203/204.
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py preflight \
+#     --config scripts/bench_cells/1116-gb10.toml --out /tmp/bench-1116 \
+#     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/1116/bin/minfer-base \
+#     --binary minfer_candidate=/tmp/1116/bin/minfer-cand
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1116-gb10.toml --out /tmp/bench-1116 \
+#     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/1116/bin/minfer-base \
+#     --binary minfer_candidate=/tmp/1116/bin/minfer-cand \
+#     --strict-bars
+
+[run]
+name = "dgxspark-1116-q80-consumer"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 3
+timeout = 900
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+
+# --- 7B Q8_0 (separate output; the planes that disappear were never read) ---
+
+[[cell]]
+name = "gb10-7b-q80-pp2048"
+model = "qwen2.5-7b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1116" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-7b-q80-tg128"
+model = "qwen2.5-7b-q8_0"
+mode = "decode"
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1116" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- tied Q8_0 control: Qwen3-0.6B Q8_0 has no output.weight, so token_embd
+#     remains the lm_head and keeps its planes ---
+
+[[cell]]
+name = "gb10-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1116" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1116" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- K-quant control: no Q8_0 weights in the model, entirely untouched ---
+
+[[cell]]
+name = "gb10-7b-q4km-pp2048"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1116" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- greedy identity: the 7B Q8_0 output must be byte-identical across the fix ---
+
+[[identity]]
+name = "gb10-7b-q80-134x20-identity-1116"
+model = "qwen2.5-7b-q8_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"

@@ -11,9 +11,9 @@ fn f16_weights_are_registered_raw_and_clear_the_nb_bt_flag() {
     // A Qwen3-0.6B f16 `ffn_gate` is [in=1024, out=3072] → id=ne[0]=1024, od=ne[1]=3072.
     let (id, od) = (1024usize, 3072usize);
     assert_eq!(
-        cuda_weight_reg(TensorType::F16, 2, od * id * 2, od, id, true),
+        cuda_weight_reg(TensorType::F16, 2, od * id * 2, od, id, true, true),
         CudaWeightReg::Raw {
-            q80_p32: false,
+            q80_planes: false,
             clear_nb_bt_only: true,
             q4k_dsc: false,
         },
@@ -22,7 +22,7 @@ fn f16_weights_are_registered_raw_and_clear_the_nb_bt_flag() {
     // Positive control: the same call for a type no kernel reads answers None, so the
     // assertion above is not `Raw` for every input.
     assert_eq!(
-        cuda_weight_reg(TensorType::I8, 2, 0, od, id, true),
+        cuda_weight_reg(TensorType::I8, 2, 0, od, id, true, true),
         CudaWeightReg::None
     );
 }
@@ -41,9 +41,9 @@ fn bf16_weights_are_registered_raw_and_clear_the_nb_bt_flag() {
     // A Qwen3-0.6B bf16 `ffn_gate` is [in=1024, out=3072] → id=ne[0]=1024, od=ne[1]=3072.
     let (id, od) = (1024usize, 3072usize);
     assert_eq!(
-        cuda_weight_reg(TensorType::BF16, 2, od * id * 2, od, id, true),
+        cuda_weight_reg(TensorType::BF16, 2, od * id * 2, od, id, true, true),
         CudaWeightReg::Raw {
-            q80_p32: false,
+            q80_planes: false,
             clear_nb_bt_only: true,
             q4k_dsc: false,
         },
@@ -52,7 +52,7 @@ fn bf16_weights_are_registered_raw_and_clear_the_nb_bt_flag() {
     // Positive control: the same call for a type no kernel reads answers None, so the
     // assertion above is not `Raw` for every input.
     assert_eq!(
-        cuda_weight_reg(TensorType::I8, 2, 0, od, id, true),
+        cuda_weight_reg(TensorType::I8, 2, 0, od, id, true, true),
         CudaWeightReg::None
     );
 }
@@ -64,7 +64,7 @@ fn bf16_weights_are_registered_raw_and_clear_the_nb_bt_flag() {
 fn q4k_weights_register_the_dsc_plane_only_under_every_gate() {
     let (id, od) = (1024usize, 3072usize);
     let bytes = crate::q4k_dsc::q4k_dsc_payload_bytes(od, id).expect("whole super-blocks");
-    let dsc = |t, rank, b, od, id, gates| match cuda_weight_reg(t, rank, b, od, id, gates) {
+    let dsc = |t, rank, b, od, id, gates| match cuda_weight_reg(t, rank, b, od, id, gates, true) {
         CudaWeightReg::Raw { q4k_dsc, .. } => q4k_dsc,
         other => panic!("expected Raw, got {other:?}"),
     };
@@ -99,13 +99,13 @@ fn q4k_weights_register_the_dsc_plane_only_under_every_gate() {
 }
 
 /// The quantized arm keeps the pre-#167 dispatch exactly: q6_K is the padded repack,
-/// q8_0 adds the p32 split planes, every other quant is raw and clears the flag, and
-/// q4_K is the one type that does **not** clear it.
+/// q8_0 adds its optional planes for a MatMul consumer, every other quant is raw and
+/// clears the flag, and q4_K is the one type that does **not** clear it.
 #[test]
 fn the_quantized_arm_matches_the_pre_167_dispatch() {
     let (id, od) = (1024usize, 3072usize);
     assert_eq!(
-        cuda_weight_reg(TensorType::Q6_K, 2, 0, od, id, true),
+        cuda_weight_reg(TensorType::Q6_K, 2, 0, od, id, true, true),
         CudaWeightReg::Q6kPadded
     );
     for t in [
@@ -116,18 +116,18 @@ fn the_quantized_arm_matches_the_pre_167_dispatch() {
         TensorType::Q5_K,
         TensorType::Q8_0,
     ] {
-        let got = cuda_weight_reg(t, 2, 0, od, id, false);
+        let got = cuda_weight_reg(t, 2, 0, od, id, false, true);
         let want = CudaWeightReg::Raw {
-            q80_p32: t == TensorType::Q8_0,
+            q80_planes: t == TensorType::Q8_0,
             clear_nb_bt_only: true,
             q4k_dsc: false,
         };
         assert_eq!(got, want, "{t:?}");
     }
     assert_eq!(
-        cuda_weight_reg(TensorType::Q4_K, 2, 0, od, id, false),
+        cuda_weight_reg(TensorType::Q4_K, 2, 0, od, id, false, true),
         CudaWeightReg::Raw {
-            q80_p32: false,
+            q80_planes: false,
             clear_nb_bt_only: false,
             q4k_dsc: false,
         },
@@ -141,7 +141,7 @@ fn the_quantized_arm_matches_the_pre_167_dispatch() {
 /// corrected rank rule at both ranks so a regression to "never" or "always" fails.
 #[test]
 fn only_a_2d_f32_weight_clears_the_nb_bt_flag() {
-    let clear = |rank| match cuda_weight_reg(TensorType::F32, rank, 0, 1024, 1024, true) {
+    let clear = |rank| match cuda_weight_reg(TensorType::F32, rank, 0, 1024, 1024, true, true) {
         CudaWeightReg::Raw {
             clear_nb_bt_only, ..
         } => clear_nb_bt_only,
@@ -157,15 +157,15 @@ fn only_a_2d_f32_weight_clears_the_nb_bt_flag() {
 fn the_rule_distinguishes_the_three_registration_kinds() {
     let (id, od) = (1024usize, 3072usize);
     assert_eq!(
-        cuda_weight_reg(TensorType::Q6_K, 2, 0, od, id, true),
+        cuda_weight_reg(TensorType::Q6_K, 2, 0, od, id, true, true),
         CudaWeightReg::Q6kPadded
     );
     assert!(matches!(
-        cuda_weight_reg(TensorType::Q8_0, 2, 0, od, id, true),
+        cuda_weight_reg(TensorType::Q8_0, 2, 0, od, id, true, true),
         CudaWeightReg::Raw { .. }
     ));
     assert_eq!(
-        cuda_weight_reg(TensorType::I8, 2, 0, od, id, true),
+        cuda_weight_reg(TensorType::I8, 2, 0, od, id, true, true),
         CudaWeightReg::None
     );
 }
@@ -222,4 +222,49 @@ fn q5k_dsc_plane_requires_a_matmul_consumer_exact_payload_and_mmq_gates() {
     assert!(q5k_matmul_consumer("token_embd.weight", false));
     assert!(q5k_matmul_consumer("output.weight", true));
     assert!(q5k_matmul_consumer("blk.0.ffn_gate.weight", true));
+}
+
+/// #1116: the Q8_0 optional planes are MatMul-only, so the shared consumer role
+/// gates all three of them. A separate `output.weight` makes `token_embd.weight`
+/// embedding-only and it gets none (the 7B geometry); tied embeddings keep the
+/// planes because the same tensor is the lm_head input; `output.weight` and every
+/// block weight keep them; non-Q8_0 types never take the Q8_0 planes.
+#[test]
+fn q80_planes_require_a_matmul_consumer() {
+    // 7B token_embd geometry: [in=3584, out=152064].
+    let (id, od) = (3584usize, 152064usize);
+    let q80 =
+        |ttype, matmul_consumer| match cuda_weight_reg(ttype, 2, 0, od, id, false, matmul_consumer)
+        {
+            CudaWeightReg::Raw { q80_planes, .. } => q80_planes,
+            other => panic!("expected Raw, got {other:?}"),
+        };
+    assert!(
+        q80(TensorType::Q8_0, true),
+        "a MatMul Q8_0 weight keeps its p32/pad48/kmajor planes"
+    );
+    assert!(
+        !q80(TensorType::Q8_0, false),
+        "an embedding-only token_embd must not build Q8_0 planes"
+    );
+    // The consumer mapping is the same one #1031 uses for the Q5_K W_dsc plane:
+    // untied token_embd is embedding-only; tied token_embd is also the lm_head
+    // MatMul input; output.weight and every block weight are MatMul consumers.
+    assert!(!q5k_matmul_consumer("token_embd.weight", true));
+    assert!(q5k_matmul_consumer("token_embd.weight", false));
+    assert!(q5k_matmul_consumer("output.weight", true));
+    assert!(q5k_matmul_consumer("blk.0.ffn_down.weight", true));
+    // Positive control: the Q8_0 plane decision is type-gated, so a K-quant or
+    // padded Q6_K weight never reports q80 planes even with a MatMul consumer.
+    // The F32/F16/BF16 arms are the same: the old call site's byte-length guard
+    // let F32 1-D norms (shape [N, 1]) through as bogus q80_pad48 planes; the
+    // q80_planes flag is Q8_0-only now (#1116).
+    assert!(!q80(TensorType::Q4_K, true));
+    assert!(!q80(TensorType::F32, true));
+    assert!(!q80(TensorType::F16, true));
+    assert!(!q80(TensorType::BF16, true));
+    assert!(matches!(
+        cuda_weight_reg(TensorType::Q6_K, 2, 0, od, id, false, true),
+        CudaWeightReg::Q6kPadded
+    ));
 }
