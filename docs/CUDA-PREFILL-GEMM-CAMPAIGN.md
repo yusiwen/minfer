@@ -441,8 +441,8 @@ the previous GB10 evidence was 0.6B `pp2048` only; the missing 7B reference row 
 same-session against llama `ca3d5a3e1` (3-part `qwen2.5-7b-instruct-q8_0`, 5 strict alternating
 rounds): **pp512 3,662.9 vs 3,158.3 = 1.1598×**, **pp2048 4,184.7 vs 3,749.0 = 1.1162×**; both
 `>= 1.00` bars pass with separated ranges. So GB10 leads on 7B Q8_0 as well; A2000 7B Q8_0 is now
-0.8696× after the raw-panel fallback (record 207; was 0.2923×), 2080 Ti 7B Q8_0 0.1912× remains
-#1071, with #1068 (0.5B non-256 tail), #1069 (A2000 7B default), #1070 (closed by record 207), #1071
+0.9694× after aligned-u32 raw read + skip-f32 (record 208; 0.8696× at record 207, 0.2923× at 187);
+2080 Ti 0.1912× remains #1071, with #1068 (0.5B tail), #1069 (A2000 7B default), #1070 (closed by 207), #1071
 (Turing path) and #1072 (A2000 0.6B residual, low priority) opened from the same review.
 
 **0.5B non-256 tail (2026-12-19, #1068, record [194](./cuda_optimization_steps/194-05b-tail-raw-nb.md)):**
