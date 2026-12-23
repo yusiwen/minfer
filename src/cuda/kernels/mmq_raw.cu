@@ -216,7 +216,7 @@ __global__ void __launch_bounds__(256) mmq_raw_nt_kernel(
 
 // #955 P2: Q80 = true selects the q8_0 arm on the 48-byte padded plane (payload
 // at 0, `d` at 32); the q4_K/q6_K super-block staging is the default arm.
-template <int KDR, bool Q80 = false>
+template <int KDR, bool Q80 = false, bool RAW = false>
 // (wide clone: 128-token x 128-od block tile; each warp owns 16 od-rows and
 // issues 16 independent mma chains per 32-k chunk = 2 B-frags (8 od-rows
 // each) x 8 A-frags (16 tokens each) — llama.cpp MMQ accumulator depth.)
@@ -394,10 +394,28 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
                 uint8_t* dst = qb8 + (size_t)sg * (MMQ_WBJ * MMQ_WBQ)          \
                              + (size_t)r * MMQ_WBQ;                            \
                 if (j < od && c < nchunk) {                                    \
-                    const uint8_t* src =                                       \
-                        wpad + ((size_t)c * od + (size_t)j) * 48;              \
-                    *(uint4*)(dst)      = *(const uint4*)(src);                \
-                    *(uint4*)(dst + 16) = *(const uint4*)(src + 16);           \
+                    if constexpr (RAW) {                                       \
+                        /* #1070: raw row-major GGUF 34-B blocks; payload at   \
+                         * +2, two u16 loads per 32-bit word (get_int_b2). */  \
+                        const uint16_t* ps = reinterpret_cast<const uint16_t*>(\
+                            W + ((size_t)j * nb32 + (size_t)c) * 34 + 2);      \
+                        uint4 v0, v1;                                          \
+                        v0.x = (uint32_t)ps[0]  | ((uint32_t)ps[1]  << 16);    \
+                        v0.y = (uint32_t)ps[2]  | ((uint32_t)ps[3]  << 16);    \
+                        v0.z = (uint32_t)ps[4]  | ((uint32_t)ps[5]  << 16);    \
+                        v0.w = (uint32_t)ps[6]  | ((uint32_t)ps[7]  << 16);    \
+                        v1.x = (uint32_t)ps[8]  | ((uint32_t)ps[9]  << 16);    \
+                        v1.y = (uint32_t)ps[10] | ((uint32_t)ps[11] << 16);    \
+                        v1.z = (uint32_t)ps[12] | ((uint32_t)ps[13] << 16);    \
+                        v1.w = (uint32_t)ps[14] | ((uint32_t)ps[15] << 16);    \
+                        *(uint4*)(dst)      = v0;                              \
+                        *(uint4*)(dst + 16) = v1;                              \
+                    } else {                                                   \
+                        const uint8_t* src =                                   \
+                            wpad + ((size_t)c * od + (size_t)j) * 48;          \
+                        *(uint4*)(dst)      = *(const uint4*)(src);            \
+                        *(uint4*)(dst + 16) = *(const uint4*)(src + 16);       \
+                    }                                                          \
                 } else {                                                       \
                     *(uint4*)(dst)      = make_uint4(0, 0, 0, 0);               \
                     *(uint4*)(dst + 16) = make_uint4(0, 0, 0, 0);               \
@@ -445,8 +463,15 @@ __global__ void __launch_bounds__(256, KDR == 4 ? 2 : 1) mmq_raw_wide_nt_kernel(
             /* previous unconditional wpad read ran past the padded plane.   */\
             if (j < od && c < nchunk) {                                       \
             if constexpr (Q80) {                                               \
-                const uint8_t* blk = wpad + ((size_t)c * od + (size_t)j) * 48;  \
-                dv = h2f(*(const uint16_t*)(blk + 32));                           \
+                if constexpr (RAW) {                                           \
+                    const uint8_t* blk =                                       \
+                        W + ((size_t)j * nb32 + (size_t)c) * 34;               \
+                    dv = h2f(*(const uint16_t*)blk);                           \
+                } else {                                                       \
+                    const uint8_t* blk =                                       \
+                        wpad + ((size_t)c * od + (size_t)j) * 48;              \
+                    dv = h2f(*(const uint16_t*)(blk + 32));                    \
+                }                                                              \
                 mv = 0.0f;                                                   \
             } else {                                                       \
                 const uint8_t* blk = W + (size_t)j * ((size_t)nsb * 144)             \
@@ -647,6 +672,10 @@ extern "C" int launch_mmq_raw_wide_nt(
     // the q4_K/q6_K super-block staging. Both arms share the tile, the swizzle, the
     // ldmatrix reads and the smem budget (the 48-byte slot is unchanged).
     const bool q80 = (type_id == 0);
+    // #1070: wpad == nullptr selects the RAW specialization so the padded
+    // instantiation stays the pre-#1070 code (no runtime branch/register
+    // pressure on the all-padded GB10/A2000 path).
+    const bool raw80 = q80 && (wpad == nullptr);
     // 16-chain layout: 128-token x 128-od block tile. r14: qb8 slot-major
     // 48B stride (ldmatrix-for-B) + packed scales. KD=8 totals 98,304B and
     // KD=4 73,728B — both inside the ~99KB opt-in cap, 1 block/SM. The
@@ -663,7 +692,22 @@ extern "C" int launch_mmq_raw_wide_nt(
     const int smem8 = 8 * MMQ_WBI * 32 + 8 * MMQ_WBI * 8
                     + 8 * MMQ_WBJ * MMQ_WBQ + 2 * 8 * MMQ_WBJ * 4;
     if (kd <= 4) {
-        if (q80) {
+        if (q80 && raw80) {
+            if (!minfer_smem_optin(
+                    "attr:mmq_raw_wide_4_q8_raw",
+                    "mmq_raw_wide_nt_kernel<4,true,true>",
+                    reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<4, true, true>),
+                    smem4))
+                return 0;
+            minfer_launch_prelude("launch:mmq_raw_wide_4_q8_raw",
+                                  "mmq_raw_wide_nt_kernel<4,true,true>");
+            mmq_raw_wide_nt_kernel<4, true, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_wide_4_q8_raw", smem4), stream>>>(
+                w, q8, q8s, wpad, c, nt, od, id);
+            if (!minfer_launch_ok_opt("launch:mmq_raw_wide_4_q8_raw",
+                                      "mmq_raw_wide_nt_kernel<4,true,true>"))
+                return 0;
+        } else if (q80) {
             if (!minfer_smem_optin(
                     "attr:mmq_raw_wide_4_q8", "mmq_raw_wide_nt_kernel<4,true>",
                     reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<4, true>),
@@ -693,7 +737,22 @@ extern "C" int launch_mmq_raw_wide_nt(
                 return 0;
         }
     } else {
-        if (q80) {
+        if (q80 && raw80) {
+            if (!minfer_smem_optin(
+                    "attr:mmq_raw_wide_8_q8_raw",
+                    "mmq_raw_wide_nt_kernel<8,true,true>",
+                    reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<8, true, true>),
+                    smem8))
+                return 0;
+            minfer_launch_prelude("launch:mmq_raw_wide_8_q8_raw",
+                                  "mmq_raw_wide_nt_kernel<8,true,true>");
+            mmq_raw_wide_nt_kernel<8, true, true><<<grid, 256,
+                minfer_launch_smem("launch:mmq_raw_wide_8_q8_raw", smem8), stream>>>(
+                w, q8, q8s, wpad, c, nt, od, id);
+            if (!minfer_launch_ok_opt("launch:mmq_raw_wide_8_q8_raw",
+                                      "mmq_raw_wide_nt_kernel<8,true,true>"))
+                return 0;
+        } else if (q80) {
             if (!minfer_smem_optin(
                     "attr:mmq_raw_wide_8_q8", "mmq_raw_wide_nt_kernel<8,true>",
                     reinterpret_cast<const void*>(&mmq_raw_wide_nt_kernel<8, true>),

@@ -627,6 +627,11 @@ impl CudaState {
             // kernel's A prepass (`mmq_quantize_a_swz`) already pads tail chunks
             // with zeros and its B/sds/MMA stages guard `c < nchunk`, so Q8_0
             // accepts any whole 32-block K here too (e.g. 0.5B attn_v at K=896).
+            // #1070: the same panel arm also reads the raw row-major 34-byte
+            // blocks when no q80_pad48 plane was admitted (A2000 7B Q8_0, where
+            // the 662 MiB cap admits only a couple of layers' planes). Keeping
+            // this on the panel path turns the native 0.29x fallback into the
+            // same wide 128-row schedule; MINFER_MMQ_Q80_PANEL=0 still opts out.
             if type_id == 0
                 && crate::config::get().mmq_q80_pad48
                 && std::env::var("MINFER_MMQ_Q80_PANEL").map_or(true, |v| v != "0")
@@ -635,30 +640,28 @@ impl CudaState {
                 let wpad = self
                     .q80_pad48_plane(wptr as usize, od, id)
                     .unwrap_or(std::ptr::null());
-                if wpad != std::ptr::null() {
-                    // #977 lever B: the panel arm's A is quantized + pre-swizzled
-                    // (KDR = 4 or 8) so its staging is a linear 16-byte copy.
-                    let kdr: i32 = if self.mmq_kd <= 4 { 4 } else { 8 };
-                    let (q8p, q8s) =
-                        self.mmq_quantize_a_swz(x as *const f32, id as i32, nt as i32, stream, kdr);
-                    if q8p != 0
-                        && launch_mmq_raw_wide_nt(
-                            0,
-                            wptr as *const u8,
-                            q8p as *const u8,
-                            q8s as *const u8,
-                            out as *mut f32,
-                            nt as i32,
-                            od as i32,
-                            id as i32,
-                            stream,
-                            self.mmq_kd as i32,
-                            wpad,
-                        ) == 1
-                    {
-                        crate::testfail::note_checked("cuda_mmq_q80_panel");
-                        return Ok(());
-                    }
+                // #977 lever B: the panel arm's A is quantized + pre-swizzled
+                // (KDR = 4 or 8) so its staging is a linear 16-byte copy.
+                let kdr: i32 = if self.mmq_kd <= 4 { 4 } else { 8 };
+                let (q8p, q8s) =
+                    self.mmq_quantize_a_swz(x as *const f32, id as i32, nt as i32, stream, kdr);
+                if q8p != 0
+                    && launch_mmq_raw_wide_nt(
+                        0,
+                        wptr as *const u8,
+                        q8p as *const u8,
+                        q8s as *const u8,
+                        out as *mut f32,
+                        nt as i32,
+                        od as i32,
+                        id as i32,
+                        stream,
+                        self.mmq_kd as i32,
+                        wpad,
+                    ) == 1
+                {
+                    crate::testfail::note_checked("cuda_mmq_q80_panel");
+                    return Ok(());
                 }
             }
             let a_cm = type_id == 0 && crate::config::get().mmq_q80_kmajor;

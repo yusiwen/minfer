@@ -1042,6 +1042,28 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             );
         });
     }
+    // #1070: the raw-row-major Q8_0 specialization (wpad == null) has its own
+    // literal sites and must be injectable too.
+    for (kd, token) in [
+        (4, "launch:mmq_raw_wide_4_q8_raw"),
+        (8, "launch:mmq_raw_wide_8_q8_raw"),
+    ] {
+        go!(&[token], || unsafe {
+            launch_mmq_raw_wide_nt(
+                0,
+                ctx.u(0),
+                ctx.u(1),
+                ctx.u(2),
+                ctx.f(4),
+                2,
+                8,
+                64,
+                st,
+                kd,
+                std::ptr::null(),
+            );
+        });
+    }
     for (kd, token) in [(4, "launch:mmq_raw_nt_kd4"), (8, "launch:mmq_raw_nt_kd8")] {
         go!(&[token], || unsafe {
             launch_mmq_raw_nt(5, ctx.u(0), ctx.u(1), ctx.f(2), 2, 8, 64, st, kd);

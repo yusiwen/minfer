@@ -479,6 +479,11 @@ fn cuda_prefill_mmq_parity() {
                         .unwrap();
                 });
             } else {
+                if name == "mmq_w80" {
+                    // #1070: mmq_w80 has no q80_pad48 plane; the panel arm must
+                    // take its raw-row-major fallback instead of the native path.
+                    crate::testfail::reset_checked();
+                }
                 state
                     .prefill_mmq(wptr, ttype, xptr, optr, od, id, nt, padded, 1)
                     .unwrap();
@@ -487,6 +492,12 @@ fn cuda_prefill_mmq_parity() {
             let got = cb.copy_to_host(out).unwrap();
             let want = reference(ttype, wbytes, &xs, od, id, nt, padded);
             assert_close(name, &got, &want, 1e-3);
+            if name == "mmq_w80" {
+                assert!(
+                    crate::testfail::checked("cuda_mmq_q80_panel") > 0,
+                    "planeless Q8_0 did not take the raw-panel fallback"
+                );
+            }
             if ttype == TensorType::Q5_K {
                 crate::testfail::reset_checked();
                 let got_raw = crate::config::with_config(raw5k_cfg.clone(), || {
