@@ -12,16 +12,18 @@
 > pass candidate/baseline ≥ 0.99 (7B Q8_0 pp2048 **1.0012×**, tg128 **1.0074×**;
 > 0.6B Q8_0 pp2048 **1.0030×**, tg128 **0.9976×**; 7B Q4_K_M pp2048 **1.0022×**),
 > `bar_misses=0`, and the 7B Q8_0 greedy output is byte-identical
-> (`a1cacc4a…`, 20 tokens, 155-prompt). A2000: no card here; the admission replay
-> says the freed 552.23 MiB is taken 1:1 by `output.weight` p32 before the blocks,
-> so block plane budget, peak VRAM and prefill are effectively unchanged while
-> decode/prompt-end lm_head gains p32. 2080 Ti: the freed cap moves into block
-> p32 (decode) and block pad48 (dead on Turing); peak ~unchanged. **No GEMM
+> (`a1cacc4a…`, 20 tokens, 155-prompt). A2000/Turing: the admission read was first
+> derived from the #1038 replay, then **measured on nuc11** (§5.1): A2000
+> weights+planes **8,848.44 → 8,847.96 MiB** (only the 499,968 B bogus F32 pads;
+> token p32 → output p32, same block set), pp512 **1.0036×**; 2080 Ti first skips
+> move `blk.9` → `blk.12` (dead block pad48 still admitted, #1117). **No GEMM
 > optimization or kernel changed.**
 > **Date**: 2026-12-23. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0,
-> driver 580.196.07). **Code**: `67557d2` (base `3efee64`). **Fixture**:
-> `scripts/bench_cells/1116-gb10.toml`. **Artifacts**: `/tmp/bench-1116`,
-> `/tmp/1116/mem/`, `/tmp/1116/bin/`. **Issue**:
+> driver 580.196.07) and `nuc11btmi7` (x86_64, A2000 12 GB + 2080 Ti 22 GB,
+> CUDA 12.8.93; §5.1). **Code**: `67557d2` (base `3efee64`). **Fixture**:
+> `scripts/bench_cells/1116-gb10.toml` (`1116-a2000` was run from an ad-hoc
+> config on nuc11; §5.1). **Artifacts**: `/tmp/bench-1116`, `/tmp/1116/mem/`,
+> `/tmp/1116/bin/`, `/tmp/bench-1116-a2000`, `/tmp/1116-a2000-mem/`. **Issue**:
 > [#1116](https://github.com/yusiwen/minfer/issues/1116).
 
 ## 1. Why the planes were dead
@@ -146,11 +148,13 @@ completed family:
 The newly removed F32/F16/BF16 planes were never consumed by any path either; the
 type gate is purely a memory correction.
 
-## 5. A2000 and Turing: derived admission, not measured
+## 5. A2000 and Turing: derived admission, then measured
 
-No A2000/2080 Ti card was reachable from this session; these are the #1038 budget
-replay (loader order + actual GGUF metadata), recorded as derived rather than
-measured. A2000 load-start free 11,798 MiB, raw 8,186 MiB, reserve 2,949 MiB,
+At the original GB10 session no A2000/2080 Ti card was reached because only the
+hostnames `nuc11`/`nuc11btmi7` were tried; the box is reachable at
+`192.168.2.45`, and §5.1 records the later measurement. The #1038 budget replay
+below (loader order + actual GGUF metadata) was written first and is kept as the
+prediction. A2000 load-start free 11,798 MiB, raw 8,186 MiB, reserve 2,949 MiB,
 cap 662–663 MiB; 2080 Ti free 21,841 MiB, raw 8,186 MiB, cap 8,194 MiB. The old
 `used=552` A2000 line is the first-skip snapshot; the code actually fills to
 ~661.7 MiB with block planes.
@@ -168,13 +172,53 @@ weight and gives the lm_head its decode p32. The A2000 plane census stays in
 [#1070](https://github.com/yusiwen/minfer/issues/1070); the Turing/non-MMQ dead
 pad48 allocation is [#1117](https://github.com/yusiwen/minfer/issues/1117).
 
+### 5.1 Measured on nuc11 (2026-12-23)
+
+`nuc11btmi7` (x86_64, A2000 12 GB + 2080 Ti 22 GB, CUDA 12.8.93); binaries built
+from `3efee64` (`169923ff…`) and `5640815` (`c7321639…`) with `cargo build --release
+--features cuda` (pinned Rust 1.97.1). Memory is `minfer_memory_weights_bytes`
+after one tiny request (f16, `n_ctx=4096`). The A2000 A/B used
+`scripts/bench_matrix.py` (3 strict alternating rounds, `--strict-bars`, same
+protocol as `1116-gb10`; the `1116-a2000` config was ad hoc, not committed).
+
+**A2000 7B Q8_0:**
+
+| metric | baseline `3efee64` | candidate `5640815` | delta |
+|---|---:|---:|---:|
+| weights+planes | 9,278,257,408 B = **8,848.44 MiB** | 9,277,757,440 B = **8,847.96 MiB** | **−499,968 B (−0.48 MiB)** |
+| raw registered | 8,186.25 MiB | 8,186.25 MiB | 0 |
+| optional planes | 662.20 MiB | 661.72 MiB | −0.48 MiB (bogus F32 pads) |
+| first `q80_pad48` skip | `token_embd.weight` (used 552/662) | `output.weight` (used 552) | token plane gone; output pad48 skipped |
+| first `q80_p32` skip | `output.weight` (used 552) | `blk.0.ffn_gate.weight` (used 623) | output p32 admitted instead |
+
+The Q8_0 plane bytes are identical: 661.72 MiB = output p32 552.23 + the same block
+planes; only the 499,968 B bogus F32 `q80_pad48` set disappears. Pool bytes are
+unchanged (8.78 MiB). A2000 pp512: baseline 473.84 tok/s (473.21–482.17),
+candidate 475.55 (473.79–480.30) = **1.0036×**; the 0.6B Q8_0 pp2048 control is
+14,028.3 → 14,093.2 = **1.0046×**; both pass the pre-registered ≥0.99 bar,
+`bar_misses=0`, `command_failures=0`, `provenance_failures=0`. This confirms the
+derived read: A2000 prefill does not move, and #1070 remains open.
+
+**2080 Ti 7B Q8_0:** the first `q80_pad48` / `q80_p32` skips move from
+`blk.9.ffn_down` (used 8193/8194) to `blk.12.attn_q` (used 8179) /
+`blk.12.attn_output` (used 8188). `weights_bytes` reads 18,129,533,184 B =
+**17,289.67 MiB** → 18,068,133,888 B = **17,231.12 MiB** (−58.55 MiB). Turing
+resolves `mmq=false`, so the f16 `w16` cache is active and part of `weights_bytes`
+(~0.85–0.91 GiB, free-memory dependent); the plane shift is therefore visible in
+the skip logs, not as a clean plane delta. The freed cap still goes to useful
+block p32 **and dead block pad48**; #1117 is the device gate for the latter.
+
+Artifacts: `/tmp/bench-1116-a2000/` (summary, rounds, logs), `/tmp/1116-a2000-mem/`
+(server metrics and skip logs), copied from nuc11.
+
 ## 6. Scope, follow-ups, artifacts
 
-- **Not measured here**: A2000/2080 Ti (no card), F16/BF16 models (the type gate
-  removes the same class of bogus plane by construction; only F32 1-D cases were
-  observed in these cells), and `MINFER_MMQ_Q80_PAD48=0`/`KMAJOR` registration
-  (the three plane calls share the one `q80_planes` branch; the default branch is
-  what the A/B and memory checks exercise).
+- **Not measured**: F16/BF16 models (the type gate removes the same class of bogus
+  plane by construction; only F32 1-D cases were observed in these cells), and
+  `MINFER_MMQ_Q80_PAD48=0`/`KMAJOR` registration (the three plane calls share the
+  one `q80_planes` branch; the default branch is what the A/B and memory checks
+  exercise). A2000/2080 Ti were measured on 2026-12-23 (§5.1); `real_model_gates.sh`
+  was not separately run.
 - **Follow-ups**: [#1070](https://github.com/yusiwen/minfer/issues/1070) (A2000
   7B Q8_0 census and prefill decision), [#1117](https://github.com/yusiwen/minfer/issues/1117)
   (gate `q80_pad48`/`q80_kmajor` on `mmq_active()` for Turing/`MINFER_MMQ=0`),
@@ -185,7 +229,8 @@ pad48 allocation is [#1117](https://github.com/yusiwen/minfer/issues/1117).
   all targets); CPU `cargo test --release` (737/0/49; integration 46/0/6);
   `scripts/bench_matrix.py --selftest` 0 failures.
 - **Artifacts**: `/tmp/bench-1116` (`summary.json`/`summary.md`, logs, identity),
-  `/tmp/1116/mem/` (server metrics/logs), `/tmp/1116/bin/` (both binaries).
+  `/tmp/1116/mem/` (server metrics/logs), `/tmp/1116/bin/` (both binaries),
+  `/tmp/bench-1116-a2000` and `/tmp/1116-a2000-mem` (nuc11 measurements).
 
 <- [205 · #1107 decode gate probe](./205-decode-gate-probe.md) · [Index](./index.md) ·
 [#1116](https://github.com/yusiwen/minfer/issues/1116)
