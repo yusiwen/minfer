@@ -2242,6 +2242,24 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1074-regression-config-parses", False, repr(exc))
+        q1116_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1116-gb10.toml"
+        try:
+            parsed = load_config(q1116_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            check("1116-config-parses",
+                  len(cells) == 5
+                  and all({a["label"] for a in c["arm"]} == {"baseline", "candidate"}
+                          for c in cells)
+                  and all(len(c.get("bars", [])) == 1 for c in cells)
+                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"]) for c in cells)
+                  and len(identities) == 1
+                  and {a["label"] for a in identities[0]["arm"]} == {"baseline", "candidate"}
+                  and identities[0].get("expected_prompt_tokens") == 155,
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1116-config-parses", False, repr(exc))
         centering1065_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1065-q40-centering-gb10.toml"
         try:
             parsed = load_config(centering1065_cfg)
