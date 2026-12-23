@@ -2281,6 +2281,30 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)} identities={len(identities)}")
         except Exception as exc:
             check("1070-config-parses", False, repr(exc))
+        q1121_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1121-a2000.toml"
+        try:
+            parsed = load_config(q1121_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            by_name = {c["name"]: c for c in cells}
+            bars = by_name["a2000-7b-q80-pp512"].get("bars", [])
+            check("1121-config-parses",
+                  len(cells) == 4
+                  and {a["label"] for a in by_name["a2000-7b-q80-pp512"]["arm"]}
+                  == {"llama", "baseline", "candidate"}
+                  and all({a["label"] for a in c["arm"]} == {"baseline", "candidate"}
+                          for c in cells if c is not by_name["a2000-7b-q80-pp512"])
+                  and len(bars) == 2
+                  and {(b["arm"], b["base"], b["min_ratio"]) for b in bars}
+                  == {("candidate", "baseline", 1.03), ("candidate", "llama", 0.95)}
+                  and all(len(c.get("bars", [])) == 1 for c in cells
+                          if c is not by_name["a2000-7b-q80-pp512"])
+                  and len(identities) == 1
+                  and {a["label"] for a in identities[0]["arm"]} == {"baseline", "candidate"}
+                  and identities[0].get("expected_prompt_tokens") == 155,
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1121-config-parses", False, repr(exc))
         centering1065_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1065-q40-centering-gb10.toml"
         try:
             parsed = load_config(centering1065_cfg)
