@@ -392,6 +392,34 @@ README prose:
 - SVG regenerated from the same rows (`docs/assets/readme-performance.svg`, source footer points at record 209) and verified in headless Chromium (light and dark, 1120×760 `<img>` embedding and top-level SVG) at `/tmp/1107/svg-light.png` / `/tmp/1107/svg-dark.png`: all 8 rows, 14B row and footer visible, no clipping/overlap, parity line and labels legible in both modes.
 - The README prose carries the tolerance-class note for the affected rows and points at record 209 for the formal bar verdicts (three ratio misses; the 0.6B pp2048 formal miss + recheck).
 
+**Raw README-window medians and ranges** (5 rounds × 3 reps; 8 models / 16 cells; candidate `977384ef…`, llama `ca3d5a3e1` `17a3e3ee…`; ranges are min–max over the 5 round medians; commands below):
+
+| Model | Prefill minfer (median, range) | Prefill llama (median, range) | ratio | Decode minfer (median, range) | Decode llama (median, range) | ratio | Weights+planes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen2.5-0.5B-Instruct Q4_K_M | 31,375 (31,119–31,476) | 28,138 (27,961–28,160) | 1.115× | 360.0 (359.2–361.1) | 404.0 (403.0–404.9) | 0.891× | 0.90 GiB |
+| Qwen3-0.6B Q8_0 | 27,860 (27,680–28,228) | 22,885 (22,568–22,976) | 1.217× | 280.1 (268.8–281.4) | 282.9 (282.2–296.0) | 0.990× | 1.86 GiB |
+| Qwen3-0.6B Q4_K_M | 29,152 (29,131–29,230) | 22,120 (22,025–22,207) | 1.318× | 307.0 (301.7–312.4) | 374.6 (359.0–376.4) | 0.819× | 1.00 GiB |
+| Qwen2.5-7B-Instruct Q4_K_M | 4,122 (4,108–4,130) | 3,450 (3,446–3,460) | 1.195× | 54.0 (53.9–54.0) | 48.9 (48.9–48.9) | 1.104× | 8.91 GiB |
+| Qwen2.5-7B-Instruct Q5_K_M | 3,712 (3,652–3,716) | 3,368 (3,364–3,375) | 1.102× | 39.9 (39.8–39.9) | 42.4 (42.3–42.4) | 0.941× | 8.23 GiB |
+| Qwen2.5-7B-Instruct Q4_0 | 4,031 (4,019–4,042) | 3,802 (3,783–3,812) | 1.060× | 57.6 (57.3–57.7) | 56.4 (56.4–56.5) | 1.021× | 5.44 GiB |
+| Qwen2.5-7B-Instruct Q8_0 | 4,083 (4,067–4,106) | 3,740 (3,730–3,746) | 1.092× | 31.1 (31.0–31.4) | 31.8 (31.7–31.9) | 0.978× | 24.87 GiB |
+| Qwen2.5-14B-Instruct Q4_K_M | 2,041 (2,012–2,043) | 1,700 (1,697–1,703) | 1.201× | 25.9 (25.9–26.0) | 24.9 (24.9–24.9) | 1.041× | 20.37 GiB |
+
+Commands (GB10, repository root; output `/tmp/bench-readme-1107/` = `summary.json`, `summary.md`, `rounds.jsonl`, `logs/`):
+
+```bash
+python3 scripts/bench_matrix.py preflight \
+  --config scripts/bench_cells/readme-perf-gb10.toml --out /tmp/bench-readme-1107 \
+  --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
+  --models-root ~/.cache/minfer/models/hf/Qwen \
+  --binary minfer_current=/tmp/1107/bin/minfer-cand \
+  --binary llama=/tmp/llama-ca3d5a3e1/build/bin/llama-bench \
+  --cuda-home /usr/local/cuda-13.0
+# same flags with `run` (preflight was followed by run in the same window)
+```
+
+`minfer-cand` is the GB10 formal A/B artifact (`977384ef…`, archived as `/tmp/1107/formal-bin/minfer-cand`); `llama-bench` is the `ca3d5a3e1` binary (`17a3e3ee…`). The memory column is record 204/206's measurement (unchanged by #1107; 7B Q8_0 total is #1116/record 206). README-window ratios are report-only and differ slightly from the formal A/B window (e.g. Qwen3 Q8_0 0.990× here vs 0.9517× formal); the pre-registered formal bar verdicts remain §4.
+
 ### Live docs, records and stale prose
 
 - Refreshed to record 209 / the new window: `docs/FEATURES.md`, `docs/CUDA-BACKEND-DESIGN.md`

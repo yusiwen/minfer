@@ -68,6 +68,17 @@ The picture splits cleanly:
   add, rope/store and other kernels hold the rest (~19–22 %). Attention grows with context and is the
   long-context front (§2.5), not the first-order term at 128 tokens.
 
+**Record 209 update (2026-12-24).** The `nt == 1` gates landed (Q8_0 `id >= 256`; Q5_K/Q6_K
+`od*id >= 100k`; Q4_K tier-aware, GB10 256 / elsewhere 2048) and the README decode ledger was refreshed
+in the same window (record [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) §6; candidate
+`977384ef…`, llama `ca3d5a3e1`): decode is now **1.104×** (7B Q4_K_M), **1.021×** (7B Q4_0), **1.041×**
+(14B Q4_K_M), parity **0.990×** (Qwen3 Q8_0), behind **0.891×** (0.5B), **0.819×** (Qwen3 Q4_K_M),
+**0.941×** (7B Q5_K_M) and **0.978×** (7B Q8_0). Formal pre-registered 5-round bars: all gain bars pass;
+three GB10 ratio bars missed (Qwen3 Q4_K_M 0.8308×, 0.5B 0.8938×, 7B Q5_K_M 0.9373×; causes in record
+209 §4/§7) and the 0.6B Q8_0 pp2048 prefill control missed formally at 0.9943× (recheck 1.0004×); A2000
+all bars pass while its Q4_K floor stays 2048. The remaining gap is lane occupancy / Q5_0 / mixed-QK,
+not the gates.
+
 The Qwen2.5-7B Q4_K_M and 14B rows are the historical success of the D/D4 campaign (record
 [76](./cuda_optimization_steps/76-d4-4-dpl-q6k-final.md) §2): 7B tg128 51.20 (1.074×) and 14B 24.57
 (1.018×) at the campaign's close. The 2026-12-22 window is slightly faster (52.97 / 25.32) because

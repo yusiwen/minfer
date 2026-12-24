@@ -145,7 +145,7 @@ generation), decode is `tg128` from an empty KV context; medians of 3 reps × 5
 strict alternating rounds. `Weights+planes` is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
 activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).
-Raw medians, ranges and commands: [record 209](docs/cuda_optimization_steps/209-decode-mmvq-shape-gates.md)
+Raw medians, ranges and commands: [record 209 §6](docs/cuda_optimization_steps/209-decode-mmvq-shape-gates.md)
 (this window; candidate artifact `977384ef…`, the same batch artifact as the formal A/B; binary hashes are worktree-specific — record 209 §1); the prior eight-row window is
 [record 204](docs/cuda_optimization_steps/204-qwen3-readme-performance.md), the six-row window
 [record 203](docs/cuda_optimization_steps/203-readme-performance-refresh.md).
