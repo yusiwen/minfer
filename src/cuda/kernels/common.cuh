@@ -127,8 +127,8 @@ static __device__ __forceinline__ void get_scale_min_k4(int j, const uint8_t* q,
     }
 }
 
-// i.e. +74–77% per matmul; at id < 2048 the win collapses to noise
-// (launch-latency bound), so dispatch gates on id >= 2048.
+// i.e. +74–77% per matmul; below the per-type floors (#1107: Q8_0 256, Q4_K
+// tier 256/2048, Q5_K/Q6_K 100k; Q4_0 2048) f32 wins — record 209.
 //
 // Activation layout: padded 40-byte q8_0 blocks — [f16 d][2B pad][32B int8]
 // — so the int8 payload is 4-byte aligned for the uint32/dp4a reads. The
