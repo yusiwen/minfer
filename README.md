@@ -183,7 +183,8 @@ long-context decode from that campaign (7B @1.6K 1.052×, 14B @3.3K 0.950×) is 
 re-measured here.
 
 Decode runs the dp4a MMVQ family (q4_K/q5_K/q6_K; q4_0/q8_0 — q8_0 on p32 split
-planes, `MINFER_NO_Q80_P32=1` opt-out) + split-KV attention + fused-QKV kernels;
+planes where registered (`id >= 2048`), raw doc-103 MMVQ for the smaller id shapes
+admitted by #1107; `MINFER_NO_Q80_P32=1` opt-out) + split-KV attention + fused-QKV kernels;
 `MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
 `MINFER_NO_Q80_MMVQ=1` revert the legacy-quant decode paths. The optional weight
 planes are pre-expansion/scale copies with a raw fallback and a budget gate —
