@@ -15,7 +15,15 @@
 # prefill controls are in the formal fixture (the edits are in nt==1 branches).
 #
 # Run from the repository root:
-#   python3 scripts/bench_matrix.py preflight #     --config scripts/bench_cells/1107-gates-gb10.toml --out /tmp/bench-1107-gates-gb10 #     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c #     --models-root ~/.cache/minfer/models/hf/Qwen #     --binary base=/tmp/1107/bin/minfer-base --binary gate_q80=/tmp/1107/bin/minfer-g8 #     --binary gate_q4k=/tmp/1107/bin/minfer-g4 --binary gate_q5k=/tmp/1107/bin/minfer-g5 #     --binary gate_q6k=/tmp/1107/bin/minfer-g6 #     --binary llama=/tmp/llama-ca3d5a3e1/build/bin/llama-bench #     --cuda-home /usr/local/cuda-13.0
+#   python3 scripts/bench_matrix.py preflight \
+#     --config scripts/bench_cells/1107-gates-gb10.toml --out /tmp/bench-1107-gates-gb10 \
+#     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary base=/tmp/1107/bin/minfer-base --binary gate_q80=/tmp/1107/bin/minfer-g8 \
+#     --binary gate_q4k=/tmp/1107/bin/minfer-g4 --binary gate_q5k=/tmp/1107/bin/minfer-g5 \
+#     --binary gate_q6k=/tmp/1107/bin/minfer-g6 \
+#     --binary llama=/tmp/llama-ca3d5a3e1/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0
 #   (same flags on `run`, output /tmp/bench-1107-gates-gb10)
 
 

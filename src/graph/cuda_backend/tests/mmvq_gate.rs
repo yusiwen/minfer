@@ -408,29 +408,109 @@ fn cuda_decode_mmvq_shape_gates() {
         assert_f32_arm("q8_0 nt=3 id=1024 (nt 2–8 floor unchanged)", &got, &wf, &wq);
     }
 
-    // ── Q4_K: nt == 1 id floor (256) ───────────────────────────────────
+    // ── Q4_K: nt == 1 id floor (device-tier aware: 256 GB10 / 2048 A2000) ──
     {
         // #1107: the Q4_K floor is device-tier aware — 256 on the measured
         // GB10 row, the 8e 2048 on A2000/other tiers (the gate-edge test runs
         // on both boxes, so read the resolved value instead of a literal).
         let id_above = cb.state.q4k_decode_min_id();
-        // keep the below-gate id a multiple of 64 (full Q4_K sub-block pairs)
-        let id_below = id_above - 64;
         let od = 64usize;
-        for (tag, id, mmvq) in [("below", id_below, false), ("above", id_above, true)] {
-            let name = format!("gate_q4k_{tag}");
-            let wb = gen_q4k(od, id, 0x4011 + id as u64);
-            let xs = gen_xs(id, 0xA1 + id as u64);
-            let got = graph_mmvq(&mut cb, &name, TensorType::Q4_K, &wb, od, id, 1, false, &xs);
-            let wd = dequant_q4k(&wb, od, id);
-            let wf = dot_ref(&wd, &xs, od, id);
-            let wq = dot_ref(&wd, &q8_ref(&xs), od, id);
-            let label = format!("q4_K nt=1 id={id} (floor {id_above})");
-            if mmvq {
-                assert_mmvq_arm(&label, &got, &wf, &wq);
-            } else {
-                assert_f32_arm(&label, &got, &wf, &wq);
-            }
+
+        // Above-floor arm: always runs MMVQ and must match the q8 reference.
+        {
+            let name = "gate_q4k_above";
+            let wb = gen_q4k(od, id_above, 0x4011 + id_above as u64);
+            let xs = gen_xs(id_above, 0xA1 + id_above as u64);
+            let got = graph_mmvq(
+                &mut cb,
+                name,
+                TensorType::Q4_K,
+                &wb,
+                od,
+                id_above,
+                1,
+                false,
+                &xs,
+            );
+            let wd = dequant_q4k(&wb, od, id_above);
+            let wf = dot_ref(&wd, &xs, od, id_above);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od, id_above);
+            assert_mmvq_arm(
+                &format!("q4_K nt=1 id={id_above} (floor {id_above})"),
+                &got,
+                &wf,
+                &wq,
+            );
+        }
+
+        // Below-floor arm: only where a FULL 256-element super-block id exists
+        // below the floor (A2000-class floor 2048 -> 1792). On GB10 the floor
+        // is 256, so every id below it is a partial super-block, and the f32
+        // q4_K kernel has no partial-superblock tail mask (#1124) — there is no
+        // sound f32-arm probe there. The gate decision is pinned by the pure
+        // tier helper (`device_tier::tests::resolves_exact_rows`) and the above
+        // arm; do not fabricate a partial-id f32 probe.
+        if id_above >= 512 {
+            let id_below = id_above - 256;
+            let name = "gate_q4k_below";
+            let wb = gen_q4k(od, id_below, 0x4012);
+            let xs = gen_xs(id_below, 0xA2);
+            let got = graph_mmvq(
+                &mut cb,
+                name,
+                TensorType::Q4_K,
+                &wb,
+                od,
+                id_below,
+                1,
+                false,
+                &xs,
+            );
+            let wd = dequant_q4k(&wb, od, id_below);
+            let wf = dot_ref(&wd, &xs, od, id_below);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od, id_below);
+            assert_f32_arm(
+                &format!("q4_K nt=1 id={id_below} (floor {id_above})"),
+                &got,
+                &wf,
+                &wq,
+            );
+        } else {
+            assert_eq!(
+                id_above, 256,
+                "GB10-class Q4_K floor is the smallest full 256-element super-block"
+            );
+        }
+
+        // Partial-tail above-floor arm: id = floor + 32 (GB10 288; A2000
+        // 2080), a 32-element tail on top of full super-blocks. Every real
+        // benchmark shape is a multiple of 256, but the arms claim
+        // `id % 32 == 0`; MMVQ must still match the q8 reference on the tail.
+        {
+            let id_p = id_above + 32;
+            let name = "gate_q4k_tail";
+            let wb = gen_q4k(od, id_p, 0x4013 + id_above as u64);
+            let xs = gen_xs(id_p, 0xA3 + id_above as u64);
+            let got = graph_mmvq(
+                &mut cb,
+                name,
+                TensorType::Q4_K,
+                &wb,
+                od,
+                id_p,
+                1,
+                false,
+                &xs,
+            );
+            let wd = dequant_q4k(&wb, od, id_p);
+            let wf = dot_ref(&wd, &xs, od, id_p);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od, id_p);
+            assert_mmvq_arm(
+                &format!("q4_K nt=1 id={id_p} (partial 32-tail above floor {id_above})"),
+                &got,
+                &wf,
+                &wq,
+            );
         }
 
         // nt 2–8 already ran multi-token MMVQ at any id % 32 == 0 and is
@@ -483,6 +563,38 @@ fn cuda_decode_mmvq_shape_gates() {
                 assert_f32_arm(&label, &got, &wf, &wq);
             }
         }
+
+        // Partial-tail above-floor arm: id 288 = 256 + 32 (9 × 32), od 384
+        // → od*id 110_592. The arm claims id % 32 == 0; check the tail.
+        {
+            let (od_p, id_p) = (384usize, 288usize);
+            let name = "gate_q5k_tail";
+            let wb = gen_q5k(od_p, id_p, 0x5012);
+            let xs = gen_xs(id_p, 0xA4);
+            let got = graph_mmvq(
+                &mut cb,
+                name,
+                TensorType::Q5_K,
+                &wb,
+                od_p,
+                id_p,
+                1,
+                false,
+                &xs,
+            );
+            let wd = dequant_q5k(&wb, od_p, id_p);
+            let wf = dot_ref(&wd, &xs, od_p, id_p);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od_p, id_p);
+            assert_mmvq_arm(
+                &format!(
+                    "q5_K nt=1 od={od_p} id={id_p} (partial 32-tail, od*id={})",
+                    od_p * id_p
+                ),
+                &got,
+                &wf,
+                &wq,
+            );
+        }
     }
 
     // ── Q6_K: nt == 1 od*id floor (100_000) ────────────────────────────
@@ -507,6 +619,38 @@ fn cuda_decode_mmvq_shape_gates() {
             } else {
                 assert_f32_arm(&label, &got, &wf, &wq);
             }
+        }
+
+        // Partial-tail above-floor arm: id 288 = 256 + 32, od 384 → od*id
+        // 110_592; padded registration repacks the partial second super-block.
+        {
+            let (od_p, id_p) = (384usize, 288usize);
+            let name = "gate_q6k_tail";
+            let wb = gen_q6k(od_p, id_p, 0x6012);
+            let xs = gen_xs(id_p, 0xA5);
+            let got = graph_mmvq(
+                &mut cb,
+                name,
+                TensorType::Q6_K,
+                &wb,
+                od_p,
+                id_p,
+                1,
+                true,
+                &xs,
+            );
+            let wd = dequant_q6k(&wb, od_p, id_p);
+            let wf = dot_ref(&wd, &xs, od_p, id_p);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od_p, id_p);
+            assert_mmvq_arm(
+                &format!(
+                    "q6_K nt=1 od={od_p} id={id_p} (partial 32-tail, od*id={})",
+                    od_p * id_p
+                ),
+                &got,
+                &wf,
+                &wq,
+            );
         }
 
         // nt 2–8 has no shape floor for Q6_K (only nt == 1 does): a shape below

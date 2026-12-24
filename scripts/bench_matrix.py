@@ -2320,8 +2320,9 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   and {x["label"] for x in by_name["gb10-7b-q5km-tg128"]["arm"]}
                   == {"llama", "base", "gate_q5k", "gate_q6k"}
                   and all(len(c.get("bars", [])) == 0 for c in cells)
-                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
-                              for a in c["arm"]) for c in cells),
+                  and all(all(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"] if a["kind"] == "minfer")
+                          for c in cells),
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1107-gates-gb10-config-parses", False, repr(exc))
@@ -2338,8 +2339,9 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   and {x["label"] for x in by_name["a2000-7b-q5km-tg128"]["arm"]}
                   == {"llama", "base", "gate_q5k", "gate_q6k"}
                   and all(len(c.get("bars", [])) == 0 for c in cells)
-                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
-                              for a in c["arm"]) for c in cells),
+                  and all(all(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"] if a["kind"] == "minfer")
+                          for c in cells),
                   f"cells={len(cells)}")
         except Exception as exc:
             check("1107-gates-a2000-config-parses", False, repr(exc))
@@ -2374,8 +2376,9 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   and all({(b["arm"], b["base"], b["min_ratio"])
                            for b in c.get("bars", [])} == want_bars[c["name"]]
                           for c in cells)
-                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
-                              for a in c["arm"]) for c in cells)
+                  and all(all(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"] if a["kind"] == "minfer")
+                          for c in cells)
                   and len(identities) == 1
                   and {a["label"] for a in identities[0]["arm"]} == {"baseline", "candidate"}
                   and identities[0].get("expected_prompt_tokens") == 155,
@@ -2410,8 +2413,9 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   and all({(b["arm"], b["base"], b["min_ratio"])
                            for b in c.get("bars", [])} == want_bars[c["name"]]
                           for c in cells)
-                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
-                              for a in c["arm"]) for c in cells)
+                  and all(all(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"] if a["kind"] == "minfer")
+                          for c in cells)
                   and len(identities) == 1
                   and {a["label"] for a in identities[0]["arm"]} == {"baseline", "candidate"}
                   and identities[0].get("expected_prompt_tokens") == 155,

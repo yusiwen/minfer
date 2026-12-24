@@ -5,26 +5,6 @@
 
 use super::*;
 
-/// Step 82: multi-token matmul dispatch — for every quant type, one
-/// nt = 3 batched forward must be BITWISE-equal to three nt = 1
-/// forwards over the same weight bytes and the same per-token
-/// activations. The Step 82 kernels (multi-token MMVQ for the
-/// K-quants, in-block token loops for the legacy f32 kernels and the
-/// 8c q8-GEMM) preserve the per-(row, token) op order by
-/// construction; this test pins it. Shapes are chosen so the nt = 1
-/// and nt = 3 paths share the kernel family:
-///   - q4_K id 3584 (3584 % 256 == 0 → v2 family) and id 3904
-///     (id % 256 != 0 → v1 family), both above the nt == 1 Q4_K floor
-///     (the #1107 256 on GB10, the 8e 2048 elsewhere),
-///   - q5_K od·id 25M ≥ the #1107 100k floor so nt == 1 rides MMVQ too
-///     (v2: id 3072, v1: id 3104),
-///   - q6_K od·id 4.19M ≥ 100k (padded 224B registration → v2 family; raw
-///     210B → v1 family),
-///   - the legacy f32 kernels (q8_0 / q4_0 with id > 8192 so the 8c
-///     q8-GEMM gate is out / q4_1 / q5_0 / q5_1 / f32) run the same
-///     token-looped kernel at nt == 1 and nt == 3.
-/// The 8c q4_0 × q8-GEMM arm (nt > 1, id <= 8192) has no nt == 1
-/// sibling, so it is checked against an independent host dequant
 /// E1b: the CUDA windowed instantiations must give each sequence its own
 /// window, matching `cpu_backend`'s `two_sequences_do_not_cross_attend`.
 /// Device-gated — CI has no GPU, so it compiles there and runs where one
