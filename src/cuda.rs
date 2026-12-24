@@ -829,6 +829,11 @@ pub struct CudaState {
     /// T1: effective MMQ gate — the tier's own flag, or `cc >= 800` for the
     /// GENERIC row (unknown architectures keep the conservative gate).
     tier_mmq: bool,
+    /// #1107: the `nt == 1` decode Q4_K MMVQ `id` floor resolved from the
+    /// device tier at init (`device_tier::decode_q4k_min_id`): 256 on the
+    /// measured GB10 row, the 8e 2048 floor on A2000/other tiers. Read by
+    /// dispatch and the gate-edge tests through [`Self::q4k_decode_min_id`].
+    decode_q4k_min_id: usize,
     /// T2: SM count (queried at init, previously print-only) — feeds the
     /// auto-ksplit target parameterization.
     sm_count: i32,

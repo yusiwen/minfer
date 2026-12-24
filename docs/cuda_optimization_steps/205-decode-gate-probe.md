@@ -1,5 +1,10 @@
 # 205 · #1107 — decode gate probe: lowering the nt==1 MMVQ shape gates (MEAS-ONLY, not landed)
 
+> **Landed / superseded by [record 209](./209-decode-mmvq-shape-gates.md):** the `nt == 1` shape gates
+> were re-measured per type and landed (`90cf4005`): Q8_0 `id >= 256`, Q5_K/Q6_K `od*id >= 100k`, Q4_K
+> device-tier aware (GB10 256; A2000/others 2048 — A2000 measured −8.2 % at the lowered floor). The
+> probe numbers below remain direction-only evidence for the 2026-12-22 window.
+
 > **Result**: a scratch worktree off `31766d2` with **only** the nt==1 MMVQ shape gates lowered measured
 > Qwen3-0.6B Q4_K_M **273.35 → 309.89 tok/s (+13.4 %, 0.764× → 0.866× llama)**, Qwen3-0.6B Q8_0
 > **253.67 → 279.88 (+10.3 %, 0.891× → 0.983×)**, Qwen2.5-0.5B Q4_K_M **338.92 → 355.59 (+4.9 %,

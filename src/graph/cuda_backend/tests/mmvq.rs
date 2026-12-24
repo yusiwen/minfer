@@ -22,7 +22,8 @@ fn cuda_q4k_decode_mmvq_parity() {
     let _guard = crate::cuda::CudaState::model_load_guard();
     // 8e-reversal: decode (nt == 1) Q4_K dispatches to the MMVQ structure
     // kernel (q8 activations + dp4a, one 256-thread block per row) when
-    // id >= 2048 && id % 32 == 0. Reference: independent dequant of the
+    // id >= the #1107 floor (256 on GB10, 2048 on other tiers) && id % 32 == 0;
+    // this 3584 shape is above both. Reference: independent dequant of the
     // same bytes + the SAME q8 activation quantization the kernel applies
     // (round-trip error ~2/127 per element), so the tolerance stays tight.
     let (od, id_, nt) = (5120usize, 3584usize, 1usize); // 7B fused-qkv shape
@@ -227,10 +228,11 @@ fn cuda_q4k_decode_mmvq_parity() {
 /// kernel (16-element units over q8 activations). The synthetic block
 /// covers a partial tail super-block (id = 2176 = 8×256 + 128) and full
 /// 6-bit scale/nibble ranges; both strides go through direct
-/// `q6_k_decode_mmvq` calls — the synthetic shape (od=64) is far below
-/// the measured od*id >= 24M dispatch gate on purpose (small shapes
-/// stay on the f32 kernel at runtime), and gate coverage comes from the
-/// full-size 7B ffn_down real-weight section below.
+/// `q6_k_decode_mmvq` calls so the kernel itself is tested at od=64
+/// (od*id 139k/164k — above the #1107 `od*id >= 100_000` floor, but the
+/// direct call keeps this kernel-parity test independent of dispatch);
+/// gate-edge coverage is in `mmvq_gate.rs`, and the real-weight section
+/// below now routes all three shapes through graph dispatch.
 #[test]
 fn cuda_q6k_decode_mmvq_parity() {
     let Some(mut cb) = pool() else {
@@ -405,18 +407,20 @@ fn cuda_q6k_decode_mmvq_parity() {
     }
     // ── real weights (Q6_K tensors of the decode path) ──
     // 7B blk.0.ffn_down (q4_k_m, od=3584 x id=18944 — the shape that
-    // passes the od*id >= 24M dispatch gate, so this also covers the
-    // graph-dispatch wiring), 7B blk.0.attn_v and 0.5B blk.0.ffn_down
-    // (both BELOW the gate — direct calls, since runtime keeps those
-    // on the f32 kernel). Dumped via the ignored helpers; skipped when
-    // a file is absent so the suite stays hermetic. The padded
-    // registration repacks the raw 210B bytes, matching the loader.
-    let real_shapes: [(&str, usize, usize, bool); 3] = [
-        ("real_blk_0_ffn_down_weight.bin", 18944, 3584, true),
-        ("real_blk_0_attn_v_weight.bin", 3584, 512, false),
-        ("real05_blk_0_ffn_down_weight.bin", 4864, 896, false),
+    // passes every gate, so this also covers the graph-dispatch wiring),
+    // 7B blk.0.attn_v (3584 x 512 = 1.84M) and 0.5B blk.0.ffn_down
+    // (4864 x 896 = 4.36M) — #1107 lowered the nt == 1 floor to 100k
+    // elements, so all three now route through dispatch (7B attn_v was
+    // below the old 4M floor and drove the direct kernel call). Dumped
+    // via the ignored helpers; skipped when a file is absent so the
+    // suite stays hermetic. The padded registration repacks the raw 210B
+    // bytes, matching the loader.
+    let real_shapes: [(&str, usize, usize); 3] = [
+        ("real_blk_0_ffn_down_weight.bin", 18944, 3584),
+        ("real_blk_0_attn_v_weight.bin", 3584, 512),
+        ("real05_blk_0_ffn_down_weight.bin", 4864, 896),
     ];
-    for (file, id2, od2, via_graph) in real_shapes {
+    for (file, id2, od2) in real_shapes {
         let Ok(wb) = std::fs::read(format!("/tmp/minfer_phase7/{file}")) else {
             println!("real q6_k [{file}]: absent — skipped");
             break;
@@ -468,22 +472,9 @@ fn cuda_q6k_decode_mmvq_parity() {
         let xb2 = cb.alloc_buffer(id2);
         cb.write_host(xb2, &xs2).unwrap();
         let ob2 = cb.alloc_buffer(od2);
-        if via_graph {
-            // shape above the od*id gate — dispatch selects the MMVQ
-            cb.exec_ids(&g2.nodes[m2], &[xb2], ob2, None).unwrap();
-        } else {
-            // below the gate — runtime dispatch would keep the f32
-            // kernel; call the decode path directly for kernel parity
-            cb.state.q6_k_decode_mmvq(
-                cb.state.get_weight_ptr("realq6k").unwrap(),
-                cb.ptr_of(xb2).unwrap(),
-                cb.ptr_of(ob2).unwrap(),
-                od2,
-                id2,
-                1,
-                true,
-            );
-        }
+        // all three shapes are above the #1107 od*id >= 100k floor, so the
+        // graph dispatch itself must select the MMVQ kernel
+        cb.exec_ids(&g2.nodes[m2], &[xb2], ob2, None).unwrap();
         let got2 = cb.copy_to_host(ob2).unwrap();
 
         let mut want2 = vec![0f32; od2];
@@ -658,11 +649,11 @@ fn cuda_q5k_decode_mmvq_parity() {
         );
         w5t.name = format!("mw5k{i}");
         cb.state.register_weight(&format!("mw5k{i}"), &w5b);
-        // direct decode call: the synthetic shape (od=128) is far below the
-        // measured od*id >= 24M dispatch gate (small shapes stay on the f32
-        // kernel at runtime); no local model carries Q5_K tensors, so the
-        // gate wiring for q5_K is covered by this kernel parity + the shared
-        // dispatch code path with q6_K.
+        // direct decode call: the synthetic shapes (od=128, id 2176/2560 →
+        // od*id 278k/328k) are above the #1107 `od*id >= 100_000` floor, but
+        // the direct call keeps this kernel-parity test independent of
+        // dispatch; gate-edge coverage (both sides of 100k) is in
+        // `mmvq_gate.rs`, and the 7B Q5_K_M model covers the real shapes.
         let xb = cb.alloc_buffer(id_ * nt);
         cb.write_host(xb, &xs).unwrap();
         let ob = cb.alloc_buffer(od * nt);

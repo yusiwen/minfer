@@ -290,5 +290,25 @@ fn select_by_key(key: i32, minfer_cc: i32) -> Selected {
     }
 }
 
+/// #1107 (record 209): the `nt == 1` decode Q4_K MMVQ `id` floor for a tier.
+///
+/// Re-calibrated on the current kernels: the GB10 row (`DGX Spark GB10`,
+/// cap key 1210) wins at id 1024 — Qwen3-0.6B attn_q/k and ffn_gate/up went
+/// 283.0 → 300.6 tok/s (+6.2%) with only the Q4_K gate, and 283.0 → 314.3
+/// (+11.1%) with the Q6_K gate — so GB10 uses the #1107 floor 256. The
+/// Ampere row (A2000 sm_86, key 860) measured the opposite at the same shapes:
+/// 204.1 → 187.4 tok/s (−8.2%) for the gate alone, and 2M/3M shape floors
+/// (q/k + gate/up, then gate/up alone) still lost; it and every other tier
+/// therefore keep the 8e floor 2048 until measured otherwise. `CudaState`
+/// resolves this value once at init, so dispatch and the gate-edge tests read
+/// the same answer.
+pub fn decode_q4k_min_id(tier: &DeviceTier) -> usize {
+    if tier.key.vendor == Vendor::Nvidia && tier.key.cap_key == 1210 {
+        256
+    } else {
+        2048
+    }
+}
+
 #[cfg(test)]
 mod tests;

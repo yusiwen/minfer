@@ -45,7 +45,7 @@ there is never a silent mid-run fallback.
 | Weights resident from load, no execution-time host copies | The loaders register every graph-referenced tensor by name at model load; `execute_node` resolves pointers from the registry | §2.3, §4.6 |
 | CUDA Graph capture/replay | Decode splits capture after a 2-run warmup and replay as one launch; repeated identical-nt prefills capture too (default on since R3-B); keyed by `(uid, node range)` with pool-generation invalidation | §4.8 |
 | Same correctness gates as Metal | Per-op parity tests, per-quant matmul parity, capture bit-parity, greedy-text equality vs CPU; CPU-vs-GPU logits differ by design (f32 activations vs Q8_0) and are compared with tolerance classes | §7 |
-| Performance | Current README (2026-12-22, pp2048/tg128, llama.cpp `ca3d5a3e1`): 7B Q4_K_M prefill 4,099 tok/s (1.194×) and decode 53.0 tok/s (1.137×); Qwen3-0.6B rows (prefill 1.224×/1.312×, decode 0.891×/0.764×) are in the same table; the historical campaign ledger is `CUDA_OPTIMIZATION.md` §1, current numbers are in record 204 | §5, README.md Performance, record 204 |
+| Performance | Current README (2026-12-24, pp2048/tg128, llama.cpp `ca3d5a3e1`): 7B Q4_K_M prefill 4,122 tok/s (1.195×) and decode 54.0 tok/s (1.104×); Qwen3-0.6B rows (prefill 1.217×/1.318×, decode 0.990×/0.819×) are in the same table; affected decode rows are the #1107 gate arms (q8-activation tolerance class); the historical campaign ledger is `CUDA_OPTIMIZATION.md` §1, current numbers are in record 209 | §5, README.md Performance, record 209 |
 
 ### 1.3 Non-goals
 
@@ -823,7 +823,7 @@ tensor's bytes), the q6_K `W_exp` dense plane (~1.52 GB on 7B), the q4_K/q6_K `W
 (~1.46 GB), and the D4-4 q6_K dense split plane. Each has an opt-out gate (§5, env-gate reference in
 `CUDA_OPTIMIZATION.md` Appendix A); the complete class table, sizes and defaults are in
 [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md), and the current weights+planes totals and
-prefill/decode table are in README Performance / record 204 (7B Q8_0 totals now record 206).
+prefill/decode table are in README Performance / record 209 (7B Q8_0 totals now record 206).
 
 **KV layout.** The persistent K/V regions keep their f32 IR shape, but the store/attention kernels
 run one of three layouts, tagged by `crate::cuda::KV_LAYOUT_F32/F16/Q8_0` — the same `0/1/2` codes

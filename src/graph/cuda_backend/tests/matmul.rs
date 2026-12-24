@@ -403,6 +403,28 @@ fn cuda_kquant_matmul_parity() {
         assert_close("f32 matmul odd id", &got, &want, scale * 2e-3);
     }
 }
+/// Step 82: multi-token matmul dispatch — for every quant type, one
+/// nt = 3 batched forward must be BITWISE-equal to three nt = 1
+/// forwards over the same weight bytes and the same per-token
+/// activations. The Step 82 kernels (multi-token MMVQ for the
+/// K-quants, in-block token loops for the legacy f32 kernels and the
+/// 8c q8-GEMM) preserve the per-(row, token) op order by
+/// construction; this test pins it (the sweep covers nt = 3, 5, 8).
+/// Shapes are chosen so the nt = 1 and nt = 3 paths share the kernel family:
+///   - q4_K id 3584 (3584 % 256 == 0 → v2 family) and id 3904
+///     (id % 256 != 0 → v1 family), both above the nt == 1 Q4_K floor
+///     (the #1107 256 on GB10, the 8e 2048 elsewhere),
+///   - q5_K od·id 25.2M ≥ the #1107 100k floor so nt == 1 rides MMVQ too
+///     (v2: id 3072, v1: id 3104),
+///   - q6_K od·id 4.19M ≥ the #1107 100k floor (padded 224B registration →
+///     v2 family; raw 210B → v1 family),
+///   - the legacy f32 kernels (q8_0 / q4_0 with id > 8192 so the 8c
+///     q8-GEMM gate is out / q4_1 / q5_0 / q5_1 / f32) run the same
+///     token-looped kernel at nt == 1 and nt == 3.
+/// The 8c q4_0 × q8-GEMM arm (nt > 1, id <= 8192) has no nt == 1
+/// sibling, so it is checked against an independent host dequant. Note the
+/// Q8_0 nt == 1 floor (256) and nt 2–8 floor (2048) differ by design (#1107):
+/// this test's q8_0 fixture is id 2048, where both arms stay MMVQ.
 #[test]
 fn cuda_multi_token_matmul_bitwise() {
     let Some(mut cb) = pool() else {
@@ -613,7 +635,19 @@ fn cuda_fused_ffn_parity() {
         eprintln!("skipping: no CUDA device");
         return;
     };
-    let (nf, id_) = (8usize, 512usize); // concat od = 16, decode nt = 1
+    // concat od = 16, decode nt = 1
+    let (nf, id_) = (8usize, 512usize);
+    // #1107: the Q4_K nt == 1 floor is device-tier aware. On GB10 (floor 256)
+    // this id-512 fused FFN now takes the decode MMVQ arm; on A2000 (floor
+    // 2048) it keeps the f32 kernel. Build the host reference for the arm the
+    // gate actually selects: the pad40 q8-activation convention for MMVQ, f32
+    // otherwise. The shape stays 512 (two full 256-element super-blocks) —
+    // do not shrink it below 256 to force f32, because the f32 q4_K kernel
+    // has no partial-superblock tail mask (#1124).
+    let q4k_mmvq = id_ >= cb.state.q4k_decode_min_id();
+    // Q6_K's od*id here is 16 * 512 = 8192, below the #1107 100k floor on
+    // both tiers, so the Q6_K arm always keeps the f32 reference.
+    assert!(2 * nf * id_ < 100_000);
     let xs: Vec<f32> = (0..id_)
         .map(|i| (((i as u64) * 1103515245 % 997) as f32) / 500.0 - 1.0)
         .collect();
@@ -759,14 +793,34 @@ fn cuda_fused_ffn_parity() {
         cb.exec_ids(&g.nodes[gu], &[xb], ogu, None).unwrap();
 
         // host reference: silu(gate·x) × (up·x)
+        // #1107: the Q4_K arm consumes q8-quantized activations on GB10-class
+        // tiers; mirror quantize_q8_0_pad40's per-block math (f16 scale *
+        // rounded i8) so the reference tracks the kernel the gate selected.
+        let acts: Vec<f32> = if ttype == crate::tensor::TensorType::Q4_K && q4k_mmvq {
+            let mut q8 = Vec::with_capacity(id_);
+            for b in 0..id_ / 32 {
+                let blk = &xs[b * 32..b * 32 + 32];
+                let am = blk.iter().fold(0f32, |m, v| m.max(v.abs()));
+                let d = am / 127.0;
+                let di = if d != 0.0 { 1.0 / d } else { 0.0 };
+                let d16 = half::f16::from_f32(d).to_f32();
+                for j in 0..32 {
+                    let q = (blk[j] * di).round().clamp(-128.0, 127.0) as i8;
+                    q8.push(d16 * q as f32);
+                }
+            }
+            q8
+        } else {
+            xs.clone()
+        };
         let got = cb.copy_to_host(ogu).unwrap();
         let mut want = vec![0f32; nf];
         for r in 0..nf {
             let mut ag = 0f32;
             let mut au = 0f32;
             for i in 0..id_ {
-                ag += gdq[r * id_ + i] * xs[i];
-                au += udq[r * id_ + i] * xs[i];
+                ag += gdq[r * id_ + i] * acts[i];
+                au += udq[r * id_ + i] * acts[i];
             }
             let s = ag / (1.0f32 + (-ag).exp());
             want[r] = s * au;

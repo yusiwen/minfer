@@ -15,19 +15,24 @@
 > Cross-GPU: [#1069](https://github.com/yusiwen/minfer/issues/1069),
 > [#1070](https://github.com/yusiwen/minfer/issues/1070), [#1071](https://github.com/yusiwen/minfer/issues/1071).
 >
-> **Measurement stamp**: the README decode rows are record [204](./cuda_optimization_steps/204-qwen3-readme-performance.md)
-> (2026-12-22, `dgxspark`, GB10 sm_121, driver 580.196.07, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer
-> binary `610b0bbc…`). The 2026-12-22 shape-gate probe is record
+> **Measurement stamp**: the current README decode rows are record
+> [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) (2026-12-24, `dgxspark`, GB10 sm_121,
+> CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `977384ef…`, after the #1107 `nt == 1` shape gates
+> landed). The previous README decode rows are record
+> [204](./cuda_optimization_steps/204-qwen3-readme-performance.md) (2026-12-22, binary `610b0bbc…`);
+> the 2026-12-22 shape-gate probe is record
 > [205](./cuda_optimization_steps/205-decode-gate-probe.md) (scratch worktree off `31766d2`, 3 reps ×
-> 1 run, direction-only). Numbers from other records are linked where they appear. The README six-row
-> window is record [203](./cuda_optimization_steps/203-readme-performance-refresh.md); the full eight-row
-> window is record 204.
+> 1 run, direction-only; landed in record 209 with a tier-aware Q4_K floor). Numbers from other records
+> are linked where they appear. The README six-row window is record
+> [203](./cuda_optimization_steps/203-readme-performance-refresh.md); the full eight-row pre-gate window
+> is record 204.
 
 ## 1. Where the gap is
 
-Use the README Performance table (record 204) as the current ledger: GB10, default CUDA path, f16 KV,
+Use the README Performance table (record 209) as the current ledger: GB10, default CUDA path, f16 KV,
 `n_ctx=4096`, `pp2048` prefill and `tg128` decode, 3 reps × 5 strict alternating rounds, same-window
-llama.cpp `ca3d5a3e1`. Decode only:
+llama.cpp `ca3d5a3e1`. The table below is the **record-204 pre-gate snapshot** used for the gap
+analysis; the record-209 update follows it. Decode only:
 
 | model | decode tg128 | vs llama | raw offload | effective GB/s* | verdict |
 |---|---:|---:|---:|---:|---|
@@ -62,6 +67,17 @@ The picture splits cleanly:
   weight MMVQ at **78–81 %** of GPU kernel time and split-KV attention at ~**4 %**; norms, quantize,
   add, rope/store and other kernels hold the rest (~19–22 %). Attention grows with context and is the
   long-context front (§2.5), not the first-order term at 128 tokens.
+
+**Record 209 update (2026-12-24).** The `nt == 1` gates landed (Q8_0 `id >= 256`; Q5_K/Q6_K
+`od*id >= 100k`; Q4_K tier-aware, GB10 256 / elsewhere 2048) and the README decode ledger was refreshed
+in the same window (record [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) §6; candidate
+`977384ef…`, llama `ca3d5a3e1`): decode is now **1.104×** (7B Q4_K_M), **1.021×** (7B Q4_0), **1.041×**
+(14B Q4_K_M), parity **0.990×** (Qwen3 Q8_0), behind **0.891×** (0.5B), **0.819×** (Qwen3 Q4_K_M),
+**0.941×** (7B Q5_K_M) and **0.978×** (7B Q8_0). Formal pre-registered 5-round bars: all gain bars pass;
+three GB10 ratio bars missed (Qwen3 Q4_K_M 0.8308×, 0.5B 0.8938×, 7B Q5_K_M 0.9373×; causes in record
+209 §4/§7) and the 0.6B Q8_0 pp2048 prefill control missed formally at 0.9943× (recheck 1.0004×); A2000
+all bars pass while its Q4_K floor stays 2048. The remaining gap is lane occupancy / Q5_0 / mixed-QK,
+not the gates.
 
 The Qwen2.5-7B Q4_K_M and 14B rows are the historical success of the D/D4 campaign (record
 [76](./cuda_optimization_steps/76-d4-4-dpl-q6k-final.md) §2): 7B tg128 51.20 (1.074×) and 14B 24.57
@@ -277,7 +293,8 @@ changed a GB10 wall (or a kernel time the wall follows); falsified levers follow
 | Qwen3 `FusedQkvNorm` (homogeneous q/k/v) | LANDED | one concat matmul + QK-norm + RoPE/store; Qwen3 Q8_0 path | issue #200, tests in `models/qwen3/graph/tests/cuda_fused.rs` |
 | #1100 skip no-op decode remap | LANDED | 0.5B 228.0 → 339.6; 7B Q4_K_M 47.83 → 53.24; 111,721 → 427 `cudaMemGetInfo` | [202](./cuda_optimization_steps/202-decode-remap-memgetinfo.md) |
 | README decode ledger (2026-12-22) | MEASURED | eight rows; Qwen3 rows 0.891×/0.764×; Qwen2.5 refreshed | [203](./cuda_optimization_steps/203-readme-performance-refresh.md), [204](./cuda_optimization_steps/204-qwen3-readme-performance.md) |
-| 2026-12-22 shape-gate probe | MEASURED, not landed | see §4 | [205](./cuda_optimization_steps/205-decode-gate-probe.md) |
+| 2026-12-22 shape-gate probe | MEASURED, landed in [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) | see §4 | [205](./cuda_optimization_steps/205-decode-gate-probe.md) |
+| #1107 `nt == 1` decode shape gates | LANDED | Q8_0 `id >= 256`; Q5_K/Q6_K `od*id >= 100k`; Q4_K tier-aware (GB10 256, elsewhere 2048); GB10 formal gains +7.1/+11.5/+3.2/+11.9/+20.8/+8.1 %; A2000 all bars pass; 3 GB10 ratio misses recorded; tolerance-class exception | [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) |
 
 **Falsified or closed — do not spend the next session re-testing these without a new mechanism:**
 
@@ -301,7 +318,9 @@ changed a GB10 wall (or a kernel time the wall follows); falsified levers follow
 ## 4. The 2026-12-22 gate probe
 
 Record [205](./cuda_optimization_steps/205-decode-gate-probe.md) is the evidence; this is the reading.
-A scratch worktree off `31766d2` lowered **only** the nt==1 gates in
+It **landed in record [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md)**: the formal
+5-round window confirmed the direction on Q8_0/Q5_K/Q6_K and rejected a global Q4_K floor on A2000
+(−8.2 %, so Q4_K is tier-aware). A scratch worktree off `31766d2` lowered **only** the nt==1 gates in
 [`src/cuda/methods/dispatch.rs`](../src/cuda/methods/dispatch.rs):
 
 | gate | before | probe | newly MMVQ |
@@ -364,7 +383,7 @@ not measurements and must be re-registered in each ticket before implementation.
 
 | front | issue | why it is next | proposed bar (to register) |
 |---|---|---|---|
-| Re-evaluate nt==1 MMVQ shape gates | [#1107](https://github.com/yusiwen/minfer/issues/1107) | largest measured gain; additive; Qwen3 Q8_0 → 0.983× and 7B Q5_K_M → 0.969× in the probe | Qwen3 Q8_0 ≥0.95×, Qwen3 Q4_K_M ≥0.85×, 0.5B ≥0.90×, 7B Q5_K_M ≥0.95×; no 7B/14B regressions; tolerance/argmax/greedy package |
+| Re-evaluate nt==1 MMVQ shape gates — **LANDED in [record 209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md)** | [#1107](https://github.com/yusiwen/minfer/issues/1107) | largest measured gain; additive; Qwen3 Q8_0 → 0.983× and 7B Q5_K_M → 0.969× in the probe; formal gains all pass, 3 ratio bars missed (window drift, recorded), Q4_K tier-aware | Qwen3 Q8_0 ≥0.95×, Qwen3 Q4_K_M ≥0.85×, 0.5B ≥0.90×, 7B Q5_K_M ≥0.95×; no 7B/14B regressions; tolerance/argmax/greedy package (formal: ratio misses recorded; Qwen3 Q8_0 margin gate classified as tolerance-class exception) |
 | Small/medium-id MMVQ geometry (row-per-warp / rows-per-block, shape table) | [#1108](https://github.com/yusiwen/minfer/issues/1108) | removes the 16–112/256 active-lane wall that gates expose; Qwen3 Q4KM/Q8_0 and 0.5B residual | kernel ≥1.5× current small-id MMVQ; Qwen3 Q4_K_M ≥0.95×, Qwen3 Q8_0 ≥1.00×, 0.5B ≥0.95×; controls unchanged |
 | Qwen3 mixed-quant QK-norm+RoPE+store epilogue | [#1109](https://github.com/yusiwen/minfer/issues/1109) | Qwen3 Q4_K_M's 0.866× vs Qwen3 Q8_0's 0.983×; ~140 launches/token at 28 layers; bitwise-friendly | Qwen3 Q4_K_M ≥0.90× after #1107/#1108; launch count −100+/token; Q8_0/prefill/7B/14B unchanged |
 | Q5_K: gate + q5_K per-shape/v2-vs-v1 or layout | [#1110](https://github.com/yusiwen/minfer/issues/1110) | 7B Q5_K_M is the remaining 7B gap; v1 +8.4 % at id 3584; q4_K v1 loses 6 % at large shapes | 7B Q5_K_M ≥1.00×; q4_K/Q6_K/Q8_0 controls unchanged; per-shape A/B |
@@ -387,7 +406,7 @@ kernel question without a new layout.
 
 ## 6. Tickets and records
 
-**Open tickets relevant to decode** (as of 2026-12-22): #1105 (Qwen3 gap, umbrella), #1107 (gates),
+**Open tickets relevant to decode** (as of 2026-12-24; #1107 landed in record 209): #1105 (Qwen3 gap, umbrella), #1107 (gates — landed in [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md)),
 #1108 (geometry), #1109 (Qwen3 mixed fusion), #1110 (Q5_K), #1111 (Q5_0); attention/KV #848, #851,
 #849; cross-GPU #1069, #1070, #1071; tokenizer-adjacent #1093/#1094/#1104 are not GPU decode.
 Historical closed tickets: #871 (prefill umbrella, closed), #977 (prefill rewrite, closed), #1022
@@ -424,8 +443,9 @@ closed), #1100 (decode remap, closed), #1099/#1103 (README refresh docs, closed)
 - Cross-GPU and memory: [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)
   (A2000/2080 Ti defaults + memory), [190](./cuda_optimization_steps/190-fused-rope-contraction-parity.md)
   (fused RoPE parity).
-- Current ledger and probe: [202](./cuda_optimization_steps/202-decode-remap-memgetinfo.md) #1100,
-  [203](./cuda_optimization_steps/203-readme-performance-refresh.md) six-row window,
+- Current ledger and gate landing: [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md)
+  #1107 gates + README window; previous: [202](./cuda_optimization_steps/202-decode-remap-memgetinfo.md)
+  #1100, [203](./cuda_optimization_steps/203-readme-performance-refresh.md) six-row window,
   [204](./cuda_optimization_steps/204-qwen3-readme-performance.md) eight-row window,
   [205](./cuda_optimization_steps/205-decode-gate-probe.md) gate probe.
 - This page: issue [#1113](https://github.com/yusiwen/minfer/issues/1113); prefill counterpart:
@@ -435,11 +455,12 @@ closed), #1100 (decode remap, closed), #1099/#1103 (README refresh docs, closed)
 
 ## 7. How these numbers were taken
 
-- **README decode ledger (record 204)**: GB10 `dgxspark` (aarch64, sm_121, CUDA 13.0, driver
-  580.196.07), default env, f16 KV, `n_ctx=4096`, one minfer binary (`610b0bbc…`, built from `31766d2`
-  in the README worktree), llama.cpp `llama-bench` at `ca3d5a3e1` (`17a3e3ee…`), `pp2048` and `tg128`,
-  3 reps × 5 strict alternating rounds, medians; no pass/fail bars (report-only). Command, hashes and
-  ranges: record 204 §1–§2. The table's memory column is resident weights + optional planes
+- **README decode ledger (record 209 current; record 204 previous)**: GB10 `dgxspark` (aarch64, sm_121,
+  CUDA 13.0, driver 580.196.07), default env, f16 KV, `n_ctx=4096`, one minfer binary (`977384ef…` for
+  record 209, `610b0bbc…` for record 204), llama.cpp `llama-bench` at `ca3d5a3e1` (`17a3e3ee…`),
+  `pp2048` and `tg128`, 3 reps × 5 strict alternating rounds, medians; the README window is
+  report-only, the formal bar verdicts are in record 209 §4. Commands, hashes and ranges: record 209
+  §1–§4 and record 204 §1–§2. The table's memory column is resident weights + optional planes
   (`memory_report.weights_bytes`), not peak VRAM (GB10 `nvidia-smi` peak is N/A).
 - **Gate probe (record 205)**: scratch worktree off `31766d2`, four gate edits in
   `src/cuda/methods/dispatch.rs`, release CUDA; `minfer bench -p 0 -n 128 --n-ctx 4096 -r 3` per model;
@@ -461,12 +482,13 @@ closed), #1100 (decode remap, closed), #1099/#1103 (README refresh docs, closed)
 
 ## 8. What this page is not
 
-This page is a **snapshot** of the decode model and the open fronts after the 2026-12-22 probe. It does
-not land an optimization, does not replace the records, and does not claim that the proposed bars in
-§5 are measurements. When a front lands, update §1 (current ledger), §4/§5 (probe reading and open
-fronts) and add its record; keep the historical probe numbers frozen to record 205. When a new probe
-falsifies a principle in §2, add the falsified row in §3 and say which model died — that is how the
-prefill counterpart stayed useful after eight figures and three falsified levers.
+This page is a **snapshot** of the decode model and the open fronts after the #1107 gate landing
+(record 209, 2026-12-24); the 2026-12-22 probe numbers remain frozen to record 205. It does not
+replace the records, and it does not claim that the proposed bars in §5 are measurements. When a
+front lands, update §1 (current ledger), §4/§5 (probe reading and open fronts) and add its record;
+keep the historical probe numbers frozen to record 205. When a new probe falsifies a principle in §2,
+add the falsified row in §3 and say which model died — that is how the prefill counterpart stayed
+useful after eight figures and three falsified levers.
 
 <- [Index of the step records](./cuda_optimization_steps/index.md) · [Prefill campaign](./CUDA-PREFILL-GEMM-CAMPAIGN.md) ·
 [CUDA optimization ledger](./CUDA_OPTIMIZATION.md) · [Backend design](./CUDA-BACKEND-DESIGN.md)
