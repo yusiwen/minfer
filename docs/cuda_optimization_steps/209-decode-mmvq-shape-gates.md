@@ -30,7 +30,8 @@
 > **Date**: 2026-12-24. **Boxes**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) and `nuc11btmi7`
 > (x86_64, RTX A2000 12 GB, CUDA 12.8.93). **Base**: `ea7b714`. **Code**: `90cf4005` (gates) + `c750840`/`64720b5` (test-only: sound gate-edge arms,
 > arm-aware fused-FFN reference, separation/literal pins) + `3c75504` (comment-only `common.cuh` gate-floor
-> note); gate code unchanged; docs commit ``ca51cd3` (record 209/docs batch; this follow-up only fills the SHA)`.
+> note); gate code unchanged. **Docs commits**: `ca51cd3` (record 209/README/docs batch), `423089c`
+> (SHA fill), `a3ba098` (anchor re-points), plus the final doc-fix commit at the PR head.
 > **Artifacts** (worktree-specific: independent clean builds of `64720b5` differ from these binaries by
 > 32 B with identical toolchain metadata, so source commits + functional/performance replication are
 > the audit basis): GB10 formal/README `13b61e14…` base / `977384ef…` candidate; A2000 formal
@@ -51,8 +52,9 @@
 
 Baseline is master `ea7b714`; candidate is branch `exp/1107-mmvq-gates` at `90cf4005` (gates) plus
 `c750840` and `64720b5` (test-only: sound gate-edge/partial-tail arms, arm-aware fused-FFN reference,
-separation/literal pins) + `3c75504` (comment-only `common.cuh` gate-floor note) and ``ca51cd3` (record 209/docs batch; this follow-up only fills the SHA)`
-(record/README/docs only). Both boxes
+separation/literal pins) + `3c75504` (comment-only `common.cuh` gate-floor note); docs commits
+`ca51cd3` (record 209/README/docs batch), `423089c` (SHA fill), `a3ba098` (anchor re-points) and the
+final doc-fix commit at the PR head (record/README/docs only). Both boxes
 built the baseline and the candidate from the same source trees (`cargo build --release --features cuda`,
 Rust 1.97.1; GB10 CUDA 13.0, nuc11 CUDA 12.8.93). **Binary hashes are artifact-specific**: independent
 clean builds of `64720b5` in separate worktrees differ from these artifacts by 32 bytes
@@ -258,7 +260,7 @@ Method: `tests/fixtures/bench/identity-134.txt` (155 prompt tokens on Qwen2.5, 1
 `--repeat-penalty 1.0`, `--seed 42`, `-n 128`, f16 KV; per-step logits dumped for 16 decode steps
 (`MINFER_GRAPH_DUMP`) and per-step argmax/margins compared against the `ea7b714` base; clean greedy
 texts compared after stripping the timing trailer (same filter as `scripts/identity_battery.sh`);
-128-token token divergence counted from a 128-step dump of base vs candidate. All numbers below are
+128-token token divergence counted from 129 dumped steps (prefill + 128 decode) of base vs candidate. All numbers below are
 against **base (`ea7b714`, the f32 arms)**, candidate = final code (`90cf4005` gates + `c750840`/`64720b5` test fixes; artifacts `977384ef…` on
 GB10 / `8a80c7f4…` on A2000, worktree-specific — §1).
 
@@ -307,12 +309,13 @@ the two A2000 flips** (Qwen3 Q8_0 ref margin 0.1082; 0.5B 0.1457); all GB10 flip
 calibrated for accumulation-order rewrites whose noisy steps had margins > 4.9, and a q8-activation
 change is a different error class. This is reported, not claimed as a pass: root accepts it as an
 explicit **tolerance-class exception**, NOT a D3a HARD-gate pass, on the evidence that every flip has
-ref margin < local Δ, true controls are bitwise, and the CUDA/real-model/spec suites are green. The
+ref margin < local Δ, true controls are bitwise, and the GB10 CUDA/real-model/spec suites are green
+(A2000 suite/rmg scope is §5.3: targeted set green, pre-existing #1125/#1126). The
 token-divergence counts after the first flip are inflated by subword re-segmentation (e.g. 7B
 Q4_K_M's 43/129 indices differ while the text shares 377 characters and differs by one near-tie
 branch; the 0.5B branch re-words from char 352). README Performance qualifies the affected decode
 rows as tolerance-class (greedy may differ on near-ties vs the f32 arm; no bitwise claim). Every
-other exact-greedy test in the CUDA suite is green on GB10.
+other exact-greedy test in the CUDA suite is green on GB10; the A2000 scope is §5.3.
 
 ### 5.3 Real-model gates, batch/spec identity and suites
 
@@ -347,8 +350,8 @@ other exact-greedy test in the CUDA suite is green on GB10.
   fusion, qwen2 two-sequence batch / prefix reuse / kv-rm, `fused_qkv_norm_matches_unfused_decode_on_cuda`,
   `graph_logits_match_forward_real_model`, `mixed_offload_long_prefill_matches_full_gpu_greedy`,
   `server_batch_matches_serial_and_is_faster` (0.6B Q8_0), and the three rmg tests above. The
-  independent verifier's 3-round A2000 A/B confirms all 10 bars (gains within 0.7 pp; identity
-  identical).
+  independent verifier's 3-round A2000 A/B confirms all 10 bars (gains within 1.2 pp; ratios within
+  0.012×; identity identical).
 - **Forced-tier caveat:** no forced-tier GPU run is claimed. Bare `cargo test` does not call
   `config::from_env`, so `MINFER_DEVICE_TIER=1210` is ignored in lib tests (a forced-1210 gate-test
   still resolves Ampere/2048); the CLI honors the override, and the pure `device_tier::tests` pin

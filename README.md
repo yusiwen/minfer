@@ -152,7 +152,8 @@ Raw medians, ranges and commands: [record 209](docs/cuda_optimization_steps/209-
 The 7B Q8_0 `Weights+planes` cell reflects the #1116 consumer-aware plane fix
 ([record 206](docs/cuda_optimization_steps/206-q80-plane-consumer.md)); its throughput stays this window's.
 **Tolerance-class note:** the affected decode rows (Qwen3-0.6B Q8_0/Q4_K_M, Qwen2.5-0.5B Q4_K_M,
-Qwen2.5-7B Q5_K_M) exercise the [#1107](https://github.com/yusiwen/minfer/issues/1107) gates, a q8-activation tolerance class: greedy output may
+Qwen2.5-7B Q5_K_M, and the affected control Qwen2.5-7B Q4_K_M whose Q6_K attn_v moved and which flips
+at token 85) exercise the [#1107](https://github.com/yusiwen/minfer/issues/1107) gates, a q8-activation tolerance class: greedy output may
 differ from the f32 arm on near-ties; no bitwise claim. The formal bar verdicts (three ratio misses,
 and the 0.6B pp2048 prefill formal miss with its non-reproducing recheck) are in record 209.
 
