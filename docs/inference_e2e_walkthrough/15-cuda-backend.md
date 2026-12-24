@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `a1a45392c3c821d5a5db31acc7e9d6e2095767f4` (2026-12-23).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `3c75504f252e484ba284ae99433293947c179360` (2026-12-24).
 
 ## 1. Background — where this stage sits
 
@@ -76,7 +76,7 @@ recorded in `docs/CUDA_OPTIMIZATION.md` plus one document per step in
 `docs/cuda_optimization_steps/`) turned a working backend that ran 7B prefill
 at 30.7 tok/s into the r-series close at ~3,581 tok/s pp3314 — 1.080×
 llama.cpp on the same hardware and model; the current pp2048 table in
-README/record 204 measures 4,099 tok/s (1.194×), with Qwen3-0.6B rows in the same table. §2.3 and §3.3 cite that
+README/record 209 measures 4,122 tok/s (1.195×), with Qwen3-0.6B rows in the same table. §2.3 and §3.3 cite that
 record where a design decision needs its measurement.
 
 ## 2. Principle — how it works and why
@@ -133,14 +133,14 @@ difference. Recall the two phases (docs 09 and 13):
   VRAM bandwidth, not FLOPs.
 
 The engine's own numbers make both limits visible. The 7B Q4_K_M model's
-weights total ~4.4 GB; measured decode is ~53.0 tok/s (`README.md`
-performance table, record 204), which is ~233 GB/s of sustained weight streaming —
+weights total ~4.4 GB; measured decode is ~54.0 tok/s (`README.md`
+performance table, record 209), which is ~238 GB/s of sustained weight streaming —
 exactly the "200–225 GB/s class" the dispatch comments in `cuda.rs` report
 for the decode kernels. That also shows why quantization matters just as much
 on a GPU as on a CPU (doc 10 §2.1): the same model in f32 weights would move
 4× the bytes per token and stream 4× slower, and would not fit next to the
 KV cache on most GPUs anyway (14B Q4_K_M already occupies ~20.4 GiB of resident
-weights+planes, record 204). Decode reads **every weight byte per token from VRAM** — "weight
+weights+planes, record 204/209). Decode reads **every weight byte per token from VRAM** — "weight
 streaming" — so bits-per-weight converts 1:1 into tokens-per-second.
 
 Prefill is the opposite trade. Once `nt` is large enough, the weight bytes
@@ -149,7 +149,7 @@ is why `matmul_f32_ptr_layout` — the single dispatch every CUDA matmul flows
 through — opens with a token-count gate:
 
 ```rust
-// src/cuda/methods/dispatch.rs:189 (dispatch gate; abridged comment)
+// src/cuda/methods/dispatch.rs:233 (dispatch gate; abridged comment)
 let small_m_gemm = crate::config::get().small_m_gemm && nt >= 2;
 if (nt >= 9 || small_m_gemm)
     && id % 32 == 0
@@ -681,13 +681,15 @@ teaches you the shape of all of them:
 
 Three things to take from this arm:
 
-1. **The shape gates are measured, not guessed.** Below `id = 2048` the
-   kernel-count win is lost in launch latency; the q5_K/q6_K arms carry an
-   even sharper measured crossover (`od*id ≥ 24M` for q5_K, lowered to 4M for
-   q6_K's attn_v class) — under the crossover the simpler coalesced
-   f32-activation kernel wins because the MMVQ byte loads are uncoalesced and
-   1–2 units per thread expose their latency (the arm comments cite the
-   on-device micro-bench numbers).
+1. **The shape gates are measured, not guessed.** Below the per-type floors
+   the kernel-count win is lost in launch latency: the Q8_0 floor is
+   `id ≥ 256`, Q5_K/Q6_K `od*id ≥ 100_000`, and Q4_K is device-tier aware
+   (`id ≥ 256` on the measured GB10 row, the 8e `id ≥ 2048` elsewhere —
+   A2000 measured −8.2 % at the lowered floor; record
+   [209](../cuda_optimization_steps/209-decode-mmvq-shape-gates.md)). Under a
+   floor the simpler coalesced f32-activation kernel wins because the MMVQ
+   byte loads are uncoalesced and 1–2 units per thread expose their latency
+   (the arm comments cite the measurements).
 2. **The activation quantize is shared machinery.** `q4_k_decode_mmvq` calls
    `decode_quantize_native`, which consults the `MmqCache` first — when the
    preceding fused RMSNorm/SwiGLU already wrote the padded int8 plane for
@@ -703,7 +705,7 @@ The full tree, in one table:
 |---|---|
 | `nt ≥ 9`, quant type, MMQ active (sm_80+, `MINFER_MMQ` on) | `prefill_mmq` — int8 tensor-core GEMM (§3.2.6) |
 | `nt ≥ 9`, quant type, MMQ off | `prefill_gemm_f16` — dequant weights to an f16 scratch, f16 `wmma` GEMM (the pre-campaign path; also what `MINFER_MMQ=0` escapes to) |
-| `nt == 1`, per-type shape gate passes | MMVQ dp4a kernel (q4_K `id ≥ 2048`; q5_K `od·id ≥ 24M`; q6_K `od·id ≥ 4M`) |
+| `nt == 1`, per-type shape gate passes | MMVQ dp4a kernel (q8_0 `id ≥ 256`; q4_K tier-resolved `id ≥ 256` GB10 / `id ≥ 2048` elsewhere; q5_K/q6_K `od·id ≥ 100k`; q4_0 `id ≥ 2048`) |
 | `nt` 2–8 | multi-token MMVQ (weights-once token loop) |
 | everything else | per-type f32-activation kernels (the original Phase-7 family; every supported type has one) |
 

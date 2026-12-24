@@ -1,5 +1,10 @@
 # 204 · #1103 — Qwen3-0.6B rows in README Performance: full 8-row table and SVG (GB10, pp2048/tg128, llama.cpp `ca3d5a3e1`)
 
+> **Extended:** the same 8-model / 16-cell table was re-measured in the #1107 refresh window
+> ([record 209](./209-decode-mmvq-shape-gates.md), 2026-12-24) after the decode shape gates landed;
+> the numbers below remain this record's window and the historical reference for the
+> record-204-implied ratios cited in record 209.
+
 > **Result**: README Performance gains two **Qwen3-0.6B** rows and is re-measured as one
 > 8-model / 16-cell window on 2026-12-22 (GB10, `pp2048` + `tg128`, f16 KV, `n_ctx=4096`,
 > default env, 3 reps × 5 alternating rounds, llama.cpp `ca3d5a3e1`). Qwen3-0.6B prefill is

@@ -15,10 +15,12 @@
 > 48-byte bank-conflict-free rows, panel-wide staging). Full argument, principles and the candidate list
 > with their ceilings: [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md).
 >
-> **Decode side (2026-12-22).** The README decode ledger is record
-> [204](./cuda_optimization_steps/204-qwen3-readme-performance.md); the model, landed/falsified levers
-> and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md), with the shape-gate probe
-> in record [205](./cuda_optimization_steps/205-decode-gate-probe.md) and tickets #1105, #1107–#1111.
+> **Decode side (2026-12-24).** The README decode ledger is record
+> [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) (the #1107 shape gates landed; previous
+> window record [204](./cuda_optimization_steps/204-qwen3-readme-performance.md)); the model,
+> landed/falsified levers and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md),
+> with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md) and
+> tickets #1105, #1107–#1111.
 
 # CUDA Inference Path — Optimization History and Current State
 
@@ -210,9 +212,10 @@ Chapters in §2 follow this table row by row.
 ### 1.1 Performance summary (DGX Spark GB10, 7B q4_k_m unless noted)
 
 > **Historical snapshot (2026-09 campaign).** Current defaults measured on
-> 2026-12-22 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
-> [record 204](./cuda_optimization_steps/204-qwen3-readme-performance.md) (the README Performance source; the six-row window is record 203);
-> the per-step remap regression that sat between the two is record 202 (#1100).
+> 2026-12-24 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
+> [record 209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) (the README Performance
+> source; the previous eight-row window is record 204, the six-row window record 203); the per-step
+> remap regression that sat between the windows is record 202 (#1100).
 
 llama.cpp reference: llama-bench @ `ca3d5a3e1` (upstream build), 8 threads,
 `-ngl 99`.
