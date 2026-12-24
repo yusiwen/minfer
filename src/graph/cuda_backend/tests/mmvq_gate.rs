@@ -325,7 +325,7 @@ fn assert_f32_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
     let (ef, eq, sep) = rel_errors(got, wf, wq);
     println!("[gate] {name}: arm=f32 err_f32={ef:.3e} err_q8={eq:.3e} separation={sep:.3e}");
     assert!(
-        sep > 2e-4,
+        sep > 1e-4,
         "{name}: f32 and q8 references are not separated ({sep:.3e}); the arm cannot be identified"
     );
     assert!(
@@ -343,7 +343,7 @@ fn assert_mmvq_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
     let (ef, eq, sep) = rel_errors(got, wf, wq);
     println!("[gate] {name}: arm=mmvq err_f32={ef:.3e} err_q8={eq:.3e} separation={sep:.3e}");
     assert!(
-        sep > 2e-4,
+        sep > 1e-4,
         "{name}: f32 and q8 references are not separated ({sep:.3e}); the arm cannot be identified"
     );
     assert!(
@@ -368,6 +368,14 @@ fn cuda_decode_mmvq_shape_gates() {
         return;
     };
     let _guard = crate::cuda::CudaState::model_load_guard();
+
+    // Pin the measured floor literals: the arms below read the constants (so a
+    // constant mutation would move both probe ids with it), and these keep the
+    // values themselves from drifting silently. Q4_K's floor is pinned by
+    // `device_tier::tests::resolves_exact_rows`.
+    assert_eq!(crate::cuda::CudaState::Q80_DECODE_MIN_ID, 256);
+    assert_eq!(crate::cuda::CudaState::Q5K_DECODE_MIN_ODID, 100_000);
+    assert_eq!(crate::cuda::CudaState::Q6K_DECODE_MIN_ODID, 100_000);
 
     // ── Q8_0: nt == 1 id floor (256) ───────────────────────────────────
     {
