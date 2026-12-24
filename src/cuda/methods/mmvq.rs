@@ -384,8 +384,9 @@ impl CudaState {
     /// 8e-reversal: decode (nt == 1) q4_K matmul via the llama.cpp MMVQ
     /// structure — quantize the activation row to padded 40B q8 blocks in
     /// `buf_q8_decode`, then run the dp4a one-row-per-block kernel. The
-    /// caller gates on id % 32 == 0 (sub-block granularity) and id >= 2048
-    /// (below that the structure win is launch-latency noise).
+    /// caller gates on id % 32 == 0 (sub-block granularity) and the resolved
+    /// #1107 device-tier floor (`CudaState::q4k_decode_min_id`: 256 on GB10,
+    /// the 8e 2048 on A2000/other tiers).
     pub fn q4_k_decode_mmvq(
         &self,
         wptr: *mut std::ffi::c_void,
@@ -548,8 +549,8 @@ impl CudaState {
     /// Step 82: multi-token (nt in 2..=8) q4_K matmul via the MMVQ
     /// structure with an in-block token loop — the weight stream is paid
     /// once regardless of nt (the doc 81 D5-1a dispatch hole). The
-    /// nt == 1 id >= 2048 shape gate does not apply: at nt >= 2 a
-    /// weights-once kernel wins at any shape.
+    /// nt == 1 shape floor does not apply: at nt >= 2 a weights-once
+    /// kernel wins at any shape.
     pub fn q4_k_decode_mmvq_multi(
         &self,
         wptr: *mut std::ffi::c_void,

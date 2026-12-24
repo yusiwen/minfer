@@ -1,0 +1,412 @@
+# #1107 formal nuc11 A2000 window — nt==1 decode MMVQ shape gates (record 209).
+#
+# baseline = master ea7b714; candidate = branch exp/1107-mmvq-gates (Q8_0
+# id>=256, Q5_K/Q6_K od*id>=100_000; Q4_K stays at the 8e id>=2048 on A2000
+# because the gate measured -8.2% there). llama = llama-bench ca3d5a3e1, same
+# session. 5 strict alternating rounds x 3 reps, f16 KV, n_ctx 4096, default
+# env; decode = tg128, prefill controls pp2048/pp512 (`minfer -n 0`).
+# Pre-registered on issue #1107 before this run (candidate/base gain):
+#   0.6B Q8_0 >= 1.10; 0.6B Q4_K_M >= 1.03; 0.5B Q4_K_M >= 1.03;
+#   7B Q5_K_M >= 1.30; extra Qwen3 Q5_K_M >= 1.30;
+#   controls 7B Q4_K_M / Q4_0 / Q8_0 >= 0.99;
+#   prefill controls 0.6B Q8_0 pp2048, 7B Q4_K_M pp512 >= 0.99.
+#
+# Run from the repository root on nuc11:
+#   python3 scripts/bench_matrix.py preflight \
+#     --config scripts/bench_cells/1107-a2000.toml --out /tmp/bench-1107-a2000 \
+#     --gpu GPU-486e000f-774b-addd-049c-d4543516f352 \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/1107/bin/minfer-base \
+#     --binary minfer_candidate=/tmp/1107/bin/minfer-cand \
+#     --binary llama=/home/yusiwen/nuc11-1010/bin/llama-bench-ca3d5a3e1/llama-bench \
+#     --cuda-home /usr/local/cuda-12.8
+#   (same flags on `run`, output /tmp/bench-1107-a2000; add --strict-bars)
+
+
+[run]
+name = "a2000-1107-formal"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+llama = "llama-bench"
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen3-0.6b-q4_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_k_m.gguf"
+sha256 = "b172ec24bfbc98eb63b89afc4935071eb46b23a9c83238080f9054beb33cfa0f"
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+[[cell]]
+name = "a2000-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 1.1, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-06b-q4km-tg128"
+model = "qwen3-0.6b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 1.03, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-05b-q4km-tg128"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 1.03, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q5km-tg128"
+model = "qwen2.5-7b-q5_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 1.3, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-06b-q5km-tg128"
+model = "qwen3-0.6b-q5_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 1.3, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q4km-tg128"
+model = "qwen2.5-7b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q40-tg128"
+model = "qwen2.5-7b-q4_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q80-tg128"
+model = "qwen2.5-7b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1107" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1107" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1107" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[identity]]
+name = "a2000-7b-q40-134x20"
+model = "qwen2.5-7b-q4_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+

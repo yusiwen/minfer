@@ -21,6 +21,7 @@ mod kv;
 mod matmul;
 mod mixed_producer;
 mod mmvq;
+mod mmvq_gate;
 mod offload_long_prefill;
 mod pad40_attn;
 mod pool;

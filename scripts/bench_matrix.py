@@ -2305,6 +2305,119 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
                   f"cells={len(cells)} identities={len(identities)}")
         except Exception as exc:
             check("1121-config-parses", False, repr(exc))
+        q1107_gates_gb10_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1107-gates-gb10.toml"
+        try:
+            parsed = load_config(q1107_gates_gb10_cfg)
+            cells = parsed.get("cell", [])
+            by_name = {c["name"]: c for c in cells}
+            check("1107-gates-gb10-config-parses",
+                  len(cells) == 10
+                  and all({"llama", "base"} <= {x["label"] for x in c["arm"]} for c in cells)
+                  and {x["label"] for x in by_name["gb10-06b-q80-tg128"]["arm"]}
+                  == {"llama", "base", "gate_q80"}
+                  and {x["label"] for x in by_name["gb10-06b-q4km-tg128"]["arm"]}
+                  == {"llama", "base", "gate_q4k", "gate_q6k"}
+                  and {x["label"] for x in by_name["gb10-7b-q5km-tg128"]["arm"]}
+                  == {"llama", "base", "gate_q5k", "gate_q6k"}
+                  and all(len(c.get("bars", [])) == 0 for c in cells)
+                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"]) for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1107-gates-gb10-config-parses", False, repr(exc))
+        q1107_gates_a2000_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1107-gates-a2000.toml"
+        try:
+            parsed = load_config(q1107_gates_a2000_cfg)
+            cells = parsed.get("cell", [])
+            by_name = {c["name"]: c for c in cells}
+            check("1107-gates-a2000-config-parses",
+                  len(cells) == 8
+                  and all({"llama", "base"} <= {x["label"] for x in c["arm"]} for c in cells)
+                  and {x["label"] for x in by_name["a2000-06b-q4km-tg128"]["arm"]}
+                  == {"llama", "base", "gate_q4k", "gate_q6k"}
+                  and {x["label"] for x in by_name["a2000-7b-q5km-tg128"]["arm"]}
+                  == {"llama", "base", "gate_q5k", "gate_q6k"}
+                  and all(len(c.get("bars", [])) == 0 for c in cells)
+                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"]) for c in cells),
+                  f"cells={len(cells)}")
+        except Exception as exc:
+            check("1107-gates-a2000-config-parses", False, repr(exc))
+        q1107_gb10_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1107-gb10.toml"
+        try:
+            parsed = load_config(q1107_gb10_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            by_name = {c["name"]: c for c in cells}
+            decode = [c for c in cells if c.get("mode") == "decode"]
+            prefill = [c for c in cells if c.get("mode") == "prefill"]
+            want_bars = {
+                "gb10-06b-q80-tg128": {("candidate", "baseline", 1.05), ("candidate", "llama", 0.95)},
+                "gb10-06b-q4km-tg128": {("candidate", "baseline", 1.1), ("candidate", "llama", 0.85)},
+                "gb10-05b-q4km-tg128": {("candidate", "baseline", 1.02), ("candidate", "llama", 0.9)},
+                "gb10-7b-q5km-tg128": {("candidate", "baseline", 1.1), ("candidate", "llama", 0.95)},
+                "gb10-06b-q5km-tg128": {("candidate", "baseline", 1.1)},
+                "gb10-06b-q6k-tg128": {("candidate", "baseline", 1.05)},
+                "gb10-7b-q4km-tg128": {("candidate", "baseline", 0.99)},
+                "gb10-7b-q40-tg128": {("candidate", "baseline", 0.99)},
+                "gb10-7b-q80-tg128": {("candidate", "baseline", 0.99)},
+                "gb10-14b-q4km-tg128": {("candidate", "baseline", 0.99)},
+                "gb10-06b-q80-pp2048": {("candidate", "baseline", 0.995)},
+                "gb10-7b-q4km-pp2048": {("candidate", "baseline", 0.995)},
+            }
+            check("1107-gb10-config-parses",
+                  len(cells) == 12 and len(decode) == 10 and len(prefill) == 2
+                  and all({a["label"] for a in c["arm"]}
+                          == {"llama", "baseline", "candidate"} for c in decode)
+                  and all({a["label"] for a in c["arm"]}
+                          == {"baseline", "candidate"} for c in prefill)
+                  and all({(b["arm"], b["base"], b["min_ratio"])
+                           for b in c.get("bars", [])} == want_bars[c["name"]]
+                          for c in cells)
+                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"]) for c in cells)
+                  and len(identities) == 1
+                  and {a["label"] for a in identities[0]["arm"]} == {"baseline", "candidate"}
+                  and identities[0].get("expected_prompt_tokens") == 155,
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1107-gb10-config-parses", False, repr(exc))
+        q1107_a2000_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1107-a2000.toml"
+        try:
+            parsed = load_config(q1107_a2000_cfg)
+            cells = parsed.get("cell", [])
+            identities = parsed.get("identity", [])
+            decode = [c for c in cells if c.get("mode") == "decode"]
+            prefill = [c for c in cells if c.get("mode") == "prefill"]
+            want_bars = {
+                "a2000-06b-q80-tg128": {("candidate", "baseline", 1.1)},
+                "a2000-06b-q4km-tg128": {("candidate", "baseline", 1.03)},
+                "a2000-05b-q4km-tg128": {("candidate", "baseline", 1.03)},
+                "a2000-7b-q5km-tg128": {("candidate", "baseline", 1.3)},
+                "a2000-06b-q5km-tg128": {("candidate", "baseline", 1.3)},
+                "a2000-7b-q4km-tg128": {("candidate", "baseline", 0.99)},
+                "a2000-7b-q40-tg128": {("candidate", "baseline", 0.99)},
+                "a2000-7b-q80-tg128": {("candidate", "baseline", 0.99)},
+                "a2000-06b-q80-pp2048": {("candidate", "baseline", 0.99)},
+                "a2000-7b-q4km-pp512": {("candidate", "baseline", 0.99)},
+            }
+            check("1107-a2000-config-parses",
+                  len(cells) == 10 and len(decode) == 8 and len(prefill) == 2
+                  and all({a["label"] for a in c["arm"]}
+                          == {"llama", "baseline", "candidate"} for c in decode)
+                  and all({a["label"] for a in c["arm"]}
+                          == {"baseline", "candidate"} for c in prefill)
+                  and all({(b["arm"], b["base"], b["min_ratio"])
+                           for b in c.get("bars", [])} == want_bars[c["name"]]
+                          for c in cells)
+                  and all(any(a.get("env", {}).get("MINFER_CACHE_TYPE") == "f16"
+                              for a in c["arm"]) for c in cells)
+                  and len(identities) == 1
+                  and {a["label"] for a in identities[0]["arm"]} == {"baseline", "candidate"}
+                  and identities[0].get("expected_prompt_tokens") == 155,
+                  f"cells={len(cells)} identities={len(identities)}")
+        except Exception as exc:
+            check("1107-a2000-config-parses", False, repr(exc))
         centering1065_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1065-q40-centering-gb10.toml"
         try:
             parsed = load_config(centering1065_cfg)

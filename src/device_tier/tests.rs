@@ -29,6 +29,21 @@ fn resolves_exact_rows() {
     let t = select(705);
     assert_eq!(t.tier.name, "Turing (RTX 2080/2060)");
     assert!(!t.mmq_available); // ruling #4: conservative gate
+
+    // #1107: only the measured GB10 row lowers the Q4_K nt == 1 id floor
+    // (256); A2000 (Ampere row) measured an 8.2% loss there and keeps the
+    // 8e 2048 floor, as do the other tiers and the GENERIC fallback.
+    assert_eq!(decode_q4k_min_id(select(1201).tier), 256, "GB10 sm_121");
+    assert_eq!(decode_q4k_min_id(select(806).tier), 2048, "A2000 sm_86");
+    assert_eq!(decode_q4k_min_id(select(1200).tier), 2048, "sm_120");
+    assert_eq!(decode_q4k_min_id(select(807).tier), 2048, "Orin");
+    assert_eq!(decode_q4k_min_id(select(705).tier), 2048, "Turing");
+    assert_eq!(decode_q4k_min_id(select(601).tier), 2048, "GENERIC");
+    assert_eq!(
+        decode_q4k_min_id(select_forced(1210).tier),
+        256,
+        "forced GB10"
+    );
 }
 
 #[test]

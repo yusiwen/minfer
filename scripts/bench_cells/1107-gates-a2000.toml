@@ -1,0 +1,324 @@
+# #1107 per-gate calibration — nuc11 RTX A2000 12 GB, default CUDA path.
+#
+# Direction-only per-gate calibration before the pre-registered formal window.
+# Arms as in 1107-gates-gb10.toml: base = master ea7b714; gate_q80 / gate_q4k /
+# gate_q5k / gate_q6k = base with exactly one nt==1 decode MMVQ gate lowered
+# (id >= 256 for Q8_0/Q4_K; od*id >= 100_000 for Q5_K/Q6_K); llama = llama-bench
+# ca3d5a3e1 (same session). 3 strict alternating rounds, 3 reps, f16 KV,
+# n_ctx=4096, default env; decode = tg128 (`-p 0 -n 128`).
+#
+# Run from the repository root on nuc11:
+#   python3 scripts/bench_matrix.py preflight #     --config scripts/bench_cells/1107-gates-a2000.toml --out /tmp/bench-1107-gates-a2000 #     --gpu GPU-486e000f-774b-addd-049c-d4543516f352 #     --models-root ~/.cache/minfer/models/hf/Qwen #     --binary base=/tmp/1107/bin/minfer-base --binary gate_q80=/tmp/1107/bin/minfer-g8 #     --binary gate_q4k=/tmp/1107/bin/minfer-g4 --binary gate_q5k=/tmp/1107/bin/minfer-g5 #     --binary gate_q6k=/tmp/1107/bin/minfer-g6 #     --binary llama=/home/yusiwen/nuc11-1010/bin/llama-bench-ca3d5a3e1/llama-bench #     --cuda-home /usr/local/cuda-12.8
+#   (same flags on `run`, output /tmp/bench-1107-gates-a2000)
+
+
+[run]
+name = "a2000-1107-gates-calib"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 3
+timeout = 1800
+
+[binaries]
+base = "./target/release/minfer"
+gate_q80 = "./target/release/minfer"
+gate_q4k = "./target/release/minfer"
+gate_q5k = "./target/release/minfer"
+gate_q6k = "./target/release/minfer"
+llama = "llama-bench"
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen3-0.6b-q4_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_k_m.gguf"
+sha256 = "b172ec24bfbc98eb63b89afc4935071eb46b23a9c83238080f9054beb33cfa0f"
+
+[models."qwen3-0.6b-q5_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_k_m.gguf"
+sha256 = "8d10e536c845891472e9eb72e8efb8d59a7a06d7dfe952087d092bee29649dd2"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+[[cell]]
+name = "a2000-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q80"
+kind = "minfer"
+binary = "gate_q80"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-06b-q4km-tg128"
+model = "qwen3-0.6b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q4k"
+kind = "minfer"
+binary = "gate_q4k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q6k"
+kind = "minfer"
+binary = "gate_q6k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-06b-q5km-tg128"
+model = "qwen3-0.6b-q5_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q5k"
+kind = "minfer"
+binary = "gate_q5k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q6k"
+kind = "minfer"
+binary = "gate_q6k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-05b-q4km-tg128"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q80"
+kind = "minfer"
+binary = "gate_q80"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q5km-tg128"
+model = "qwen2.5-7b-q5_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q5k"
+kind = "minfer"
+binary = "gate_q5k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q6k"
+kind = "minfer"
+binary = "gate_q6k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q4km-tg128"
+model = "qwen2.5-7b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "gate_q6k"
+kind = "minfer"
+binary = "gate_q6k"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q40-tg128"
+model = "qwen2.5-7b-q4_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "a2000-7b-q80-tg128"
+model = "qwen2.5-7b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 3
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "base"
+kind = "minfer"
+binary = "base"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+

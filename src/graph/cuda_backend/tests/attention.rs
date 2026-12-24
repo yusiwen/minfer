@@ -14,11 +14,11 @@ use super::*;
 /// construction; this test pins it. Shapes are chosen so the nt = 1
 /// and nt = 3 paths share the kernel family:
 ///   - q4_K id 3584 (3584 % 256 == 0 → v2 family) and id 3904
-///     (id % 256 != 0 → v1 family), both above the nt == 1 id >= 2048
-///     gate,
-///   - q5_K od·id >= 24M so nt == 1 rides MMVQ too (v2: id 3072,
-///     v1: id 3104),
-///   - q6_K od·id >= 4M (padded 224B registration → v2 family; raw
+///     (id % 256 != 0 → v1 family), both above the nt == 1 Q4_K floor
+///     (the #1107 256 on GB10, the 8e 2048 elsewhere),
+///   - q5_K od·id 25M ≥ the #1107 100k floor so nt == 1 rides MMVQ too
+///     (v2: id 3072, v1: id 3104),
+///   - q6_K od·id 4.19M ≥ 100k (padded 224B registration → v2 family; raw
 ///     210B → v1 family),
 ///   - the legacy f32 kernels (q8_0 / q4_0 with id > 8192 so the 8c
 ///     q8-GEMM gate is out / q4_1 / q5_0 / q5_1 / f32) run the same

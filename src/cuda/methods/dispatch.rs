@@ -132,6 +132,50 @@ extern "C" {
 }
 
 impl CudaState {
+    // ─── #1107 (record 209): nt == 1 decode MMVQ shape gates ───────────
+    //
+    // The 8e-era gates were calibrated against the 8e MMVQ kernels; the R2
+    // weight-streaming / DPL / D3-D4 kernels changed the crossover, so the
+    // four nt == 1 gates were re-measured end to end per type on GB10 and
+    // A2000 (record 209, `docs/cuda_optimization_steps/209-*`). The values
+    // below are the one authority for dispatch **and** the gate-edge tests in
+    // `src/graph/cuda_backend/tests/mmvq_gate.rs`.
+    //
+    // Q8_0: the old `id >= 2048` floor excluded Qwen3-0.6B (id 1024) and
+    // Qwen2.5-0.5B (id 896). The floor is `id >= 256` (with `id % 32 == 0`):
+    // the lowest real affected id measured is 896 (0.5B output/attn_v) and
+    // 1024 (Qwen3 q/k/v, gate/up, tied lm_head); tiny synthetic shapes
+    // (id <= 64) keep the exact f32 path the parity tests pin. Q8_0's p32
+    // planes stay registered only for `id >= 2048` (`register_weight_q80_p32`),
+    // so the small shapes use the raw doc-103 MMVQ kernel. nt 2–8 keeps its
+    // own `id >= 2048` floor.
+    //
+    // Q4_K: the floor is **device-tier aware** — see
+    // `device_tier::decode_q4k_min_id`: GB10 (tier key 1210) uses `id >= 256`
+    // (+6.2% alone / +11.1% with Q6_K on Qwen3-0.6B Q4_K_M); A2000 (Ampere,
+    // sm_86) measured −8.2% at id 1024 and keeps the 8e `id >= 2048`, as does
+    // every other tier.
+    //
+    // Q5_K / Q6_K: the old `od * id >= 24M` (Q5_K) and `>= 4M` (Q6_K) floors
+    // excluded 7B attn_k/attn_o (12.85M), 7B attn_v (1.84M), Qwen3-0.6B
+    // attn_v (1.05M) and ffn_down (3.15M). Both floors are `od * id >=
+    // 100_000`; the lowest affected shape measured is Qwen3 attn_v at 1.05M,
+    // and the 100k floor keeps sub-block-granularity tails (the `id % 32 == 0`
+    // guard is unchanged) and tiny synthetic shapes on f32.
+    //
+    // nt 2–8 and nt >= 9 paths are unchanged; Q4_0's nt == 1 gate (doc 103)
+    // is not part of this change.
+    pub(crate) const Q80_DECODE_MIN_ID: usize = 256;
+    pub(crate) const Q5K_DECODE_MIN_ODID: usize = 100_000;
+    pub(crate) const Q6K_DECODE_MIN_ODID: usize = 100_000;
+
+    /// #1107: the resolved `nt == 1` Q4_K id floor for this device (256 on the
+    /// measured GB10 row, 2048 on A2000/other tiers). Dispatch and the
+    /// gate-edge tests read this method, never a duplicate literal.
+    pub(crate) fn q4k_decode_min_id(&self) -> usize {
+        self.decode_q4k_min_id
+    }
+
     // ─── Kernel launch operations (called from graph/cuda_backend.rs) ──
 
     /// f32-activation matmul dispatch by raw weight pointer + tensor type.
@@ -289,7 +333,18 @@ impl CudaState {
                 // — measured crossover in doc 103). The f32 kernel stays as
                 // the fallback (MINFER_NO_Q80_MMVQ=1) and for every shape
                 // the gates exclude.
-                if nt == 1 && id >= 2048 && id % 32 == 0 && !Self::no_q80_mmvq() {
+                //
+                // #1107 (record 209): the nt == 1 id floor is 256, not 2048 —
+                // Qwen3-0.6B (id 1024) and Qwen2.5-0.5B (id 896) small
+                // projections/lm_head now take this arm. The p32 planes are
+                // still registered only for id >= 2048 (`register_weight_q80_p32`),
+                // so these shapes use the raw doc-103 kernel. nt 2–8 below
+                // deliberately keeps its own id >= 2048 floor.
+                if nt == 1
+                    && id >= Self::Q80_DECODE_MIN_ID
+                    && id % 32 == 0
+                    && !Self::no_q80_mmvq()
+                {
                     // doc 104: prefer the p32 split planes when registered
                     // (byte-equal output, +6-10% kernel bandwidth); the raw
                     // doc 103 kernel stays as the fallback.
@@ -302,10 +357,11 @@ impl CudaState {
                     self.q8_0_decode_mmvq(wptr, x, out, od, id, nt);
                     Ok(())
                 } else if nt >= 2 && nt <= 8 && id >= 2048 && id % 32 == 0 && !Self::no_q80_mmvq() {
-                    // size floor as in nt == 1: below ~2048 the extra
-                    // quantize launch and the q8 activation rounding lose to
-                    // the f32 kernel (and tiny shapes keep the exact f32
-                    // numerics the small-shape tests pin down)
+                    // #1107 left this floor at 2048: at nt 2–8 the prefill
+                    // GEMM (nt >= 9) and the multi-token MMVQ arm are the
+                    // measured paths; only nt == 1 was re-calibrated. Tiny
+                    // shapes keep the exact f32 numerics the small-shape
+                    // tests pin down.
                     if !Self::no_q80_p32() {
                         if let Some((pp, pd)) = self.q80_p32_planes(wptr as usize) {
                             self.q8_0_p32_decode_mmvq_multi(pp, pd, x, out, od, id, nt);
@@ -322,10 +378,15 @@ impl CudaState {
             TensorType::Q4_K => {
                 // 8e-reversal: decode (nt == 1) runs the MMVQ structure
                 // (dp4a over q8 activations, one row per 256-thread block) —
-                // +74–77% at 7B shapes (bench8e2); id >= 2048 gate (below
-                // that it is launch-latency noise), id % 32 == 0 for the
+                // +74–77% at 7B shapes (bench8e2); id % 32 == 0 for the
                 // sub-block tail granularity. Prefill keeps the f32 kernel.
-                if nt == 1 && id >= 2048 && id % 32 == 0 {
+                // #1107 (record 209): the floor is device-tier aware —
+                // GB10 (1210) lowered it to 256 (Qwen3-0.6B attn_q/k,
+                // ffn_gate/up at id 1024), while A2000 (sm_86) measured
+                // −8.2% at the same shapes and keeps the 8e 2048 floor; see
+                // `device_tier::decode_q4k_min_id`. nt 2–8 already ran
+                // multi-token MMVQ at any id % 32 == 0 and is untouched.
+                if nt == 1 && id >= self.q4k_decode_min_id() && id % 32 == 0 {
                     self.q4_k_decode_mmvq(wptr, x, out, od, id, nt);
                     Ok(())
                 } else if nt >= 2 && nt <= 8 && id % 32 == 0 {
@@ -354,7 +415,13 @@ impl CudaState {
                 // per thread expose the uncoalesced q5/q6 byte loads; large
                 // shapes win (7B ffn_down 3584x18944 → 1.5x faster, lm_head
                 // 152064x3584 → 1.4x). MINFER_NO_KQ_MMVQ=1 forces f32.
-                if nt == 1 && od * id >= 24_000_000 && !Self::no_kq_mmvq() {
+                // #1107 (record 209): the 8e-era 24M floor excluded 7B Q5_K_M
+                // attn_q/o (12.85M), attn_k (1.84M) and Qwen3-0.6B Q5_K_M
+                // attn_q/o (2.1M), attn_k (1.05M), ffn_gate/up (3.15M); the
+                // re-measured floor is 100_000 elements (set per type on
+                // CudaState::Q5K_DECODE_MIN_ODID). MINFER_NO_KQ_MMVQ=1 still
+                // forces the f32 kernel.
+                if nt == 1 && od * id >= Self::Q5K_DECODE_MIN_ODID && !Self::no_kq_mmvq() {
                     self.q5_k_decode_mmvq(wptr, x, out, od, id, nt);
                     Ok(())
                 } else if nt >= 2 && nt <= 8 && !Self::no_kq_mmvq() {
@@ -384,7 +451,16 @@ impl CudaState {
                 // falls in (4M, 24M) (7B attn_v 1.8M stays padded-f32).
                 // Tolerance-gated (f32->q8 activation rounding): D3a
                 // package; MINFER_NO_KQ_MMVQ=1 keeps the padded kernel.
-                if nt == 1 && id % 32 == 0 && od * id >= 4_000_000 && !Self::no_kq_mmvq() {
+                // #1107 (record 209): the 4M floor excluded Qwen3-0.6B
+                // attn_v (1.05M) and ffn_down (3.15M), 7B attn_v (1.84M) and
+                // Qwen3-0.6B Q5_K_M/Q6_K attn_k/v (1.05M); re-measured floor
+                // 100_000 elements (CudaState::Q6K_DECODE_MIN_ODID), with
+                // the same tolerance class and MINFER_NO_KQ_MMVQ=1 opt-out.
+                if nt == 1
+                    && id % 32 == 0
+                    && od * id >= Self::Q6K_DECODE_MIN_ODID
+                    && !Self::no_kq_mmvq()
+                {
                     self.q6_k_decode_mmvq(wptr, x, out, od, id, nt, padded_q6k);
                     Ok(())
                 } else if nt >= 2 && nt <= 8 && id % 32 == 0 && !Self::no_kq_mmvq() {
