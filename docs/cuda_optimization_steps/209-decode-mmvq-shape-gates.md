@@ -30,7 +30,7 @@
 > **Date**: 2026-12-24. **Boxes**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) and `nuc11btmi7`
 > (x86_64, RTX A2000 12 GB, CUDA 12.8.93). **Base**: `ea7b714`. **Code**: `90cf4005` (gates) + `c750840`/`64720b5` (test-only: sound gate-edge arms,
 > arm-aware fused-FFN reference, separation/literal pins) + `3c75504` (comment-only `common.cuh` gate-floor
-> note); gate code unchanged; docs commit `__DOCS_COMMIT__`.
+> note); gate code unchanged; docs commit ``ca51cd3` (record 209/docs batch; this follow-up only fills the SHA)`.
 > **Artifacts** (worktree-specific: independent clean builds of `64720b5` differ from these binaries by
 > 32 B with identical toolchain metadata, so source commits + functional/performance replication are
 > the audit basis): GB10 formal/README `13b61e14…` base / `977384ef…` candidate; A2000 formal
@@ -51,7 +51,7 @@
 
 Baseline is master `ea7b714`; candidate is branch `exp/1107-mmvq-gates` at `90cf4005` (gates) plus
 `c750840` and `64720b5` (test-only: sound gate-edge/partial-tail arms, arm-aware fused-FFN reference,
-separation/literal pins) + `3c75504` (comment-only `common.cuh` gate-floor note) and `__DOCS_COMMIT__`
+separation/literal pins) + `3c75504` (comment-only `common.cuh` gate-floor note) and ``ca51cd3` (record 209/docs batch; this follow-up only fills the SHA)`
 (record/README/docs only). Both boxes
 built the baseline and the candidate from the same source trees (`cargo build --release --features cuda`,
 Rust 1.97.1; GB10 CUDA 13.0, nuc11 CUDA 12.8.93). **Binary hashes are artifact-specific**: independent
