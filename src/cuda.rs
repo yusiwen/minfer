@@ -226,6 +226,52 @@ fn cstr_owned(p: *const std::os::raw::c_char) -> String {
 
 static CUDA: OnceLock<Option<CudaState>> = OnceLock::new();
 
+/// The CUDA ordinal `CudaState` selected at init (set once by `try_new`).
+///
+/// CUDA's current device is **per host thread**, so `cudaSetDevice` in
+/// `try_new` only binds the thread that initialised the singleton. `stream()`
+/// and `context_stream()` (and every direct runtime call site) therefore
+/// rebind the selected device through [`ensure_selected_device`] /
+/// [`CudaState::ensure_device`] before touching the device.
+static SELECTED_DEVICE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+thread_local! {
+    /// The selected CUDA ordinal this host thread is currently bound to (-1 =
+    /// not yet bound by minfer). A thread-local cache, so the hot launch path
+    /// does not pay a `cudaSetDevice` per operation.
+    static BOUND_DEVICE: Cell<i32> = const { Cell::new(-1) };
+}
+
+/// Bind `device` as the calling host thread's current CUDA device (no-op for
+/// an invalid/unselected device; idempotent once the thread is bound).
+pub(crate) fn bind_device_to(device: i32) {
+    if device < 0 {
+        return;
+    }
+    BOUND_DEVICE.with(|cur| {
+        if cur.get() == device {
+            return;
+        }
+        let err = unsafe { cudaSetDevice(device) };
+        if err == 0 {
+            cur.set(device);
+        } else {
+            eprintln!(
+                "CUDA: cudaSetDevice({device}) on a new host thread failed: {} ({err})",
+                cuda_error_name(err)
+            );
+        }
+    });
+}
+
+/// Bind the process-wide selected CUDA ordinal on the calling host thread, if
+/// a device has been selected. Static helpers (`cuda_malloc`, `get_or_grow`)
+/// and tests use this when no `CudaState` reference is at hand.
+pub(crate) fn ensure_selected_device() {
+    let dev = SELECTED_DEVICE.load(Ordering::Acquire);
+    bind_device_to(dev);
+}
+
 // ─── Issue #188: the per-instance device stream ──────────────────
 //
 // `CudaState` is the process-wide **context**: the device, the name-keyed
@@ -276,6 +322,10 @@ impl Drop for StreamBinding {
 
 /// Bind `stream` as this thread's device stream until the guard drops.
 pub fn bind_stream(stream: *mut std::ffi::c_void) -> StreamBinding {
+    // A backend method may run on any worker thread; every bound stream belongs
+    // to the selected device's context, so bind that device before the stream
+    // is used (#1125/#1126: CUDA ordinals are not thread-default).
+    ensure_selected_device();
     let prev = BOUND_STREAM.with(|c| c.replace(stream));
     StreamBinding {
         prev,
@@ -317,6 +367,18 @@ impl StreamScratch {
 }
 
 impl CudaState {
+    /// The CUDA ordinal selected at init (the auto-selected highest-compute
+    /// device or `--gpu N`), for per-thread binding and diagnostics.
+    pub(crate) fn ensure_device(&self) {
+        bind_device_to(self.device);
+    }
+
+    /// The selected CUDA ordinal, pinned for the cross-thread binding gate.
+    #[cfg(test)]
+    pub(crate) fn device_ordinal(&self) -> i32 {
+        self.device
+    }
+
     /// #862: the staging-plane byte size currently held for `stream` (0 when none).
     ///
     /// Test-only (#238): the memory claim — "the plane is window-bounded, not
@@ -757,6 +819,11 @@ pub(crate) struct OptionalPlanePlan {
 
 pub struct CudaState {
     stream: Mutex<CudaPtr>,
+    /// The CUDA ordinal these context-scoped resources (stream, weights,
+    /// scratches) live on. CUDA's "current device" is per host thread, so this
+    /// is the authority every thread rebinds to (`ensure_device`) before
+    /// issuing runtime calls — see `SELECTED_DEVICE` / `BOUND_DEVICE`.
+    device: i32,
     /// Lazy pinned staging ring (7e⑥), **one per device stream** since #188:
     /// the ring's slots are written by `cudaMemcpyAsync` on the bound stream, so
     /// a shared ring would let one engine's fill reuse a slot another engine's
@@ -1127,6 +1194,12 @@ fn gemm_prewarm_disabled() -> bool {
 
 #[cfg(test)]
 mod d35_probe_tests;
+
+// ────────────────────────────────────────────────────────────────────
+// #1125/#1126: per-thread CUDA device binding on multi-GPU hosts
+// ────────────────────────────────────────────────────────────────────
+#[cfg(test)]
+mod device_bind_tests;
 
 // ────────────────────────────────────────────────────────────────────
 // D3-8 probes: FusedQKV decode fusion (CUDA port of the Metal G4 path)

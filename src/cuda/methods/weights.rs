@@ -50,6 +50,7 @@ impl CudaState {
     /// leaves the plan unset; `plane_budget_ok` then falls back to its per-plane
     /// reserve check and reports the failed query itself.
     pub fn begin_optional_plane_plan(&self, raw_device_bytes: usize) {
+        self.ensure_device();
         let (mut free, mut total) = (0usize, 0usize);
         let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };
         let plan = if rc == 0 {
@@ -74,6 +75,7 @@ impl CudaState {
         if data.is_empty() {
             return;
         }
+        self.ensure_device();
         let model_id = self.model_id.load(std::sync::atomic::Ordering::Relaxed);
         let model_fp = self.model_fp.load(std::sync::atomic::Ordering::Relaxed);
         {
@@ -442,6 +444,7 @@ impl CudaState {
         if data.is_empty() {
             return;
         }
+        self.ensure_device();
         let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let err = unsafe { cudaMalloc(&mut ptr, data.len()) };
         if err != 0 || ptr.is_null() {
@@ -875,6 +878,7 @@ impl CudaState {
     ///     (a larger prompt grows in-window exactly as before). MMQ-gated:
     ///     the planes are dead weight when the MMQ path is off.
     pub fn prewarm_prefill(&self) {
+        self.ensure_device();
         unsafe {
             minfer_prewarm_kernels();
         }
@@ -1060,6 +1064,7 @@ impl CudaState {
     /// branch, unchanged) but no longer silently (issue #122): the discarded
     /// return code used to make a broken query look like "not enough memory".
     fn plane_budget_ok(&self, kind: &'static str, name: &str, extra_bytes: usize) -> bool {
+        self.ensure_device();
         let mut free: usize = 0;
         let mut total: usize = 0;
         let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };

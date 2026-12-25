@@ -127,6 +127,7 @@ impl CudaState {
         if Self::no_w16cache() || !self.w16_enabled.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
+        self.ensure_device();
         let bytes = od * id * 2;
         if let Some((p, sz)) = self.w16_cache.lock().unwrap().get(&(wptr as usize)) {
             if *sz == bytes {

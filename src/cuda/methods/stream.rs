@@ -16,6 +16,7 @@ impl CudaState {
     /// synchronize in this module goes through here, which is what makes the
     /// stream follow the backend rather than the process.
     pub fn stream(&self) -> *mut std::ffi::c_void {
+        self.ensure_device();
         let bound = bound_stream();
         if bound.is_null() {
             self.stream.lock().unwrap().0
@@ -30,6 +31,7 @@ impl CudaState {
     /// every other engine's stream — and inside another thread's capture window
     /// that implicit join is what invalidates it.
     pub fn create_stream(&self) -> *mut std::ffi::c_void {
+        self.ensure_device();
         let mut s: *mut std::ffi::c_void = std::ptr::null_mut();
         // cudaStreamNonBlocking == 1 (cudaStreamDefault == 0).
         let err = unsafe { cudaStreamCreateWithFlags(&mut s, 1) };
@@ -46,6 +48,7 @@ impl CudaState {
     /// Issue #188: release a stream from [`Self::create_stream`] (no-op on null).
     pub fn destroy_stream(&self, stream: *mut std::ffi::c_void) {
         if !stream.is_null() {
+            self.ensure_device();
             unsafe {
                 cudaStreamDestroy(stream);
             }

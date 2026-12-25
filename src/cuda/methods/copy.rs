@@ -9,6 +9,7 @@ impl CudaState {
     // ─── Copy helpers ─────────────────────────────────────────
 
     pub fn copy_to_device(&self, src: &[u8], dst: *mut std::ffi::c_void) {
+        self.ensure_device();
         unsafe {
             cudaMemcpy(
                 dst,
@@ -39,6 +40,7 @@ impl CudaState {
         if data.is_empty() {
             return;
         }
+        self.ensure_device();
         // #188: the ring is keyed on the bound stream — its slots are the
         // source of a `cudaMemcpyAsync` on that stream, so two engines must not
         // share one.
@@ -131,6 +133,7 @@ impl CudaState {
     }
 
     pub fn copy_from_device(&self, src: *const std::ffi::c_void, dst: &mut [u8]) {
+        self.ensure_device();
         unsafe {
             cudaMemcpy(
                 dst.as_mut_ptr() as *mut std::ffi::c_void,
@@ -150,6 +153,7 @@ impl CudaState {
     pub fn copy_from_device_pinned(&self, src: *const std::ffi::c_void, dst: &mut [u8]) {
         static FALLBACK_WARNED: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
+        self.ensure_device();
         if crate::config::get().no_pinned_readback {
             self.copy_from_device(src, dst);
             return;

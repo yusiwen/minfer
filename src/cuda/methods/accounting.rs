@@ -36,6 +36,7 @@ impl CudaState {
     /// "exceeds the 0 byte budget (0 MiB)" while the real cause — a sticky CUDA error
     /// such as `cudaErrorIllegalAddress` (700) — was thrown away.
     pub fn device_memory(&self) -> crate::graph::allocplan::DeviceMemory {
+        self.ensure_device();
         let (mut free, mut total) = (0usize, 0usize);
         let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };
         if rc != 0 {

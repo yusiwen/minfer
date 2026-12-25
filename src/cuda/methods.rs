@@ -12,6 +12,7 @@ impl CudaState {
     /// registration (and any other context-level transfer) uses this so it can
     /// never enqueue into a backend's open capture window.
     fn context_stream(&self) -> *mut std::ffi::c_void {
+        self.ensure_device();
         self.stream.lock().unwrap().0
     }
 
@@ -22,6 +23,7 @@ impl CudaState {
     /// `cudaMalloc` lands mid-capture. (This replaces a stale "legacy surface
     /// (7e⑦)" note.)
     fn get_or_grow(slot: &StreamScratch, need: usize) -> *mut std::ffi::c_void {
+        ensure_selected_device();
         // Issue #188: the slot is private to the **current stream**, so two
         // engines' concurrent launches never read each other's staging.
         let key = current_stream_key();
