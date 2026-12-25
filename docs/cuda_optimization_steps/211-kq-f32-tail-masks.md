@@ -21,9 +21,9 @@
 > env, default or format change.
 > **Date**: 2026-12-25. **Boxes**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0)
 > and `nuc11btmi7` (x86_64, RTX A2000 12GB sm_86, CUDA 12.8.93, Rust 1.97.1).
-> **Base**: `0fcd8bb` (master after #1127); includes #1128 (`741a00d`,
-> per-host-thread CUDA device binding, code `c51ffc8`) as the rebase base.
-> **Code**: `84a59f8` on `fix/1124-kq-f32-tail-masks` (code + tests; docs
+> **Base**: `0fcd8bb` (master after #1127), with #1128 merged as `746ea4d`
+> (per-host-thread CUDA device binding, code `c51ffc8`).
+> **Code**: `a4677ff` on `fix/1124-kq-f32-tail-masks` (code + tests; docs
 > commit on top). **Issue**:
 > [#1124](https://github.com/yusiwen/minfer/issues/1124).
 
@@ -169,7 +169,7 @@ sibling kernels keeps the fast path bit-identical in codegen.
 The GB10 host was running the user's DPO training job throughout this
 verification, so no build, test or sanitizer run was performed there; the
 measured run is on `nuc11btmi7` (A2000, CUDA 12.8.93, Rust 1.97.1) on top of
-#1128 (`741a00d`):
+#1128 (merged as `746ea4d`; branch tip `741a00d`):
 
 - `graph::cuda_backend::tests::kq_tail`: **2 passed / 0 failed**. Direct cases
   worst relative error **1.818e-7** against the f64 reference; graph arms for
@@ -203,9 +203,8 @@ which kernel arm is selected and its output against the f32 reference.
 
 ## 4. Docs and ledgers
 
-- Rebased onto `origin/fix/1125-1126-cuda-thread-device` (`741a00d`), which
-  lands #1128 on master; #1128's record 210 is kept unchanged and this record is
-  **211**.
+- Rebased onto merged master (`746ea4d`, #1128); #1128's record 210 is kept
+  unchanged and this record is **211**.
 - `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml`: GB10 CUDA-unit
   row 702 → **704** passed (derived +2; all targets 916 → **918 / 0 / 64**);
   A2000 CUDA-unit row 704 → **706** passed and all targets 918 → **920 / 0 / 65**
@@ -216,7 +215,7 @@ which kernel arm is selected and its output against the f32 reference.
   `docs/LLAMA-CPP-MMQ-ANALYSIS.md`, `docs/cuda_tutorial/03-kernels-elementwise.md`
   and `docs/cuda_tutorial/04-kernels-matmul.md` re-pointed, and launch-site
   fixture + #162 driver regenerated (182 → 185 sites).
-- **Code commit**: `84a59f8` (kernel, test, fixture and #162 driver changes);
+- **Code commit**: `a4677ff` (kernel, test, fixture and #162 driver changes);
   **docs commit**: this record/ledger/pin commit on the rebased branch.
 
 ## 5. Residual risk and follow-ups
