@@ -229,7 +229,7 @@ Line by line:
   baseline the rest of the ladder exists to beat. The store address *is*
   `idx`: `od` outputs per token are contiguous, so flat index = address.
 
-The launcher `launch_f32_f32_matmul` (`src/cuda/kernels/ops_misc.cu:799`) is where the ladder's first fork
+The launcher `launch_f32_f32_matmul` (`src/cuda/kernels/ops_misc.cu:808`) is where the ladder's first fork
 lives — `id % 8 == 0` (the vector kernel's float4 alignment requirement)
 routes to `f32_f32_matmul_vec` with `grid = ceil(od/8)`, 64-thread blocks;
 otherwise the scalar kernel launches with the familiar

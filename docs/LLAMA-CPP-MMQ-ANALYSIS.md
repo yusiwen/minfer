@@ -864,7 +864,7 @@ Design invariant: **M never appears in the launch grid as a dimension that
 multiplies weight traffic** — it is either a register loop (MMVQ, ≤8) or a
 tiled dimension with partial-tile masking (MMQ, ≥9). minfer's legacy
 kernel violates it — `launch_q4_k_f32_matmul`
-(src/cuda/kernels/matmul_f32act.cu:672): `dim3 grid((od + NR0*NSG - 1)/(NR0*NSG),
+(src/cuda/kernels/matmul_f32act.cu:673): `dim3 grid((od + NR0*NSG - 1)/(NR0*NSG),
 nt, 1)`, grid.y = nt, one full weight pass per token, on a 64-thread
 f32-dequantizing kernel at ~125 GB/s (vs the MMVQ path's ~238 GB/s). That
 is the measured 34.9 ms/token linear regime of doc 81 §4 (4.36 GiB /

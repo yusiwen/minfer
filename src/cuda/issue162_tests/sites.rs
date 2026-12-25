@@ -127,7 +127,10 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         launch_q4_1_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 64, 2, st);
     });
     go!(&["launch:q4_k_f32_matmul"], || unsafe {
-        launch_q4_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 64, 2, st);
+        launch_q4_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 256, 2, st);
+    });
+    go!(&["launch:q4_k_f32_matmul__tail"], || unsafe {
+        launch_q4_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 192, 2, st);
     });
     go!(&["launch:q5_1_f32_matmul"], || unsafe {
         launch_q5_1_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 64, 2, st);
@@ -139,10 +142,16 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         launch_q5_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 64, 2, st);
     });
     go!(&["launch:q6_k_f32_matmul"], || unsafe {
-        launch_q6_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 64, 2, st);
+        launch_q6_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 256, 2, st);
+    });
+    go!(&["launch:q6_k_f32_matmul__tail"], || unsafe {
+        launch_q6_k_f32_matmul(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 192, 2, st);
     });
     go!(&["launch:q6_k_f32_matmul_padded"], || unsafe {
-        launch_q6_k_f32_matmul_padded(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 64, 2, st);
+        launch_q6_k_f32_matmul_padded(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 256, 2, st);
+    });
+    go!(&["launch:q6_k_f32_matmul_padded__tail"], || unsafe {
+        launch_q6_k_f32_matmul_padded(ctx.u(0), ctx.cf(1), ctx.f(2), 8, 192, 2, st);
     });
     go!(&["launch:swiglu_f32_off"], || unsafe {
         launch_swiglu_f32_off(ctx.f(0), 16, 0, st);

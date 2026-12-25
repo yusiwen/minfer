@@ -33,7 +33,7 @@ fn next_u64(s: &mut u64) -> u64 {
 /// Deterministic activations in [-1, 1) with magnified blocks (same shape class
 /// as the mmvq parity tests). Fractional values make the q8 activation rounding
 /// visible against the f32 reference.
-fn gen_xs(n: usize, seed: u64) -> Vec<f32> {
+pub(super) fn gen_xs(n: usize, seed: u64) -> Vec<f32> {
     let mut s = seed;
     (0..n)
         .map(|_| {
@@ -60,7 +60,7 @@ fn f16_at(b: &[u8]) -> f32 {
 /// q8_0 activation reference mirroring `quantize_q8_0_pad40`: per 32-element
 /// block `d = amax / 127` stored as f16, `q = round(x / d)` clamped to
 /// [-128, 127], then dequantized as the kernel reads it.
-fn q8_ref(xs: &[f32]) -> Vec<f32> {
+pub(super) fn q8_ref(xs: &[f32]) -> Vec<f32> {
     let mut out = vec![0f32; xs.len()];
     for b in 0..xs.len() / 32 {
         let blk = &xs[b * 32..b * 32 + 32];
@@ -102,7 +102,7 @@ fn dequant_q80(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
     out
 }
 
-fn dequant_q4k(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
+pub(super) fn dequant_q4k(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
     let nbe = id.div_ceil(256);
     let mut out = vec![0f32; od * id];
     for r in 0..od {
@@ -164,7 +164,7 @@ fn dequant_q5k(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
     out
 }
 
-fn dequant_q6k(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
+pub(super) fn dequant_q6k(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
     let nbe = id.div_ceil(256);
     let mut out = vec![0f32; od * id];
     for r in 0..od {
@@ -206,7 +206,7 @@ fn gen_q80(od: usize, id: usize, seed: u64) -> Vec<u8> {
     w
 }
 
-fn gen_q4k(od: usize, id: usize, seed: u64) -> Vec<u8> {
+pub(super) fn gen_q4k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     let nbe = id.div_ceil(256);
     let mut w = Vec::new();
     for r in 0..od {
@@ -244,7 +244,7 @@ fn gen_q5k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     w
 }
 
-fn gen_q6k(od: usize, id: usize, seed: u64) -> Vec<u8> {
+pub(super) fn gen_q6k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     let nbe = id.div_ceil(256);
     let mut w = Vec::new();
     for r in 0..od {
@@ -271,7 +271,7 @@ fn dot_ref(wd: &[f32], acts: &[f32], od: usize, id: usize) -> Vec<f32> {
 
 /// One graph matmul at (od, id, nt) over fresh registered weights.
 #[allow(clippy::too_many_arguments)]
-fn graph_mmvq(
+pub(super) fn graph_mmvq(
     cb: &mut CudaBackend,
     name: &str,
     tt: TensorType,
@@ -311,7 +311,7 @@ fn max_diff(a: &[f32], b: &[f32]) -> f64 {
 
 /// Returns (err vs f32 ref, err vs q8 ref, f32-vs-q8 separation), all relative
 /// to the largest f32-reference magnitude.
-fn rel_errors(got: &[f32], wf: &[f32], wq: &[f32]) -> (f64, f64, f64) {
+pub(super) fn rel_errors(got: &[f32], wf: &[f32], wq: &[f32]) -> (f64, f64, f64) {
     let scale = wf.iter().fold(1e-9f64, |m, v| m.max((*v as f64).abs()));
     (
         max_diff(got, wf) / scale,
@@ -451,13 +451,12 @@ fn cuda_decode_mmvq_shape_gates() {
             );
         }
 
-        // Below-floor arm: only where a FULL 256-element super-block id exists
+        // Below-floor arm: a full 256-element super-block id where one exists
         // below the floor (A2000-class floor 2048 -> 1792). On GB10 the floor
-        // is 256, so every id below it is a partial super-block, and the f32
-        // q4_K kernel has no partial-superblock tail mask (#1124) — there is no
-        // sound f32-arm probe there. The gate decision is pinned by the pure
-        // tier helper (`device_tier::tests::resolves_exact_rows`) and the above
-        // arm; do not fabricate a partial-id f32 probe.
+        // is 256, so every id below it is a partial super-block; #1124 gave the
+        // f32 q4_K kernel its partial-superblock tail masks, and the partial-id
+        // below-gate f32 arm is covered by `kq_tail.rs` (192/224 on GB10, all
+        // four ids on A2000). Keep this gate test's arm on the full-block id.
         if id_above >= 512 {
             let id_below = id_above - 256;
             let name = "gate_q4k_below";
