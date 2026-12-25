@@ -19,6 +19,24 @@ const CAUSAL: i32 = 0;
 const SPAN: i32 = 1;
 const MAP: i32 = 2;
 const ERR_INVALID_VALUE: i32 = 1; // cudaErrorInvalidValue
+/// #1129: the over-limit block (`minfer_launch_block` = 4096 threads) is rejected by
+/// the launch call with `cudaErrorInvalidValue` (1) on CUDA 13.0 / GB10 and
+/// `cudaErrorInvalidConfiguration` (9) on CUDA 12.8 / A2000. Both are a real launch
+/// refusal; the #162 gates accept exactly these two error names/codes, never an
+/// arbitrary non-zero code.
+const ERR_INVALID_CONFIGURATION: i32 = 9; // cudaErrorInvalidConfiguration
+
+/// The CUDA error name the #162 gates expect for an injected launch failure, keyed
+/// by the error code the launch actually returned. `None` means the failure is not
+/// an accepted injected-launch rejection.
+fn expected_injected_launch_error_name(code: i32) -> Option<&'static str> {
+    match code {
+        ERR_INVALID_VALUE => Some("cudaErrorInvalidValue"),
+        ERR_INVALID_CONFIGURATION => Some("cudaErrorInvalidConfiguration"),
+        _ => None,
+    }
+}
+
 fn device() -> Option<&'static CudaState> {
     CudaState::init();
     CudaState::get()
@@ -135,6 +153,13 @@ fn run(
         let _g = InjectionGuard::arm_all(arm);
         call();
     }
+    let code = unsafe { minfer_site_fail_code() };
+    let expected_error = expected_injected_launch_error_name(code).unwrap_or_else(|| {
+        panic!(
+            "the injected geometry must return cudaErrorInvalidValue (1) or \
+             cudaErrorInvalidConfiguration (9) after arming {arm:?}; got code {code}"
+        )
+    });
     let n = unsafe { minfer_site_hist_len() };
     let mut observed = BTreeSet::new();
     for i in 0..n {
@@ -146,8 +171,8 @@ fn run(
             "[{site}] must say the launch failed: {msg}"
         );
         assert!(
-            msg.contains("cudaErrorInvalidValue"),
-            "[{site}] must name the error with cudaGetErrorName: {msg}"
+            msg.contains(expected_error),
+            "[{site}] must name the error `{expected_error}` with cudaGetErrorName: {msg}"
         );
         assert!(
             msg.contains(&format!("#162/{site}")),
@@ -178,11 +203,6 @@ fn run(
         unsafe { minfer_site_fail_kind() },
         SITE_LAUNCH,
         "kind after arming {arm:?}"
-    );
-    assert_eq!(
-        unsafe { minfer_site_fail_code() },
-        ERR_INVALID_VALUE,
-        "the injected geometry must return cudaErrorInvalidValue after arming {arm:?}"
     );
     assert_eq!(
         s.take_last_error(),

@@ -30,9 +30,16 @@ fn cuda_issue162_required_sites_set_the_sticky_opt_sites_do_not() {
     let msg = s
         .take_launch_failure()
         .expect("a required launch failure must leave a sticky record");
+    let code = unsafe { minfer_site_fail_code() };
+    let expected_error = expected_injected_launch_error_name(code).unwrap_or_else(|| {
+        panic!(
+            "the injected `launch:add_f32` geometry must return cudaErrorInvalidValue (1) or \
+             cudaErrorInvalidConfiguration (9); got code {code}"
+        )
+    });
     assert!(
-        msg.contains("launch:add_f32") && msg.contains("cudaErrorInvalidValue"),
-        "the sticky must name the site and the error: {msg}"
+        msg.contains("launch:add_f32") && msg.contains(expected_error),
+        "the sticky must name the site and the error `{expected_error}`: {msg}"
     );
     assert!(
         s.take_launch_failure().is_none(),
