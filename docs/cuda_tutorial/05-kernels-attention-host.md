@@ -357,7 +357,7 @@ supported models use, and the same pair Metal's `prefill_flash_enabled` accepts.
 *instantiated* once per head dim, so the tile arithmetic (`hd/16` output fragments) and the smem
 budget are compile-time shapes rather than runtime arguments (#845; a third head dim would need a
 new instantiation, which is why the launcher refuses one);
-`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:368`) as the A/B escape hatch; and
+`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:370`) as the A/B escape hatch; and
 `layout != KV_LAYOUT_F32` (the FA tile is `__half`, and the launcher is instantiated only for the f16
 and packed layouts, so a f32 cache keeps the general kernel). The launcher returns `−1` for a head
 dim it has no instantiation for and for a launch it could not issue, and the wrapper then falls
@@ -756,7 +756,7 @@ fn synchronize(&mut self) {
 
 (`close_capture_or_sync` (`cuda_backend.rs:1158`).) `synchronize` takes the blocking form and
 `retire` the non-blocking one (#138): memos expire, an open capture window
-closes here, and the actual wait is `CudaState::sync` (`src/cuda/methods/events.rs:143`) —
+closes here, and the actual wait is `CudaState::sync` (`src/cuda/methods/events.rs:149`) —
 `cudaGetLastError` checked, then `cudaStreamSynchronize`, and its error code
 checked. That is the CUDA expression of the GPU-safety rule "synchronize() is
 the one choke point: stream-ordered work is waited with a bounded loop and the

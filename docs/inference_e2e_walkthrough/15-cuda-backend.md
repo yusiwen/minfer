@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `3c75504f252e484ba284ae99433293947c179360` (2026-12-24).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `c51ffc868b3fcb98366113338b756f53fbf43fd2` (2026-12-25).
 
 ## 1. Background — where this stage sits
 
@@ -484,6 +484,14 @@ instantiation. What keeps that attribute out of a stream-capture window is the
 3-run capture warmup (`capture_warmup`) plus `cudaStreamCaptureModeThreadLocal`;
 the reasoning and the gates that pin it are in
 `docs/CUDA-BACKEND-DESIGN.md` §2.4.
+
+CUDA's current device is **per host thread**, and a new thread defaults to
+device 0. The selected ordinal is therefore rebound on demand through
+`ensure_device` / `ensure_selected_device` — reached from `bind_stream`
+(every `CudaBackend` operation), `stream()`, allocations, copies, events and
+memory queries — before any runtime call; otherwise a worker thread on a
+multi-GPU host could drive device-1 streams and pointers while its current
+device is 0 (the A2000 test failures of #1125/#1126, record 210).
 
 Weights register through `register_weight` — a `cudaMalloc` plus one
 **stream-ordered** H2D copy of the raw GGUF bytes. Since

@@ -711,8 +711,8 @@ swizzle (r22)**; keep the **rank-1 two-term rescale (r15/r16)** and the **f16-sc
 rescale is what the campaign kept for exactness). Do **NOT** copy llama's sram layout (sram_stride=76
 ints, mmq.cuh:137) — it is 1-byte-per-nibble and is not the halving. What is adopted from llama is only
 the *concept* of a raw nibble B plane, but **packed 2/byte** (the `block_q4_K.qs[128]` plane,
-ggml-common.h), which is what actually halves the smem. The dispatch guard `(id/32)%8 == 0` (src/cuda/methods/init.rs:111)
-applies unchanged (same pad40 q8 quantize, src/cuda/methods/init.rs:119).
+ggml-common.h), which is what actually halves the smem. The dispatch guard `(id/32)%8 == 0` (src/cuda/methods/init.rs:115)
+applies unchanged (same pad40 q8 quantize, src/cuda/methods/init.rs:123).
 
 ### 11.4 Numerics
 
@@ -821,7 +821,7 @@ this order:
 
 So every M has a dedicated kernel: 1–8 → MMVQ, 9–∞ → MMQ. minfer's hole
 (nt=2–15 → legacy `*_f32_matmul`, from the `nt >= 16` tiled-GEMM gate at
-`src/cuda/methods/weights.rs:568` and the `nt == 1` MMVQ gates, e.g. `src/cuda/methods/weights.rs:646`)
+`src/cuda/methods/weights.rs:571` and the `nt == 1` MMVQ gates, e.g. `src/cuda/methods/weights.rs:649`)
 is exactly the seam between two tuned regimes that this chain does not
 have.
 
