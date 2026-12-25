@@ -641,9 +641,9 @@ fn cuda_fused_ffn_parity() {
     // this id-512 fused FFN now takes the decode MMVQ arm; on A2000 (floor
     // 2048) it keeps the f32 kernel. Build the host reference for the arm the
     // gate actually selects: the pad40 q8-activation convention for MMVQ, f32
-    // otherwise. The shape stays 512 (two full 256-element super-blocks) —
-    // do not shrink it below 256 to force f32, because the f32 q4_K kernel
-    // has no partial-superblock tail mask (#1124).
+    // otherwise. The shape stays 512 (two full 256-element super-blocks) as a
+    // full-superblock control; the partial-tail f32 kernels (#1124) are covered
+    // in `kq_tail.rs`.
     let q4k_mmvq = id_ >= cb.state.q4k_decode_min_id();
     // Q6_K's od*id here is 16 * 512 = 8192, below the #1107 100k floor on
     // both tiers, so the Q6_K arm always keeps the f32 reference.

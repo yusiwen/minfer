@@ -669,6 +669,7 @@ void launch_q4_1_f32_matmul(
     minfer_launch_ok("launch:q4_1_f32_matmul", "q4_1_f32_matmul");
 }
 
+__global__ void q4_k_f32_matmul_tail(const uint8_t*, const float*, float*, int, int, int);
 void launch_q4_k_f32_matmul(
     const uint8_t* weights, const float* acts, float* output,
     int od, int id, int nt, cudaStream_t stream
@@ -676,6 +677,14 @@ void launch_q4_k_f32_matmul(
     const int NR0 = 2, NSG = 2;
     dim3 block(64, 1, 1);
     dim3 grid((od + NR0 * NSG - 1) / (NR0 * NSG), nt, 1);
+    if ((id & 255) != 0) {
+        const char* site = "launch:q4_k_f32_matmul__tail";
+        const char* kn = "q4_k_f32_matmul_tail";
+        minfer_launch_prelude(site, kn);
+        q4_k_f32_matmul_tail<<<grid, minfer_launch_block(site, block), 0, stream>>>(weights, acts, output, od, id, nt);
+        minfer_launch_ok(site, kn);
+        return;
+    }
     minfer_launch_prelude("launch:q4_k_f32_matmul", "q4_k_f32_matmul");
     q4_k_f32_matmul<<<grid, minfer_launch_block("launch:q4_k_f32_matmul", block), 0, stream>>>(weights, acts, output, od, id, nt);
     minfer_launch_ok("launch:q4_k_f32_matmul", "q4_k_f32_matmul");
@@ -716,4 +725,92 @@ void launch_q5_k_f32_matmul(
     q5_k_f32_matmul<<<grid, minfer_launch_block("launch:q5_k_f32_matmul", block), 0, stream>>>(weights, acts, output, od, id, nt);
     minfer_launch_ok("launch:q5_k_f32_matmul", "q5_k_f32_matmul");
 }
+}
+
+// Q4_K tail-mask sibling (#1124): launched only when id % 256 != 0. The full
+// kernel above keeps the original unmasked fast path; this one masks whole
+// 32-element sub-blocks on the partial last super-block (dispatch guarantees
+// id % 32 == 0) so neither padding weights nor the next token's activations
+// are read.
+__global__ void q4_k_f32_matmul_tail(
+    const uint8_t* __restrict__ weights,
+    const float* __restrict__ acts,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int QKK = 256;
+    const int NR0 = 4;
+    const int NSG = 2;
+
+    int warp_id = threadIdx.x / WARP;
+    int lane_id = threadIdx.x % WARP;
+    int t = blockIdx.y;
+    int r0 = (blockIdx.x * NSG + warp_id) * NR0;
+
+    if (t >= nt || r0 >= od) return;
+
+    int nbe = (id + QKK - 1) / QKK;
+    int row_stride = nbe * Q4KB;
+    const float* y = acts + t * id;
+
+    float acc[NR0];
+    #pragma unroll
+    for (int rr = 0; rr < NR0; rr++) acc[rr] = 0.0f;
+
+    for (int u = lane_id; u < nbe * NR0; u += WARP) {
+        int ib = u % nbe;
+        int rr = u / nbe;
+        const uint8_t* blk = weights + (r0 + rr) * row_stride + ib * Q4KB;
+
+        float d = h2f(*reinterpret_cast<const uint16_t*>(blk));
+        float dm = h2f(*reinterpret_cast<const uint16_t*>(blk + 2));
+        const uint8_t* sc = blk + 4;
+        const uint8_t* qs = blk + 16;
+        const float* yb = y + ib * QKK;
+
+        uint8_t sc_s[8], sc_m[8];
+        for (int j = 0; j < 8; j++) get_scale_min_k4(j, sc, &sc_s[j], &sc_m[j]);
+
+        const int valid = (ib == nbe - 1) ? (id - ib * QKK + 31) / 32 : 8;
+        float partial = 0.0f;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            if (2 * j >= valid) continue;
+            const bool hi_ok = 2 * j + 1 < valid;
+            const float* yl = yb + j * 64;
+            float slo = 0.0f, shi = 0.0f, syl = 0.0f, syh = 0.0f;
+            #pragma unroll
+            for (int u2 = 0; u2 < 2; u2++) {
+                uint4 q = *reinterpret_cast<const uint4*>(qs + j * 32 + u2 * 16);
+                const uint8_t* b = reinterpret_cast<const uint8_t*>(&q);
+                const float* ylo = yl + u2 * 16;
+                #pragma unroll
+                for (int v = 0; v < 4; v++) {
+                    float4 ya = *reinterpret_cast<const float4*>(ylo + v * 4);
+                    slo += float(b[v*4+0] & 0x0F) * ya.x + float(b[v*4+1] & 0x0F) * ya.y
+                         + float(b[v*4+2] & 0x0F) * ya.z + float(b[v*4+3] & 0x0F) * ya.w;
+                    syl += ya.x + ya.y + ya.z + ya.w;
+                }
+                if (hi_ok) {
+                    const float* yhi = yl + 32 + u2 * 16;
+                    #pragma unroll
+                    for (int v = 0; v < 4; v++) {
+                        float4 yb4 = *reinterpret_cast<const float4*>(yhi + v * 4);
+                        shi += float(b[v*4+0] >> 4) * yb4.x + float(b[v*4+1] >> 4) * yb4.y
+                             + float(b[v*4+2] >> 4) * yb4.z + float(b[v*4+3] >> 4) * yb4.w;
+                        syh += yb4.x + yb4.y + yb4.z + yb4.w;
+                    }
+                }
+            }
+            partial += d * (float(sc_s[2 * j]) * slo + float(sc_s[2 * j + 1]) * shi)
+                     - dm * (float(sc_m[2 * j]) * syl + float(sc_m[2 * j + 1]) * syh);
+        }
+        acc[rr] += partial;
+    }
+
+    #pragma unroll
+    for (int rr = 0; rr < NR0; rr++) {
+        float v = warp_reduce_sum(acc[rr]);
+        if (lane_id == 0 && r0 + rr < od) output[t * od + r0 + rr] = v;
+    }
 }

@@ -542,6 +542,7 @@ __global__ void bf16_f32_matmul_scalar(
 }
 extern "C" {
 
+__global__ void q6_k_f32_matmul_padded_tail(const uint8_t*, const float*, float*, int, int, int);
 void launch_q6_k_f32_matmul_padded(
     const uint8_t* weights, const float* acts, float* output,
     int od, int id, int nt, cudaStream_t stream
@@ -549,6 +550,14 @@ void launch_q6_k_f32_matmul_padded(
     const int NR0 = 2, NSG = 2;
     dim3 block(64, 1, 1);
     dim3 grid((od + NR0 * NSG - 1) / (NR0 * NSG), nt, 1);
+    if ((id & 255) != 0) {
+        const char* site = "launch:q6_k_f32_matmul_padded__tail";
+        const char* kn = "q6_k_f32_matmul_padded_tail";
+        minfer_launch_prelude(site, kn);
+        q6_k_f32_matmul_padded_tail<<<grid, minfer_launch_block(site, block), 0, stream>>>(weights, acts, output, od, id, nt);
+        minfer_launch_ok(site, kn);
+        return;
+    }
     minfer_launch_prelude("launch:q6_k_f32_matmul_padded", "q6_k_f32_matmul_padded");
     q6_k_f32_matmul_padded<<<grid, minfer_launch_block("launch:q6_k_f32_matmul_padded", block), 0, stream>>>(weights, acts, output, od, id, nt);
     minfer_launch_ok("launch:q6_k_f32_matmul_padded", "q6_k_f32_matmul_padded");
@@ -891,4 +900,134 @@ extern "C" void minfer_prewarm_ops_misc_kernels(void) {
     MINFER_PREWARM_ONE(a, bf16_f32_matmul_vec);
     MINFER_PREWARM_ONE(a, bf16_f32_matmul_scalar);
     MINFER_PREWARM_ONE(a, embed_rows_bf16);
+}
+
+// Q6_K padded tail-mask sibling (#1124): launched only when id % 256 != 0. The
+// full kernel above keeps the original unmasked fast path; this one maps each
+// 16-element group to its 32-element sub-block (n*4 + term) and skips
+// activation loads past the valid prefix (dispatch guarantees id % 32 == 0).
+__global__ void q6_k_f32_matmul_padded_tail(
+    const uint8_t* __restrict__ weights,
+    const float* __restrict__ acts,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int QKK = 256;
+    const int NR0 = 2;
+    const int NSG = 2;
+    const int Q6KPB = 224;
+
+    int warp_id = threadIdx.x / WARP;
+    int lane_id = threadIdx.x % WARP;
+    int t = blockIdx.y;
+    int r0 = (blockIdx.x * NSG + warp_id) * NR0;
+
+    if (t >= nt || r0 >= od) return;
+
+    int nbe = (id + QKK - 1) / QKK;
+    int row_stride = nbe * Q6KPB;
+
+    const uint8_t* w0 = weights + (r0 + 0) * row_stride;
+    const bool row1_ok = (r0 + 1) < od;
+    const uint8_t* w1 = row1_ok ? weights + (r0 + 1) * row_stride : w0;
+    const float* y = acts + t * id;
+
+    float sumf0 = 0.0f, sumf1 = 0.0f;
+
+    for (int ib = lane_id; ib < nbe; ib += WARP) {
+        const uint8_t* blk0 = w0 + ib * Q6KPB;
+        const uint8_t* blk1 = w1 + ib * Q6KPB;
+
+        float bd0 = h2f(*reinterpret_cast<const uint16_t*>(blk0 + 208));
+        float bd1 = h2f(*reinterpret_cast<const uint16_t*>(blk1 + 208));
+
+        const uint8_t* ql0 = blk0;
+        const uint8_t* ql1 = blk1;
+        const uint8_t* qh0 = blk0 + 128;
+        const uint8_t* qh1 = blk1 + 128;
+        const int8_t* sc0 = (const int8_t*)(blk0 + 192);
+        const int8_t* sc1 = (const int8_t*)(blk1 + 192);
+        const float* yb = y + ib * QKK;
+
+        const int valid = (ib == nbe - 1) ? (id - ib * QKK + 31) / 32 : 8;
+        for (int n = 0; n < 2; n++) {
+            const bool t0 = n * 4 + 0 < valid;
+            const bool t1 = n * 4 + 1 < valid;
+            const bool t2 = n * 4 + 2 < valid;
+            const bool t3 = n * 4 + 3 < valid;
+            #pragma unroll
+            for (int g = 0; g < 2; g++) {
+                const float* yb_n = yb + n * 128 + g * 16;
+
+                float p00 = 0.0f, p01 = 0.0f, p02 = 0.0f, p03 = 0.0f;
+                float p10 = 0.0f, p11 = 0.0f, p12 = 0.0f, p13 = 0.0f;
+
+                #pragma unroll
+                for (int v = 0; v < 4; v++) {
+                    uint4 ql0a = *reinterpret_cast<const uint4*>(ql0 + n * 64 + g * 16);
+                    uint4 ql0b = *reinterpret_cast<const uint4*>(ql0 + n * 64 + 32 + g * 16);
+                    uint4 ql1a = *reinterpret_cast<const uint4*>(ql1 + n * 64 + g * 16);
+                    uint4 ql1b = *reinterpret_cast<const uint4*>(ql1 + n * 64 + 32 + g * 16);
+                    uint4 qh0a = *reinterpret_cast<const uint4*>(qh0 + n * 32 + g * 16);
+                    uint4 qh1a = *reinterpret_cast<const uint4*>(qh1 + n * 32 + g * 16);
+                    const uint8_t* a0 = reinterpret_cast<const uint8_t*>(&ql0a);
+                    const uint8_t* b0 = reinterpret_cast<const uint8_t*>(&ql0b);
+                    const uint8_t* a1 = reinterpret_cast<const uint8_t*>(&ql1a);
+                    const uint8_t* b1 = reinterpret_cast<const uint8_t*>(&ql1b);
+                    const uint8_t* h0 = reinterpret_cast<const uint8_t*>(&qh0a);
+                    const uint8_t* h1 = reinterpret_cast<const uint8_t*>(&qh1a);
+
+                    float4 ys0 = t0 ? *reinterpret_cast<const float4*>(yb_n + 0)
+                                    : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    float4 ys1 = t1 ? *reinterpret_cast<const float4*>(yb_n + 32)
+                                    : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    float4 ys2 = t2 ? *reinterpret_cast<const float4*>(yb_n + 64)
+                                    : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    float4 ys3 = t3 ? *reinterpret_cast<const float4*>(yb_n + 96)
+                                    : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    const float* c0 = reinterpret_cast<const float*>(&ys0);
+                    const float* c1 = reinterpret_cast<const float*>(&ys1);
+                    const float* c2 = reinterpret_cast<const float*>(&ys2);
+                    const float* c3 = reinterpret_cast<const float*>(&ys3);
+
+                    #pragma unroll
+                    for (int r = 0; r < 4; r++) {
+                        const int j = v * 4 + r;
+                        int h0b = h0[j];
+                        int h1b = h1[j];
+                        int q0_0 = ((int)(a0[j] & 0xF) | ((h0b & 3) << 4)) - 32;
+                        int q1_0 = ((int)(a1[j] & 0xF) | ((h1b & 3) << 4)) - 32;
+                        int q0_1 = ((int)(b0[j] & 0xF) | (((h0b >> 2) & 3) << 4)) - 32;
+                        int q1_1 = ((int)(b1[j] & 0xF) | (((h1b >> 2) & 3) << 4)) - 32;
+                        int q0_2 = ((int)(a0[j] >> 4) | (((h0b >> 4) & 3) << 4)) - 32;
+                        int q1_2 = ((int)(a1[j] >> 4) | (((h1b >> 4) & 3) << 4)) - 32;
+                        int q0_3 = ((int)(b0[j] >> 4) | (((h0b >> 6) & 3) << 4)) - 32;
+                        int q1_3 = ((int)(b1[j] >> 4) | (((h1b >> 6) & 3) << 4)) - 32;
+
+                        p00 += float(q0_0) * c0[r];
+                        p01 += float(q0_1) * c1[r];
+                        p02 += float(q0_2) * c2[r];
+                        p03 += float(q0_3) * c3[r];
+                        p10 += float(q1_0) * c0[r];
+                        p11 += float(q1_1) * c1[r];
+                        p12 += float(q1_2) * c2[r];
+                        p13 += float(q1_3) * c3[r];
+                    }
+                    yb_n += 4;
+                }
+                int si = n * 8 + g;
+                sumf0 += bd0 * (float(sc0[si + 0]) * p00 + float(sc0[si + 2]) * p01
+                              + float(sc0[si + 4]) * p02 + float(sc0[si + 6]) * p03);
+                sumf1 += bd1 * (float(sc1[si + 0]) * p10 + float(sc1[si + 2]) * p11
+                              + float(sc1[si + 4]) * p12 + float(sc1[si + 6]) * p13);
+            }
+        }
+    }
+
+    sumf0 = warp_reduce_sum(sumf0);
+    sumf1 = warp_reduce_sum(sumf1);
+    if (lane_id == 0) {
+        if (r0 + 0 < od) output[t * od + r0 + 0] = sumf0;
+        if (r0 + 1 < od) output[t * od + r0 + 1] = sumf1;
+    }
 }
