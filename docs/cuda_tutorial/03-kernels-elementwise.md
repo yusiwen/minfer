@@ -59,7 +59,7 @@ family. Here is the map (file and line):
 |---|---|---|---|
 | Elementwise / epilogue | `add_f32` (`ops_elementwise.cu:163`), `add_bias_f32` (`:151`), `silu_f32` (`:189`), `rope_f32` (`:263`), `store_kv_f16` (`kv_store.cu:31`) | one pass over a buffer, per-element math | **this chapter** |
 | Dequant to f16 | `dequant_q8_0_f16` (`gemm_wmma.cu:23`) … `dequant_q6_k_f16` (`:174`) | quantized weight bytes → dense f16 | **this chapter** |
-| Embedding gather | `embed_rows_q8_0` (`ops_misc.cu:160`) … `embed_rows_q4_1` (`:671`) | token ids → dequantized weight rows | **this chapter** |
+| Embedding gather | `embed_rows_q8_0` (`ops_misc.cu:160`) … `embed_rows_q4_1` (`:680`) | token ids → dequantized weight rows | **this chapter** |
 | Small helpers | `gather_rows_f32` (`ops_misc.cu:145`), `f32_bits_to_i32` (`ops_elementwise.cu:249`), `convert_f32_f16_kernel` (`gemm_wmma.cu:203`) | glue: format conversion, device-side decodes | **this chapter** (quick-read) |
 | Decode matvec (MMVQ) | `q4_k_q8_mmvq_multi` (`mmvq_multi.cu:25`), `q4_0_q8_mmvq` (`:446`) | one output row per block, dp4a integer dots | ch 04 |
 | Prefill GEMM | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `mmq_nt_kernel` (`mmq_int8.cu:272`) | tiled tensor-core GEMM, f16 or int8 | ch 04 |
@@ -75,7 +75,7 @@ Two structural facts the table hides, and both matter for reading:
    want to know "how many threads does this launch", find the launcher, not
    the kernel.
 2. **Type-generic dispatch is done with `switch (type_id)`, not C++
-   templates.** `launch_embed_rows` (`ops_misc.cu:699`) and `launch_dequant_f16` (`gemm_wmma.cu:777`)
+   templates.** `launch_embed_rows` (`ops_misc.cu:708`) and `launch_dequant_f16` (`gemm_wmma.cu:777`)
    each take an integer type id and select one of eight concrete kernels. The
    Rust side owns the id tables — and, as §3.2 will show, the two tables do
    not use the same numbering. That is a real trap when you first read the
@@ -527,7 +527,7 @@ embedding *and* the tail-row selects before `lm_head` (doc 09 §2.4). The
 Rust wrapper `embed_rows_on_gpu` (`src/cuda/methods/gpu_act.rs:176`) maps `TensorType` to `(type_id,
 block_stride)` — `Q4_0 => (1, 18)` at `src/cuda/methods/gpu_act.rs:189` — and `F32` embeddings skip the
 quant kernels entirely by calling the f32 gather (`src/cuda/methods/gpu_act.rs:196`). The C launcher
-(`launch_embed_rows`, `ops_misc.cu:699`) computes the grid per type
+(`launch_embed_rows`, `ops_misc.cu:708`) computes the grid per type
 (eight `embed_rows_*` kernels behind one `switch`) with the same
 one-thread-per-32-block geometry.
 
