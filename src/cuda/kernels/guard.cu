@@ -259,10 +259,12 @@ size_t minfer_launch_smem(const char* site, size_t smem) {
 
 // #162: the launch geometry, the injection lever every site shares. When the test
 // knob names the site the block becomes 4096 threads (over the 1024/block device
-// limit), so `<<<>>>` itself returns cudaErrorInvalidValue for real and the
-// kernel never runs — probed on GB10/sm_121. A thread-count lever (rather than a
-// dynamic-smem one) works for every launcher, including those with no dynamic
-// smem: adding a site's coverage is data, not another bespoke mechanism.
+// limit), so `<<<>>>` itself is rejected for real and the kernel never runs:
+// GB10/CUDA 13.0 returns cudaErrorInvalidValue, A2000/CUDA 12.8 returns
+// cudaErrorInvalidConfiguration (#1129 — the #162 Rust gates accept both exact
+// codes/names). A thread-count lever (rather than a dynamic-smem one) works for
+// every launcher, including those with no dynamic smem: adding a site's coverage
+// is data, not another bespoke mechanism.
 #define MINFER_ILLEGAL_BLOCK 4096u
 dim3 minfer_launch_block(const char* site, dim3 block) {
     return minfer_test_call_fails(site) ? dim3(MINFER_ILLEGAL_BLOCK, 1, 1) : block;
