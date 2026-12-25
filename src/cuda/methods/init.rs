@@ -100,6 +100,10 @@ impl CudaState {
             eprintln!("CUDA: failed to set device {}", best_device);
             return None;
         }
+        // The init thread is bound now; the process-wide selection is published
+        // once `try_new` succeeds (below), so a failed init cannot leave
+        // `ensure_selected_device` pointing at a device with no `CudaState`.
+        bind_device_to(best_device);
 
         let mut stream: *mut std::ffi::c_void = std::ptr::null_mut();
         let err = unsafe { cudaStreamCreate(&mut stream) };
@@ -302,8 +306,10 @@ impl CudaState {
         // Issue #188: publish the context stream so the per-stream scratch
         // maps can key unbound callers (legacy layer path, direct tests).
         DEFAULT_STREAM.store(stream as usize, Ordering::Relaxed);
+        SELECTED_DEVICE.store(best_device, Ordering::Release);
         Some(CudaState {
             stream: Mutex::new(CudaPtr(stream)),
+            device: best_device,
             staging: Mutex::new(HashMap::new()),
             readback: Mutex::new(None),
             weights: Mutex::new(HashMap::new()),
@@ -349,7 +355,9 @@ impl CudaState {
     }
 
     pub fn get() -> Option<&'static Self> {
-        CUDA.get().and_then(|s| s.as_ref())
+        let state = CUDA.get().and_then(|s| s.as_ref())?;
+        state.ensure_device();
+        Some(state)
     }
 
     /// Default: auto-select the device (highest compute capability).
@@ -371,6 +379,11 @@ impl CudaState {
             }
             s
         });
+        // Every caller of `init`/`init_with_gpu` is a host thread that intends
+        // to use the device (a test thread, a loader thread, a model reload):
+        // bind the selected ordinal here rather than assuming this thread is
+        // the one that created the singleton.
+        ensure_selected_device();
     }
 }
 
@@ -398,6 +411,7 @@ impl CudaState {
     /// gates skip rather than admit.
     #[cfg(test)]
     pub(crate) fn optin_smem_limit(&self) -> usize {
+        self.ensure_device();
         let limit = unsafe { gemm_prefill_smem_limit() };
         if limit > 0 {
             limit as usize

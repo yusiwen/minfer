@@ -380,9 +380,9 @@ return before the bytes move, overlapping the transfer with compute. The
 cost: pinned memory is a scarce OS resource (over-allocating it degrades the
 whole machine, not just your process). minfer keeps small, ring-shaped pinned
 pools only where asynchrony pays — the 8-slot × 2 MB staging ring for input
-fills (`write_input_async`, `src/cuda/methods/copy.rs:36`), a grow-on-demand D2H
-readback buffer for per-step logits (`PinnedBuf`, `src/cuda.rs:538`), and the
-capture staging pool (`CaptureStaging`, `src/cuda.rs:558`) — with a
+fills (`write_input_async`, `src/cuda/methods/copy.rs:37`), a grow-on-demand D2H
+readback buffer for per-step logits (`PinnedBuf`, `src/cuda.rs:600`), and the
+capture staging pool (`CaptureStaging`, `src/cuda.rs:620`) — with a
 stream-ordered pageable `cudaMemcpyAsync` when pinned allocation fails (never the legacy default stream; #1040).
 `docs/GPU_SAFETY.md:238` (CUDA rule 6) states the rule that makes this safe: *same-stream
 ordering* — the async fill is safe because every consumer kernel is enqueued
@@ -436,19 +436,19 @@ Initialization — the idiom where acquiring a resource in a constructor and
 releasing it in a destructor ties the resource's lifetime to an object's, so
 drops and panics cannot leak it) is how minfer keeps the *host-side* CUDA
 resources leak-proof: every pinned allocation has a `Drop` impl calling
-`cudaFreeHost` (`PinnedPool` `src/cuda.rs:520`, `PinnedBuf` `src/cuda.rs:`,
+`cudaFreeHost` (`PinnedPool` `src/cuda.rs:582`, `PinnedBuf` `src/cuda.rs:`,
 `CaptureStaging` `src/cuda.rs:`). Device memory is the interesting
 half-exception. A *weight* buffer is not RAII-managed at all: weights live
 for the whole process, keyed by name in the registry
 (`weights: Mutex<HashMap<String, (CudaPtr, usize)>>`, `CudaState::weights` (`src/cuda.rs:109`)), and
 the registry's replace rule deliberately leaks the stale buffer because a
 live captured CUDA Graph may still reference the old pointer
-`register_weight` (`src/cuda/methods/weights.rs:73`)) — leaking *by decision, with a bound and a comment*
+`register_weight` (`src/cuda/methods/weights.rs:74`)) — leaking *by decision, with a bound and a comment*
 is legitimate, because the alternative (freeing memory a captured graph still
 points at) is a use-after-free the GPU hits mid-replay. Scratch buffers, in
 contrast, are pooled: the backend frees every pool buffer in its `Drop`
 (`src/graph/cuda_backend.rs:1448`, `impl Drop for CudaBackend`), and `CudaState` offers the raw pair
-`cuda_malloc`/`cuda_free` (`src/cuda/methods/buffers.rs:21`) for pool use.
+`cuda_malloc`/`cuda_free` (`src/cuda/methods/buffers.rs:22`) for pool use.
 
 **One complete ownership path, walked.** The simplest non-toy path in the
 file: *register a weight → use it → (never) free it*.
@@ -477,7 +477,7 @@ file: *register a weight → use it → (never) free it*.
    (`:93-96`):
    `self.weights.lock().unwrap().insert(name.to_string(), (CudaPtr(ptr), data.len()))`.
    From here the *only* way to reach the buffer is
-   `get_weight_ptr` (`src/cuda/methods/weights.rs:971`) — the registry is the single owner, and dispatchers
+   `get_weight_ptr` (`src/cuda/methods/weights.rs:975`) — the registry is the single owner, and dispatchers
    resolve by name at execution time.
 4. **Use.** A decode step later, dispatch resolves the name to a device
    pointer and passes it to a launcher. The Rust side of `add_f32`
@@ -763,7 +763,7 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
      ▼
  [ GPU: 19 blocks × 256 threads, enqueued on the stream, drains async ]
      …
- `CudaState::sync` (src/cuda/methods/events.rs:143)         CudaState::sync()          (latched errors + drain,
+ `CudaState::sync` (src/cuda/methods/events.rs:149)         CudaState::sync()          (latched errors + drain,
                                                        at the split boundary)
 ```
 
@@ -859,7 +859,7 @@ worth reading for the "no early return — every thread reaches the barrier"
 discipline).
 
 **Thread-count arithmetic.** 4,864 threads is a *tiny* grid. The GB10's SM
-count is queried at runtime `get_attr` (`src/cuda/methods/init.rs:112`) reads
+count is queried at runtime `get_attr` (`src/cuda/methods/init.rs:116`) reads
 `CUDA_DEV_ATTR_MULTIPROC_COUNT`); with a few dozen SMs each holding up to
 1536 resident threads, one 4,864-thread kernel cannot come close to filling
 the machine — most blocks run, finish, and leave SMs idle. That is fine for a

@@ -197,7 +197,7 @@ inputs/outputs are the crossing edges. Execution then walks splits, calling
    trips; the assignment never considers the cost of the resulting movement, or
    whether a neighbouring op could be moved so the op becomes supportable. In
    practice this is masked today because the supported models build a *single*
-   GPU split on both GPU backends (`CUDA-BACKEND-DESIGN.md:359-361`), but it is
+   GPU split on both GPU backends (`CUDA-BACKEND-DESIGN.md:374-376`), but it is
    exactly what breaks the first time an op is unsupported — e.g. `Softmax` on
    both device backends (`src/graph/op_matrix.rs`), or a fused arm one backend
    has not learned yet: `QkvBiasRopeStore` was exactly that case, CUDA-only
@@ -270,7 +270,7 @@ scan a free list for an exact byte-length match and otherwise allocate fresh.
 2. **No size classes / no rounding.** Because matching is exact, a workload
    touching *k* distinct activation shapes ends up with *k* sets of live
    buffers. The pool is a per-`GraphCache` high-water mark that never shrinks
-   (documented as accepted debt, `CUDA-BACKEND-DESIGN.md:493`) — but that was
+   (documented as accepted debt, `CUDA-BACKEND-DESIGN.md:508`) — but that was
    reasoned about for a fixed-shape CLI run, not for a server whose prompt
    lengths vary per request. **E4 S2 (2026-09-23)** rounds every pooled
    activation to its class, so shapes inside one class share a buffer across
@@ -280,7 +280,7 @@ scan a free list for an exact byte-length match and otherwise allocate fresh.
    generation — stops moving) and gave `GraphCache` one graph per `GraphParams`,
    so a switch is a re-map, not a build (§14 row 3, closed by E4 S3).
 3. **No VRAM budget or feasibility check.** `cudaMemGetInfo` is queried once at
-   init and only printed (`src/cuda/methods/init.rs:126`); the sole consumer of free-memory
+   init and only printed (`src/cuda/methods/init.rs:130`); the sole consumer of free-memory
    information today is a valve guarding the optional f16 weight cache
    (`src/cuda/methods.rs:`) — the activation/KV allocator has no accounting at all.
    Out-of-memory surfaces as a null pointer that fails at execute time
@@ -465,7 +465,7 @@ scheduler's execute match (`scheduler.rs:`); the functions are registry-driven n
 
 GPU participation is decided by an all-or-nothing model-level gate: every weight
 must be registered on the GPU or the model runs on CPU (`ARCHITECTURE.md §5.2`;
-`CUDA-BACKEND-DESIGN.md:297-301`). The engine enumerates devices and honours
+`CUDA-BACKEND-DESIGN.md:312-316`). The engine enumerates devices and honours
 `--gpu N` but uses exactly one (`src/cuda/methods/init.rs:`); there is no
 `tensor_split`, no peer copies, and no remote-device backend.
 

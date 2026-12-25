@@ -248,6 +248,21 @@ instance**, not on a process-wide one. That is the #188 change:
   Everything unbound — the legacy layer path, direct `CudaState` tests — keys on the
   context stream, which is why the #185 guard is **narrowed** to that path (§2.5).
 
+**Device selection is bound per host thread.** `try_new` resolves one CUDA ordinal
+(auto-select = highest compute capability, or `--gpu N`) and stores it on
+`CudaState`. CUDA's current device is a per-host-thread variable and a new thread
+starts at device 0, so the selected ordinal is rebound on demand through a
+thread-local cache: `bind_stream` (every `CudaBackend` operation starts with it),
+`CudaState::stream()`/`context_stream()`, `create_stream`, and every direct runtime
+entry point (`cuda_malloc`/`cuda_free`, `get_or_grow`, copies, events,
+`cudaMemGetInfo` queries, `graph_destroy`, pre-warm). On a single-GPU host this is a
+no-op after the one `cudaSetDevice(0)`; on a multi-GPU host where the selected
+ordinal is not 0 (e.g. nuc11: CUDA ordinal 0 = RTX 2080 Ti, ordinal 1 = RTX A2000)
+it is the difference between worker threads driving the selected device and them
+issuing device-1 streams/pointers while their current device is 0 (#1125/#1126,
+record 210). `minfer_optin_limit()` stays a process-wide static; that is safe
+because every thread binds the same selected device before querying it.
+
 **Capture mode.** Windows are opened with `cudaStreamCaptureModeThreadLocal`
 (`graph_begin_capture`), not `cudaStreamCaptureModeGlobal`. Under Global another
 thread's capture-unsafe driver call belongs to the window: it either invalidates the

@@ -104,6 +104,7 @@ impl CudaState {
         if exec.is_null() {
             return true;
         }
+        self.ensure_device();
         let err = unsafe { cudaGraphExecDestroy(exec) };
         if err != 0 {
             // Name it here, then clear it: this call site owns the error.

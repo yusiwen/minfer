@@ -35,6 +35,7 @@ impl CudaState {
     /// a pageable destination would make the driver bounce through its own
     /// pinned buffer and block, which is exactly what this avoids).
     pub fn host_alloc(&self, bytes: usize) -> Option<*mut u8> {
+        self.ensure_device();
         let mut p: *mut std::ffi::c_void = std::ptr::null_mut();
         let err = unsafe { cudaHostAlloc(&mut p, bytes, 0) };
         if err != 0 || p.is_null() {
@@ -46,6 +47,7 @@ impl CudaState {
     /// F5: release a slab from [`Self::host_alloc`].
     pub fn host_free(&self, ptr: *mut u8) {
         if !ptr.is_null() {
+            self.ensure_device();
             unsafe { cudaFreeHost(ptr as *mut std::ffi::c_void) };
         }
     }
@@ -54,6 +56,7 @@ impl CudaState {
     /// be released with [`Self::event_destroy`]; a failure is a loud `Err` naming
     /// the `cudaGetErrorName` (never a silently missing synchronization).
     pub fn record_event(&self) -> Result<*mut std::ffi::c_void, String> {
+        self.ensure_device();
         let mut ev: *mut std::ffi::c_void = std::ptr::null_mut();
         let err = unsafe { cudaEventCreate(&mut ev) };
         if err != 0 || ev.is_null() {
@@ -77,6 +80,7 @@ impl CudaState {
     /// documented synchronization point of a device→host staging copy, and it is
     /// a wait on the copy — not the copy itself — that blocks.
     pub fn wait_event(&self, ev: *mut std::ffi::c_void) -> Result<(), String> {
+        self.ensure_device();
         let err = unsafe { cudaEventSynchronize(ev) };
         if err != 0 {
             return Err(format!(
@@ -103,6 +107,7 @@ impl CudaState {
     /// mechanism.
     #[allow(dead_code)]
     pub fn stream_wait_event(&self, ev: *mut std::ffi::c_void) -> Result<(), String> {
+        self.ensure_device();
         let err = unsafe { cudaStreamWaitEvent(self.stream(), ev, 0) };
         if err != 0 {
             return Err(format!(
@@ -116,6 +121,7 @@ impl CudaState {
     /// F5: release an event handle (a no-op on null).
     pub fn event_destroy(&self, ev: *mut std::ffi::c_void) {
         if !ev.is_null() {
+            self.ensure_device();
             unsafe { cudaEventDestroy(ev) };
         }
     }
