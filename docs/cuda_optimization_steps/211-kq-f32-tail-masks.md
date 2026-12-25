@@ -193,6 +193,14 @@ measured run is on `nuc11btmi7` (A2000, CUDA 12.8.93, Rust 1.97.1) on top of
   present in `src/cuda/issue162_tests/sites.rs`, but the env-gated device gate
   was not run to completion on A2000 and was not run on GB10.
 
+**Mutation.** Setting the Q4_K tail kernel's `valid` to `8` (i.e. unmasking the
+partial last super-block) on A2000 fails
+`cuda_kq_f32_tail_masks_match_f64_reference` at
+`q4_K raw id=192 nt=1 acts=exact`: `max_abs=8.938e2 rel=2.695e-1`
+(`FAILED. 1 passed; 1 failed`); restoring the mask passes `2 passed / 0 failed`.
+The direct exact/sentinel arms are the mask gate; the graph-dispatch arm checks
+which kernel arm is selected and its output against the f32 reference.
+
 ## 4. Docs and ledgers
 
 - Rebased onto `origin/fix/1125-1126-cuda-thread-device` (`741a00d`), which
