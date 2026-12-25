@@ -140,6 +140,11 @@ was 727 lib tests (671 passed + 32 failed + 24 ignored); the fixed total is 728
 (704 passed + 0 failed + 24 ignored). A2000's build has three more lib tests than
 GB10's 701+23 (x86_64-only tests), which is why the fixed A2000 lib row is 704/24.
 
+**Mutation.** Making `bind_device_to` a no-op on the A2000 host (the pre-fix
+behaviour) fails the new gate at `CudaState::get()` with `left: 0`, `right: 1`
+(fresh thread default vs selected ordinal); restoring it passes 1/0. The pre-fix
+rows above are the same failure in the existing suites.
+
 **Baselines.** `docs/TEST-BASELINES.md` and `scripts/test-baselines.toml` gain an
 A2000 `cuda-unit` row measured from the unpinned run above. The GB10 CUDA row moves
 701→702 passed / all targets 915→916 because the new binding test is CUDA-gated;
