@@ -17,7 +17,7 @@
 > Q4_K_M pp2048 / 7B / 14B candidate/baseline **≥ 0.99**; launch count **≥ 60 fewer/token vs master**
 > and **≥ 100 fewer/token vs `MINFER_NO_FUSE_QKV=1`** — **MET, 5/5 bars**, measured deltas −84 and
 > −154 launches/token.
-> **Commit**: candidate `14aa90c` (BENCHMARK-HARNESS/bench_matrix `f3938ee`; fixture `8796389`).
+> **Commit**: candidate `0048c9f` (BENCHMARK-HARNESS/bench_matrix `73aca2e`; fixture `04c154d`).
 > **Base**: post-#1108 master `713ee45` / `b13cac4` (baseline binary `726d21e0…`).
 > **Date**: 2026-12-27. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, Rust 1.100.1).
 > **Issue**: [#1109](https://github.com/yusiwen/minfer/issues/1109).
@@ -155,7 +155,7 @@ chose mixed-only for #1109; the concat fold is recorded as a follow-up (§6).
   shape function (capture/replay safe) and `positions[0]`/`cells[0]` are device-read. f32 and f16 KV
   only; packed q8_0 is refused in the host wrapper (builder keeps the unfused chain for it).
 
-### 3.2 Key code (candidate `14aa90c`)
+### 3.2 Key code (candidate `0048c9f`)
 
 `src/graph/ops.rs` — the descriptor that keeps the concat arm byte-for-byte unchanged:
 
@@ -271,7 +271,7 @@ addresses. The launcher adds the `launch:attn_norm_rope_store` #162 site.
   0 ignored** (96.75 s) and Qwen3-0.6B Q8_0 **35 passed / 0 failed / 0 ignored** (124.83 s, f16 KV).
 - **compute-sanitizer** (`--tool memcheck` on the new epilogue kernel gate): **1 passed, 0 errors**
   (f32+f16; also 0 errors pre-rebase).
-- **Cross-GPU nuc11** (x86_64, RTX A2000 12 GB sm_86, CUDA 12.8, Rust 1.97.1, run on the pre-#1137 branch head; source tree identical to `14aa90c` — the rebase brought only #1137 docs and the #1108 fixture-comment update):
+- **Cross-GPU nuc11** (x86_64, RTX A2000 12 GB sm_86, CUDA 12.8, Rust 1.97.1, run on the pre-#1137 branch head; source tree identical to `0048c9f` — the rebase brought only #1137 docs and the #1108 fixture-comment update):
   targeted #1109 tests **1/1** kernel epilogue, **1/1** real-model (+A2000-tier 112-launch model
   assertion), **2/2** #200 Q8_0 control, **1/1** CPU eligibility, and issue162 **190/190** — all
   green (no device-gated skips; the A2000 audit did not hit #1129 on this branch).
@@ -280,7 +280,7 @@ addresses. The launcher adds the `launch:attn_norm_rope_store` #162 site.
 
 Protocol: 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx=4096`, default env; medians of the 5
 round medians. Baseline = post-#1108 master binary `726d21e0…` (`713ee45`/`b13cac4`); candidate =
-`14aa90c` binary `1bd1216c…`; llama.cpp `ca3d5a3e1` (`ba18aeb9…`). Model files evicted from page cache
+`0048c9f` binary `1bd1216c…`; llama.cpp `ca3d5a3e1` (`ba18aeb9…`). Model files evicted from page cache
 before the run (free 51 GiB). `--strict-bars` exited 0 with **5/5 bars passing**:
 
 | cell | baseline | candidate | llama | candidate/baseline | candidate/llama | bar |
@@ -326,7 +326,7 @@ the candidate's kernel time is 165 µs/token lower.
 ## 5. README Performance window (record 216)
 
 The README window is the combined **#1108 + #1109** window (record 215 deferred it): one candidate
-binary (`14aa90c`, binary `1bd1216c…`) vs llama.cpp `ca3d5a3e1` (`ba18aeb9…`), 3 reps × 5 strict
+binary (`0048c9f`, binary `1bd1216c…`) vs llama.cpp `ca3d5a3e1` (`ba18aeb9…`), 3 reps × 5 strict
 alternating rounds, f16 KV, `n_ctx=4096`, default env; output `/tmp/bench-readme-1109` plus the
 clean-memory rerun `/tmp/bench-readme-1109-rerun`. Ratios: prefill **1.055–1.318×**, decode
 **0.951–1.118×**. The clean rerun cells are 14B and 7B Q8_0 (both pp and tg); the other twelve are
