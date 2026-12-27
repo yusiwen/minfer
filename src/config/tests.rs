@@ -32,6 +32,7 @@ fn from_env_maps_the_documented_spellings() {
         "MINFER_MMQ_Q4K_DSC",
         "MINFER_NO_CONTEXT_SHIFT",
         "MINFER_NO_NEON",
+        "MINFER_NO_SMALL_ID_MMVQ",
     ];
     let saved: Vec<_> = names.iter().map(|n| (*n, std::env::var(n).ok())).collect();
     for (n, _) in &saved {
@@ -52,6 +53,7 @@ fn from_env_maps_the_documented_spellings() {
     std::env::set_var("MINFER_MMQ_Q4K_DSC", "0");
     std::env::set_var("MINFER_NO_CONTEXT_SHIFT", "1");
     std::env::set_var("MINFER_NO_NEON", "1");
+    std::env::set_var("MINFER_NO_SMALL_ID_MMVQ", "1");
 
     let c = EngineConfig::from_env();
     assert!(!c.fuse_qkv, "NO_FUSE_QKV=1 disables the fusion");
@@ -66,6 +68,10 @@ fn from_env_maps_the_documented_spellings() {
     assert_eq!(c.capture_warmup, Some(1));
     assert!(!c.mmq_q4k_dsc, "MMQ_Q4K_DSC=0 disables it");
     assert!(!c.context_shift && !c.neon);
+    assert!(
+        c.no_small_id_mmvq,
+        "NO_SMALL_ID_MMVQ=1 forces the 256-thread launches"
+    );
 
     for (name, value) in saved {
         match value {

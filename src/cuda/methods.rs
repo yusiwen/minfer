@@ -353,6 +353,12 @@ impl CudaState {
         crate::config::get().no_q50_mmvq
     }
 
+    // #1108: shape-table small/medium-id block-size opt-out (A/B switch; the
+    // 256-thread one-row launches stay the fallback).
+    fn no_small_id_mmvq() -> bool {
+        crate::config::get().no_small_id_mmvq
+    }
+
     fn no_q80_p32() -> bool {
         crate::config::get().no_q80_p32
     }

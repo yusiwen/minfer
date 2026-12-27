@@ -362,6 +362,7 @@ fn cuda_q6k_decode_mmvq_parity() {
             id_,
             nt,
             true,
+            crate::cuda::CudaState::q6k_dpl_block_threads(id_),
         );
         let got = cb.copy_to_host(ob).unwrap();
         let mut worst = (0f32, 0usize);
@@ -396,6 +397,7 @@ fn cuda_q6k_decode_mmvq_parity() {
             id_,
             nt,
             false,
+            crate::cuda::CudaState::q6k_dpl_block_threads(id_),
         );
         let gotr = cb.copy_to_host(obr).unwrap();
         for i in 0..od * nt {

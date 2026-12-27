@@ -164,14 +164,20 @@ __global__ void __launch_bounds__(256) q6_k_q8_mmvq_v2_dpl(
     const int row_stride = (nbe * 210 + 15) & ~15;
     const int npair = id >> 5;
     const uint8_t* x8row = acts8 + (size_t)t * (id >> 5) * Q8PB;
+    // #1108: the launch block is shape-selected (64 threads at id <= 1024,
+    // 128 at id <= 3072, 256 above; `CudaState::q6k_dpl_block_threads`).
+    // Every routed shape has npair <= blockDim.x, so the unit-to-lane mapping
+    // is unchanged and `mmvq_block_reduce_dyn` sums the same active warp_sums
+    // in the same order as the 256-thread launch: output is bitwise-equal.
+    const int nthreads = (int)blockDim.x;
 
     float acc = 0.0f;
-    for (int u = threadIdx.x; u < npair; u += 256) {
+    for (int u = threadIdx.x; u < npair; u += nthreads) {
         Q6kUnitRegs r;
         q6k_unit_load_dpl(u, weights + (size_t)row * row_stride, x8row, nbe, &r);
         q6k_unit_acc(&r, acc);
     }
-    mmvq_block_reduce(acc, output, od, t);
+    mmvq_block_reduce_dyn(acc, output, od, t);
 }
 
 __global__ void q6_k_f32_matmul(
@@ -320,11 +326,11 @@ void launch_q6_k_q8_mmvq_v2_pf_dpl(
 
 void launch_q6_k_q8_mmvq_v2_dpl(
     const uint8_t* weights, const uint8_t* acts8, float* output,
-    int od, int id, int nt, int nbe, cudaStream_t stream
+    int od, int id, int nt, int nbe, int block, cudaStream_t stream
 ) {
     dim3 grid(od, nt);
     minfer_launch_prelude("launch:q6_k_q8_mmvq_v2_dpl", "q6_k_q8_mmvq_v2_dpl");
-    q6_k_q8_mmvq_v2_dpl<<<grid, minfer_launch_block("launch:q6_k_q8_mmvq_v2_dpl", 256), 0, stream>>>(weights, acts8, output, od, id, nt, nbe);
+    q6_k_q8_mmvq_v2_dpl<<<grid, minfer_launch_block("launch:q6_k_q8_mmvq_v2_dpl", (unsigned)block), 0, stream>>>(weights, acts8, output, od, id, nt, nbe);
     minfer_launch_ok("launch:q6_k_q8_mmvq_v2_dpl", "q6_k_q8_mmvq_v2_dpl");
 }
 
