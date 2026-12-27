@@ -200,11 +200,17 @@ map, so E4's weights term and `cudaMemGetInfo` describe the same memory. The
 companion planes (q6_K exp/dsc/dpl, q4_K/q5_K dsc, q8_0 p32/kmajor/pad48; see the
 eight-class table in [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md)) and
 the lazily-built f16 prefill cache are ledger entries too — they are freed with the
-weight, not left for the process lifetime. The two device gates are
+weight, not left for the process lifetime. `forget_released` drops a
+companion-plane map entry when either its key or its plane allocation is released,
+so the q8_0 optional-plane maps (`q80_p32` pair, `q80_pad48` and `q80_kmajor` with
+their stored `(od, id)` shape) cannot serve a freed plane after a reload that skips
+the second registration (#1118); `q80_kmajor_plane` refuses a mismatched shape like
+`q80_pad48_plane`. The two #758 device gates are
 `a_cuda_reload_frees_the_first_models_device_weights` (free bytes return to the
 pre-reload baseline within 128 MiB, outputs differ) and
 `a_cuda_release_is_retained_while_a_capture_is_live` (the named `Retained` outcome,
-then the deferred reap).
+then the deferred reap); the `#1118` map-lifecycle gates are
+`cuda::q80_plane_lifecycle_tests`.
 
 The graph-side CPU registry is separate: `register_graph_weights` registers into the allocator's CPU
 backend, which is what a CPU split of a mixed graph executes from; the CUDA registry is filled by the
