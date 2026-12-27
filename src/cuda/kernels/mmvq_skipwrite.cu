@@ -425,6 +425,77 @@ __global__ void __launch_bounds__(256) q4_k_q8_mmvq_v2(
     mmvq_block_reduce(acc, output, od, t);
 }
 
+// #1108: small-id Q4_K geometry — one half-warp per output row, sixteen rows
+// per 256-thread block, one v2 64-element sub-pair per lane. At Qwen3's
+// hidden 1024 the one-row v2 kernel has only 16 active lanes (npair = id/64)
+// and the v1 sub-block form re-reads each 32-byte nibble chunk from two
+// lanes; here 16 lanes x 16 rows keep all 256 lanes busy while every weight
+// byte is loaded once. The reduction is half-warp-only (offsets 8..1, same
+// order as the one-row block-reduce's warp part plus zeros) and the per-pair
+// math is the v2 kernel's verbatim, so this is bitwise-equal to the one-row
+// v2 kernel at id <= 1024. A clamped row for the tail block keeps every lane
+// in the shuffle mask alive; only `row < od` lanes write output.
+//
+// Dispatch uses this only when `od >= 2048` (`CudaState::q4k_r8_eligible`):
+// the half-warp grid has `od/16` blocks, so at od 1024 (Qwen3's k / o / down)
+// the one-row kernel's 1024 blocks fill the SMs better, while at od >= 2048
+// (q, qkv concat, ffn gate+up) the 128-384 half-warp blocks win measured
+// kernel time (record 215 §3).
+__global__ void __launch_bounds__(256) q4_k_q8_mmvq_r8(
+    const uint8_t* __restrict__ weights,
+    const uint8_t* __restrict__ acts8,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int raw_row = (int)blockIdx.x * 16 + (int)(threadIdx.x >> 4);
+    const bool valid = raw_row < od;
+    const int row = valid ? raw_row : od - 1;
+    const int lane = (int)(threadIdx.x & 15);
+    const int t = (int)blockIdx.y;
+    const int nbe = id >> 8;
+    const int row_stride = nbe * Q4KB;
+    const int npair = id >> 6;
+    const int nsub = id >> 5;
+    const uint8_t* x8row = acts8 + (size_t)t * nsub * Q8PB;
+
+    float acc = 0.0f;
+    for (int u = lane; u < npair; u += 16) {
+        const int kbx = u >> 2, c = u & 3;
+        const uint8_t* blk = weights + (size_t)row * row_stride + (size_t)kbx * Q4KB;
+        const float d = h2f(*reinterpret_cast<const uint16_t*>(blk));
+        const float dm = h2f(*reinterpret_cast<const uint16_t*>(blk + 2));
+        const int s0 = 2 * c, s1 = 2 * c + 1;
+        uint8_t s8a, m8a, s8b, m8b;
+        get_scale_min_k4(s0, blk + 4, &s8a, &m8a);
+        get_scale_min_k4(s1, blk + 4, &s8b, &m8b);
+        const uint4 w0 = *reinterpret_cast<const uint4*>(blk + 16 + c * 32);
+        const uint4 w1 = *reinterpret_cast<const uint4*>(blk + 16 + c * 32 + 16);
+        const uint32_t ws[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
+        const uint8_t* x8a = x8row + (size_t)(kbx * 8 + s0) * Q8PB;
+        const uint8_t* x8b = x8row + (size_t)(kbx * 8 + s1) * Q8PB;
+        const float d8a = h2f(*reinterpret_cast<const uint16_t*>(x8a));
+        const float d8b = h2f(*reinterpret_cast<const uint16_t*>(x8b));
+        const uint32_t* xa = reinterpret_cast<const uint32_t*>(x8a + 4);
+        const uint32_t* xb = reinterpret_cast<const uint32_t*>(x8b + 4);
+        int dota = 0, sxa = 0, dotb = 0, sxb = 0;
+        #pragma unroll
+        for (int v = 0; v < 8; v++) {
+            const uint32_t wv = ws[v];
+            const int xa_v = (int)xa[v], xb_v = (int)xb[v];
+            dota = __dp4a((int)(wv & 0x0F0F0F0F), xa_v, dota);
+            sxa  = __dp4a(0x01010101, xa_v, sxa);
+            dotb = __dp4a((int)((wv >> 4) & 0x0F0F0F0F), xb_v, dotb);
+            sxb  = __dp4a(0x01010101, xb_v, sxb);
+        }
+        acc += d8a * ((float)s8a * d * (float)dota - (float)m8a * dm * (float)sxa)
+             + d8b * ((float)s8b * d * (float)dotb - (float)m8b * dm * (float)sxb);
+    }
+    const unsigned mask = 0xFFFFu << (((int)threadIdx.x & 16) ? 16 : 0);
+    #pragma unroll
+    for (int off = 8; off > 0; off >>= 1) acc += __shfl_xor_sync(mask, acc, off);
+    if (lane == 0 && valid) output[(size_t)t * od + row] = acc;
+}
+
 __global__ void __launch_bounds__(256) q5_k_q8_mmvq_v2(
     const uint8_t* __restrict__ weights,
     const uint8_t* __restrict__ acts8,
@@ -587,6 +658,17 @@ void launch_q4_k_q8_mmvq_v2(
     minfer_launch_prelude("launch:q4_k_q8_mmvq_v2", "q4_k_q8_mmvq_v2");
     q4_k_q8_mmvq_v2<<<grid, minfer_launch_block("launch:q4_k_q8_mmvq_v2", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
     minfer_launch_ok("launch:q4_k_q8_mmvq_v2", "q4_k_q8_mmvq_v2");
+}
+
+// #1108 small-id row-per-warp launcher (sixteen rows per 256-thread block).
+extern "C" void launch_q4_k_q8_mmvq_r8(
+    const uint8_t* weights, const uint8_t* acts8, float* output,
+    int od, int id, int nt, cudaStream_t stream
+) {
+    dim3 grid((od + 15) / 16, nt);
+    minfer_launch_prelude("launch:q4_k_q8_mmvq_r8", "q4_k_q8_mmvq_r8");
+    q4_k_q8_mmvq_r8<<<grid, minfer_launch_block("launch:q4_k_q8_mmvq_r8", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
+    minfer_launch_ok("launch:q4_k_q8_mmvq_r8", "q4_k_q8_mmvq_r8");
 }
 
 void launch_q6_k_q8_mmvq_v2(

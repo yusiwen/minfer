@@ -192,6 +192,16 @@ extern "C" {
         nt: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1108: small-id row-per-warp Q4_K kernel (one half-warp per row).
+    pub(crate) fn launch_q4_k_q8_mmvq_r8(
+        weights: *const u8,
+        acts8: *const u8,
+        output: *mut f32,
+        od: i32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_q6_k_q8_mmvq_v2(
         weights: *const u8,
         acts8: *const u8,
@@ -233,6 +243,7 @@ extern "C" {
         id: i32,
         nt: i32,
         nbe: i32,
+        block: i32,
         stream: *mut std::ffi::c_void,
     );
     pub(crate) fn launch_q5_k_q8_mmvq_v2(
@@ -541,10 +552,40 @@ impl CudaState {
         }
     }
 
+    /// #1108: small-id (`id <= 1024`, `od >= 2048`) Q4_K decode MMVQ — the
+    /// same q8 activation scratch, then the one-half-warp-per-row kernel
+    /// (`q4_k_q8_mmvq_r8`). The caller gates on `CudaState::q4k_r8_eligible`;
+    /// output is bitwise-equal to the one-row v2 launch at id <= 1024.
+    pub fn q4_k_decode_mmvq_r8(
+        &self,
+        wptr: *mut std::ffi::c_void,
+        x: *mut std::ffi::c_void,
+        out: *mut std::ffi::c_void,
+        od: usize,
+        id: usize,
+        nt: usize,
+    ) {
+        let q8 = self.decode_quantize_native(x as *const f32, id, nt);
+        let stream = self.stream();
+        unsafe {
+            launch_q4_k_q8_mmvq_r8(
+                wptr as *const u8,
+                q8 as *const u8,
+                out as *mut f32,
+                od as i32,
+                id as i32,
+                nt as i32,
+                stream,
+            );
+        }
+    }
+
     /// 8e follow-up: decode (nt == 1) q6_K matmul via the same MMVQ
     /// structure — the shared q8 activation scratch, then the 16-element
     /// unit dp4a kernel. `blk_stride` follows the weight registration:
-    /// 224 for the padded 7e② repack, 210 for raw bytes.
+    /// 224 for the padded 7e② repack, 210 for raw bytes. `block` is the #1108
+    /// shape-table block size for the dense split-plane kernel
+    /// (`CudaState::q6k_dpl_block_threads`); the other kernels ignore it.
     pub fn q6_k_decode_mmvq(
         &self,
         wptr: *mut std::ffi::c_void,
@@ -554,6 +595,7 @@ impl CudaState {
         id: usize,
         nt: usize,
         blk_stride_padded: bool,
+        block: usize,
     ) {
         // D3-5 1a: consult the MmqCache first — the fused decode producers
         // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu) recorded their
@@ -597,6 +639,7 @@ impl CudaState {
                             id as i32,
                             nt as i32,
                             nbe,
+                            block as i32,
                             stream,
                         );
                     }

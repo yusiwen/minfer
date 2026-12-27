@@ -181,12 +181,54 @@ impl CudaState {
     pub(crate) const Q50_MULTI_DECODE_MIN_ID: usize = 2048;
     pub(crate) const Q5K_DECODE_MIN_ODID: usize = 100_000;
     pub(crate) const Q6K_DECODE_MIN_ODID: usize = 100_000;
+    /// #1108: Q4_K `nt == 1` row-per-warp geometry. The one-row v2 kernel is
+    /// already at ~95% of the measured DRAM ceiling for Q8_0 (so no new
+    /// row-per-warp kernel helps Q8_0), but for Q4_K at hidden 1024 its 16
+    /// active lanes sit in warp 0 of a 256-thread block; the half-warp r8
+    /// kernel packs 16 rows per block. It wins only when there are enough rows
+    /// to fill the SMs: `od >= 2048` (Qwen3's q / qkv concat / ffn gate+up,
+    /// 128-384 blocks) beats the one-row launch, while `od == 1024` (k / o /
+    /// down) and `id > 1024` stay on the one-row kernels (record 215 §3).
+    pub(crate) const Q4K_R8_MAX_ID: usize = 1024;
+    pub(crate) const Q4K_R8_MIN_OD: usize = 2048;
+    /// #1108: Q6_K `nt == 1` dense-split-plane block-size thresholds — 64
+    /// threads (one warp; 32 blocks/SM) at id <= 1024, 128 at id <= 3072, and
+    /// the existing 256 above. 7B/14B shapes (id >= 3584) stay unchanged.
+    pub(crate) const Q6K_BLOCK64_MAX_ID: usize = 1024;
+    pub(crate) const Q6K_BLOCK128_MAX_ID: usize = 3072;
 
     /// #1107: the resolved `nt == 1` Q4_K id floor for this device (256 on the
     /// measured GB10 row, 2048 on A2000/other tiers). Dispatch and the
     /// gate-edge tests read this method, never a duplicate literal.
     pub(crate) fn q4k_decode_min_id(&self) -> usize {
         self.decode_q4k_min_id
+    }
+
+    /// #1108: whether a Q4_K `nt == 1` shape takes the half-warp row-per-warp
+    /// kernel (shape table, pure). `id <= 1024` means `npair = id/64 <= 16`,
+    /// so the half-warp's 16-lane shuffle order reproduces the one-row block
+    /// reduce (warp part plus zero lanes) and the output is **bitwise-equal**
+    /// to the one-row v2 launch; `od >= 2048` gives the 16-rows-per-block grid
+    /// enough blocks to fill the SMs. Both guards keep 7B/14B (id >= 3584),
+    /// 0.5B (id 896/4864) and the od=1024 shapes on the existing kernels.
+    pub(crate) fn q4k_r8_eligible(od: usize, id: usize) -> bool {
+        id % 256 == 0 && id <= Self::Q4K_R8_MAX_ID && od >= Self::Q4K_R8_MIN_OD
+    }
+
+    /// #1108: block threads for the Q6_K `nt == 1` dense-split-plane kernel
+    /// (shape table, pure). `npair = id/32`; the dpl plane exists only for
+    /// `id % 256 == 0` shapes (registration gate). id <= 1024 is one warp
+    /// (64-thread block, 32 blocks/SM), id <= 3072 at most three warps (128),
+    /// and above it the existing 256-thread launch. Bitwise for the same
+    /// reason as the Q4_K table: active units stay in warps 0..3.
+    pub(crate) fn q6k_dpl_block_threads(id: usize) -> usize {
+        if id % 256 == 0 && id <= Self::Q6K_BLOCK64_MAX_ID {
+            64
+        } else if id % 256 == 0 && id <= Self::Q6K_BLOCK128_MAX_ID {
+            128
+        } else {
+            256
+        }
     }
 
     // ─── Kernel launch operations (called from graph/cuda_backend.rs) ──
@@ -400,7 +442,14 @@ impl CudaState {
                 // `device_tier::decode_q4k_min_id`. nt 2–8 already ran
                 // multi-token MMVQ at any id % 32 == 0 and is untouched.
                 if nt == 1 && id >= self.q4k_decode_min_id() && id % 32 == 0 {
-                    self.q4_k_decode_mmvq(wptr, x, out, od, id, nt);
+                    // #1108: shape-table row-per-warp geometry at small id with
+                    // enough rows to fill the SMs; MINFER_NO_SMALL_ID_MMVQ=1
+                    // forces the one-row baseline for A/B controls.
+                    if Self::q4k_r8_eligible(od, id) && !Self::no_small_id_mmvq() {
+                        self.q4_k_decode_mmvq_r8(wptr, x, out, od, id, nt);
+                    } else {
+                        self.q4_k_decode_mmvq(wptr, x, out, od, id, nt);
+                    }
                     Ok(())
                 } else if nt >= 2 && nt <= 8 && id % 32 == 0 {
                     // Step 82: multi-token MMVQ (in-block token loop).
@@ -499,7 +548,14 @@ impl CudaState {
                     && od * id >= Self::Q6K_DECODE_MIN_ODID
                     && !Self::no_kq_mmvq()
                 {
-                    self.q6_k_decode_mmvq(wptr, x, out, od, id, nt, padded_q6k);
+                    // #1108: shape-table block size for the dpl kernel; the
+                    // non-dpl fallbacks keep their 256-thread launches.
+                    let block = if Self::no_small_id_mmvq() {
+                        256
+                    } else {
+                        Self::q6k_dpl_block_threads(id)
+                    };
+                    self.q6_k_decode_mmvq(wptr, x, out, od, id, nt, padded_q6k, block);
                     Ok(())
                 } else if nt >= 2 && nt <= 8 && id % 32 == 0 && !Self::no_kq_mmvq() {
                     // Step 82: multi-token MMVQ (v2 needs the padded 224B

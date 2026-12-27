@@ -191,7 +191,11 @@ re-measured here.
 Decode runs the dp4a MMVQ family (q4_K/q5_K/q6_K; q4_0/q5_0/q8_0 — Q5_0 via the raw-22B
 kernel, r8 one-warp-per-row at `id ≤ 1024` (#1111); q8_0 on p32 split
 planes where registered (`id >= 2048`), raw doc-103 MMVQ for the smaller id shapes
-admitted by #1107; `MINFER_NO_Q80_P32=1` opt-out) + split-KV attention + fused-QKV kernels;
+admitted by #1107; `MINFER_NO_Q80_P32=1` opt-out; q4_K small-id shapes with enough
+rows (`id ≤ 1024`, `od ≥ 2048`) take a half-warp-per-row kernel, and the q6_K
+dense-split-plane one-row launch uses a shape-table block size (64 threads at
+`id ≤ 1024`, 128 at `id ≤ 3072`) — both bitwise-equal to the one-row baseline
+(#1108, `MINFER_NO_SMALL_ID_MMVQ=1` opt-out)) + split-KV attention + fused-QKV kernels;
 `MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
 `MINFER_NO_Q50_MMVQ=1` / `MINFER_NO_Q80_MMVQ=1` revert the legacy-quant decode
 paths. The optional weight

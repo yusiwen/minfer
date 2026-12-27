@@ -131,6 +131,10 @@ pub struct EngineConfig {
     pub no_q80_mmvq: bool,
     /// `MINFER_NO_Q50_MMVQ=1` — force the f32 decode matmul for Q5_0 (#1111).
     pub no_q50_mmvq: bool,
+    /// `MINFER_NO_SMALL_ID_MMVQ=1` — force the 256-thread one-row launches for
+    /// Q4_K/Q6_K at small/medium id instead of the #1108 shape-table block
+    /// sizes (A/B escape hatch; the kernels are unchanged, only blockDim).
+    pub no_small_id_mmvq: bool,
     /// `MINFER_NO_Q80_P32=1`.
     pub no_q80_p32: bool,
     /// `MINFER_NO_DECODE_A_FUSE=1`.
@@ -274,6 +278,7 @@ impl Default for EngineConfig {
             no_q40_mmvq: false,
             no_q80_mmvq: false,
             no_q50_mmvq: false,
+            no_small_id_mmvq: false,
             no_q80_p32: false,
             no_decode_a_fuse: false,
             fused_b: false,
@@ -389,6 +394,7 @@ impl EngineConfig {
             no_q40_mmvq: std::env::var("MINFER_NO_Q40_MMVQ").map_or(false, |v| v == "1"),
             no_q80_mmvq: std::env::var("MINFER_NO_Q80_MMVQ").map_or(false, |v| v == "1"),
             no_q50_mmvq: std::env::var("MINFER_NO_Q50_MMVQ").map_or(false, |v| v == "1"),
+            no_small_id_mmvq: std::env::var("MINFER_NO_SMALL_ID_MMVQ").map_or(false, |v| v == "1"),
             no_q80_p32: std::env::var("MINFER_NO_Q80_P32").map_or(false, |v| v == "1"),
             no_decode_a_fuse: std::env::var("MINFER_NO_DECODE_A_FUSE").map_or(false, |v| v == "1"),
             fused_b: std::env::var("MINFER_FUSED_B").map_or(false, |v| v == "1"),

@@ -23,6 +23,7 @@ mod matmul;
 mod mixed_producer;
 mod mmvq;
 mod mmvq_gate;
+mod mmvq_small_id;
 mod offload_long_prefill;
 mod pad40_attn;
 mod pool;

@@ -1188,6 +1188,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
     for (token, extra) in [
         ("launch:q4_k_q8_mmvq", 0),
         ("launch:q4_k_q8_mmvq_v2", 0),
+        ("launch:q4_k_q8_mmvq_r8", 0),
         ("launch:q4_k_q8_mmvq_multi", 0),
         ("launch:q4_k_q8_mmvq_v2_multi", 0),
         ("launch:q5_k_q8_mmvq", 0),
@@ -1214,6 +1215,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             match token {
                 "launch:q4_k_q8_mmvq" => launch_q4_k_q8_mmvq(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_v2" => launch_q4_k_q8_mmvq_v2(w, a, o, 8, 64, 2, st),
+                "launch:q4_k_q8_mmvq_r8" => launch_q4_k_q8_mmvq_r8(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_multi" => launch_q4_k_q8_mmvq_multi(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_v2_multi" => {
                     launch_q4_k_q8_mmvq_v2_multi(w, a, o, 8, 64, 2, st)
@@ -1243,7 +1245,8 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     launch_q6_k_q8_mmvq_v2_multi(w, a, o, 8, 64, 2, 210, st)
                 }
                 "launch:q6_k_q8_mmvq_v2_dpl" => {
-                    launch_q6_k_q8_mmvq_v2_dpl(w, a, o, 8, 64, 2, 1, st)
+                    // #1108: block is the shape-table value for id=64 (64).
+                    launch_q6_k_q8_mmvq_v2_dpl(w, a, o, 8, 64, 2, 1, 64, st)
                 }
                 _ => launch_q6_k_q8_mmvq_v2_pf_dpl(w, a, o, 8, 64, 2, 1, st),
             }

@@ -210,6 +210,30 @@ static __device__ __forceinline__ void mmvq_block_reduce(
     }
 }
 
+// #1108: block-size-parametric sibling of `mmvq_block_reduce` for the
+// one-row decode MMVQ kernel whose launch block is chosen per shape (Q6_K
+// dense split-plane at 64 for id <= 1024 and 128 for id <= 3072 — see
+// `CudaState::q6k_dpl_block_threads`). Same warp shuffle and the same
+// ascending `warp_sums` order as the 256-thread launch; summing only
+// `blockDim.x / 32` entries reproduces that launch's addition order whenever
+// every active unit lives in those warps (`npair <= blockDim.x`), so the
+// output is bitwise-equal.
+static __device__ __forceinline__ void mmvq_block_reduce_dyn(
+    float acc, float* __restrict__ output, int od, int t
+) {
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) acc += __shfl_xor_sync(0xFFFFFFFF, acc, off);
+    __shared__ float warp_sums[8];
+    if ((threadIdx.x & 31) == 0) warp_sums[threadIdx.x >> 5] = acc;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        const int nw = (int)(blockDim.x >> 5);
+        float v = 0.0f;
+        for (int k = 0; k < nw; k++) v += warp_sums[k];
+        output[(size_t)t * od + (size_t)blockIdx.x] = v;
+    }
+}
+
 // ─── C4 S2b: the KV layout tag and the one load idiom ────────────────────────
 //
 // A packed Q8_0 cell cannot be addressed as a typed element array, so every KV

@@ -427,6 +427,10 @@ fn cuda_decode_mmvq_shape_gates() {
     assert_eq!(crate::cuda::CudaState::Q50_MULTI_DECODE_MIN_ID, 2048);
     assert_eq!(crate::cuda::CudaState::Q5K_DECODE_MIN_ODID, 100_000);
     assert_eq!(crate::cuda::CudaState::Q6K_DECODE_MIN_ODID, 100_000);
+    assert_eq!(crate::cuda::CudaState::Q4K_R8_MAX_ID, 1024);
+    assert_eq!(crate::cuda::CudaState::Q4K_R8_MIN_OD, 2048);
+    assert_eq!(crate::cuda::CudaState::Q6K_BLOCK64_MAX_ID, 1024);
+    assert_eq!(crate::cuda::CudaState::Q6K_BLOCK128_MAX_ID, 3072);
 
     // ── Q8_0: nt == 1 id floor (256) ───────────────────────────────────
     {
