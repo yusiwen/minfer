@@ -11,7 +11,7 @@
 > `src/graph/builder.rs` (`GraphBuilder` :16, `build` :714),
 > `src/models/qwen2/graph.rs` (`Qwen2Graph::build` :37, `forward_cached`
 > :469), `src/graph/params.rs` (`GraphParams` :88), `src/graph/cache.rs`
-> (`try_reuse` :80) — lines verified at `1f20e3512ef5cadf60fe80dff4f9c128228f9f10` (2026-12-22).
+> (`try_reuse` :80) — lines verified at `14aa90ca13d596f7021498cc0fe2ee1b35c8196b` (2026-12-27).
 
 ## 1. Background — where this stage sits
 
@@ -846,7 +846,7 @@ comment — and asserted by the unit test `kv_nodes_carry_layer_only`
    "real" operations.
 6. **Attention's output shape comes from metadata, not from Q.** With
    `FusedQKV`, Q is a slice of a wider concat buffer, so `attn` sizes its
-   output from `AttnMeta` (`builder.rs:613`). Shapes in this IR are
+   output from `AttnMeta` (`builder.rs:629`). Shapes in this IR are
    declared facts, not derived ones.
 7. **GPU participation and fusion toggles are part of the reuse identity**
    (`CParams.gpu`, `fuse_qkv`, `fuse_ffn`): they change the topology, so

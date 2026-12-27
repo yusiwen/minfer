@@ -372,7 +372,7 @@ gain class, same ceiling.
 
 Here is the section to bookmark: every MatMul-shaped node reaches the same
 match arm, and the arm hands everything to one function. The
-`Op::MatMul` arm (`src/graph/cuda_backend.rs:2285`), abridged to the calls that matter:
+`Op::MatMul` arm (`src/graph/cuda_backend.rs:2434`), abridged to the calls that matter:
 
 ```rust
 Op::MatMul { transpose_b } => {
@@ -541,7 +541,7 @@ per-row on purpose. Line by line:
   03's Q4_0 block. One thread's block pointer is `row·2736 + u·18` — a
   stride-18 walk, the row streamed linearly.
 - **`d4`, `d8`** — the two f16 scales: the weight block's and the
-  activation block's (40-byte stride, `Q8PB` (`common.cuh:137`)).
+  activation block's (40-byte stride, `Q8PB` (`common.cuh:165`)).
 - **the 2-byte-loads-as-u32 trick** — Q4_0's 18-byte stride guarantees only
   2-byte alignment (family comment at `mmvq_multi.cu:440-441`), so a direct `uint32_t`
   load would be a misaligned-access fault on some devices; the kernel
@@ -559,7 +559,7 @@ per-row on purpose. Line by line:
 - **`acc += d8 * d4 * (dot - 8*sx)`** — both scales fold once per block, in
   f32. The integer accumulation is *exact*; the only rounding in the row is
   the two quantizations, which already happened.
-- **`mmvq_block_reduce`** (`src/cuda/kernels/common.cuh:197`) — the two-stage reduction
+- **`mmvq_block_reduce`** (`src/cuda/kernels/common.cuh:225`) — the two-stage reduction
   of §2.2's second mapping: 5 warp shuffles, `warp_sums[8]` in shared memory,
   `__syncthreads()`, thread 0 adds and stores `output[t*od + row]`.
 
