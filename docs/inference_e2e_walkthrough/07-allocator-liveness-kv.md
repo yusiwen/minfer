@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `a4677ff247c3e63b29baa23e6cbf48c67a841bad` (2026-12-25).
+> Lines verified at `14aa90ca13d596f7021498cc0fe2ee1b35c8196b` (2026-12-27).
 
 ## 1. Background — where this stage sits
 
@@ -301,7 +301,7 @@ for packed `q8_0` (34 bytes per 32 elements). `n_kv_embd` is the KV width —
 `n_ctx` is the context budget from the CLI (`--n-ctx`, default 4096). The
 format is per engine (`MINFER_CACHE_TYPE` → `CParams.kv_format`, C4), so "the
 KV is f32" is the default, not a law. The
-store/load node shapes carry the size `kvcache_store` (`builder.rs:661`) builds the store
+store/load node shapes carry the size `kvcache_store` (`builder.rs:677`) builds the store
 node with shape `[n_embd, n_ctx, 1, 1]`, "shape mirrors the persistent region
 so the allocator can size it").
 
@@ -382,7 +382,7 @@ the decode kernels need *raw int32*, but converting on the host would need a
 sync (and would break CUDA Graph replay, doc 15). So a tiny device kernel
 `f32_bits_to_i32` reinterprets the bits *on the GPU*, "fully device-side, so
 the per-layer path needs no host sync (and stays CUDA-Graph-replayable)"
-`f32_bits_to_i32` (`ops_elementwise.cu:249`).
+`f32_bits_to_i32` (`ops_elementwise.cu:244`).
 
 Filling happens at a strict moment: after `alloc_graph`, *before* the
 scheduler runs `forward_batch` (`models/qwen2/graph.rs`): `cache.current()` → three

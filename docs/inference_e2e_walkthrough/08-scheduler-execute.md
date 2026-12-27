@@ -10,7 +10,7 @@
 > (`retire_backend` :2468, `sync_backend` :2460, `copy_across` :2509,
 > `cross_input_ready` :2760); the three `execute_node` implementations in
 > `src/graph/cpu_backend.rs`, `src/graph/metal_backend.rs`,
-> `src/graph/cuda_backend.rs`. Lines verified at `a1a45392c3c821d5a5db31acc7e9d6e2095767f4` (2026-12-23).
+> `src/graph/cuda_backend.rs`. Lines verified at `14aa90ca13d596f7021498cc0fe2ee1b35c8196b` (2026-12-27).
 
 ## 1. Background — where this stage sits
 
@@ -150,7 +150,7 @@ never differs), and an **all-Metal graph is likewise one split**. In practice
 minfer runs are overwhelmingly single-split: Metal and CUDA are enabled
 **all-or-nothing** per model — a GPU backend runs only when *every* graph
 weight is registered on it (`Qwen2Graph::weights_on_gpu`; "same all-or-nothing
-    rule as Metal", `src/graph/cuda_backend.rs:2893-2895`). Mixed multi-split
+    rule as Metal", `src/graph/cuda_backend.rs:3042-3044`). Mixed multi-split
 graphs are real but rare — they occur when one backend rejects an op the other
 supports (CUDA has accepted both RoPE pairings since #735) — and the
 code still handles them matter-of-factly (`src/graph/scheduler.rs:339-361` analyzes
@@ -558,7 +558,7 @@ match &node.op {
 on the first op and hands it to every subsequent op — that is the "one command
 buffer per split" rule from AGENTS.md (rule 8) living in code. Each `cb.*`
 call appends a kernel dispatch; nothing runs on the GPU yet. The actual
-submission happens in `synchronize` (`src/graph/metal_backend.rs:2377`), which just calls
+submission happens in `synchronize` (`src/graph/metal_backend.rs:2395`), which just calls
 `submit_pending` (`src/graph/metal_backend.rs:449`): take the box, `cb.submit()`, clear the pointer.
 
 `submit()` (`src/metal/encode.rs:148-191`) is where the GPU_SAFETY rules get
