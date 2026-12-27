@@ -57,7 +57,7 @@ Of those 101, **47 are matmul-family kernels** (names matching
 | Family | Examples (file, first hit line) | What it does | Where taught |
 |---|---|---|---|
 | f32-activation matvec | `f32_f32_matmul_vec` (`ops_misc.cu:314`), `f32_f32_matmul_scalar` (`:370`), `q4_0_f32_matmul` (`matmul_f32act.cu:103`), `q6_k_f32_matmul_padded` (`ops_misc.cu:16`) | dot products against f32 activations, per weight type | **this chapter** (§3.1–3.2) |
-| Decode MMVQ (int8 dots) | `q4_k_q8_mmvq` (`mmvq_skipwrite.cu:201`), `q6_k_q8_mmvq` (`:268`), `q4_0_q8_mmvq` (`mmvq_multi.cu:446`), `q8_0_p32_q8_mmvq` (`:655`) (+ `_v2`/`_multi`/`_pf` variants) | one weight row per 256-thread block, `__dp4a` over quantized activations | **this chapter** (§3.3–3.4) |
+| Decode MMVQ (int8 dots) | `q4_k_q8_mmvq` (`mmvq_skipwrite.cu:201`), `q6_k_q8_mmvq` (`:268`), `q4_0_q8_mmvq` (`mmvq_multi.cu:446`), `q8_0_p32_q8_mmvq` (`:850`) (+ `_v2`/`_multi`/`_pf` variants) | one weight row per 256-thread block, `__dp4a` over quantized activations | **this chapter** (§3.3–3.4) |
 | Prefill GEMM (f16) | `gemm_f16_nt_kernel_t` (`gemm_wmma.cu:367`), `gemm_qb_nt_kernel` (`gemm_fused_dequant.cu:218`) | tiled tensor-core GEMM over dequantized f16 weights | **this chapter** (§3.5) |
 | Prefill MMQ (int8) | `mmq_nt_kernel` (`mmq_int8.cu:272`), `mmq_raw_nb_kernel` (`mmq_nb.cu:9`), `mmq_raw_nb_bt_kernel` (`:328`), `mmq_raw_nb_bt_q6k_kernel` (`mmq_bt_q6k.cu:42`), `mmq_ksplit_reduce_kernel` (`mmq_nb.cu:905`) | tiled int8 tensor-core GEMM, raw weight bytes | **this chapter** (§3.6 — pointer only) |
 | Activation quantize | `quantize_q8_0_pad40` (`mmvq_aquant.cu:27`), `quantize_q8_0_pad40_t` (`:207`), `quantize_q8_0` (`ops_elementwise.cu:12`) | f32 activations → 40-byte q8 blocks for the quantized paths | **this chapter** (§3.3–3.6) |
@@ -66,7 +66,7 @@ Three things the table does not show:
 
 1. **The `nt` regimes share one dispatch function.** Rust-side, one place
    decides GEMV-vs-GEMM:
-   `CudaState::matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:206`). Every MatMul-shaped node goes through it — the
+   `CudaState::matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:219`). Every MatMul-shaped node goes through it — the
    plain `Op::MatMul` (`src/graph/cuda_backend.rs`) arm *and* the
    decode-fused `Op::FusedQKV` concat matmul (`matmul_f32_ptr_layout`, `cuda_backend.rs`).
 2. **The v2/multi/pf suffixes are variants, not new algorithms.**
@@ -396,7 +396,7 @@ Op::MatMul { transpose_b } => {
 The name parses as: matmul with **f32 activations** (`_f32`), raw
 **pointers** (`_ptr` — no tensor objects cross the FFI), and a **layout**
 flag (`_layout` — whether a Q6_K weight was registered with the padded
-224-byte stride). The decision tree inside `matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:206`) has three
+224-byte stride). The decision tree inside `matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:219`) has three
 tiers:
 
 **Tier 1 — prefill GEMM** (`src/cuda/methods/dispatch.rs:`, the prefill-GEMM gate): `nt >= 9` (or
@@ -430,14 +430,14 @@ other tiers (A2000 measured −8.2 % at the lowered floor; record
 `od*id >= 100_000`, Q6_K at `od*id >= 100_000` — each a documented crossover
 where the dp4a structure starts beating the f32-activation kernel. Q5_K/Q6_K
 have `MINFER_NO_KQ_MMVQ=1` and Q8_0 `MINFER_NO_Q80_MMVQ=1` for A/B; Q4_0 has
-`MINFER_NO_Q40_MMVQ=1`. **Tier 3 — the F32 fallback**:
+`MINFER_NO_Q40_MMVQ=1` and Q5_0 has `MINFER_NO_Q50_MMVQ=1`. **Tier 3 — the F32 fallback**:
 `launch_f32_f32_matmul` → vec or scalar by the `id % 8` fork of §3.1.
 
 The one-line answer to "which kernel does decode's Matmul dispatch to?":
 
 - **decode (`nt == 1`)**: `Op::MatMul` (`cuda_backend.rs`) →
-  `matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:206`) → per-type MMVQ — for Q4_0 with
-  `id ≥ 2048`: `q4_0_decode_mmvq` (`src/cuda/methods/mmvq.rs:224`) →
+  `matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs:219`) → per-type MMVQ — for Q4_0 with
+  `id ≥ 2048`: `q4_0_decode_mmvq` (`src/cuda/methods/mmvq.rs:253`) →
   `launch_q4_0_q8_mmvq` (`mmvq_multi.cu:603`) → **`q4_0_q8_mmvq`** (`mmvq_multi.cu:446`),
   after `decode_quantize_native` (`src/cuda/methods.rs:264`) has produced (or memoized,
   the MmqCache) the pad40 q8 activation plane via `quantize_q8_0_pad40`.
@@ -458,7 +458,7 @@ everything else — QKV projections, `wo`, gate, up, `lm_head` (id 896) —
 misses the gate and runs the **f32-activation kernel** `q4_0_f32_matmul`
 (`matmul_f32act.cu:103`). On Qwen2.5-7B (`id = 3584` everywhere), every decode matmul clears
 the gate and the whole step is MMVQ — plus the v2 variants, since
-`mmvq_v2(id)` (`src/cuda/methods/mmvq.rs:720`, the `mmvq_v2` gate) additionally requires `id % 256 == 0`
+`mmvq_v2(id)` (`src/cuda/methods/mmvq.rs:833`, the `mmvq_v2` gate) additionally requires `id % 256 == 0`
 (3584 = 256·14 ✓). The gate is not an oversight: the arms' comments record
 the measured crossovers (small-`id` MMVQ loses — the uncoalesced nibble
 loads dominate when rows are short; the Q5_K arm prices it at `src/cuda/methods/dispatch.rs:`). The reading habit
@@ -789,7 +789,7 @@ The derivation of the last row: FLOPs = 2·512·896·4864 ≈ 4.46 GFLOP; MMQ by
 512·152·40 B (activations) + 2.45 MB (weights) + 512·896·4 B (output) ≈ 7.4 MB;
 4.46e9 / 7.4e6 ≈ 600. Between the first and last row the intensity swings by
 three orders of magnitude — and that swing, not any kernel's cleverness, is what
-the dispatch gate `nt >= 9` (`src/cuda/methods/dispatch.rs:234`) reacts to (or
+the dispatch gate `nt >= 9` (`src/cuda/methods/dispatch.rs:247`) reacts to (or
 `nt >= 2` under the off-by-default `MINFER_SMALL_M_GEMM=1` experiment, doc 91).
 
 Two consequences worth internalizing:

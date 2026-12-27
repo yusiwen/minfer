@@ -104,7 +104,7 @@ chapter: the bare command printed `ERR_NVGPUCTRPERM`; the sudo form worked.
 `TMPDIR=/tmp/yourtmp` or fix the directory ownership.)
 
 The kernel lines of the observed output (Qwen3-0.6B Q8_0, 9-token prompt,
-decode `q8_0_p32_q8_mmvq` — the kernel at `q8_0_p32_q8_mmvq` (`src/cuda/kernels/mmvq_multi.cu:655`):
+decode `q8_0_p32_q8_mmvq` — the kernel at `q8_0_p32_q8_mmvq` (`src/cuda/kernels/mmvq_multi.cu:850`):
 
 ```text
   q8_0_p32_q8_mmvq(...) (1024, 1, 1)x(256, 1, 1), Context 1, Stream 13, Device 0, CC 12.1
@@ -284,8 +284,8 @@ alignment).
 - **Where minfer uses it**: `store_kv_f16` (`float4` load + two `__half2`
   stores, `store_kv_f16` (`src/cuda/kernels/kv_store.cu:31`); the q6_K B-expand reads packed data as
   `uint4` groups; the q8_0 p32 decode planes are *designed around* the
-  `uint4*` row pointer (`q8_0_p32_q8_mmvq`, `src/cuda/kernels/mmvq_multi.cu:655`, the row pointer
-  and the `__ldg` group loads: `src/cuda/kernels/mmvq_multi.cu:665-671`).
+  `uint4*` row pointer (`q8_0_p32_q8_mmvq`, `src/cuda/kernels/mmvq_multi.cu:850`, the row pointer
+  and the `__ldg` group loads: `src/cuda/kernels/mmvq_multi.cu:860-866`).
 - **Step records**: [11-p5-gemm-tiles-fa-rewrite.md](../cuda_optimization_steps/11-p5-gemm-tiles-fa-rewrite.md)
   (P5·1, +4%); [44-r41-q6k-bexpand-uint4.md](../cuda_optimization_steps/44-r41-q6k-bexpand-uint4.md)
   (widening 32 per-byte loads to `uint4` groups: q6_K GEMM kernel −61.5%, the

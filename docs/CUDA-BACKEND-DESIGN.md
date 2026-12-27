@@ -45,7 +45,7 @@ there is never a silent mid-run fallback.
 | Weights resident from load, no execution-time host copies | The loaders register every graph-referenced tensor by name at model load; `execute_node` resolves pointers from the registry | §2.3, §4.6 |
 | CUDA Graph capture/replay | Decode splits capture after a 2-run warmup and replay as one launch; repeated identical-nt prefills capture too (default on since R3-B); keyed by `(uid, node range)` with pool-generation invalidation | §4.8 |
 | Same correctness gates as Metal | Per-op parity tests, per-quant matmul parity, capture bit-parity, greedy-text equality vs CPU; CPU-vs-GPU logits differ by design (f32 activations vs Q8_0) and are compared with tolerance classes | §7 |
-| Performance | Current README (2026-12-24, pp2048/tg128, llama.cpp `ca3d5a3e1`): 7B Q4_K_M prefill 4,122 tok/s (1.195×) and decode 54.0 tok/s (1.104×); Qwen3-0.6B rows (prefill 1.217×/1.318×, decode 0.990×/0.819×) are in the same table; affected decode rows are the #1107 gate arms (q8-activation tolerance class); the historical campaign ledger is `CUDA_OPTIMIZATION.md` §1, current numbers are in record 209 | §5, README.md Performance, record 209 |
+| Performance | Current README (2026-12-27, pp2048/tg128, llama.cpp `ca3d5a3e1`): 7B Q4_K_M prefill 4,121 tok/s (1.193×) and decode 53.8 tok/s (1.112×); Qwen3-0.6B rows (prefill 1.239×/1.316×, decode 0.962×/0.844×) and 0.5B Q4_K_M (prefill 1.124×, decode 0.993×) are in the same table; affected decode rows are the #1107 gate arms and the #1111 Q5_0 path (q8-activation tolerance class); the historical campaign ledger is `CUDA_OPTIMIZATION.md` §1, current numbers are in record 214 | §5, README.md Performance, record 214 |
 
 ### 1.3 Non-goals
 
@@ -628,8 +628,11 @@ Two layers of checks are deliberately *not* in `supports_op`:
   the DSC=true arm); else the f16 **wmma** GEMM (or the
   persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).
 - **Decode / small batch**: per-type **MMVQ** (dp4a over q8_0 activations) for `nt == 1` with
-  shape gates, `_multi` variants for `nt 2..8`, and f32-activation kernels otherwise. Q4_1/Q5_0/Q5_1
-  have f32 kernels only; F32 weights use `f32_f32_matmul_vec`/`_scalar`.
+  shape gates, `_multi` variants for `nt 2..8`, and f32-activation kernels otherwise. Q4_1/Q5_1
+  have f32 kernels only; **Q5_0 joins the raw-22B MMVQ family (#1111)** — `nt == 1` at `id >= 256`
+  and `nt 2..8` at `id >= 2048` (`id % 32 == 0`; `MINFER_NO_Q50_MMVQ=1` reverts), reading the raw
+  blocks with 2-byte-half loads and no optional plane; F32 weights use
+  `f32_f32_matmul_vec`/`_scalar`.
 - **f16 weights (#141)**: `f16_f32_matmul_vec` when `id % 8 == 0`, else `f16_f32_matmul_scalar` — for
   every `nt`, because f16 is not an MMQ *format* (MMQ streams quantized bytes) and the f16-wmma path
   is the `MINFER_MMQ=0` fallback for the quantized types, not an f16-weight kernel. The weight bytes
@@ -844,7 +847,7 @@ tensor's bytes), the q6_K `W_exp` dense plane (~1.52 GB on 7B), the q4_K/q6_K `W
 (~1.46 GB), and the D4-4 q6_K dense split plane. Each has an opt-out gate (§5, env-gate reference in
 `CUDA_OPTIMIZATION.md` Appendix A); the complete class table, sizes and defaults are in
 [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md), and the current weights+planes totals and
-prefill/decode table are in README Performance / record 209 (7B Q8_0 totals now record 206).
+prefill/decode table are in README Performance / record 214 (7B Q8_0 totals now record 206).
 
 **KV layout.** The persistent K/V regions keep their f32 IR shape, but the store/attention kernels
 run one of three layouts, tagged by `crate::cuda::KV_LAYOUT_F32/F16/Q8_0` — the same `0/1/2` codes
