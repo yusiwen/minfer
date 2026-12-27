@@ -241,7 +241,7 @@ pub enum Op {
     FusedQKV { layer: usize },                 // decode: concat matmul + bias/rope/store
     QkvBiasRopeStore { layer: usize },         // decode mixed-quant: 3 matmuls + one epilogue
     FusedFFN,                                  // decode: gate|up concat matmul + in-place swiglu
-    FusedQkvNorm { layer: usize },             // decode Qwen3: concat matmul + qk_norm + rope/store
+    FusedQkvNorm { layer: usize },             // decode Qwen3: QKV matmul(s) + qk_norm + rope/store
 }
 ```
 
@@ -280,7 +280,7 @@ pub enum NodeMeta {
 | `FusedQkvMeta` | concat weight name, three bias names, `in_dim`, `nqt`, `nkt`, `hd`, `nh`, `nk`, rope params, `kv_elems` | `FusedQKV` |
 | `QkvBiasRopeStoreMeta` | three bias names, `nqt`, `nkt`, `hd`, rope params, `kv_elems` | `QkvBiasRopeStore` |
 | `FusedFfnMeta` | `gu_weight`, `weight_ttype`, `in_dim`, `nf` | `FusedFFN` |
-| `FusedQkvNormMeta` | concat weight, `q_norm_name`, `k_norm_name`, dims, rope params, `kv_elems`, `eps` | `FusedQkvNorm` |
+| `FusedQkvNormMeta` | projection weights (`FusedQkvNormWeights`: homogeneous concat `blk.{i}.attn_qkv`, or the #1109 mixed q/k/v triple), `q_norm_name`, `k_norm_name`, dims, rope params, `kv_elems`, `eps` | `FusedQkvNorm` |
 
 `ComputeGraph::topo_order()` is a Kahn sort used for validation; `capture_nt_hint()` (CUDA builds)
 returns the first `MatMul` node's output row count for the capture gate.
@@ -649,11 +649,15 @@ which drives the Q/K/V/wo widths, the RoPE dims, the attention scale and the KV 
 - Unfused: `qk_norm(q, q_norm, hd, nh, eps)` and `qk_norm(k, k_norm, hd, nk, eps)` after the three
   bias-less matmuls and before the rope. `QkNorm` treats the flat token-major buffer as a contiguous
   `[nt*nh, hd]` matrix and reuses the RMSNorm kernels with `d = hd`, `n = nt*nh`.
-- Decode fused: `fused_qkv_norm(normed, positions, il, ...)` — one concat matmul, then per-head q/k
-  norm, then a no-bias rope + K/V store pass. It exists as a separate op because the Qwen2
-  `attn_bias_rope_store` kernel cannot express the per-head norm; the Qwen2 path is untouched.
-  This fusion is **Metal-only** (the Qwen3 concat probe has no CUDA arm and `fuse_qkv` is gated on
-  `metal_on`), so CUDA Qwen3 runs the unfused qk_norm chain.
+- Decode fused: `fused_qkv_norm(normed, positions, il, ...)` — one concat matmul for a homogeneous
+  Q/K/V triple, or (since #1109) three separate matmuls for a mixed-quant triple (Qwen3-0.6B Q4_K_M
+  is q4_K q/k + q6_K v), then per-head q/k norm + a no-bias rope + K/V store. It exists as a
+  separate op because the Qwen2 `attn_bias_rope_store` kernel cannot express the per-head norm; the
+  Qwen2 path is untouched. Metal runs the homogeneous concat class; CUDA runs both classes — the
+  homogeneous one since #200 (concat matmul + two in-place `rms_norm` + `attn_rope_store*`, 9
+  dispatches → 4) and the mixed one since #1109 (three matmuls + one `attn_norm_rope_store`
+  epilogue, on the mixed layers 9 → 4; f32/f16 KV and hd 128 only, so a packed q8_0 cache keeps the
+  unfused chain). Qwen3 Q8_0 (homogeneous) and prefill are untouched by the mixed arm.
 - No `QkvBiasRopeStore` class exists for Qwen3 (there are no attention biases to fold).
 - Qwen3 uses the same G3 tail reduction and the same `FusedFFN` gate.
 
@@ -726,7 +730,7 @@ float noise (~1e-6, amplified at large values). The real forward path always run
 | `FusedQKV` | replaces 3 matmul + 3 bias + 2 rope + 2 store (10 dispatches) with one concat matmul + one fused bias/rope/store kernel (2) | Metal and CUDA |
 | `QkvBiasRopeStore` | mixed-quant layers that cannot share a concat matmul: the 3 matmuls stay, but 3 bias + 2 rope + 2 store become 1 epilogue pass (7 nodes → 1) | Metal and CUDA (D3-8 class 2) |
 | `FusedFFN` | replaces 2 matmul + silu + mul (4) with one concat matmul + one in-place swiglu (2); gate `nf <= 16384` | Metal and CUDA |
-| `FusedQkvNorm` | Qwen3's concat matmul + per-head q/k norm + no-bias rope/store | Metal only |
+| `FusedQkvNorm` | Qwen3's QKV projection (one concat matmul, or three matmuls for the #1109 mixed-quant triple) + per-head q/k norm + no-bias rope/store: 9 dispatches → 4 | Metal (concat class) and CUDA (both classes; mixed arm f32/f16, hd 128) |
 
 All four are part of the topology, so their enable flags are part of `CParams` and therefore of the
 reuse identity. Fused vs unfused output is bit-identical on the same backend (verified by
@@ -1192,7 +1196,7 @@ would collide and silently drop the primary model to CPU.
 | Architecture | Graph module | Highlights |
 |---|---|---|
 | Qwen2 / Qwen2.5 | `models/qwen2/graph.rs` | biases; `FusedQKV` (concat or CUDA mixed-quant), `FusedFFN` |
-| Qwen3 (dense) | `models/qwen3/graph.rs` | no biases; per-head q/k norm (`QkNorm`, `FusedQkvNorm` on Metal), `FusedFFN` |
+| Qwen3 (dense) | `models/qwen3/graph.rs` | no biases; per-head q/k norm (`QkNorm`, `FusedQkvNorm` on Metal/CUDA), `FusedFFN` |
 
 ---
 

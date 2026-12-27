@@ -131,6 +131,28 @@ extern "C" {
         row_bytes: usize,
         stream: *mut std::ffi::c_void,
     );
+    // #1109: the mixed-quant Qwen3 decode epilogue — per-head Q/K RMSNorm +
+    // no-bias rope + K/V store in one launch (three separate matmuls feed it).
+    pub(crate) fn launch_attn_norm_rope_store(
+        q: *mut f32,
+        k: *const f32,
+        v: *const f32,
+        q_norm: *const std::ffi::c_void,
+        k_norm: *const std::ffi::c_void,
+        kv_k: *mut std::ffi::c_void,
+        kv_v: *mut std::ffi::c_void,
+        nqt: i32,
+        nkt: i32,
+        hd: i32,
+        eps: f32,
+        freq_base: f32,
+        freq_scale: f32,
+        freqs: crate::vec_ops::RopeFreqs,
+        positions: *const i32,
+        cells: *const i32,
+        kv_is_f16: i32,
+        stream: *mut std::ffi::c_void,
+    );
 }
 
 impl CudaState {
@@ -465,6 +487,69 @@ impl CudaState {
                 positions as *const i32,
                 cells as *const i32,
                 row_bytes,
+                stream,
+            );
+        }
+    }
+
+    /// #1109: the mixed-quant Qwen3 decode epilogue — per-head Q/K RMSNorm +
+    /// no-bias rope + K/V store in one launch, for the f32 and f16 KV layouts.
+    ///
+    /// The three projections are three separate matmuls (a mixed quant triple
+    /// cannot share a concat matmul), so `q`/`k`/`v` point at the q|k|v sections
+    /// of the `FusedQkvNorm` output buffer. The norm is the `rms_norm_f32` body
+    /// (`minfer_rms_norm_scale`/`_apply`, common.cuh), the rope is
+    /// `minfer_rope_pair`, and the store addresses/conversions are the unfused
+    /// `store_kv_f32`/`store_kv_f16` ones at `cells[0]`. The q section is roped
+    /// in place; K/V stay unwritten. A packed Q8_0 cell has no arm here — the
+    /// builder keeps the unfused chain for a packed cache — so `Q8_0` is
+    /// refused loudly rather than addressed as f32/f16 rows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_norm_rope_store(
+        &self,
+        q: *mut std::ffi::c_void,
+        k: *const std::ffi::c_void,
+        v: *const std::ffi::c_void,
+        q_norm: *mut std::ffi::c_void,
+        k_norm: *mut std::ffi::c_void,
+        kv_k: *mut std::ffi::c_void,
+        kv_v: *mut std::ffi::c_void,
+        nqt: usize,
+        nkt: usize,
+        hd: usize,
+        eps: f32,
+        freq_base: f32,
+        freq_scale: f32,
+        freqs: crate::vec_ops::RopeFreqs,
+        positions: *mut std::ffi::c_void,
+        cells: *mut std::ffi::c_void,
+        layout: i32,
+    ) {
+        assert!(
+            layout != KV_LAYOUT_Q8_0,
+            "cuda: the mixed-quant Qwen3 epilogue has no packed store (a Q8_0 block needs all 32 \
+             elements) — a packed engine keeps the unfused chain (#1109)"
+        );
+        let stream = self.stream();
+        unsafe {
+            launch_attn_norm_rope_store(
+                q as *mut f32,
+                k as *const f32,
+                v as *const f32,
+                q_norm as *const std::ffi::c_void,
+                k_norm as *const std::ffi::c_void,
+                kv_k,
+                kv_v,
+                nqt as i32,
+                nkt as i32,
+                hd as i32,
+                eps,
+                freq_base,
+                freq_scale,
+                freqs,
+                positions as *const i32,
+                cells as *const i32,
+                (layout == KV_LAYOUT_F16) as i32,
                 stream,
             );
         }

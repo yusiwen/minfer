@@ -57,25 +57,20 @@ __global__ void rms_norm_f32(
     int d4 = d / 4;
 
     const float4* x4 = reinterpret_cast<const float4*>(x + row * d);
-
-    float ss = 0.0f;
-    for (int i = tid; i < d4; i += WARP) {
-        float4 v = x4[i];
-        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
-    }
-    ss = warp_reduce_sum(ss);
-
-    float scale = rsqrtf(ss / (float)d + eps);
+    // #1109: the reduction and output expression are shared with the Qwen3
+    // mixed-quant epilogue through common.cuh (`minfer_rms_norm_scale` /
+    // `minfer_rms_norm_apply`) so the fused norm and this launch cannot drift.
+    float scale = minfer_rms_norm_scale(x + row * d, d, eps, tid);
 
     float4* y4 = reinterpret_cast<float4*>(y + row * d);
     const float4* w4 = reinterpret_cast<const float4*>(w);
     for (int i = tid; i < d4; i += WARP) {
         float4 wv = w4[i];
         float4 xv = x4[i];
-        y4[i].x = xv.x * scale * wv.x;
-        y4[i].y = xv.y * scale * wv.y;
-        y4[i].z = xv.z * scale * wv.z;
-        y4[i].w = xv.w * scale * wv.w;
+        y4[i].x = minfer_rms_norm_apply(xv.x, scale, wv.x);
+        y4[i].y = minfer_rms_norm_apply(xv.y, scale, wv.y);
+        y4[i].z = minfer_rms_norm_apply(xv.z, scale, wv.z);
+        y4[i].w = minfer_rms_norm_apply(xv.w, scale, wv.w);
     }
 }
 

@@ -1125,6 +1125,229 @@ fn cuda_qkv_norm_epilogue_matches_the_cpu_quantizer() {
         "the packed K cell is all zeros; the comparison would be vacuous"
     );
 }
+
+/// #1109: the mixed-quant Qwen3 decode epilogue (`attn_norm_rope_store_f32`)
+/// must be the unfused chain's bytes, at Qwen3-0.6B geometry (16 q heads, 8 kv
+/// heads, hd 128): per-head Q/K RMSNorm (`rms_norm_f32`) + no-bias rope
+/// (`rope_f32`) + KV store (`store_kv_f32` / `store_kv_f16`). The oracle is the
+/// three kernels the unfused graph would launch, run on the same inputs and
+/// device, compared **bit for bit** on the roped q and on both KV regions for
+/// f32 and f16 stores. The weights are not all 1.0, so a wrong per-head weight
+/// index moves a value; the angle is non-zero, so the rope is not the identity.
+#[test]
+fn cuda_mixed_qkv_norm_rope_store_epilogue_matches_the_unfused_chain() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let (nh, nk_h, hd) = (16usize, 8usize, 128usize);
+    let (nqt, nkt) = (nh * hd, nk_h * hd);
+    let (fb, fs, eps) = (1_000_000.0f32, 1.0f32, 1e-6f32);
+    let (pos, row) = (7usize, 1usize);
+    let freqs = crate::vec_ops::RopeFreqs::none();
+
+    // Deterministic, non-trivial inputs and per-head norm weights.
+    let vals = |seed: usize, n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * seed + 7) % 23) as f32 - 11.0) / 5.0)
+            .collect()
+    };
+    let (qs, ks, vs) = (vals(37, nqt), vals(41, nkt), vals(57, nkt));
+    let qn: Vec<f32> = (0..hd)
+        .map(|i| 0.75 + ((i * 5) % 7) as f32 / 16.0)
+        .collect();
+    let kn: Vec<f32> = (0..hd)
+        .map(|i| 0.875 + ((i * 3) % 5) as f32 / 32.0)
+        .collect();
+    let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+    let first_diff =
+        |a: &[u32], b: &[u32]| -> Option<usize> { a.iter().zip(b).position(|(x, y)| x != y) };
+    let zero = vec![0f32; 2 * nkt];
+    // Region payload words for the row we write: f32 stores nkt words, f16 nkt/2.
+    let payload_words = |f16: bool| if f16 { nkt / 2 } else { nkt };
+
+    for f16 in [false, true] {
+        let tag = if f16 { "f16" } else { "f32" };
+        let layout = if f16 {
+            crate::cuda::KV_LAYOUT_F16
+        } else {
+            crate::cuda::KV_LAYOUT_F32
+        };
+        let payload = payload_words(f16);
+        let row_start = row * payload;
+
+        // The unfused chain's buffers (q/k/v projections, norm weights, KV regions).
+        let u_q = cb.alloc_buffer(nqt);
+        let u_k = cb.alloc_buffer(nkt);
+        let u_v = cb.alloc_buffer(nkt);
+        let (u_kv_k, u_kv_v) = (cb.alloc_buffer(2 * nkt), cb.alloc_buffer(2 * nkt));
+        let (qn_b, kn_b) = (cb.alloc_buffer(hd), cb.alloc_buffer(hd));
+        let (b_p, b_c) = (cb.alloc_buffer(1), cb.alloc_buffer(1));
+        // The fused epilogue's buffers.
+        let f_q = cb.alloc_buffer(nqt);
+        let f_k = cb.alloc_buffer(nkt);
+        let f_v = cb.alloc_buffer(nkt);
+        let (f_kv_k, f_kv_v) = (cb.alloc_buffer(2 * nkt), cb.alloc_buffer(2 * nkt));
+        cb.write_host(qn_b, &qn).unwrap();
+        cb.write_host(kn_b, &kn).unwrap();
+        cb.write_host(b_p, &[f32::from_bits(pos as u32)]).unwrap();
+        cb.write_host(b_c, &[f32::from_bits(row as u32)]).unwrap();
+        for id in [u_kv_k, u_kv_v, f_kv_k, f_kv_v] {
+            cb.write_host(id, &zero).unwrap();
+        }
+
+        // ── unfused: rms_norm(q), rms_norm(k), rope(q), rope(k), store k/v ──
+        cb.write_host(u_q, &qs).unwrap();
+        cb.write_host(u_k, &ks).unwrap();
+        cb.write_host(u_v, &vs).unwrap();
+        {
+            let _bound = cb.bind();
+            let q = cb.ptr_of(u_q).unwrap();
+            let k = cb.ptr_of(u_k).unwrap();
+            let v = cb.ptr_of(u_v).unwrap();
+            let p = cb.ptr_of(b_p).unwrap();
+            let c = cb.ptr_of(b_c).unwrap();
+            cb.state
+                .rms_norm(q, Some(cb.ptr_of(qn_b).unwrap()), q, hd, nh, eps);
+            cb.state
+                .rms_norm(k, Some(cb.ptr_of(kn_b).unwrap()), k, hd, nk_h, eps);
+            cb.state.rope_f32(
+                q,
+                nh,
+                hd,
+                1,
+                fb,
+                fs,
+                freqs,
+                p,
+                crate::vec_ops::RopeStyle::NonInterleaved as i32,
+            );
+            cb.state.rope_f32(
+                k,
+                nk_h,
+                hd,
+                1,
+                fb,
+                fs,
+                freqs,
+                p,
+                crate::vec_ops::RopeStyle::NonInterleaved as i32,
+            );
+            if f16 {
+                cb.state
+                    .store_kv_f16(k, cb.ptr_of(u_kv_k).unwrap(), nkt, 1, c);
+                cb.state
+                    .store_kv_f16(v, cb.ptr_of(u_kv_v).unwrap(), nkt, 1, c);
+            } else {
+                cb.state
+                    .store_kv_f32(k, cb.ptr_of(u_kv_k).unwrap(), nkt, 1, c);
+                cb.state
+                    .store_kv_f32(v, cb.ptr_of(u_kv_v).unwrap(), nkt, 1, c);
+            }
+        }
+        cb.synchronize();
+        let u_q_out = cb.copy_to_host(u_q).unwrap();
+        let u_k_out = cb.copy_to_host(u_k).unwrap();
+        let u_kv_k_out = cb.copy_to_host(u_kv_k).unwrap();
+        let u_kv_v_out = cb.copy_to_host(u_kv_v).unwrap();
+
+        // ── fused: one attn_norm_rope_store launch over the same inputs ──
+        cb.write_host(f_q, &qs).unwrap();
+        cb.write_host(f_k, &ks).unwrap();
+        cb.write_host(f_v, &vs).unwrap();
+        {
+            let _bound = cb.bind();
+            cb.state.attn_norm_rope_store(
+                cb.ptr_of(f_q).unwrap(),
+                cb.ptr_of(f_k).unwrap(),
+                cb.ptr_of(f_v).unwrap(),
+                cb.ptr_of(qn_b).unwrap(),
+                cb.ptr_of(kn_b).unwrap(),
+                cb.ptr_of(f_kv_k).unwrap(),
+                cb.ptr_of(f_kv_v).unwrap(),
+                nqt,
+                nkt,
+                hd,
+                eps,
+                fb,
+                fs,
+                freqs,
+                cb.ptr_of(b_p).unwrap(),
+                cb.ptr_of(b_c).unwrap(),
+                layout,
+            );
+        }
+        cb.synchronize();
+        let f_q_out = cb.copy_to_host(f_q).unwrap();
+        let f_kv_k_out = cb.copy_to_host(f_kv_k).unwrap();
+        let f_kv_v_out = cb.copy_to_host(f_kv_v).unwrap();
+
+        // The roped q must be bit-identical to the unfused qk_norm + rope output.
+        let qa = bits(&u_q_out);
+        let qb = bits(&f_q_out);
+        assert_eq!(qa.len(), qb.len(), "[{tag}] q length");
+        if let Some(i) = first_diff(&qa, &qb) {
+            panic!(
+                "[{tag}] fused q differs from unfused qk_norm+rope at element {i}: \
+                 unfused={} (0x{:08x}) fused={} (0x{:08x})",
+                u_q_out[i], qa[i], f_q_out[i], qb[i]
+            );
+        }
+        // The store's bytes: both persistent regions, every word, including the
+        // untouched row 0 and the f16 payload's padding.
+        for (what, u, f) in [
+            ("K", &u_kv_k_out, &f_kv_k_out),
+            ("V", &u_kv_v_out, &f_kv_v_out),
+        ] {
+            let ua = bits(u);
+            let fb_ = bits(f);
+            assert_eq!(ua.len(), fb_.len(), "[{tag}] {what} region length");
+            if let Some(i) = first_diff(&ua, &fb_) {
+                panic!(
+                    "[{tag}] fused {what} region differs from unfused store at word {i}: \
+                     unfused={} (0x{:08x}) fused={} (0x{:08x})",
+                    u[i], ua[i], f[i], fb_[i]
+                );
+            }
+        }
+
+        // Sanity: the rope moved q, the stores wrote a non-zero payload at the
+        // addressed row, and row 0 stayed untouched.
+        assert!(
+            bits(&u_q_out) != bits(&qs),
+            "[{tag}] the test angle left q unchanged; the comparison would be vacuous"
+        );
+        assert!(
+            u_kv_k_out[row_start..row_start + payload]
+                .iter()
+                .any(|x| x.to_bits() != 0),
+            "[{tag}] K payload is all zero"
+        );
+        assert!(
+            u_kv_v_out[row_start..row_start + payload]
+                .iter()
+                .any(|x| x.to_bits() != 0),
+            "[{tag}] V payload is all zero"
+        );
+        assert!(
+            u_kv_k_out[..payload].iter().all(|x| x.to_bits() == 0)
+                && u_kv_v_out[..payload].iter().all(|x| x.to_bits() == 0),
+            "[{tag}] row 0 must stay untouched (only row {row} was stored)"
+        );
+        // For f32 KV the stored bytes are the roped K buffer itself, bit for bit
+        // (store_kv_f32 is a copy); the unfused k buffer is roped+normed k.
+        if !f16 {
+            assert_eq!(
+                bits(&u_k_out),
+                bits(&u_kv_k_out[row_start..row_start + nkt]),
+                "[{tag}] the f32 K cell is not the unfused chain's roped+normed K"
+            );
+        }
+        eprintln!("[#1109 {tag}] fused epilogue is bit-identical to the unfused chain");
+    }
+}
+
 #[test]
 fn cuda_rope_kv_attn_roundtrip() {
     let Some(mut cb) = pool() else {

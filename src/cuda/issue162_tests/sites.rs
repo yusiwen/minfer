@@ -422,6 +422,29 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             st,
         );
     });
+    // #1109: the mixed-quant Qwen3 epilogue arm (per-head norm + rope + store).
+    go!(&["launch:attn_norm_rope_store"], || unsafe {
+        launch_attn_norm_rope_store(
+            ctx.f(0),
+            ctx.cf(1),
+            ctx.cf(2),
+            ctx.p(3),
+            ctx.p(4),
+            ctx.p(5),
+            ctx.p(6),
+            128,
+            64,
+            64,
+            1e-6,
+            10000.0,
+            1.0,
+            crate::vec_ops::RopeFreqs::none(),
+            ctx.ci32(8),
+            ctx.ci32(9),
+            0,
+            st,
+        );
+    });
     for (mode, token) in [
         (MAP, "launch:gqa_attn_f32_f16kv__map"),
         (SPAN, "launch:gqa_attn_f32_f16kv__span"),

@@ -175,11 +175,13 @@ pub enum Op {
     /// llama `ggml_swiglu_split`) runs in place. The following down matmul
     /// reads rows 0..nf (od = nf; nt==1 makes the concat layout safe).
     FusedFFN,
-    /// decode (nt==1) fused QKV with per-head Q/K RMSNorm (Qwen3): one concat
-    /// matmul (wq|wk|wv) + per-head qk_norm (q/k) + a no-bias rope+store pass
-    /// (llama `build_norm(Qcur, attn_q_norm)` before `ggml_rope_ext`). Qwen3
-    /// has no attention biases and the existing `attn_bias_rope_store` kernel
-    /// cannot express the per-head norm, so this is a separate op (the Qwen2
+    /// decode (nt==1) fused QKV with per-head Q/K RMSNorm (Qwen3): a QKV
+    /// projection (one concat matmul for a homogeneous triple, or three
+    /// separate matmuls for a mixed-quant triple — [`FusedQkvNormWeights`]) +
+    /// per-head qk_norm (q/k) + a no-bias rope+store pass (llama
+    /// `build_norm(Qcur, attn_q_norm)` before `ggml_rope_ext`). Qwen3 has no
+    /// attention biases and the existing `attn_bias_rope_store` kernel cannot
+    /// express the per-head norm, so this is a separate op (the Qwen2
     /// `FusedQKV` path is untouched). Carries the layer so the scheduler can
     /// resolve the persistent K/V regions (kv_pair).
     FusedQkvNorm {
@@ -341,21 +343,50 @@ pub struct FusedFfnMeta {
     pub nf: usize,
 }
 
-/// decode QKV fusion metadata with per-head Q/K RMSNorm (Qwen3): the concat
-/// weight (wq|wk|wv rows), the two per-head norm weights, and the rope/store
-/// parameters. `qkv_weight` is the loader-registered concat tensor
-/// (`blk.{i}.attn_qkv`); `od_total = nqt + 2*nkt`.
+/// Which QKV projections [`Op::FusedQkvNorm`] reads.
+///
+/// A homogeneous triple (one quant type, one input dim) shares one
+/// loader-registered concat weight (`blk.{i}.attn_qkv`, rows q|k|v) and one
+/// matmul. A **mixed-quant** triple (#1109, e.g. Qwen3-0.6B Q4_K_M: q4_K q/k
+/// + q6_K v) cannot be concatenated — the matmul dispatch takes one weight
+/// type — so the backend runs three separate matmuls and its fused epilogue
+/// folds the per-head Q/K norm, the no-bias RoPE and the K/V store into one
+/// launch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FusedQkvNormWeights {
+    /// Homogeneous: one loader-registered concat weight (rows q|k|v).
+    Concat {
+        weight: String,
+        weight_ttype: TensorType,
+    },
+    /// Mixed quant (#1109): the three separate matmul weights.
+    Mixed {
+        q_weight: String,
+        k_weight: String,
+        v_weight: String,
+        q_ttype: TensorType,
+        k_ttype: TensorType,
+        v_ttype: TensorType,
+    },
+}
+
+/// decode QKV fusion metadata with per-head Q/K RMSNorm (Qwen3): the projection
+/// weights ([`FusedQkvNormWeights`]), the two per-head norm weights, and the
+/// rope/store parameters. For the concat class the concat tensor
+/// (`blk.{i}.attn_qkv`) is the loader-registered `blk.{i}.attn_qkv`;
+/// `od_total = nqt + 2*nkt` either way (q section first, then k and v, all
+/// f32, nt==1). In the mixed arm the q section is the only output attention
+/// reads; K/V go straight into the persistent regions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FusedQkvNormMeta {
-    pub qkv_weight: String,
+    pub weights: FusedQkvNormWeights,
     /// Per-head Q RMSNorm weight (llama `attn_q_norm`, f32 [hd]) — optional in
     /// the general case but present for Qwen3 (the gate requires both).
     pub q_norm_name: Option<String>,
     /// Per-head K RMSNorm weight (llama `attn_k_norm`, f32 [hd]).
     pub k_norm_name: Option<String>,
-    pub weight_ttype: TensorType,
-    /// Weight dims (GGUF convention): `in_dim = shape[0]`, concat `out_dim =
-    /// shape[1]` sum = nqt + nkt + nkt.
+    /// Weight dims (GGUF convention): `in_dim = shape[0]`, `out_dim` per
+    /// projection = nqt/nkt (concat `out_dim = shape[1]` sum = nqt + nkt + nkt).
     pub in_dim: usize,
     pub nqt: usize,
     pub nkt: usize,
