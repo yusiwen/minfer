@@ -91,11 +91,20 @@ One TOML file describes one campaign or matrix. The shipped example is the nuc11
   `minfer --greedy --seed S -n N --n-ctx C <model> <prompt>`; observed prompt tokens are checked
   when `expected_prompt_tokens` is set, empty output fails, and all arms must produce the same
   output hash.
-- `[[nsys]]`: an `nsys` census case: `name`, `model`, `binary`, `pp`, `n_ctx`, optional `env`,
+- `[[nsys]]`: an `nsys` census case: `name`, `model`, `binary`, `n_ctx`, optional `env`,
   optional `families` regex overrides, and `expect` counts keyed by the built-in family names (or
-  `total_kernel_launches`). It profiles the `bench -p P -n 0 -r 1` invocation (the engine's warmup
-  plus one measured prefill), keeps the `.nsys-rep` plus raw `cuda_gpu_kern_sum` CSV, and compares the
-  census. Expected counts are assertions; no `expect` means report-only.
+  `total_kernel_launches`). `mode` defaults to `prefill` (`pp = P`, profiling `bench -p P -n 0 -r 1`,
+  the engine's warmup plus one measured prefill); `mode = "decode"` needs a positive `n` and profiles
+  `bench -p 0 -n N -r 1` (the same warmup + measured pass over `N` decode tokens — each pass also
+  runs the seed token, so with `MINFER_BENCH_WARMUP_MS=0` the census is `2 * (N + 1)` decode forwards;
+  without that env the engine's default 2 s warmup budget runs additional passes, so a decode census
+  must set it. `pp` must be omitted or 0).
+  Optional `graph_trace = "node"` adds `--cuda-graph-trace=node`: a decode run that executes a
+  captured CUDA Graph needs it, because the default graph-level trace only reports the un-graphed
+  warmup steps and not the kernels inside graph replay (prefill cases never reach graph capture and
+  keep the default). The case keeps the `.nsys-rep` plus raw `cuda_gpu_kern_sum` CSV and compares
+  the census; the summary records `graph_trace` and the exact `profile_command`. Expected counts
+  are assertions; no `expect` means report-only.
 
 A cell, identity case or nsys case can be selected with `--cell`, `--identity-case`,
 `--nsys-case`; `--only preflight,cells,identity,nsys` restricts sections. Selecting a case does not
