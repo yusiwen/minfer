@@ -301,8 +301,27 @@ def validate_config(cfg: dict[str, Any]) -> None:
             raise BenchError(f"{where} ({name}): unknown model {case.get('model')!r}")
         if not case.get("binary"):
             raise BenchError(f"{where} ({name}): binary label is required")
-        if case.get("pp") is not None and (not isinstance(case["pp"], int) or case["pp"] <= 0):
-            raise BenchError(f"{where} ({name}): pp must be a positive integer")
+        mode = str(case.get("mode", "prefill"))
+        if mode not in ("prefill", "decode"):
+            raise BenchError(f"{where} ({name}): mode must be prefill or decode")
+        if mode == "prefill":
+            if case.get("pp") is not None and (not isinstance(case["pp"], int) or case["pp"] <= 0):
+                raise BenchError(f"{where} ({name}): pp must be a positive integer")
+        else:
+            # A decode census profiles `bench -p 0 -n N -r 1`; a context prefill
+            # in the same invocation would mix prefill and decode launches into
+            # one count, so it is refused rather than silently ignored.
+            if case.get("pp") not in (None, 0):
+                raise BenchError(
+                    f"{where} ({name}): a decode nsys case profiles `bench -p 0 -n N`; "
+                    "pp must be 0 or omitted"
+                )
+            n = case.get("n")
+            if not isinstance(n, int) or n <= 0:
+                raise BenchError(f"{where} ({name}): decode nsys case needs a positive integer n")
+        graph_trace = str(case.get("graph_trace", "graph"))
+        if graph_trace not in ("graph", "node"):
+            raise BenchError(f"{where} ({name}): graph_trace must be graph or node")
         _as_str_map(case.get("env"), f"{where}.env")
         custom = _as_str_map(case.get("families"), f"{where}.families")
         for fname, rx in custom.items():
@@ -1225,18 +1244,37 @@ def run_nsys_cases(
     nsys_version = (ver["stdout"] + ver["stderr"]).strip().splitlines()[0] if (ver["stdout"] + ver["stderr"]).strip() else None
     for case in cases:
         name = str(case["name"])
-        pp = int(case.get("pp", 2048))
+        mode = str(case.get("mode", "prefill"))
+        graph_trace = str(case.get("graph_trace", "graph"))
+        if mode == "decode":
+            pp = 0
+            n = int(case["n"])
+            # `passes` below assumes the case env sets MINFER_BENCH_WARMUP_MS=0:
+            # the engine's default 2 s warmup budget runs additional passes, so
+            # only with warmup=0 is the census 2 * (N + 1) decode forwards. The
+            # summary records the env and the exact profile_command.
+            passes = "decode-only, 1 warmup + 1 measured pass"
+            app_tail = ["-p", "0", "-n", str(n), "-r", "1", "--n-ctx"]
+        else:
+            pp = int(case.get("pp", 2048))
+            n = 0
+            passes = "prefill-only, 1 warmup + 1 measured pass"
+            app_tail = ["-p", str(pp), "-n", "0", "-r", "1", "--n-ctx"]
         n_ctx = int(case.get("n_ctx", cfg.get("run", {}).get("n_ctx", 4096)))
         model_path = ctx["models"][case["model"]]["first_part"]
         bin_path = ctx["binaries"][case["binary"]]["path"]
         arm_env = _as_str_map(case.get("env"), f"nsys {name}.env")
         run_env = build_runtime_env(gpu, cuda_home, arm_env)
-        app = [bin_path, "bench", "-p", str(pp), "-n", "0", "-r", "1",
-               "--n-ctx", str(n_ctx), model_path]
+        app = [bin_path, "bench"] + app_tail + [str(n_ctx), model_path]
         stem = nsys_dir / safe_name(name)
         rep = Path(str(stem) + ".nsys-rep")
-        profile_cmd = [nsys_exe, "profile", "--force-overwrite", "true", "-t", "cuda",
-                       "-o", str(stem), "--"] + app
+        profile_cmd = [nsys_exe, "profile", "--force-overwrite", "true", "-t", "cuda"]
+        if graph_trace == "node":
+            # CUDA Graph replay hides the per-node kernels from the default
+            # graph-level trace; a decode launch census needs the node-level
+            # trace (the `bench` warmup/measured passes run graph replays).
+            profile_cmd.append("--cuda-graph-trace=node")
+        profile_cmd += ["-o", str(stem), "--"] + app
         prof_log = Path(str(stem) + ".log")
         prof_err = None
         profile_seconds = None
@@ -1285,12 +1323,16 @@ def run_nsys_cases(
             "profile": str(rep),
             "csv": str(csv_path),
             "log": str(prof_log.relative_to(outdir)),
-            "mode": "prefill-only, 1 warmup + 1 measured pass",
+            "mode": mode,
+            "passes": passes,
+            "graph_trace": graph_trace,
             "pp": pp,
+            "n": n,
             "n_ctx": n_ctx,
             "gpu": gpu,
             "env": arm_env,
             "command": app,
+            "profile_command": profile_cmd,
             "nsys_version": nsys_version,
             "profile_seconds": profile_seconds,
             "total_kernel_launches": summary["total_kernel_launches"],
@@ -1890,6 +1932,38 @@ def selftest() -> int:
           and split["families"]["quantize_q8_0_pad40"] == 2
           and split["total_kernel_launches"] == 120,
           repr(split["families"]))
+    # A decode nsys case profiles `bench -p 0 -n N -r 1`: it needs a positive
+    # `n`, refuses a context prefill in the same invocation, and keeps the
+    # prefill default for the existing schema.
+    nsys_base = {
+        "name": "selftest-nsys-decode",
+        "model": "qwen3-0.6b-q8_0",
+        "binary": "minfer_current",
+    }
+
+    def _nsys_cfg(case: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "run": {"name": "selftest"},
+            "models": {"qwen3-0.6b-q8_0": "x.gguf"},
+            "binaries": {"minfer_current": "x"},
+            "nsys": [case],
+        }
+
+    for label, case, want in [
+        ("nsys-decode-ok", {**nsys_base, "mode": "decode", "n": 2}, True),
+        ("nsys-decode-node-trace", {**nsys_base, "mode": "decode", "n": 2, "graph_trace": "node"}, True),
+        ("nsys-decode-needs-n", {**nsys_base, "mode": "decode"}, False),
+        ("nsys-decode-rejects-pp", {**nsys_base, "mode": "decode", "n": 2, "pp": 8}, False),
+        ("nsys-bad-mode", {**nsys_base, "mode": "turbo"}, False),
+        ("nsys-bad-graph-trace", {**nsys_base, "mode": "decode", "n": 2, "graph_trace": "edge"}, False),
+        ("nsys-prefill-default", {**nsys_base, "pp": 8}, True),
+    ]:
+        try:
+            validate_config(_nsys_cfg(case))
+            got = True
+        except BenchError:
+            got = False
+        check(label, got == want, f"got={got}")
     ident = parse_identity_output("Prompt: 134 tokens\nPrefill: 134 tokens in 0.1s\nhello\n---\nGenerated: 40 tokens in 0.1s\n")
     check("identity-parse", ident["prompt_tokens"] == 134 and ident["text"] == "hello\n---" and ident["sha256"], repr(ident))
     check("identity-empty", parse_identity_output("Prefill: x\n\nGenerated: y\n")["error"] is not None)
@@ -2047,6 +2121,15 @@ model = "qwen3-0.6b-q8_0"
 binary = "minfer_current"
 pp = 2048
 expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_swz_nw = 54, fa_prefill_kv = 56, gemm_f16_nt = 386 }}
+
+[[nsys]]
+name = "selftest-nsys-decode"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_current"
+mode = "decode"
+n = 2
+graph_trace = "node"
+expect = {{ gemm_f16_nt = 386, total_kernel_launches = 828 }}
 ''')
         cmd = [sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg_path), "--out", str(out),
                "--gpu", "GPU-selftest", "--no-gpu-probe", "--nsys", str(fakes["nsys"])]
@@ -2068,8 +2151,27 @@ expect = {{ quantize_q8_0_a_swz = 0, rms_norm_quant_swz_nw = 110, swiglu_quant_s
               repr(peak_cell))
         check("e2e-identity", bool(summary.get("identity") and summary["identity"][0]["identical"] is True
                                    and summary["identity"][0]["arms"][0]["prompt_tokens"] == 134), repr(summary.get("identity")))
-        check("e2e-nsys", bool(summary.get("nsys") and summary["nsys"][0]["expect_pass"] is True
-                               and summary["nsys"][0]["families"]["gemm_f16_nt"] == 386), repr(summary.get("nsys")))
+        nsys_items = summary.get("nsys", [])
+        check("e2e-nsys", bool(nsys_items and nsys_items[0]["expect_pass"] is True
+                               and nsys_items[0]["mode"] == "prefill"
+                               and nsys_items[0]["graph_trace"] == "graph"
+                               and "--cuda-graph-trace=node" not in nsys_items[0]["profile_command"]
+                               and nsys_items[0]["pp"] == 2048
+                               and nsys_items[0]["families"]["gemm_f16_nt"] == 386),
+              repr(nsys_items))
+        dec = nsys_items[1] if len(nsys_items) > 1 else {}
+        dec_cmd = dec.get("command", [])
+        check("e2e-nsys-decode", bool(
+            len(nsys_items) == 2
+            and dec.get("expect_pass") is True
+            and dec.get("mode") == "decode"
+            and dec.get("pp") == 0
+            and dec.get("n") == 2
+            and dec.get("graph_trace") == "node"
+            and "--cuda-graph-trace=node" in dec.get("profile_command", [])
+            and dec_cmd[1:9] == ["bench", "-p", "0", "-n", "2", "-r", "1", "--n-ctx"]
+            and dec_cmd[-1].endswith("qwen3-0.6b-q8_0.gguf")),
+            repr(dec))
         order_lines = [l for l in log.read_text().splitlines() if l.strip()] if log.exists() else []
         check("e2e-order", order_lines[:10] == ["llama", "default", "a_fuse0", "a_fuse1", "pre1005",
                                                 "pre1005", "a_fuse1", "a_fuse0", "default", "llama"], repr(order_lines[:12]))
