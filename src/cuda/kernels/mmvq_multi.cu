@@ -640,6 +640,201 @@ extern "C" void launch_q8_0_q8_mmvq_multi(
     minfer_launch_ok("launch:q8_0_q8_mmvq_multi", "q8_0_q8_mmvq_multi");
 }
 
+// === #1111: q5_0 decode MMVQ =============================================
+// Q5_0 block: 22 B = f16 d + u32 qh + 16 nibble bytes. Element j (0..15) is
+// byte j's low nibble + 16*((qh >> j) & 1) - 16; element j+16 is byte j's high
+// nibble + 16*((qh >> (j+16)) & 1) - 16. The 22-B row stride is only 2-aligned,
+// so d, qh and the payload use the q4_0 two-u16 loads (never a misaligned
+// u32). The qh high bit is folded into the dp4a byte as nibble | (bit << 4)
+// (0..31, no carry between bytes), and the -16 center is subtracted once per
+// block as 16*sx. A 4-bit qh field becomes four 0/1 bytes through
+// n * 0x00204081 & 0x01010101.
+__global__ void __launch_bounds__(256) q5_0_q8_mmvq(
+    const uint8_t* __restrict__ weights,
+    const uint8_t* __restrict__ acts8,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int row = blockIdx.x;
+    const int t = blockIdx.y;
+    const int nb = id >> 5;
+    const int row_stride = nb * 22;
+    const uint8_t* x8row = acts8 + (size_t)t * nb * Q8PB;
+
+    float acc = 0.0f;
+    for (int u = threadIdx.x; u < nb; u += 256) {
+        const uint8_t* blk = weights + (size_t)row * row_stride + (size_t)u * 22;
+        const float d4 = h2f(*reinterpret_cast<const uint16_t*>(blk));
+        const uint32_t qh =
+            (uint32_t)*reinterpret_cast<const uint16_t*>(blk + 2) |
+            ((uint32_t)*reinterpret_cast<const uint16_t*>(blk + 4) << 16);
+        const uint8_t* x8b = x8row + (size_t)u * Q8PB;
+        const float d8 = h2f(*reinterpret_cast<const uint16_t*>(x8b));
+        const uint32_t* xw = reinterpret_cast<const uint32_t*>(x8b + 4);
+        int dot = 0, sx = 0;
+        #pragma unroll
+        for (int v = 0; v < 4; v++) {
+            const uint32_t w =
+                (uint32_t)*reinterpret_cast<const uint16_t*>(blk + 6 + 4 * v) |
+                ((uint32_t)*reinterpret_cast<const uint16_t*>(blk + 6 + 4 * v + 2) << 16);
+            const uint32_t bit_lo =
+                (((qh >> (4 * v)) & 0xFu) * 0x00204081u) & 0x01010101u;
+            const uint32_t bit_hi =
+                (((qh >> (16 + 4 * v)) & 0xFu) * 0x00204081u) & 0x01010101u;
+            const uint32_t lo = (w & 0x0F0F0F0Fu) | (bit_lo << 4);
+            const uint32_t hi = ((w >> 4) & 0x0F0F0F0Fu) | (bit_hi << 4);
+            dot = __dp4a((int)lo, (int)xw[v], dot);
+            dot = __dp4a((int)hi, (int)xw[v + 4], dot);
+            sx = __dp4a(0x01010101, (int)xw[v], sx);
+            sx = __dp4a(0x01010101, (int)xw[v + 4], sx);
+        }
+        acc += d8 * d4 * (float)(dot - 16 * sx);
+    }
+    mmvq_block_reduce(acc, output, od, t);
+}
+
+__global__ void __launch_bounds__(256) q5_0_q8_mmvq_multi(
+    const uint8_t* __restrict__ weights,
+    const uint8_t* __restrict__ acts8,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int row = blockIdx.x;
+    const int nb = id >> 5;
+    const int row_stride = nb * 22;
+    const int ngrp = (nt + 7) >> 3;
+    for (int g = 0; g < ngrp; ++g) {
+        const int t0 = g << 3;
+        const int tmax = min(8, nt - t0);
+
+        float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        for (int u = threadIdx.x; u < nb; u += 256) {
+            const uint8_t* blk = weights + (size_t)row * row_stride + (size_t)u * 22;
+            const float d4 = h2f(*reinterpret_cast<const uint16_t*>(blk));
+            const uint32_t qh =
+                (uint32_t)*reinterpret_cast<const uint16_t*>(blk + 2) |
+                ((uint32_t)*reinterpret_cast<const uint16_t*>(blk + 4) << 16);
+            #pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                if (t < tmax) {
+                    const uint8_t* x8b =
+                        acts8 + ((size_t)(t0 + t) * nb + (size_t)u) * Q8PB;
+                    const float d8 = h2f(*reinterpret_cast<const uint16_t*>(x8b));
+                    const uint32_t* xw = reinterpret_cast<const uint32_t*>(x8b + 4);
+                    int dot = 0, sx = 0;
+                    #pragma unroll
+                    for (int v = 0; v < 4; v++) {
+                        const uint32_t w =
+                            (uint32_t)*reinterpret_cast<const uint16_t*>(
+                                blk + 6 + 4 * v) |
+                            ((uint32_t)*reinterpret_cast<const uint16_t*>(
+                                blk + 6 + 4 * v + 2) << 16);
+                        const uint32_t bit_lo =
+                            (((qh >> (4 * v)) & 0xFu) * 0x00204081u) & 0x01010101u;
+                        const uint32_t bit_hi =
+                            (((qh >> (16 + 4 * v)) & 0xFu) * 0x00204081u) &
+                            0x01010101u;
+                        const uint32_t lo = (w & 0x0F0F0F0Fu) | (bit_lo << 4);
+                        const uint32_t hi = ((w >> 4) & 0x0F0F0F0Fu) | (bit_hi << 4);
+                        dot = __dp4a((int)lo, (int)xw[v], dot);
+                        dot = __dp4a((int)hi, (int)xw[v + 4], dot);
+                        sx = __dp4a(0x01010101, (int)xw[v], sx);
+                        sx = __dp4a(0x01010101, (int)xw[v + 4], sx);
+                    }
+                    acc[t] += d8 * d4 * (float)(dot - 16 * sx);
+                }
+            }
+        }
+        mmvq_block_reduce_multi(acc, output, od, tmax, t0);
+    }
+}
+
+// #1111: small/medium-id Q5_0 geometry (id <= 1024, nb <= 32): one warp per
+// output row, eight rows per block. The one-row-per-block kernel has only
+// nb = id/32 active lanes (28 of 256 at the 0.5B hidden 896, 32 at the 0.6B
+// hidden 1024) and pays the block reduction on mostly idle warps. Here each
+// lane owns the u = lane block of its row, every warp is active, and the
+// reduction is warp-only (same shuffle tree as `mmvq_block_reduce`'s warp
+// part, no shared-memory round trip). `nb <= 32` is the dispatch gate, so the
+// loop executes once; the body is the nt == 1 kernel's per-block math.
+__global__ void __launch_bounds__(256) q5_0_q8_mmvq_r8(
+    const uint8_t* __restrict__ weights,
+    const uint8_t* __restrict__ acts8,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int row = (int)blockIdx.x * 8 + (int)(threadIdx.x >> 5);
+    if (row >= od) return;
+    const int lane = (int)(threadIdx.x & 31);
+    const int t = (int)blockIdx.y;
+    const int nb = id >> 5;
+    const int row_stride = nb * 22;
+    const uint8_t* x8row = acts8 + (size_t)t * nb * Q8PB;
+
+    float acc = 0.0f;
+    for (int u = lane; u < nb; u += 32) {
+        const uint8_t* blk = weights + (size_t)row * row_stride + (size_t)u * 22;
+        const float d4 = h2f(*reinterpret_cast<const uint16_t*>(blk));
+        const uint32_t qh =
+            (uint32_t)*reinterpret_cast<const uint16_t*>(blk + 2) |
+            ((uint32_t)*reinterpret_cast<const uint16_t*>(blk + 4) << 16);
+        const uint8_t* x8b = x8row + (size_t)u * Q8PB;
+        const float d8 = h2f(*reinterpret_cast<const uint16_t*>(x8b));
+        const uint32_t* xw = reinterpret_cast<const uint32_t*>(x8b + 4);
+        int dot = 0, sx = 0;
+        #pragma unroll
+        for (int v = 0; v < 4; v++) {
+            const uint32_t w =
+                (uint32_t)*reinterpret_cast<const uint16_t*>(blk + 6 + 4 * v) |
+                ((uint32_t)*reinterpret_cast<const uint16_t*>(blk + 6 + 4 * v + 2) << 16);
+            const uint32_t bit_lo =
+                (((qh >> (4 * v)) & 0xFu) * 0x00204081u) & 0x01010101u;
+            const uint32_t bit_hi =
+                (((qh >> (16 + 4 * v)) & 0xFu) * 0x00204081u) & 0x01010101u;
+            const uint32_t lo = (w & 0x0F0F0F0Fu) | (bit_lo << 4);
+            const uint32_t hi = ((w >> 4) & 0x0F0F0F0Fu) | (bit_hi << 4);
+            dot = __dp4a((int)lo, (int)xw[v], dot);
+            dot = __dp4a((int)hi, (int)xw[v + 4], dot);
+            sx = __dp4a(0x01010101, (int)xw[v], sx);
+            sx = __dp4a(0x01010101, (int)xw[v + 4], sx);
+        }
+        acc += d8 * d4 * (float)(dot - 16 * sx);
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) acc += __shfl_xor_sync(0xFFFFFFFF, acc, off);
+    if (lane == 0) output[(size_t)t * od + row] = acc;
+}
+
+extern "C" void launch_q5_0_q8_mmvq(
+    const uint8_t* weights, const uint8_t* acts8, float* output,
+    int od, int id, int nt, cudaStream_t stream
+) {
+    dim3 grid(od, nt);
+    minfer_launch_prelude("launch:q5_0_q8_mmvq", "q5_0_q8_mmvq");
+    q5_0_q8_mmvq<<<grid, minfer_launch_block("launch:q5_0_q8_mmvq", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
+    minfer_launch_ok("launch:q5_0_q8_mmvq", "q5_0_q8_mmvq");
+}
+
+extern "C" void launch_q5_0_q8_mmvq_r8(
+    const uint8_t* weights, const uint8_t* acts8, float* output,
+    int od, int id, int nt, cudaStream_t stream
+) {
+    dim3 grid((od + 7) / 8, nt);
+    minfer_launch_prelude("launch:q5_0_q8_mmvq_r8", "q5_0_q8_mmvq_r8");
+    q5_0_q8_mmvq_r8<<<grid, minfer_launch_block("launch:q5_0_q8_mmvq_r8", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
+    minfer_launch_ok("launch:q5_0_q8_mmvq_r8", "q5_0_q8_mmvq_r8");
+}
+
+extern "C" void launch_q5_0_q8_mmvq_multi(
+    const uint8_t* weights, const uint8_t* acts8, float* output,
+    int od, int id, int nt, cudaStream_t stream
+) {
+    dim3 grid(od, 1);
+    minfer_launch_prelude("launch:q5_0_q8_mmvq_multi", "q5_0_q8_mmvq_multi");
+    q5_0_q8_mmvq_multi<<<grid, minfer_launch_block("launch:q5_0_q8_mmvq_multi", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
+    minfer_launch_ok("launch:q5_0_q8_mmvq_multi", "q5_0_q8_mmvq_multi");
+}
+
 // === doc 104: q8_0 p32 split-plane decode MMVQ ============================
 // Doc 103's raw-34B kernel costs ~2x the L1TEX wavefront work per weight
 // byte of the q4_0 kernel (16 two-byte loads per block at a 34-byte lane

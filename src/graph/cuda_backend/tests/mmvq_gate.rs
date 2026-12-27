@@ -206,6 +206,54 @@ fn gen_q80(od: usize, id: usize, seed: u64) -> Vec<u8> {
     w
 }
 
+/// Q5_0 raw blocks: 22 B = f16 d + u32 qh + 16 nibble bytes. The qh high-bit
+/// layout matches the kernel/CPU decoder: bit j ↔ low-nibble element j, bit
+/// j+16 ↔ high-nibble element j+16 (value 0..31).
+pub(super) fn gen_q5_0(od: usize, id: usize, seed: u64) -> Vec<u8> {
+    let nb = id / 32;
+    let mut w = Vec::with_capacity(od * nb * 22);
+    let mut s = seed;
+    for r in 0..od {
+        for b in 0..nb {
+            let d = 0.02f32 + 0.003 * ((r * 5 + b) % 7) as f32;
+            w.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            let mut qh = 0u32;
+            let mut qs = [0u8; 16];
+            for j in 0..16 {
+                let u_lo = (next_u64(&mut s) >> 32) as u32 % 32;
+                let u_hi = (next_u64(&mut s) >> 32) as u32 % 32;
+                qs[j] = ((u_lo & 0xF) | ((u_hi & 0xF) << 4)) as u8;
+                qh |= ((u_lo >> 4) & 1) << j;
+                qh |= ((u_hi >> 4) & 1) << (j + 16);
+            }
+            w.extend_from_slice(&qh.to_le_bytes());
+            w.extend_from_slice(&qs);
+        }
+    }
+    w
+}
+
+/// Independent Q5_0 dequant: d * (nibble + 16*high_bit - 16).
+pub(super) fn dequant_q5_0(wb: &[u8], od: usize, id: usize) -> Vec<f32> {
+    let nb = id / 32;
+    let mut out = vec![0f32; od * id];
+    for r in 0..od {
+        for b in 0..nb {
+            let off = (r * nb + b) * 22;
+            let d = f16_at(&wb[off..]);
+            let qh = u32::from_le_bytes([wb[off + 2], wb[off + 3], wb[off + 4], wb[off + 5]]);
+            let qs = &wb[off + 6..off + 22];
+            for j in 0..16 {
+                let lo = (qs[j] & 0xF) as f32 + 16.0 * ((qh >> j) & 1) as f32 - 16.0;
+                let hi = (qs[j] >> 4) as f32 + 16.0 * ((qh >> (j + 16)) & 1) as f32 - 16.0;
+                out[r * id + b * 32 + j] = d * lo;
+                out[r * id + b * 32 + 16 + j] = d * hi;
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn gen_q4k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     let nbe = id.div_ceil(256);
     let mut w = Vec::new();
@@ -257,7 +305,7 @@ pub(super) fn gen_q6k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     w
 }
 
-fn dot_ref(wd: &[f32], acts: &[f32], od: usize, id: usize) -> Vec<f32> {
+pub(super) fn dot_ref(wd: &[f32], acts: &[f32], od: usize, id: usize) -> Vec<f32> {
     let mut out = vec![0f32; od];
     for r in 0..od {
         let mut acc = 0f64;
@@ -321,7 +369,7 @@ pub(super) fn rel_errors(got: &[f32], wf: &[f32], wq: &[f32]) -> (f64, f64, f64)
 }
 
 /// A shape below the floor runs the f32-activation kernel.
-fn assert_f32_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
+pub(super) fn assert_f32_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
     let (ef, eq, sep) = rel_errors(got, wf, wq);
     println!("[gate] {name}: arm=f32 err_f32={ef:.3e} err_q8={eq:.3e} separation={sep:.3e}");
     assert!(
@@ -339,7 +387,7 @@ fn assert_f32_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
 }
 
 /// A shape above the floor runs the MMVQ arm (q8 activations + dp4a).
-fn assert_mmvq_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
+pub(super) fn assert_mmvq_arm(name: &str, got: &[f32], wf: &[f32], wq: &[f32]) {
     let (ef, eq, sep) = rel_errors(got, wf, wq);
     println!("[gate] {name}: arm=mmvq err_f32={ef:.3e} err_q8={eq:.3e} separation={sep:.3e}");
     assert!(
@@ -374,6 +422,9 @@ fn cuda_decode_mmvq_shape_gates() {
     // values themselves from drifting silently. Q4_K's floor is pinned by
     // `device_tier::tests::resolves_exact_rows`.
     assert_eq!(crate::cuda::CudaState::Q80_DECODE_MIN_ID, 256);
+    assert_eq!(crate::cuda::CudaState::Q50_DECODE_MIN_ID, 256);
+    assert_eq!(crate::cuda::CudaState::Q50_R8_MAX_ID, 1024);
+    assert_eq!(crate::cuda::CudaState::Q50_MULTI_DECODE_MIN_ID, 2048);
     assert_eq!(crate::cuda::CudaState::Q5K_DECODE_MIN_ODID, 100_000);
     assert_eq!(crate::cuda::CudaState::Q6K_DECODE_MIN_ODID, 100_000);
 
@@ -414,6 +465,91 @@ fn cuda_decode_mmvq_shape_gates() {
             wq.extend(dot_ref(&wd, &q8_ref(x), od, id));
         }
         assert_f32_arm("q8_0 nt=3 id=1024 (nt 2–8 floor unchanged)", &got, &wf, &wq);
+    }
+
+    // ── Q5_0: nt == 1 id floor (256); nt 2–8 multi floor (2048) ────────
+    {
+        let id_above = crate::cuda::CudaState::Q50_DECODE_MIN_ID;
+        let id_below = id_above - 128;
+        let od = 64usize;
+        for (tag, id, mmvq) in [("below", id_below, false), ("above", id_above, true)] {
+            let name = format!("gate_q50_{tag}");
+            let wb = gen_q5_0(od, id, 0x5011 + id as u64);
+            let xs = gen_xs(id, 0xA5 + id as u64);
+            let got = graph_mmvq(&mut cb, &name, TensorType::Q5_0, &wb, od, id, 1, false, &xs);
+            let wd = dequant_q5_0(&wb, od, id);
+            let wf = dot_ref(&wd, &xs, od, id);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od, id);
+            let label = format!("q5_0 nt=1 id={id} (floor {id_above})");
+            if mmvq {
+                assert_mmvq_arm(&label, &got, &wf, &wq);
+            } else {
+                assert_f32_arm(&label, &got, &wf, &wq);
+            }
+        }
+
+        // A real 0.5B Q5_0 shape above the floor (attn_k / attn_q class).
+        {
+            let (od, id) = (128usize, 896usize);
+            let name = "gate_q50_real_attn_k";
+            let wb = gen_q5_0(od, id, 0x5012);
+            let xs = gen_xs(id, 0xA6);
+            let got = graph_mmvq(&mut cb, name, TensorType::Q5_0, &wb, od, id, 1, false, &xs);
+            let wd = dequant_q5_0(&wb, od, id);
+            let wf = dot_ref(&wd, &xs, od, id);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od, id);
+            assert_mmvq_arm("q5_0 nt=1 od=128 id=896 (0.5B shape)", &got, &wf, &wq);
+        }
+        // The r8 upper edge: id 1024 is the 0.6B hidden width (nb = 32, all
+        // 32 lanes of each warp active).
+        {
+            let (od, id) = (128usize, 1024usize);
+            let name = "gate_q50_r8_edge_1024";
+            let wb = gen_q5_0(od, id, 0x5013);
+            let xs = gen_xs(id, 0xA7);
+            let got = graph_mmvq(&mut cb, name, TensorType::Q5_0, &wb, od, id, 1, false, &xs);
+            let wd = dequant_q5_0(&wb, od, id);
+            let wf = dot_ref(&wd, &xs, od, id);
+            let wq = dot_ref(&wd, &q8_ref(&xs), od, id);
+            assert_mmvq_arm("q5_0 nt=1 od=128 id=1024 (r8 edge)", &got, &wf, &wq);
+        }
+
+        // nt 2–8 mirrors Q8_0's 2048 floor: id 1024 stays f32; id 2048 takes
+        // the bitwise-consistent multi-token MMVQ arm.
+        for (tag, id, nt, mmvq) in [
+            ("below", 1024usize, 3usize, false),
+            ("above", 2048usize, 3usize, true),
+        ] {
+            let od = 32usize;
+            let name = format!("gate_q50_nt3_{tag}");
+            let wb = gen_q5_0(od, id, 0x5021 + id as u64);
+            let xs = gen_xs(id * nt, 0xB3 + id as u64);
+            let got = graph_mmvq(
+                &mut cb,
+                &name,
+                TensorType::Q5_0,
+                &wb,
+                od,
+                id,
+                nt,
+                false,
+                &xs,
+            );
+            let wd = dequant_q5_0(&wb, od, id);
+            let mut wf = Vec::with_capacity(od * nt);
+            let mut wq = Vec::with_capacity(od * nt);
+            for t in 0..nt {
+                let x = &xs[t * id..(t + 1) * id];
+                wf.extend(dot_ref(&wd, x, od, id));
+                wq.extend(dot_ref(&wd, &q8_ref(x), od, id));
+            }
+            let label = format!("q5_0 nt=3 id={id} (multi floor {})", 2048);
+            if mmvq {
+                assert_mmvq_arm(&label, &got, &wf, &wq);
+            } else {
+                assert_f32_arm(&label, &got, &wf, &wq);
+            }
+        }
     }
 
     // ── Q4_K: nt == 1 id floor (device-tier aware: 256 GB10 / 2048 A2000) ──

@@ -72,6 +72,35 @@ extern "C" {
         nt: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1111: q5_0 decode MMVQ (raw 22-B block; qh high bit folded into dp4a).
+    pub(crate) fn launch_q5_0_q8_mmvq(
+        weights: *const u8,
+        acts8: *const u8,
+        output: *mut f32,
+        od: i32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+    );
+    pub(crate) fn launch_q5_0_q8_mmvq_multi(
+        weights: *const u8,
+        acts8: *const u8,
+        output: *mut f32,
+        od: i32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+    );
+    // #1111: small-id Q5_0 MMVQ (one warp per row, 8 rows/block; id <= 1024).
+    pub(crate) fn launch_q5_0_q8_mmvq_r8(
+        weights: *const u8,
+        acts8: *const u8,
+        output: *mut f32,
+        od: i32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+    );
     // doc 104: q8_0 p32 split-plane variants (payload plane + dense d plane)
     pub(crate) fn launch_q8_0_p32_q8_mmvq(
         plane_p: *const u8,
@@ -313,6 +342,90 @@ impl CudaState {
         let stream = self.stream();
         unsafe {
             launch_q8_0_q8_mmvq_multi(
+                wptr as *const u8,
+                q8 as *const u8,
+                out as *mut f32,
+                od as i32,
+                id as i32,
+                nt as i32,
+                stream,
+            );
+        }
+    }
+
+    /// #1111: decode (nt == 1) q5_0 matmul via the MMVQ structure — q8_0
+    /// activations (the shared pad40 plane), one row per 256-thread block,
+    /// 32-element units round-robin across lanes. `q5_0_q8_mmvq` folds the
+    /// 5th qh bit into the dp4a byte and subtracts the 16-centering once per
+    /// block, streaming the raw 22-B blocks with 2-byte-half loads (no plane).
+    pub fn q5_0_decode_mmvq(
+        &self,
+        wptr: *mut std::ffi::c_void,
+        x: *mut std::ffi::c_void,
+        out: *mut std::ffi::c_void,
+        od: usize,
+        id: usize,
+        nt: usize,
+    ) {
+        let q8 = self.decode_quantize_native(x as *const f32, id, nt);
+        let stream = self.stream();
+        unsafe {
+            launch_q5_0_q8_mmvq(
+                wptr as *const u8,
+                q8 as *const u8,
+                out as *mut f32,
+                od as i32,
+                id as i32,
+                nt as i32,
+                stream,
+            );
+        }
+    }
+
+    /// #1111: multi-token (nt in [2, 8]) q5_0 MMVQ — the same in-block token
+    /// loop as the q4_0 multi variant; per-token arithmetic and reduction are
+    /// bitwise-consistent with the nt == 1 kernel.
+    pub fn q5_0_decode_mmvq_multi(
+        &self,
+        wptr: *mut std::ffi::c_void,
+        x: *mut std::ffi::c_void,
+        out: *mut std::ffi::c_void,
+        od: usize,
+        id: usize,
+        nt: usize,
+    ) {
+        let q8 = self.decode_quantize_native(x as *const f32, id, nt);
+        let stream = self.stream();
+        unsafe {
+            launch_q5_0_q8_mmvq_multi(
+                wptr as *const u8,
+                q8 as *const u8,
+                out as *mut f32,
+                od as i32,
+                id as i32,
+                nt as i32,
+                stream,
+            );
+        }
+    }
+
+    /// #1111: small-id (id <= 1024, nb <= 32) Q5_0 decode — one warp per row,
+    /// eight rows per 256-thread block. At the 0.5B hidden 896 the one-row
+    /// geometry had only 28 active lanes per block; this maps each row onto
+    /// its own warp (28/32 active lanes, 8 rows/block) and reduces warp-only.
+    pub fn q5_0_decode_mmvq_r8(
+        &self,
+        wptr: *mut std::ffi::c_void,
+        x: *mut std::ffi::c_void,
+        out: *mut std::ffi::c_void,
+        od: usize,
+        id: usize,
+        nt: usize,
+    ) {
+        let q8 = self.decode_quantize_native(x as *const f32, id, nt);
+        let stream = self.stream();
+        unsafe {
+            launch_q5_0_q8_mmvq_r8(
                 wptr as *const u8,
                 q8 as *const u8,
                 out as *mut f32,
