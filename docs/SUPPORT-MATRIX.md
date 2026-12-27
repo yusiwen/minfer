@@ -133,7 +133,8 @@ opt-in, 91.00 MiB / 1.292 GiB after the #1031 skip)**, and
 phase 2; whole 256-k rows, coalesced raw k-tile staging, Q5_1 compact sds for
 two blocks/SM, mode-1/mode-2 producer fusion and skip-write)**. The
 f32-activation kernels cover every type, and decode (nt==1) uses the dp4a MMVQ
-kernels (Q4_K/Q5_K/Q6_K with shape gates). Q5_K/legacy require `id % 32 == 0`
+kernels (Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K with shape gates; Q5_0 is the raw-22B
+path since #1111, no plane). Q5_K/legacy require `id % 32 == 0`
 for the generic/MMVQ path. Legacy raw-NB and the Q8_0 panel now accept any whole
 32-value block K (`id % 32 == 0`) with zero-padded tail k-tiles (#1068, record
 194), so Qwen2.5-0.5B's hidden 896 uses the fast paths (GB10 Q4_0 0.9834×,

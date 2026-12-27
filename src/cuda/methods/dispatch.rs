@@ -165,7 +165,20 @@ impl CudaState {
     //
     // nt 2–8 and nt >= 9 paths are unchanged; Q4_0's nt == 1 gate (doc 103)
     // is not part of this change.
+    //
+    // #1111: Q5_0 joins the decode MMVQ family (raw 22-B blocks, no plane).
+    // The nt == 1 floor is `id >= 256` (with `id % 32 == 0`): 0.5B Q4_K_M's
+    // Q5_0 matmuls are id 896 and Qwen3-0.6B Q5_0's are id 1024; tiny
+    // synthetic shapes keep the exact f32 path. The nt 2–8 `_multi` floor
+    // mirrors Q8_0's 2048 so existing multi-vs-single bitwise tests keep both
+    // arms on the same kernel family; `MINFER_NO_Q50_MMVQ=1` is the opt-out.
     pub(crate) const Q80_DECODE_MIN_ID: usize = 256;
+    pub(crate) const Q50_DECODE_MIN_ID: usize = 256;
+    /// #1111: at or below this id (nb <= 32) Q5_0 uses the one-warp-per-row
+    /// `_r8` kernel; above it the one-row-per-block kernel (bitwise-compatible
+    /// with the multi-token path at the 2048 floor).
+    pub(crate) const Q50_R8_MAX_ID: usize = 1024;
+    pub(crate) const Q50_MULTI_DECODE_MIN_ID: usize = 2048;
     pub(crate) const Q5K_DECODE_MIN_ODID: usize = 100_000;
     pub(crate) const Q6K_DECODE_MIN_ODID: usize = 100_000;
 
@@ -397,8 +410,33 @@ impl CudaState {
                     launch!(launch_q4_k_f32_matmul)
                 }
             }
+            TensorType::Q5_0 => {
+                // #1111: Q5_0 decode joins the MMVQ family; prefill (nt >= 9)
+                // is claimed by the prefill GEMM branch above and is untouched.
+                if nt == 1
+                    && id >= Self::Q50_DECODE_MIN_ID
+                    && id % 32 == 0
+                    && !Self::no_q50_mmvq()
+                {
+                    if id <= Self::Q50_R8_MAX_ID {
+                        self.q5_0_decode_mmvq_r8(wptr, x, out, od, id, nt);
+                    } else {
+                        self.q5_0_decode_mmvq(wptr, x, out, od, id, nt);
+                    }
+                    Ok(())
+                } else if nt >= 2
+                    && nt <= 8
+                    && id >= Self::Q50_MULTI_DECODE_MIN_ID
+                    && id % 32 == 0
+                    && !Self::no_q50_mmvq()
+                {
+                    self.q5_0_decode_mmvq_multi(wptr, x, out, od, id, nt);
+                    Ok(())
+                } else {
+                    launch!(launch_q5_0_f32_matmul)
+                }
+            }
             TensorType::Q5_1 => launch!(launch_q5_1_f32_matmul),
-            TensorType::Q5_0 => launch!(launch_q5_0_f32_matmul),
             TensorType::Q5_K => {
                 // 8f: partial tail super-blocks are masked at 32-element
                 // granularity inside the kernel — finer tails unsupported.

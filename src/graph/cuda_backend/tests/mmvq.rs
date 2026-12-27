@@ -676,3 +676,255 @@ fn cuda_q5k_decode_mmvq_parity() {
         }
     }
 }
+
+/// #1111: Q5_0 decode MMVQ parity at the real 0.5B shapes (attn_k/attn_q/ffn
+/// gate-up), the f32-vs-MMVQ tolerance class (q8 activation rounding), and
+/// bitwise consistency between the nt == 1 and nt 2–8 multi kernels.
+#[test]
+fn cuda_q5_0_decode_mmvq_parity() {
+    use super::mmvq_gate::{
+        assert_mmvq_arm, dequant_q5_0, dot_ref, gen_q5_0, gen_xs, graph_mmvq, q8_ref,
+    };
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = crate::cuda::CudaState::model_load_guard();
+
+    for (si, (od, id)) in [(128usize, 896usize), (896, 896), (4864, 896)]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("q50par{si}");
+        let wb = gen_q5_0(od, id, 0x5010 + si as u64);
+        let xs = gen_xs(id, 0xA510 + si as u64);
+        let got = graph_mmvq(&mut cb, &name, TensorType::Q5_0, &wb, od, id, 1, false, &xs);
+        let wd = dequant_q5_0(&wb, od, id);
+        let wf = dot_ref(&wd, &xs, od, id);
+        let wq = dot_ref(&wd, &q8_ref(&xs), od, id);
+        assert_mmvq_arm(
+            &format!("q5_0 nt=1 od={od} id={id} (0.5B Q5_0 shape)"),
+            &got,
+            &wf,
+            &wq,
+        );
+    }
+
+    // f32 arm vs MMVQ arm at a real shape: q8 activation rounding is the
+    // tolerance class; the argmax divergence is reported (the named class is
+    // the real-model gate below).
+    {
+        let (od, id) = (896usize, 896usize);
+        let wb = gen_q5_0(od, id, 0x5099);
+        let xs = gen_xs(id, 0xA599);
+        let got_mm = graph_mmvq(
+            &mut cb,
+            "q50arm_mm",
+            TensorType::Q5_0,
+            &wb,
+            od,
+            id,
+            1,
+            false,
+            &xs,
+        );
+        let mut cfg = crate::config::get().clone();
+        cfg.no_q50_mmvq = true;
+        let got_f32 = crate::config::with_config(cfg, || {
+            graph_mmvq(
+                &mut cb,
+                "q50arm_f32",
+                TensorType::Q5_0,
+                &wb,
+                od,
+                id,
+                1,
+                false,
+                &xs,
+            )
+        });
+        let scale = got_f32.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
+        let max_abs = got_mm
+            .iter()
+            .zip(&got_f32)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        let arg = |v: &[f32]| -> usize {
+            v.iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(i, _)| i)
+                .unwrap_or(0)
+        };
+        eprintln!(
+            "[q5_0 f32-vs-mmvq] od={od} id={id}: max|Δ|={max_abs:.4} row_scale={scale:.4} \
+             rel={:.4} argmax mm={} f32={}",
+            max_abs / scale,
+            arg(&got_mm),
+            arg(&got_f32)
+        );
+        assert!(
+            max_abs <= scale * 0.05,
+            "q5_0 f32-vs-mmvq drift {max_abs} exceeds 5% of row scale {scale}"
+        );
+    }
+
+    // nt == 1 (single) and nt == 3 (multi) must be bitwise identical per
+    // token at id 2048 (both above the Q5_0 multi floor).
+    {
+        let (od, id, nt) = (64usize, 2048usize, 3usize);
+        let wb = gen_q5_0(od, id, 0x50A0);
+        // The same activation row in every token, so a single-token run is
+        // the bitwise reference for every token of the multi-token run.
+        let x1 = gen_xs(id, 0xA5A0);
+        let xs: Vec<f32> = (0..nt).flat_map(|_| x1.iter().copied()).collect();
+        let got1 = graph_mmvq(
+            &mut cb,
+            "q50bit1",
+            TensorType::Q5_0,
+            &wb,
+            od,
+            id,
+            1,
+            false,
+            &x1,
+        );
+        let got3 = graph_mmvq(
+            &mut cb,
+            "q50bit3",
+            TensorType::Q5_0,
+            &wb,
+            od,
+            id,
+            nt,
+            false,
+            &xs,
+        );
+        for t in 0..nt {
+            for r in 0..od {
+                assert_eq!(
+                    got1[r].to_bits(),
+                    got3[t * od + r].to_bits(),
+                    "q5_0 nt=1 vs nt=3 bit mismatch at token {t} row {r}"
+                );
+            }
+        }
+    }
+}
+
+/// #1111: real-model tolerance gate on the cached Qwen2.5-0.5B Q4_K_M
+/// (Q5_0/Q8_0/Q6_K). The prefill path is untouched; the decode steps differ
+/// only by the q8 activation rounding. Reports max |Δlogit|, relative drift,
+/// and greedy agreement; the first token (from the unchanged prefill) must
+/// agree, and the named logit tolerance is 1.0 — the same `MAX_ABS` class the
+/// qwen2 real-model gates name; the exact matmul parity is the unit gate above.
+#[test]
+fn cuda_q5_0_decode_mmvq_real_model_tolerance() {
+    use crate::models::qwen2::graph::Qwen2Graph;
+    use crate::models::qwen2::Qwen2Model;
+
+    crate::cuda::CudaState::init();
+    if crate::cuda::CudaState::get().is_none() {
+        eprintln!("skipping: no CUDA device");
+        return;
+    }
+    let mut p = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    p.push(
+        ".cache/minfer/models/hf/Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    );
+    if !p.exists() {
+        eprintln!("skipping: qwen2.5-0.5b q4_k_m not cached");
+        return;
+    }
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let gguf = crate::gguf::load_gguf_model(&p).expect("parse GGUF");
+    let model = crate::models::load_model(&gguf).expect("load model");
+    let q2: &Qwen2Model = model
+        .as_any()
+        .downcast_ref::<Qwen2Model>()
+        .expect("Qwen2Model");
+    let tok = crate::tokenizer::Tokenizer::load(&gguf.parts[0].ctx).expect("tokenizer load");
+    let ids = tok.encode("The capital of France is");
+    let nt = ids.len();
+    let n_ctx = 4096usize;
+    let steps = 16usize;
+
+    fn argmax(v: &[f32]) -> u32 {
+        v.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i as u32)
+            .unwrap_or(0)
+    }
+
+    fn generate(
+        q2: &Qwen2Model,
+        ids: &[u32],
+        n_ctx: usize,
+        steps: usize,
+    ) -> (Vec<u32>, Vec<Vec<f32>>) {
+        let mut cache = GraphCache::new();
+        let positions: Vec<usize> = (0..ids.len()).collect();
+        let mut logits = Qwen2Graph::forward_cached(q2, ids, &positions, 1, n_ctx, &mut cache);
+        let mut toks = Vec::with_capacity(steps);
+        let mut rows = Vec::with_capacity(steps);
+        for step in 0..steps {
+            rows.push(logits.clone());
+            let next = argmax(&logits);
+            toks.push(next);
+            if step + 1 < steps {
+                logits = Qwen2Graph::forward_cached(
+                    q2,
+                    &[next],
+                    &[ids.len() + step],
+                    1,
+                    n_ctx,
+                    &mut cache,
+                );
+            }
+        }
+        (toks, rows)
+    }
+
+    let (toks_mm, rows_mm) = generate(q2, &ids, n_ctx, steps);
+    let mut cfg = crate::config::get().clone();
+    cfg.no_q50_mmvq = true;
+    let (toks_f32, rows_f32) = crate::config::with_config(cfg, || generate(q2, &ids, n_ctx, steps));
+    assert_eq!(toks_mm.len(), steps);
+    assert_eq!(rows_mm.len(), rows_f32.len());
+    let mut worst = 0f32;
+    let mut worst_step = 0usize;
+    let mut scale = 1e-9f32;
+    for (i, (a, b)) in rows_mm.iter().zip(&rows_f32).enumerate() {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            scale = scale.max(x.abs());
+            let d = (x - y).abs();
+            if d > worst {
+                worst = d;
+                worst_step = i;
+            }
+        }
+    }
+    let agree = toks_mm
+        .iter()
+        .zip(&toks_f32)
+        .filter(|(a, b)| a == b)
+        .count();
+    eprintln!(
+        "[q5_0 real 0.5B] nt={nt} steps={steps} max|Δlogit|={worst:.4} at step {worst_step} \
+         max|logit|={scale:.4} greedy_agree={agree}/{steps} mm={toks_mm:?} f32={toks_f32:?}"
+    );
+    assert_eq!(
+        toks_mm[0], toks_f32[0],
+        "first token comes from the unchanged prefill and must agree"
+    );
+    assert!(
+        worst <= 1.0,
+        "q5_0 real-model logit drift {worst} exceeds the named q8 class 1.0"
+    );
+    assert!(
+        agree + 2 >= steps,
+        "q5_0 real-model greedy agreement {agree}/{steps} fell below steps-2"
+    );
+}

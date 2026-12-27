@@ -1282,7 +1282,8 @@ fn cuda_q5_0_realshape_isolation() {
         cb.write_host(xb, &xs).unwrap();
         let out = cb.alloc_buffer(od * nt);
 
-        // 2. legacy f32-activation kernel (also the decode kernel)
+        // 2. legacy f32-activation kernel (nt=30 prefill; the nt=1 decode
+        // dispatch is step 5, which now takes the Q5_0 MMVQ arm at id 896)
         step!(format!("legacy f32 matmul od={od} id={id} nt={nt}"), {
             cb.state
                 .matmul_f32_ptr(
@@ -1331,7 +1332,8 @@ fn cuda_q5_0_realshape_isolation() {
                 .unwrap();
         });
 
-        // 5. decode nt==1 through the top dispatch (routing check)
+        // 5. decode nt==1 through the top dispatch (routing check; Q5_0
+        // MMVQ since #1111 at these id 896 shapes)
         let x1 = cb.alloc_buffer(id);
         cb.write_host(x1, &xs[..id]).unwrap();
         let o1 = cb.alloc_buffer(od);

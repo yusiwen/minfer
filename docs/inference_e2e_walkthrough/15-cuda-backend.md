@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `b4abcb7ce5e253f894ba4de70f8a59632a548b4d` (2026-12-27).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `d065ff3dff59ad4da1c76cac48672f106fe64096` (2026-12-27).
 
 ## 1. Background — where this stage sits
 
@@ -76,8 +76,8 @@ recorded in `docs/CUDA_OPTIMIZATION.md` plus one document per step in
 `docs/cuda_optimization_steps/`) turned a working backend that ran 7B prefill
 at 30.7 tok/s into the r-series close at ~3,581 tok/s pp3314 — 1.080×
 llama.cpp on the same hardware and model; the current pp2048 table in
-README/record 209 measures 4,122 tok/s (1.195×), with Qwen3-0.6B rows in the same table. §2.3 and §3.3 cite that
-record where a design decision needs its measurement.
+README/record 214 measures 4,121 tok/s (1.193×), with Qwen3-0.6B and 0.5B Q4_K_M rows in the
+same table. §2.3 and §3.3 cite the measurement records where a design decision needs one.
 
 ## 2. Principle — how it works and why
 
@@ -133,8 +133,8 @@ difference. Recall the two phases (docs 09 and 13):
   VRAM bandwidth, not FLOPs.
 
 The engine's own numbers make both limits visible. The 7B Q4_K_M model's
-weights total ~4.4 GB; measured decode is ~54.0 tok/s (`README.md`
-performance table, record 209), which is ~238 GB/s of sustained weight streaming —
+weights total ~4.4 GB; measured decode is ~53.8 tok/s (`README.md`
+performance table, record 214), which is ~237 GB/s of sustained weight streaming —
 exactly the "200–225 GB/s class" the dispatch comments in `cuda.rs` report
 for the decode kernels. That also shows why quantization matters just as much
 on a GPU as on a CPU (doc 10 §2.1): the same model in f32 weights would move
@@ -149,7 +149,7 @@ is why `matmul_f32_ptr_layout` — the single dispatch every CUDA matmul flows
 through — opens with a token-count gate:
 
 ```rust
-// src/cuda/methods/dispatch.rs:233 (dispatch gate; abridged comment)
+// src/cuda/methods/dispatch.rs:246 (dispatch gate; abridged comment)
 let small_m_gemm = crate::config::get().small_m_gemm && nt >= 2;
 if (nt >= 9 || small_m_gemm)
     && id % 32 == 0
@@ -684,7 +684,7 @@ teaches you the shape of all of them:
 
 <!-- source: src/cuda/methods/dispatch.rs -->
 ```rust
-{{#include ../../src/cuda/methods/dispatch.rs:322:338}}
+{{#include ../../src/cuda/methods/dispatch.rs:335:351}}
 ```
 
 Three things to take from this arm:

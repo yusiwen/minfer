@@ -1,0 +1,216 @@
+# #1111 Q5_0 decode MMVQ — GB10 A/B, llama ratio and regression controls.
+#
+# The primary target is Qwen2.5-0.5B-Instruct Q4_K_M tg128: its file is
+# Q5_0/Q8_0/Q6_K, and its Q5_0 matmuls ran the f32-activation `q5_0_f32_matmul`
+# kernel (nsys probe: 42.7 % of the decode kernel time). The candidate adds a
+# direct raw-22B Q5_0 × q8_0 MMVQ path; no kernel, plane, default or format
+# changes elsewhere.
+#
+# Pre-registered bar (2026-12-27, before any candidate measurement): candidate
+# / same-window llama.cpp >= 0.95 on 0.5B Q4_K_M tg128; prefill and non-Q5_0 /
+# Q5_0 controls candidate/baseline >= 0.99. The decode change is a q8-activation
+# tolerance class, so no bitwise greedy identity is claimed vs the baseline;
+# correctness is gated by the CUDA parity/argmax/greedy-divergence tests.
+#
+# Protocol: 5 strict alternating rounds, 3 reps, f16 KV, n_ctx 4096; prefill =
+# pp2048 (`-n 0`), decode = tg128 (`-p 0 -n 128`); llama.cpp is the cached
+# ca3d5a3e1 build, same window.
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py preflight \
+#     --config scripts/bench_cells/1111-gb10.toml --out /tmp/bench-1111 \
+#     --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/1111/bin/minfer-base \
+#     --binary minfer_candidate=/tmp/1111/bin/minfer-cand \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1111-gb10.toml --out /tmp/bench-1111 \
+#     --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/1111/bin/minfer-base \
+#     --binary minfer_candidate=/tmp/1111/bin/minfer-cand \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0 --strict-bars
+#
+# Baseline/llama registration run (candidate arm points at the baseline binary
+# until the candidate exists):
+#   ... run ... --binary minfer_candidate=/tmp/1111/bin/minfer-base --only cells
+
+[run]
+name = "dgxspark-1111-q50-mmvq"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 900
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+llama = "llama-bench"
+
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-0.5b-q5_0"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q5_0.gguf"
+sha256 = "925946ab27801fea3eead42933f857b6449c6d299f062e374cee2ac48426f2a5"
+
+[models."qwen3-0.6b-q5_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q5_0.gguf"
+sha256 = "c1e8ed1bc60b24e4468fc275bdfffd85351bc124cc13f052445aafa3d0b38252"
+
+[models."qwen3-0.6b-q4_0"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_0.gguf"
+sha256 = "6f4e8cf47f66bffea3cc3ee321a4f4efc70056cd9c4d90d829d1ea33881667e7"
+
+
+# --- primary: Qwen2.5-0.5B Q4_K_M (Q5_0/Q8_0/Q6_K) decode vs same-window llama ---
+
+[[cell]]
+name = "gb10-05b-q4km-tg128"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "decode"
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "llama", min_ratio = 0.95, issue = "#1111" },
+  { arm = "candidate", base = "baseline", min_ratio = 1.03, issue = "#1111" },
+]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+
+# --- prefill unchanged (no Q5_0 prefill kernel/registration change) ---
+
+[[cell]]
+name = "gb10-05b-q4km-pp2048"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1111" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- Q5_0 controls: uniform Q5_0 files must not regress ---
+
+[[cell]]
+name = "gb10-05b-q50-tg128"
+model = "qwen2.5-0.5b-q5_0"
+mode = "decode"
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1111" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-06b-q50-tg128"
+model = "qwen3-0.6b-q5_0"
+mode = "decode"
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1111" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- non-Q5_0 control: no dispatch change expected for Q4_0 ---
+
+[[cell]]
+name = "gb10-06b-q40-tg128"
+model = "qwen3-0.6b-q4_0"
+mode = "decode"
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1111" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"

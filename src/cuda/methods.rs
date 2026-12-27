@@ -347,6 +347,12 @@ impl CudaState {
         crate::config::get().no_q80_mmvq
     }
 
+    // #1111: q5_0 decode MMVQ opt-out (the f32-activation kernel stays the
+    // fallback; A/B escape hatch for the tolerance-class path).
+    fn no_q50_mmvq() -> bool {
+        crate::config::get().no_q50_mmvq
+    }
+
     fn no_q80_p32() -> bool {
         crate::config::get().no_q80_p32
     }

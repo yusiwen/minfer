@@ -29,7 +29,7 @@
 #
 # The line below states what the checker counts, and the checker compares it: refresh it in
 # the same change that adds a knob or moves one between the tables (#628).
-# Measured 2026-12-17: 105 production reads — 90 documented, 15 internal.
+# Measured 2026-12-27: 106 production reads — 91 documented, 15 internal.
 
 [documented]
 
@@ -98,6 +98,7 @@ MINFER_NO_PREFILL_CAPTURE = "docs/CUDA-BACKEND-DESIGN.md"
 MINFER_NO_PREFILL_FLASH = "docs/METAL-BACKEND-DESIGN.md"
 MINFER_NO_PREFILL_GEMM = "docs/CUDA-BACKEND-DESIGN.md"
 MINFER_NO_Q40_MMVQ = "docs/cuda_tutorial/04-kernels-matmul.md"
+MINFER_NO_Q50_MMVQ = "README.md"
 MINFER_NO_Q80_MMVQ = "README.md"
 MINFER_NO_Q80_P32 = "README.md"
 MINFER_NO_RMS_256 = "docs/COMPUTE-GRAPH-DESIGN.md"

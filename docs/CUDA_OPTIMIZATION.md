@@ -15,12 +15,13 @@
 > 48-byte bank-conflict-free rows, panel-wide staging). Full argument, principles and the candidate list
 > with their ceilings: [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md).
 >
-> **Decode side (2026-12-24).** The README decode ledger is record
-> [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) (the #1107 shape gates landed; previous
-> window record [204](./cuda_optimization_steps/204-qwen3-readme-performance.md)); the model,
+> **Decode side (2026-12-27).** The README decode ledger is record
+> [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) (Q5_0 decode MMVQ + r8 small-id geometry,
+> #1111; previous window [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md), the #1107
+> shape gates, then [204](./cuda_optimization_steps/204-qwen3-readme-performance.md)); the model,
 > landed/falsified levers and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md),
 > with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md) and
-> tickets #1105, #1107–#1111.
+> tickets #1105, #1108–#1110 (#1107 and #1111 landed).
 
 # CUDA Inference Path — Optimization History and Current State
 
@@ -212,10 +213,10 @@ Chapters in §2 follow this table row by row.
 ### 1.1 Performance summary (DGX Spark GB10, 7B q4_k_m unless noted)
 
 > **Historical snapshot (2026-09 campaign).** Current defaults measured on
-> 2026-12-24 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
-> [record 209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) (the README Performance
-> source; the previous eight-row window is record 204, the six-row window record 203); the per-step
-> remap regression that sat between the windows is record 202 (#1100).
+> 2026-12-27 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
+> [record 214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) (the README Performance
+> source; the previous eight-row window is record 209, then record 204, the six-row window record
+> 203); the per-step remap regression that sat between the windows is record 202 (#1100).
 
 llama.cpp reference: llama-bench @ `ca3d5a3e1` (upstream build), 8 threads,
 `-ngl 99`.
@@ -618,7 +619,7 @@ promotion round, so they are not in the table above:
 | Gate | Default | Effect |
 |---|---|---|
 | `MINFER_NO_DECODE_A_FUSE` | off | `1` skips the decode fused-producer A-quantize, restoring the standalone quantize launch (D3-5) |
-| `MINFER_NO_Q40_MMVQ` / `MINFER_NO_Q80_MMVQ` | off | `1` forces Q4_0/Q8_0 decode off the MMVQ path (f32 kernels) |
+| `MINFER_NO_Q40_MMVQ` / `MINFER_NO_Q50_MMVQ` / `MINFER_NO_Q80_MMVQ` | off | `1` forces Q4_0/Q5_0/Q8_0 decode off the MMVQ path (f32 kernels; Q5_0 added by #1111) |
 | `MINFER_NO_Q80_P32` | off | `1` reverts the q8_0 p32 split planes and their dispatch (doc 104) |
 | `MINFER_Q6K_PF` | on | `0` disables the q6_K prefetching MMVQ form (D4-2) |
 | `MINFER_SMALL_M_GEMM` | off | `1` routes nt 2..8 into the mma BT path (doc 91; measured ~1.7× worse) |
