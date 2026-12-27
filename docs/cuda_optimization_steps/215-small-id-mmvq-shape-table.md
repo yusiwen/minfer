@@ -18,7 +18,7 @@
 > 0.5B **0.9995×** (0.9916× llama), controls **1.000–1.006×**; **8/8 bars pass**
 > under `--strict-bars` (exit 0).
 > **Bar** (pre-registered in `scripts/bench_cells/1108-gb10.toml` by commit
-> `9d3ce51`; amended twice on issue #1108 **before** the formal A/B — original
+> `8e03d3d`; amended twice on issue #1108 **before** the formal A/B — original
 > r8-for-all registration → block-size table → the final per-`(od, id)` shape
 > table, with the Q8_0 bar relaxed to a no-regression guard and #1135 filed):
 > Qwen3-0.6B Q4_K_M `tg128` candidate/baseline **≥ 1.08**, candidate/llama
@@ -28,7 +28,7 @@
 > Q4_K id 1024 **≥ 1.20×**, Q6_K dpl id 1024 **≥ 1.25×**,
 > Q4_K id 2048/3072 and Q6_K id 3072 **≥ 0.98×**, aggregate MMVQ **≥ 1.05×**
 > — **MET: 8/8 bars and 5/5 kernel checks** (primary 1.132× / 0.9617×).
-> **Commit**: `e213e2b` (code + tests + fixture); docs/record commit on top.
+> **Commit**: `713ee45` (code + tests + fixture); docs/record commit `b13cac4` on top.
 > **Date**: 2026-12-27. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0,
 > driver 580.196.07, Rust 1.100.1). **Base**: `0f9654c` (master after #1134).
 > **Issue**: [#1108](https://github.com/yusiwen/minfer/issues/1108).
@@ -242,7 +242,7 @@ topology change; the launch-site count is the only structural surface (189).
 Protocol: 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx=4096`, default
 env; `minfer -p 0 -n 128` / `llama-bench -p 0 -n 128`; prefill control
 `minfer -p 2048 -n 0`; medians of the 5 round medians. Baselines: master
-`0f9654c` binary `43401a8e…`; candidate `e213e2b` binary `726d21e0…`; llama.cpp
+`0f9654c` binary `43401a8e…`; candidate `713ee45` binary `726d21e0…`; llama.cpp
 `ca3d5a3e1` (`llama-bench ba18aeb9…`). Page-cache hygiene: model files evicted
 before the run (free 50 GiB vs 23 GiB cached); **0** `optional weight plane`
 skip lines across all 85 arm logs.

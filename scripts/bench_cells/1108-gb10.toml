@@ -3,7 +3,7 @@
 # Issue #1108: small-id MMVQ geometry, shape selection and gates.
 #
 # PRE-REGISTRATION AMENDED 2026-12-27, BEFORE the formal candidate A/B (the
-# original pre-registration is commit 9d3ce51 and assumed row-per-warp `r8`
+# original pre-registration is commit 8e03d3d and assumed row-per-warp `r8`
 # prototypes for Q4_K/Q6_K/Q8_0). Exploratory prototype measurements (record
 # 215 §1) changed the candidate:
 #   - Q8_0's small-id kernels already run at ~236 GB/s = 95% of the measured
@@ -25,7 +25,7 @@
 #     addition order (npair <= 16 for Q4_K r8, npair <= blockDim for Q6_K), so
 #     output is bitwise-equal to the baseline launches.
 # The Q4_K_M primary target, the 0.5B bar and the controls are unchanged from
-# 9d3ce51; only the Q8_0 bar and the kernel-level bar follow the amendment.
+# 8e03d3d; only the Q8_0 bar and the kernel-level bar follow the amendment.
 # Bars are fixed here before the candidate is measured.
 #
 # baseline = current master (`0f9654c`, after #1107/#1111) build
