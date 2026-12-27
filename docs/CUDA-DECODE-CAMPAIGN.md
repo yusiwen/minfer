@@ -74,7 +74,7 @@ The picture splits cleanly:
 **Record 214 update (2026-12-27).** Q5_0 decode joined the MMVQ family (raw 22-B blocks, direct
 dp4a, no plane) with the one-warp-per-row / 8-rows-per-block `q5_0_q8_mmvq_r8` geometry for
 id ≤ 1024 (#1111). The formal A/B window (`1111-gb10.toml`) measured 0.5B Q4_K_M **361.7 → 400.8
-tok/s (+10.8 %) = 0.992× llama** (404.1; baseline 0.898×), and the README refresh
+tok/s (+10.8 %) = 0.992× llama** (404.1; baseline 0.895×), and the README refresh
 (`readme-perf-gb10.toml`, record [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) §5)
 measured **360.0 → 396.9 tok/s (+10.2 %) = 0.891× → 0.993× llama** (399.9). The Q5_0 controls
 gained **+21.4 %** (0.5B Q5_0) and **+20.2 %** (Qwen3-0.6B Q5_0), prefill was flat (1.0038×) and

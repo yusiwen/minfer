@@ -3,7 +3,7 @@
 > **Result**: Qwen2.5-0.5B Q4_K_M `tg128` **361.7 → 400.8 tok/s** (+10.8 %) and
 > **0.895× → 0.992×** same-window llama.cpp (404.1), clearing the pre-registered
 > **≥ 0.95×** bar. The separately registered baseline arm measured 362.4 tok/s =
-> **0.898×** llama (404.3), reproducing the ~0.90× gap of the previous README
+> **0.896×** llama (404.3), reproducing the ~0.896× gap of the previous README
 > window. The same change lifts the uniform-Q5_0 controls Qwen2.5-0.5B
 > Q5_0 **+21.4 %** and Qwen3-0.6B Q5_0 **+20.2 %**; the prefill and non-Q5_0
 > controls are flat (1.004× and 1.000×). The Q5_0 kernel time share falls
@@ -37,8 +37,8 @@ current tree sharpen the ticket:
   40.9, Q4_K 28.1 MiB).
 - **At the issue's writing the bar was against a pre-#1107 probe.** On the
   current master (after #1107 and #1100) the registered same-window baseline is
-  **362.4 tok/s = 0.898× llama (404.3)**, so the ≥ 0.95× bar means **≥ 383.8
-  tok/s** (+5.9 % over baseline), not the 355.59/384.44 pair quoted in the
+  **362.4 tok/s = 0.896× llama (404.3)**, so the ≥ 0.95× bar means **≥ 384.1
+  tok/s** (+6.0 % over baseline), not the 355.59/384.44 pair quoted in the
   original text.
 
 A baseline nsys capture of `tg128` (2-token window including warmup; fixed
@@ -187,7 +187,8 @@ f16 KV, n_ctx 4096, same-window llama `ca3d5a3e1`; baseline binary
 
 All 5 bars pass, `bar_misses = []`, `--strict-bars` exit 0. The baseline
 registration (same fixture, candidate arm pointed at the baseline binary)
-recorded **362.4 tok/s vs llama 404.3 = 0.8977×**, and the first one-row
+recorded the baseline arm **362.4 tok/s vs llama 404.3 = 0.896×** (its
+identical-binary second arm read 363.0 = 0.898×), and the first one-row
 attempt recorded **376.7 = 0.9326×**; both are kept in the record as the
 iteration that motivated r8.
 
@@ -246,8 +247,9 @@ verdicts remain §4.2.
   model files from page cache (`POSIX_FADV_DONTNEED`, free 52 GiB) and re-running those four cells
   restored zero skips, 14B prefill **2,034 tok/s (1.198×)** and 7B Q8_0 prefill **4,077 tok/s
   (1.085×)**. The table below uses those four re-run cells and the first-pass cells for the other
-  12. The record-209 (`977384ef…`) and record-204 binaries reproduce ~1,629 tok/s for 14B prefill
-  in the low-memory state, confirming it is the memory state and not #1111. The admission rule is
+  12. The record-209 (`977384ef…`) and current-master (`8a9b53c4…`) binaries reproduce ~1,629
+  tok/s for 14B prefill in the low-memory state, confirming it is the memory state and not #1111.
+  The admission rule is
   documented in [MEMORY-POLICY-DESIGN.md §1.1](../MEMORY-POLICY-DESIGN.md); surfacing the skips and
   the benchmark precondition is follow-up [#1133](https://github.com/yusiwen/minfer/issues/1133).
 - **Tolerance class**: the README prose keeps the #1107 tolerance note and adds the 0.5B Q4_K_M /
