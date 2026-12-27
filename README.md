@@ -137,7 +137,7 @@ f16/bf16 weights, and F32/F16 norms & biases.
 
 **CUDA — NVIDIA GB10 (DGX Spark, sm_121), default path (2026-12-27):**
 
-One window on GB10: minfer at this tree (`14aa90c`, Rust 1.100.1, CUDA 13.0; includes the
+One window on GB10: minfer at this tree (`0048c9f`, Rust 1.100.1, CUDA 13.0; includes the
 [#1100](https://github.com/yusiwen/minfer/issues/1100) decode fix, the
 [#1107](https://github.com/yusiwen/minfer/issues/1107) decode shape gates, the
 [#1108](https://github.com/yusiwen/minfer/issues/1108) small-id MMVQ shape table, the
