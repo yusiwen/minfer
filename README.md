@@ -214,9 +214,12 @@ this refresh. Dispatch gates resolve from a cc-keyed device-tier table
 (`MINFER_DEVICE_TIER=<key>` forces a row for soak testing; docs 105–106).
 The `nt == 1` MMVQ shape floors are per type — Q8_0 `id ≥ 256`, Q5_0 `id ≥ 256` with the r8
 one-warp-per-row geometry at `id ≤ 1024` (#1111), Q5_K/Q6_K `od·id ≥ 100k`, Q4_K tier-resolved
-(GB10 256; other tiers keep 2048) — while `nt 2–8` keeps its own floors; see records
-[209](docs/cuda_optimization_steps/209-decode-mmvq-shape-gates.md) and
-[214](docs/cuda_optimization_steps/214-q5-0-decode-mmvq.md).
+(GB10 256; other tiers keep 2048) — while `nt 2–8` keeps its own floors; the #1108 shape table
+adds Q4_K's half-warp row-per-warp kernel at `id ≤ 1024 && od ≥ 2048` and 64/128-thread Q6_K
+dense-split-plane launches at `id ≤ 1024`/`3072` (`MINFER_NO_SMALL_ID_MMVQ=1` opt-out); see
+records [209](docs/cuda_optimization_steps/209-decode-mmvq-shape-gates.md),
+[214](docs/cuda_optimization_steps/214-q5-0-decode-mmvq.md) and
+[215](docs/cuda_optimization_steps/215-small-id-mmvq-shape-table.md).
 Decode analysis, principles and open fronts: [CUDA decode campaign](docs/CUDA-DECODE-CAMPAIGN.md).
 
 **Metal — Apple M4 Pro (2026-08-21, compute-graph path):**
