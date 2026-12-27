@@ -924,8 +924,10 @@ pub struct CudaState {
     /// ORIGINAL raw byte length, so `has_weight_of_size` can still match
     /// tensors by their raw GGUF size.
     padded_weights: Mutex<HashMap<String, usize>>,
-    /// record 126: raw q8_0 weight pointer -> chunk-major plane pointer.
-    q80_kmajor: Mutex<HashMap<usize, usize>>,
+    /// record 126: raw q8_0 weight pointer -> chunk-major plane pointer. The
+    /// value carries `(od, id)` for the same reason as `q80_pad48`: a recycled
+    /// device pointer must not be served a different tensor's plane (#1118).
+    q80_kmajor: Mutex<HashMap<usize, (usize, usize, usize)>>,
     /// #955 P1: the 48-byte padded q8_0 plane, keyed by the raw weight pointer.
     /// The value carries the shape (`od`, `id`) because a device pointer can be
     /// recycled after a model is dropped: a stale entry must not be served for a
@@ -1200,6 +1202,12 @@ mod d35_probe_tests;
 // ────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod device_bind_tests;
+
+// ────────────────────────────────────────────────────────────────────
+// #1118: q80_pad48 / q80_kmajor optional-plane lifecycle on model release
+// ────────────────────────────────────────────────────────────────────
+#[cfg(test)]
+mod q80_plane_lifecycle_tests;
 
 // ────────────────────────────────────────────────────────────────────
 // D3-8 probes: FusedQKV decode fusion (CUDA port of the Metal G4 path)

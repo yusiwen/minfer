@@ -372,9 +372,11 @@ impl CudaState {
                 padded.remove(name);
             }
         }
-        // Companion planes: keyed by the main weight pointer (q6k/q4k/w16) or by
-        // the raw q8_0 pointer (q80_p32 pair). Drop any entry whose key or value
-        // names a released allocation.
+        // Companion planes: keyed by the main weight pointer (q6k/q4k/w16), the
+        // raw q8_0 pointer (q80_p32 pair), or the raw q8_0 pointer with its shape
+        // (q80_kmajor/q80_pad48). Drop any entry whose key or value names a
+        // released allocation: the value check is what clears a plane freed while
+        // another live registration still shares the raw weight (#1118).
         self.q6k_exp
             .lock()
             .unwrap()
@@ -395,6 +397,14 @@ impl CudaState {
             .lock()
             .unwrap()
             .retain(|k, v| !ptrs.contains(k) && !ptrs.contains(&v.0) && !ptrs.contains(&v.1));
+        self.q80_kmajor
+            .lock()
+            .unwrap()
+            .retain(|k, v| !ptrs.contains(k) && !ptrs.contains(&v.0));
+        self.q80_pad48
+            .lock()
+            .unwrap()
+            .retain(|k, v| !ptrs.contains(k) && !ptrs.contains(&v.0));
         self.w16_cache
             .lock()
             .unwrap()
@@ -1212,11 +1222,13 @@ impl CudaState {
         self.register_weight(&pname, &km);
         let w = self.weights.lock().unwrap();
         if let Some((ppp, _)) = w.get(&pname) {
-            self.q80_kmajor.lock().unwrap().insert(orig, ppp.0 as usize);
+            self.q80_kmajor
+                .lock()
+                .unwrap()
+                .insert(orig, (ppp.0 as usize, od, id));
         }
     }
 
-    /// The chunk-major plane registered for the raw q8_0 weight pointer, if any.
     /// #955 P1: register the 48-byte padded plane for a q8_0 weight. Replaces the
     /// chunk-major plane (the loader registers at most one of the two) and is the
     /// plane the P2 panel kernel will read.
@@ -1261,9 +1273,15 @@ impl CudaState {
             .map(|(p, _, _)| *p as *const u8)
     }
 
-    pub fn q80_kmajor_plane(&self, wptr: usize) -> Option<*const u8> {
+    /// The chunk-major plane registered for the raw q8_0 weight pointer, if any.
+    /// The stored `(od, id)` must match: a device pointer can be recycled after a
+    /// model is dropped, and a stale entry must not be served for another tensor
+    /// (#1118; the same shape check as [`Self::q80_pad48_plane`]).
+    pub fn q80_kmajor_plane(&self, wptr: usize, od: usize, id: usize) -> Option<*const u8> {
         let m = self.q80_kmajor.lock().unwrap();
-        m.get(&wptr).map(|p| *p as *const u8)
+        m.get(&wptr)
+            .filter(|(_, pod, pid)| *pod == od && *pid == id)
+            .map(|(p, _, _)| *p as *const u8)
     }
 
     pub fn q80_p32_planes(&self, wptr: usize) -> Option<(*const u8, *const u8)> {

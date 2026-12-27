@@ -608,7 +608,7 @@ impl CudaState {
             // each 32-k chunk's blocks contiguously (~68 sectors per chunk instead of
             // ~128), which is what the GEMM's staging is bound by (record 123/125).
             let wkm = if type_id == 0 {
-                self.q80_kmajor_plane(wptr as usize)
+                self.q80_kmajor_plane(wptr as usize, od, id)
                     .unwrap_or(std::ptr::null())
             } else {
                 std::ptr::null()
