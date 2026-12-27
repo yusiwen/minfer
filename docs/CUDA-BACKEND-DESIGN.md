@@ -594,6 +594,15 @@ Two layers of checks are deliberately *not* in `supports_op`:
 > other node kind clears it (`clear_mmq_cache`). `FusedFFN` is in the preserve set because its input
 > is the FFN-norm output whose pre-quantized plane the fused producer just recorded.
 
+Since [#1109](https://github.com/yusiwen/minfer/issues/1109) the **mixed-quant** `FusedQkvNorm`
+node joins the preserve set too: its three internal matmuls are the unfused chain's three `MatMul`
+nodes, so the first one must hit the pad40 plane the preceding `attn_norm` recorded. The concat
+arm keeps its clear-then-quantize behaviour, so the Qwen3 Q8_0 control stays launch-identical.
+The Qwen3 builder also declares the shared `cells` input before the first mixed layer's pre-norm:
+`cells` is I32, hence CPU-assigned, and a lazily created `Input` node between the pre-norm and the
+fused node would be a CPU/CUDA split boundary whose `retire` clears the `MmqCache` — costing the
+first mixed layer a standalone quantize the unfused chain does not pay.
+
 | Op | CUDA path | Picking conditions |
 |---|---|---|
 | `Input`, `KvcacheLoad` | no kernel | host-filled / the output *is* the persistent K region |
@@ -825,9 +834,16 @@ CParams.gpu = metal_on || cuda_on
   class, CUDA-only) for decode QKV, and `FusedFFN` when `nf <= 16384`. Qwen3 builds `FusedFFN` and,
   since #200, `FusedQkvNorm`: one concat matmul + two in-place `rms_norm` launches (q rows at offset 0,
   k rows at `nqt`, so the norm is bitwise the unfused `Op::QkNorm`) + the no-bias
-  `attn_rope_store*` epilogue (f32/f16 or packed q8_0) — 9 launches → 4 per layer. The node takes the
-  `cells` input, so a CUDA Qwen3 keeps the fused chain under an explicit span exactly as Qwen2 does;
-  Metal's arm keeps the pre-C6 single-sequence gate.
+  `attn_rope_store*` epilogue (f32/f16 or packed q8_0) — 9 launches → 4 per layer. Since #1109 the
+  same node also takes a **mixed-quant** descriptor: three separate matmuls into the q|k|v sections
+  of the output buffer, then one `attn_norm_rope_store_f32` launch that folds both per-head norms
+  (shared `minfer_rms_norm_*` helpers, so bitwise `rms_norm_f32`), the no-bias rope
+  (`minfer_rope_pair`) and the K/V store — 9 launches → 4 per mixed layer for Qwen3-0.6B Q4_K_M
+  (q4_K q/k + q6_K v; 14 of its 28 layers — the other 14 are homogeneous q4_K and already take the
+  concat class). That arm is CUDA-only, f32/f16 KV and hd 128 only; a packed q8_0 cache keeps the
+  unfused chain, and the homogeneous Q8_0 arm is unchanged. The node takes the `cells` input, so a
+  CUDA Qwen3 keeps the fused chain under an explicit span exactly as Qwen2 does; Metal's arm keeps
+  the pre-C6 single-sequence gate.
 - **FusionPass** receives the enabled backends in its `Vec<&dyn Backend>` (F4:
   `GraphAllocator::fusion_backends`) and its node → index map is
   `GraphAllocator::fusion_backend_index`, so the SwiGLU rewrite is gated by CUDA's own
@@ -1133,7 +1149,11 @@ re-prefills. `graph_logits_match_forward_real_model`'s comparison helper switche
 equality when a CUDA device is present (the 7e① path-identity artifact). The Metal-only tests
 (`fused_qkv_matches_unfused_decode`, `fused_qkv_norm_matches_unfused_decode`, `graph_metal_*`) skip
 on a Linux CUDA build; `fused_qkv_norm_matches_unfused_decode_on_cuda` is the #200 arm of the Qwen3
-one, run on two engines (f32 and q8_0 KV) with the same contract.
+one, run on two engines (default f32 KV and q8_0 KV) with the same contract.
+`mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda` is the #1109 mixed-quant arm: on
+Qwen3-0.6B Q4_K_M (f16 and f32 KV) it checks the decode topology (one mixed `FusedQkvNorm` per
+layer, 9 → 4 QKV launches, the packed-q8_0 fallback graph), bit-identical prefill/decode logits,
+and bit-identical per-layer K/V cell payloads against `fuse_qkv: false`.
 
 ### 7.2 Acceptance gates
 

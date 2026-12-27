@@ -459,6 +459,110 @@ static inline int q8_0_epilogue_total(int nqt, int nkt) {
     return kv_base + 2 * (nkt / Q8_0_BLOCK_ELEMS) * Q8_0_BLOCK_ELEMS;
 }
 
+// ─── #1109: Qwen3 mixed-quant decode epilogue ────────────────────────────────
+// Qwen3-0.6B Q4_K_M (q4_K q/k + q6_K v) cannot share one concat matmul, so the
+// CUDA backend runs the three separate matmuls into the q|k|v sections of the
+// FusedQkvNorm output buffer and then this ONE kernel applies what the unfused
+// chain did in two qk_norm + two rope_f32 + two store_kv launches. The
+// arithmetic is the unfused chain's, verbatim: the per-head RMSNorm is the
+// `rms_norm_f32` body through the shared helpers in common.cuh (one warp per
+// head, same float4 mapping, reduction tree, `rsqrtf(ss/d + eps)` and
+// `x * scale * w`), the rope is `minfer_rope_pair` (same `rope_f32` source), and
+// the store addresses/conversions are `store_kv_f32`/`store_kv_f16`'s at
+// `cells[0]` (C6). The q section is roped IN PLACE (attention reads it at
+// offset 0); K and V are not written back — the persistent regions are their
+// only readers — so the observable bytes are the unfused chain's.
+//
+// Thread mapping: one warp per q head and per k head (the per-head RMSNorm
+// reduction needs the whole head in one warp), then one warp per 32 V elements.
+// A fixed 256-thread block keeps the grid a pure function of the shapes, and
+// `positions[0]` / `cells[0]` are read device-side (nt==1) — CUDA Graph
+// capture/replay safe.
+__global__ void attn_norm_rope_store_f32(
+    float* __restrict__ q,
+    const float* __restrict__ k,
+    const float* __restrict__ v,
+    const float* __restrict__ q_norm,
+    const float* __restrict__ k_norm,
+    float* __restrict__ kv_k,
+    float* __restrict__ kv_v,
+    int nqt, int nkt, int hd, float eps,
+    float freq_base, float freq_scale,
+    RopeFreqs freqs,
+    const int* positions,
+    const int* cells,
+    int kv_is_f16
+) {
+    const int half_dim = hd / 2;
+    const int q_heads = nqt / hd;
+    const int k_heads = nkt / hd;
+    const int v_warps = (nkt + WARP - 1) / WARP;
+    const int total_warps = q_heads + k_heads + v_warps;
+    const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    if (warp >= total_warps) return;
+    const int lane = threadIdx.x & (WARP - 1);
+    // C6: `positions[0]` is the rope angle's sequence-relative index, `cells[0]`
+    // the allocator-resolved KV row (they differ when the run does not start at
+    // cell 0, so the stores address by `row`, never by `pos`).
+    const int pos = positions[0];
+    const int row = cells[0];
+
+    if (warp < q_heads) {
+        // q head: per-head RMSNorm then rope in place. The scale reduction reads
+        // the whole raw head, so every lane must finish those loads before any
+        // lane writes q; the reduction's `__shfl_xor_sync` already synchronizes
+        // the warp and `__syncwarp()` keeps the in-place write ordered.
+        const int head = warp;
+        const float scale =
+            minfer_rms_norm_scale(q + (size_t)head * hd, hd, eps, lane);
+        __syncwarp();
+        for (int p = lane; p < half_dim; p += WARP) {
+            const int j = head * hd + p;
+            const int j2 = j + half_dim;
+            const float x0 =
+                minfer_rms_norm_apply(q[j], scale, q_norm[p]);
+            const float x1 =
+                minfer_rms_norm_apply(q[j2], scale, q_norm[p + half_dim]);
+            const float2 r = minfer_rope_pair(
+                x0, x1, p, hd, pos, freq_base, freq_scale, freqs);
+            q[j] = r.x;
+            q[j2] = r.y;
+        }
+    } else if (warp < q_heads + k_heads) {
+        // k head: per-head RMSNorm, rope and store to the K region. K is not
+        // written back (the unfused chain's K buffer is dead once stored).
+        const int head = warp - q_heads;
+        const float scale =
+            minfer_rms_norm_scale(k + (size_t)head * hd, hd, eps, lane);
+        for (int p = lane; p < half_dim; p += WARP) {
+            const int j = head * hd + p;
+            const int j2 = j + half_dim;
+            const float x0 =
+                minfer_rms_norm_apply(k[j], scale, k_norm[p]);
+            const float x1 =
+                minfer_rms_norm_apply(k[j2], scale, k_norm[p + half_dim]);
+            const float2 r = minfer_rope_pair(
+                x0, x1, p, hd, pos, freq_base, freq_scale, freqs);
+            if (kv_is_f16) {
+                ((__half*)kv_k)[(size_t)row * nkt + j]  = __float2half(r.x);
+                ((__half*)kv_k)[(size_t)row * nkt + j2] = __float2half(r.y);
+            } else {
+                kv_k[(size_t)row * nkt + j]  = r.x;
+                kv_k[(size_t)row * nkt + j2] = r.y;
+            }
+        }
+    } else {
+        // v: no norm, no rope — one element per lane.
+        const int j = (warp - q_heads - k_heads) * WARP + lane;
+        if (j >= nkt) return;
+        if (kv_is_f16) {
+            ((__half*)kv_v)[(size_t)row * nkt + j] = __float2half(v[j]);
+        } else {
+            kv_v[(size_t)row * nkt + j] = v[j];
+        }
+    }
+}
+
 extern "C" {
 
 void launch_store_kv_f32(
@@ -592,6 +696,31 @@ void launch_attn_rope_store_q8_0(
         q, k, v, (unsigned char*)kv_k, (unsigned char*)kv_v,
         nqt, nkt, hd, freq_base, freq_scale, freqs, positions, cells, row_bytes);
     minfer_launch_ok("launch:attn_rope_store_q8_0", "attn_rope_store_q8_0");
+}
+
+// #1109: the mixed-quant Qwen3 epilogue launcher. One warp per q head, per k
+// head and per 32 V elements, packed eight warps to a 256-thread block; the
+// grid is a pure function of (nqt, nkt, hd), so capture/replay is valid.
+void launch_attn_norm_rope_store(
+    float* q, const float* k, const float* v,
+    const void* q_norm, const void* k_norm,
+    void* kv_k, void* kv_v,
+    int nqt, int nkt, int hd, float eps,
+    float freq_base, float freq_scale,
+    RopeFreqs freqs,
+    const int* positions, const int* cells, int kv_is_f16,
+    cudaStream_t stream
+) {
+    const int warps = nqt / hd + nkt / hd + (nkt + WARP - 1) / WARP;
+    const int block = 256;
+    const int warps_per_block = block / WARP;
+    const int grid = (warps + warps_per_block - 1) / warps_per_block;
+    minfer_launch_prelude("launch:attn_norm_rope_store", "attn_norm_rope_store_f32");
+    attn_norm_rope_store_f32<<<grid, minfer_launch_block("launch:attn_norm_rope_store", block), 0, stream>>>(
+        q, k, v, (const float*)q_norm, (const float*)k_norm,
+        (float*)kv_k, (float*)kv_v,
+        nqt, nkt, hd, eps, freq_base, freq_scale, freqs, positions, cells, kv_is_f16);
+    minfer_launch_ok("launch:attn_norm_rope_store", "attn_norm_rope_store_f32");
 }
 }
 

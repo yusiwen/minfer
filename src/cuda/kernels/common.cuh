@@ -97,6 +97,34 @@ static __device__ __forceinline__ float warp_reduce_sum(float val) {
     return val;
 }
 
+// ─── Shared RMSNorm body (one warp per row) ───────────────────
+// The standalone `rms_norm_f32` (ops_elementwise.cu) and the Qwen3 mixed-quant
+// decode epilogue (#1109, kv_store.cu) must produce the SAME normalized values:
+// the fused node replaces two `Op::QkNorm` launches and its gate compares the
+// two chains bit for bit. Both therefore call this one copy of the reduction
+// (float4 loads, one warp per row, the same `warp_reduce_sum` tree and
+// `rsqrtf(ss/d + eps)`) and the same output expression `x * scale * w` instead
+// of restating the math in two kernels.
+static __device__ __forceinline__ float minfer_rms_norm_scale(
+    const float* x, int d, float eps, int tid
+) {
+    const int d4 = d / 4;
+    const float4* x4 = reinterpret_cast<const float4*>(x);
+    float ss = 0.0f;
+    for (int i = tid; i < d4; i += WARP) {
+        float4 v = x4[i];
+        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+    }
+    ss = warp_reduce_sum(ss);
+    return rsqrtf(ss / (float)d + eps);
+}
+
+static __device__ __forceinline__ float minfer_rms_norm_apply(
+    float x, float scale, float w
+) {
+    return x * scale * w;
+}
+
 // ─── Helper: fp16 → f32 (using CUDA intrinsics) ──────────────
 static __device__ __forceinline__ float h2f(uint16_t h) {
     return __half2float(*reinterpret_cast<const __half*>(&h));

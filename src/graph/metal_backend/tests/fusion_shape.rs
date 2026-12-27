@@ -19,7 +19,7 @@
 //! them; the assertions run on a Mac (record in the PR).
 
 use super::*;
-use crate::graph::ops::{FusedFfnMeta, FusedQkvMeta, FusedQkvNormMeta};
+use crate::graph::ops::{FusedFfnMeta, FusedQkvMeta, FusedQkvNormMeta, FusedQkvNormWeights};
 use crate::graph::scheduler::BackendScheduler;
 use crate::graph::{Backend as Tag, DType};
 use crate::tensor::TensorType;
@@ -140,10 +140,12 @@ fn metal_fused_qkv_norm_refuses_nt_other_than_one() {
         pos,
         0,
         FusedQkvNormMeta {
-            qkv_weight: "qkv_not_registered".to_string(),
+            weights: FusedQkvNormWeights::Concat {
+                weight: "qkv_not_registered".to_string(),
+                weight_ttype: TensorType::Q8_0,
+            },
             q_norm_name: Some("qn_not_registered".to_string()),
             k_norm_name: Some("kn_not_registered".to_string()),
-            weight_ttype: TensorType::Q8_0,
             in_dim: 8,
             nqt: 8,
             nkt: 4,

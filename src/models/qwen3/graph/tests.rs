@@ -301,6 +301,68 @@ fn fused_qkv_norm_matches_unfused_decode() {
     }
 }
 
+/// #1109: the mixed-quant fused spine's weight eligibility rule, tested on the
+/// CPU (the builder's CUDA / non-packed / hd==128 gates and the end-to-end
+/// graph are covered by `cuda_fused` on a device). The rule itself is pure so
+/// it gets a hermetic CPU case in the default suite:
+/// - Qwen3-0.6B Q4_K_M's q4_K q/k + q6_K v triple qualifies;
+/// - a homogeneous triple is the concat path's job, not the mixed one;
+/// - a non-quant weight, a wrong `[in, out]` shape, a missing tensor or an
+///   input dim the 32-element quant block cannot stride all disqualify it.
+#[test]
+fn mixed_quant_qkv_eligibility_requires_mixed_supported_quant_types() {
+    use crate::tensor::{Tensor, TensorType};
+    let tensor = |ttype, shape: [i64; 4]| Tensor::new(ttype, &shape);
+    let (in_dim, nqt, nkt) = (256usize, 512usize, 256usize);
+    let q4k = |out: usize| tensor(TensorType::Q4_K, [in_dim as i64, out as i64, 1, 1]);
+    let q6k = |out: usize| tensor(TensorType::Q6_K, [in_dim as i64, out as i64, 1, 1]);
+    let q8 = |out: usize| tensor(TensorType::Q8_0, [in_dim as i64, out as i64, 1, 1]);
+    let check =
+        |q, k, v| Qwen3Graph::qkv_mixed_available(&Some(q), &Some(k), &Some(v), in_dim, nqt, nkt);
+    assert!(
+        check(q4k(nqt), q4k(nkt), q6k(nkt)),
+        "q4_K q/k + q6_K v (Qwen3-0.6B Q4_K_M) must qualify for the mixed spine"
+    );
+    assert!(
+        !check(q8(nqt), q8(nkt), q8(nkt)),
+        "a homogeneous Q8_0 triple belongs to the concat path"
+    );
+    assert!(
+        !check(q4k(nqt), q4k(nkt), q4k(nkt)),
+        "a homogeneous q4_K triple belongs to the concat path"
+    );
+    let f32v = tensor(TensorType::F32, [in_dim as i64, nkt as i64, 1, 1]);
+    assert!(
+        !check(q4k(nqt), q4k(nkt), f32v),
+        "a non-quant projection is not a mixed-quant layer"
+    );
+    assert!(
+        !check(q4k(nqt), q4k(nqt), q6k(nkt)),
+        "a k weight with q's output width must be refused"
+    );
+    assert!(
+        !check(q4k(nkt), q4k(nkt), q6k(nkt)),
+        "a q weight with k's output width must be refused"
+    );
+    assert!(
+        !Qwen3Graph::qkv_mixed_available(&Some(q4k(nqt)), &None, &Some(q6k(nkt)), in_dim, nqt, nkt),
+        "a missing projection must be refused"
+    );
+    let q4_0 = |out: usize| tensor(TensorType::Q4_0, [100, out as i64, 1, 1]);
+    let q8_0 = |out: usize| tensor(TensorType::Q8_0, [100, out as i64, 1, 1]);
+    assert!(
+        !Qwen3Graph::qkv_mixed_available(
+            &Some(q4_0(64)),
+            &Some(q4_0(64)),
+            &Some(q8_0(64)),
+            100,
+            64,
+            64
+        ),
+        "an input dim that is not a multiple of 32 must be refused"
+    );
+}
+
 /// Metal greedy generation must reproduce the reference token sequence
 /// verified against llama.cpp (same Q8_0 GGUF, raw prompt, temp 0, no
 /// penalties — 60 tokens were byte-identical; the first 9 are pinned here

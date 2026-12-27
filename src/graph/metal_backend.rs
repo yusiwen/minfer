@@ -20,7 +20,7 @@ use crate::metal::MpsState;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLSharedEvent};
 
 use super::backend::Backend;
-use super::ops::{FusedOp, NodeMeta, Op};
+use super::ops::{FusedOp, FusedQkvNormWeights, NodeMeta, Op};
 use super::{BufRef, CNode, DType};
 
 /// F5 (#137): the `MINFER_TEST_CALL_FAIL` site of the Metal cross-backend
@@ -1896,10 +1896,28 @@ impl Backend for MetalBackend {
                         ))
                     }
                 };
+                // #1109: the mixed-quant descriptor is CUDA-only; Metal's fused
+                // norm arm is the homogeneous concat class. A mixed node must
+                // never reach this backend (the builder keeps the unfused chain
+                // on Metal), and if one is constructed by hand it is refused
+                // loudly rather than reading a concat weight that does not exist.
+                let (weight, weight_ttype) = match &meta.weights {
+                    FusedQkvNormWeights::Concat {
+                        weight,
+                        weight_ttype,
+                    } => (weight, *weight_ttype),
+                    FusedQkvNormWeights::Mixed { .. } => {
+                        return Err(format!(
+                            "metal: {}: mixed-quant FusedQkvNorm is CUDA-only (#1109); the \
+                             builder keeps the unfused chain on Metal",
+                            node.name
+                        ));
+                    }
+                };
                 let (wb, w_off) = self
                     .state
-                    .weight_buf(&meta.qkv_weight)
-                    .ok_or_else(|| format!("qkv weight '{}' not on GPU", meta.qkv_weight))?;
+                    .weight_buf(weight)
+                    .ok_or_else(|| format!("qkv weight '{}' not on GPU", weight))?;
                 // per-head Q/K RMSNorm weights (llama attn_q_norm / attn_k_norm)
                 let norm_off =
                     |name: &Option<String>| -> Result<(crate::metal::MetalBuffer, u64), String> {
@@ -1918,7 +1936,7 @@ impl Backend for MetalBackend {
                 cb.quant_matmul_f32_on_gpu_buf(
                     &wb,
                     w_off,
-                    meta.weight_ttype,
+                    weight_ttype,
                     self.buf(in_bufs[0].id),
                     0,
                     self.buf(out_buf.id),

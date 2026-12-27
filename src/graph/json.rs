@@ -9,7 +9,7 @@
 //! The export runs AFTER backend assignment (scheduler `assign_backends`), so
 //! the page shows real CPU / Metal colors matching a runtime run.
 
-use super::ops::{NodeMeta, Op};
+use super::ops::{FusedQkvNormWeights, NodeMeta, Op};
 use super::{Backend, ComputeGraph, DType};
 use crate::graph::alloc::GraphAllocator;
 use crate::graph::kvformat::KvFormat;
@@ -324,22 +324,54 @@ fn meta_json(meta: &NodeMeta) -> Value {
             "in_dim": f.in_dim,
             "nf": f.nf,
         }),
-        NodeMeta::FusedQkvNorm(f) => json!({
-            "weight": f.qkv_weight,
-            "q_norm": f.q_norm_name,
-            "k_norm": f.k_norm_name,
-            "wtype": f.weight_ttype.name(),
-            "in_dim": f.in_dim,
-            "nqt": f.nqt,
-            "nkt": f.nkt,
-            "hd": f.hd,
-            "nh": f.nh,
-            "nk": f.nk,
-            "freq_base": f.freq_base,
-            "freq_scale": f.freq_scale,
-            "kv_elems": f.kv_elems,
-            "eps": f.eps,
-        }),
+        NodeMeta::FusedQkvNorm(f) => {
+            let mut v = json!({
+                "q_norm": f.q_norm_name,
+                "k_norm": f.k_norm_name,
+                "in_dim": f.in_dim,
+                "nqt": f.nqt,
+                "nkt": f.nkt,
+                "hd": f.hd,
+                "nh": f.nh,
+                "nk": f.nk,
+                "freq_base": f.freq_base,
+                "freq_scale": f.freq_scale,
+                "kv_elems": f.kv_elems,
+                "eps": f.eps,
+            });
+            match &f.weights {
+                FusedQkvNormWeights::Concat {
+                    weight,
+                    weight_ttype,
+                } => {
+                    v["weight"] = json!(weight);
+                    v["wtype"] = json!(weight_ttype.name());
+                }
+                FusedQkvNormWeights::Mixed {
+                    q_weight,
+                    k_weight,
+                    v_weight,
+                    q_ttype,
+                    k_ttype,
+                    v_ttype,
+                } => {
+                    // The mixed node has no single concat weight; keep `weight`
+                    // present (null) so the viz's weight-name lookup is uniform,
+                    // and carry the three projections under `mixed_qkv`.
+                    v["weight"] = Value::Null;
+                    v["wtype"] = Value::Null;
+                    v["mixed_qkv"] = json!({
+                        "q_weight": q_weight,
+                        "k_weight": k_weight,
+                        "v_weight": v_weight,
+                        "q_ttype": q_ttype.name(),
+                        "k_ttype": k_ttype.name(),
+                        "v_ttype": v_ttype.name(),
+                    });
+                }
+            }
+            v
+        }
     }
 }
 

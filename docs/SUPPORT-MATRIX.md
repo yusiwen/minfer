@@ -355,6 +355,13 @@ differs by platform:
   concat matmul groups its per-row reduction differently, ~1e-3 on the final
   logits); the pinned contract is the same greedy token with a 1e-2 bound, exactly
   as the Metal gate records.
+- **The mixed-quant `FusedQkvNorm` descriptor is CUDA-only ([#1109](https://github.com/yusiwen/minfer/issues/1109)).**
+  Qwen3-0.6B Q4_K_M's 14 mixed layers (q4_K q/k + q6_K v; the other 14 layers are homogeneous
+  q4_K and keep the concat class) cannot share a concat matmul, so they run three separate
+  matmuls into the `q|k|v` sections followed by one `attn_norm_rope_store_f32` epilogue folding
+  both per-head norms, the no-bias rope and the K/V store — 9 launches → 4 per mixed layer,
+  bitwise-identical to the unfused chain (f32/f16 KV, hd 128). Metal keeps the unfused chain for
+  mixed layers, and a packed q8_0 KV cache does too; the homogeneous Q8_0 path is untouched.
 - **`QkvBiasRopeStore` is on both devices since [#844](https://github.com/yusiwen/minfer/issues/844).**
   It is the *mixed-quant* decode epilogue: q/k/v use different quant types (so they
   cannot share `FusedQKV`'s single concat weight), so three separate matmuls (no

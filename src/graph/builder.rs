@@ -130,6 +130,20 @@ impl GraphBuilder {
         id
     }
 
+    /// Declare the shared `cells` input ahead of its first consumer.
+    ///
+    /// Inputs are I32, so the allocator assigns them to the CPU backend; an
+    /// input first requested mid-graph becomes a CPU node between two CUDA
+    /// nodes and therefore a split boundary (and a host-to-device copy). The
+    /// mixed `FusedQkvNorm` node (#1109) relies on the MmqCache entry its
+    /// preceding `attn_norm` recorded, and `retire` clears that cache at a
+    /// split boundary — so the fused QKV/Qwen3 builder declares `cells` before
+    /// the pre-norm to keep that producer→consumer window inside one CUDA
+    /// split. Idempotent: a later `cells_input` returns the same node.
+    pub(crate) fn precreate_cells_input(&mut self, nt: usize) {
+        let _ = self.cells_input(nt);
+    }
+
     fn attn_span_input(&mut self, nt: usize) -> NodeId {
         if let Some(id) = self.attn_span {
             return id;
@@ -519,12 +533,14 @@ impl GraphBuilder {
         )
     }
 
-    /// decode (nt==1) fused QKV with per-head Q/K RMSNorm (Qwen3): one concat
-    /// matmul (wq|wk|wv) whose output buffer carries q (rows 0..nqt), k
-    /// (nqt..nqt+nkt), v (nqt+nkt..) after per-head norm + rope + store. The
-    /// backend normalizes q/k per head (llama `attn_q_norm`/`attn_k_norm`),
-    /// then ropes q in place, ropes + stores K, and stores V into the layer's
-    /// persistent regions (kv_pair). Output shape = [nqt+nkt+nkt, nt].
+    /// decode (nt==1) fused QKV with per-head Q/K RMSNorm (Qwen3): a QKV
+    /// projection (one concat matmul, or three separate matmuls for a
+    /// mixed-quant layer — `FusedQkvNormMeta::weights`) whose output buffer
+    /// carries q (rows 0..nqt), k (nqt..nqt+nkt), v (nqt+nkt..) after per-head
+    /// norm + rope + store. The backend normalizes q/k per head (llama
+    /// `attn_q_norm`/`attn_k_norm`), then ropes q in place, ropes + stores K,
+    /// and stores V into the layer's persistent regions (kv_pair). Output shape
+    /// = [nqt+nkt+nkt, nt].
     ///
     /// C6/#200: the epilogue stores K/V at allocator-resolved rows, so the node
     /// takes the same shared `cells` input `kvcache_store` and `fused_qkv` do.

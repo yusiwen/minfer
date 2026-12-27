@@ -17,10 +17,11 @@ use crate::graph::alloc::GraphAllocator;
 use crate::graph::backend::Backend;
 use crate::graph::cache::GraphCache;
 use crate::graph::fusion::FusionPass;
-use crate::graph::ops::{AttnMeta, AttnMode, FusedQkvNormMeta, RoPEMeta};
+use crate::graph::ops::{AttnMeta, AttnMode, FusedQkvNormMeta, FusedQkvNormWeights, RoPEMeta};
 use crate::graph::params::{CParams, GraphParams, GraphType};
 use crate::graph::scheduler::BackendScheduler;
 use crate::graph::ComputeGraph;
+use crate::tensor::TensorType;
 
 use super::Qwen3Model;
 
@@ -53,9 +54,13 @@ impl Qwen3Graph {
         // `qkv_epilogue_ok` makes, never a device comparison. Resolved once per
         // build — `device()` re-checks the weight registry, so it is not a
         // per-layer call.
-        let fused_norm_packed_ok = crate::graph::registry::writes_packed_kv_from_fused_epilogue(
-            Self::device(model).backend(),
-        );
+        let device = Self::device(model);
+        let fused_norm_packed_ok =
+            crate::graph::registry::writes_packed_kv_from_fused_epilogue(device.backend());
+        // #1109: the mixed-quant class-2 epilogue is CUDA-only (Metal keeps its
+        // homogeneous-only FusedQkvNorm; a packed q8_0 KV cache keeps the
+        // unfused chain rather than a per-block quantizing epilogue arm).
+        let mixed_qkv_epilogue_ok = device == crate::models::Device::Cuda;
 
         let mut b = crate::graph::builder::GraphBuilder::new();
 
@@ -104,12 +109,10 @@ impl Qwen3Graph {
             let layer_gpu = params.cparams.gpu && il < params.cparams.gpu_layers;
             let residual = h;
 
-            // pre-norm
-            let normed = b.rms_norm(h, l.attn_norm.as_ref(), eps);
-
             // Q/K/V projections (no biases in Qwen3) + per-head Q/K RMSNorm +
-            // RoPE over the full head dim. decode (nt==1) with GPU QKV concat
-            // uses the fused path (Op::FusedQkvNorm): one concat matmul + a
+            // RoPE over the full head dim. decode (nt==1) with GPU QKV fusion
+            // uses the fused path (Op::FusedQkvNorm): one concat matmul (or,
+            // #1109, three separate matmuls when the quant types are mixed) + a
             // fused per-head norm + no-bias rope+store, replacing 3 matmul +
             // 2 qk_norm + 2 rope + 2 store dispatches. Qwen3 has no attention
             // biases, so the fused kernel applies the per-head norm (which the
@@ -124,23 +127,75 @@ impl Qwen3Graph {
             // (`kernel_attn_rope_store` resolves the rows and
             // `kernel_store_kv_q8_0` writes the cells), so a packed Metal cache
             // keeps this fusion instead of the unfused chain.
-            let fuse_qkv_norm = nt == 1
+            //
+            // #1109: a mixed-quant triple (Qwen3-0.6B Q4_K_M is q4_K q/k +
+            // q6_K v) cannot share the concat matmul, so the fused node takes
+            // the mixed descriptor: three separate matmuls into the q|k|v
+            // sections of the same output buffer, then one epilogue kernel that
+            // folds the per-head Q/K norm, the no-bias rope and the K/V store
+            // (the homogeneous concat class above is untouched). This arm is
+            // CUDA-only, f32/f16 KV only and hd 128 only (all Qwen3 heads are
+            // 128); a packed cache or a Metal device keeps the unfused chain.
+            let common_qkv_norm_ok = nt == 1
                 && layer_gpu
                 && params.cparams.fuse_qkv
-                && (!b.kv_is_packed() || fused_norm_packed_ok)
                 && l.q_norm.is_some()
-                && l.k_norm.is_some()
+                && l.k_norm.is_some();
+            let concat_qkv_norm_ok = common_qkv_norm_ok
+                && (!b.kv_is_packed() || fused_norm_packed_ok)
                 && Self::qkv_concat_available(&l.wq, &l.wk, &l.wv);
+            let mixed_qkv_norm_ok = common_qkv_norm_ok
+                && !concat_qkv_norm_ok
+                && mixed_qkv_epilogue_ok
+                && !b.kv_is_packed()
+                && hd == 128
+                && nkt == nk * hd
+                && Self::qkv_mixed_available(&l.wq, &l.wk, &l.wv, ne, nh * hd, nkt);
+            let fuse_qkv_norm = concat_qkv_norm_ok || mixed_qkv_norm_ok;
+            // #1109: the mixed fused node needs the shared `cells` input. The
+            // builder creates it lazily on first use, and that Input node is
+            // CPU-assigned (I32) — if it were emitted next to the node it would
+            // cut a CPU/CUDA split boundary between `attn_norm` and QKV, where
+            // `retire` clears the MmqCache, making the first mixed layer pay a
+            // standalone activation quantize the unfused chain does not.
+            // Declaring it before the pre-norm keeps the producer→matmul window
+            // inside one CUDA split. Gated on the mixed arm, so the homogeneous
+            // concat path (and the Qwen3 Q8_0 control) keeps its exact node
+            // order and split layout.
+            if mixed_qkv_norm_ok {
+                b.precreate_cells_input(nt);
+            }
+
+            // pre-norm
+            let normed = b.rms_norm(h, l.attn_norm.as_ref(), eps);
+
             let (q, kv) = if fuse_qkv_norm {
+                let weights = if concat_qkv_norm_ok {
+                    FusedQkvNormWeights::Concat {
+                        weight: format!("{wns}blk.{il}.attn_qkv"),
+                        weight_ttype: l.wq.as_ref().unwrap().ttype,
+                    }
+                } else {
+                    let q = l.wq.as_ref().unwrap();
+                    let k = l.wk.as_ref().unwrap();
+                    let v = l.wv.as_ref().unwrap();
+                    FusedQkvNormWeights::Mixed {
+                        q_weight: q.name.clone(),
+                        k_weight: k.name.clone(),
+                        v_weight: v.name.clone(),
+                        q_ttype: q.ttype,
+                        k_ttype: k.ttype,
+                        v_ttype: v.ttype,
+                    }
+                };
                 let qkv = b.fused_qkv_norm(
                     normed,
                     inp_pos,
                     il,
                     FusedQkvNormMeta {
-                        qkv_weight: format!("{wns}blk.{il}.attn_qkv"),
+                        weights,
                         q_norm_name: l.q_norm.as_ref().map(|t| t.name.clone()),
                         k_norm_name: l.k_norm.as_ref().map(|t| t.name.clone()),
-                        weight_ttype: l.wq.as_ref().unwrap().ttype,
                         in_dim: hp.n_embd as usize,
                         nqt: nh * hd,
                         nkt,
@@ -156,7 +211,7 @@ impl Qwen3Graph {
                         eps,
                     },
                 );
-                // q lives at concat offset 0 (rows 0..nqt); K/V went into the
+                // q lives at offset 0 (rows 0..nqt); K/V went into the
                 // persistent regions via the fused store — read them back.
                 let kv = b.kvcache_load(il, nkt, n_ctx, nk);
                 (qkv, kv)
@@ -328,6 +383,49 @@ impl Qwen3Graph {
             let _ = (wq, wk, wv);
             false
         }
+    }
+
+    /// #1109: whether a layer's q/k/v weights qualify for the **mixed-quant**
+    /// fused spine (three separate matmuls + one per-head norm/rope/store
+    /// epilogue). The concat class owns a homogeneous triple, so a mixed
+    /// candidate has at least two distinct quant types; each weight must carry
+    /// the expected `[in_dim, out]` shape and a quant type the CUDA decode
+    /// matmul dispatches. F32/F16/BF16 weights are not a "mixed-quant" layer
+    /// and keep the unfused chain (as does anything with a missing weight).
+    fn qkv_mixed_available(
+        wq: &Option<crate::tensor::Tensor>,
+        wk: &Option<crate::tensor::Tensor>,
+        wv: &Option<crate::tensor::Tensor>,
+        in_dim: usize,
+        nqt: usize,
+        nkt: usize,
+    ) -> bool {
+        let (Some(wq), Some(wk), Some(wv)) = (wq, wk, wv) else {
+            return false;
+        };
+        let quant = |t: TensorType| {
+            matches!(
+                t,
+                TensorType::Q4_0
+                    | TensorType::Q4_1
+                    | TensorType::Q5_0
+                    | TensorType::Q5_1
+                    | TensorType::Q8_0
+                    | TensorType::Q4_K
+                    | TensorType::Q5_K
+                    | TensorType::Q6_K
+            )
+        };
+        let shape_ok = in_dim > 0
+            && in_dim % 32 == 0
+            && wq.shape[0] as usize == in_dim
+            && wq.shape[1] as usize == nqt
+            && wk.shape[0] as usize == in_dim
+            && wk.shape[1] as usize == nkt
+            && wv.shape[0] as usize == in_dim
+            && wv.shape[1] as usize == nkt;
+        let mixed_types = !(wq.ttype == wk.ttype && wk.ttype == wv.ttype);
+        shape_ok && mixed_types && quant(wq.ttype) && quant(wk.ttype) && quant(wv.ttype)
     }
 
     /// Whether ffn_gate/ffn_up can share one concat matmul (loader registered
