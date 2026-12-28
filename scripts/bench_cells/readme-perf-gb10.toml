@@ -10,7 +10,16 @@
 #   - f16 KV on both engines (`MINFER_CACHE_TYPE=f16` on every minfer arm;
 #     llama-bench's f16 default is recorded per log), n_ctx 4096, default env,
 #     3 reps, 5 strict alternating rounds, median;
-#   - no pass/fail bars: the cells are reported, not gated.
+#   - no pass/fail bars: the cells are reported, not gated;
+#   - optional planes: the window must report ZERO skipped optional planes
+#     (`require_zero_plane_skips = true` below; `--allow-plane-skips` overrides
+#     it for a deliberate low-memory experiment). Evict the model files from
+#     page cache before the window: the clean windows in records 214/216 held
+#     >= 50 GiB free of 124 GiB, while a low-memory pass at ~14-19 GiB free
+#     skipped 2-4 planes and read 14B prefill 2,034 -> 1,622 tok/s and 7B Q8_0
+#     prefill 4,077 -> 3,973 tok/s (issue #1133). `minfer bench -o json` now
+#     carries the load's `optional_planes` report per row and the summary lists
+#     any skipped cell round.
 #
 # Run from the repository root:
 #   python3 scripts/bench_matrix.py preflight \
@@ -38,6 +47,7 @@ minfer_reps = 3
 n_ctx = 4096
 rounds = 5
 timeout = 1800
+require_zero_plane_skips = true
 
 [binaries]
 minfer_current = "./target/release/minfer"

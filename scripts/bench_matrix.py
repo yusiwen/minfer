@@ -174,6 +174,8 @@ def validate_config(cfg: dict[str, Any]) -> None:
         raise BenchError("config needs a [run] table")
     if not str(run.get("name", "")).strip():
         raise BenchError("config [run].name is required")
+    if "require_zero_plane_skips" in run and not isinstance(run["require_zero_plane_skips"], bool):
+        raise BenchError("[run].require_zero_plane_skips must be true or false")
     binaries = cfg.get("binaries", {})
     if not isinstance(binaries, dict):
         raise BenchError("[binaries] must be a table of label = path")
@@ -408,7 +410,8 @@ def parse_minfer_output(text: str, test: str) -> dict[str, Any] | None:
         m = re.search(rf"\b{re.escape(test)}\s*\|\s*([0-9]+(?:\.[0-9]+)?)", text)
         if not m:
             return None
-        return {"value": float(m.group(1)), "samples": [], "source": "table", "build_commit": None}
+        return {"value": float(m.group(1)), "samples": [], "source": "table",
+                "build_commit": None, "optional_planes": None}
     value = None
     for key in ("ts_mean", "mean", "value", "avg_ts"):
         if isinstance(item.get(key), (int, float)):
@@ -417,7 +420,32 @@ def parse_minfer_output(text: str, test: str) -> dict[str, Any] | None:
     if value is None:
         return None
     samples = [float(x) for x in item.get("samples_ts", []) if isinstance(x, (int, float))]
-    return {"value": value, "samples": samples, "source": "json", "build_commit": None}
+    # #1133: the optional-plane report is optional/purely-additive; older
+    # binaries (and the table fallback) have none, so it normalizes to None.
+    planes = item.get("optional_planes")
+    return {"value": value, "samples": samples, "source": "json", "build_commit": None,
+            "optional_planes": planes if isinstance(planes, dict) else None}
+
+
+def _plane_totals(report: Any) -> tuple[int | None, int | None, list[str]]:
+    """`(admitted, skipped, skipped_family_names)` from a bench optional_planes report.
+
+    `None` for both counts when the report is absent (a non-CUDA arm or an
+    older binary); `_plane_totals(None) == (None, None, [])`.
+    """
+    if not isinstance(report, dict):
+        return None, None, []
+    admitted = report.get("admitted")
+    skipped = report.get("skipped")
+    families: list[str] = []
+    for item in report.get("skipped_families") or []:
+        if isinstance(item, dict) and isinstance(item.get("family"), str):
+            families.append(item["family"])
+    return (
+        admitted if isinstance(admitted, int) else None,
+        skipped if isinstance(skipped, int) else None,
+        families,
+    )
 
 
 def _find_llama_item(text: str, test: str):
@@ -1093,6 +1121,7 @@ def run_cells(
                         "seconds": seconds,
                         "peak_vram_mib": peak_vram_mib,
                         "vram_samples": vram_samples,
+                        "optional_planes": parsed.get("optional_planes") if parsed else None,
                         "log": str(log_path.relative_to(outdir)),
                         "cmd": cmd,
                         "env": arm_env,
@@ -1405,15 +1434,22 @@ def summarize_cell(cfg: dict[str, Any], cell: dict[str, Any], records: list[dict
     arm_order = [a["label"] for a in cell["arm"]]
     values_by_arm: dict[str, list[Any]] = {label: [] for label in arm_order}
     rounds_by_arm: dict[str, list[dict[str, Any]]] = {label: [] for label in arm_order}
+    planes_by_arm: dict[str, list[dict[str, Any]]] = {label: [] for label in arm_order}
     for rec in sorted(records, key=lambda r: (r.get("round", 0), arm_order.index(r["arm"]) if r.get("arm") in arm_order else 999)):
         label = rec.get("arm")
         if label in values_by_arm:
             values_by_arm[label].append(rec.get("value"))
+            admitted, skipped, families = _plane_totals(rec.get("optional_planes"))
+            if isinstance(rec.get("optional_planes"), dict):
+                planes_by_arm[label].append(rec["optional_planes"])
             rounds_by_arm[label].append({
                 "round": rec.get("round"),
                 "value": rec.get("value"),
                 "exit": rec.get("exit"),
                 "peak_vram_mib": rec.get("peak_vram_mib"),
+                "optional_plane_skips": skipped,
+                "optional_plane_admitted": admitted,
+                "optional_plane_skipped_families": families,
             })
     arms = {}
     for label in arm_order:
@@ -1421,6 +1457,10 @@ def summarize_cell(cfg: dict[str, Any], cell: dict[str, Any], records: list[dict
         good = [v for v in vals if isinstance(v, (int, float))]
         peaks = [r["peak_vram_mib"] for r in rounds_by_arm[label]
                  if isinstance(r.get("peak_vram_mib"), (int, float))]
+        reports = planes_by_arm[label]
+        skipped_counts = [s for (_a, s, _f) in (_plane_totals(r) for r in reports) if s is not None]
+        admitted_counts = [a for (a, _s, _f) in (_plane_totals(r) for r in reports) if a is not None]
+        skipped_families = sorted({f for r in reports for f in _plane_totals(r)[2]})
         arms[label] = {
             "values": list(vals),
             "median": statistics.median(good) if good else None,
@@ -1428,6 +1468,10 @@ def summarize_cell(cfg: dict[str, Any], cell: dict[str, Any], records: list[dict
             "max": max(good) if good else None,
             "n": len(good),
             "peak_vram_mib": max(peaks) if peaks else None,
+            "optional_plane_skips": max(skipped_counts) if skipped_counts else None,
+            "optional_plane_admitted": max(admitted_counts) if admitted_counts else None,
+            "optional_plane_skipped_families": skipped_families,
+            "optional_planes": reports[0] if reports else None,
             "rounds": rounds_by_arm[label],
         }
     base_label = arm_order[0]
@@ -1455,7 +1499,8 @@ def summarize_cell(cfg: dict[str, Any], cell: dict[str, Any], records: list[dict
 def build_summary(outdir: Path, cfg: dict[str, Any], env: dict[str, Any] | None,
                   cells_out: list[dict[str, Any]], identity_out: list[dict[str, Any]],
                   nsys_out: list[dict[str, Any]], errors: list[str],
-                  strict_bars: bool) -> dict[str, Any]:
+                  strict_bars: bool, strict_planes: bool = False,
+                  plane_skips_allowed: bool = False) -> dict[str, Any]:
     env = env or {}
     records: list[dict[str, Any]] = []
     rounds_path = outdir / "rounds.jsonl"
@@ -1473,6 +1518,30 @@ def build_summary(outdir: Path, cfg: dict[str, Any], env: dict[str, Any] | None,
             continue
         cell_results.append(summarize_cell(cfg, cell, cell_records))
     bar_misses = [{"cell": c["name"], **b} for c in cell_results for b in c["bars"] if b["verdict"] != "pass"]
+    # #1133: every cell round that reported skipped optional planes. A skipped
+    # plane is a different experiment (the raw fallback served the tensor), so
+    # the summary records it whether or not the run is strict about it.
+    plane_skips: list[dict[str, Any]] = []
+    for rec in records:
+        admitted, skipped, families = _plane_totals(rec.get("optional_planes"))
+        if skipped:
+            plane_skips.append({
+                "cell": rec.get("cell"),
+                "round": rec.get("round"),
+                "arm": rec.get("arm"),
+                "skipped": skipped,
+                "admitted": admitted,
+                "families": families,
+            })
+    plane_skip_failures: list[str] = []
+    if strict_planes and plane_skips:
+        for item in plane_skips:
+            fams = ", ".join(item["families"]) or "unknown family"
+            plane_skip_failures.append(
+                f"{item['cell']} round {item['round']} {item['arm']}: "
+                f"{item['skipped']} optional plane(s) skipped ({fams}); "
+                "evict model files from page cache or pass --allow-plane-skips"
+            )
     llama_actual = []
     for rec in records:
         if rec.get("kind") == "llama" and rec.get("build_commit") and rec["build_commit"] not in llama_actual:
@@ -1490,6 +1559,10 @@ def build_summary(outdir: Path, cfg: dict[str, Any], env: dict[str, Any] | None,
         "llama_build_commits_seen": llama_actual,
         "llama_build_commit_expected": env.get("llama_build_commit_expected"),
         "strict_bars": strict_bars,
+        "plane_skip_rounds": len(plane_skips),
+        "plane_skip_failures": len(plane_skip_failures),
+        "strict_planes": strict_planes,
+        "plane_skips_allowed": plane_skips_allowed,
     }
     summary = {
         "schema": SCHEMA,
@@ -1502,6 +1575,8 @@ def build_summary(outdir: Path, cfg: dict[str, Any], env: dict[str, Any] | None,
         "nsys": nsys_out,
         "errors": errors,
         "bar_misses": bar_misses,
+        "plane_skips": plane_skips,
+        "plane_skip_failures": plane_skip_failures,
         "checks": checks,
     }
     write_json(outdir / "summary.json", summary)
@@ -1525,6 +1600,7 @@ def write_summary_md(path: Path, summary: dict[str, Any]) -> None:
     cuda = env.get("cuda", {})
     L.append(f"- CUDA: `{cuda.get('cuda_home')}`; nvcc: `{cuda.get('version')}`")
     L.append(f"- llama build commit expected: `{env.get('llama_build_commit_expected')}`; seen in run JSON: `{summary['checks'].get('llama_build_commits_seen')}`")
+    L.append(f"- optional planes: {summary['checks'].get('plane_skip_rounds', 0)} round(s) with skips; strict: `{summary['checks'].get('strict_planes')}` (skips allowed: `{summary['checks'].get('plane_skips_allowed')}`)")
     L.append("")
     bins = env.get("binaries", {})
     if bins:
@@ -1552,8 +1628,8 @@ def write_summary_md(path: Path, summary: dict[str, Any]) -> None:
         L.append(f"## Cell: {cell['name']} ({cell['mode']}, {cell['test']}, {cell['rounds']} rounds)")
         L.append("")
         first = next(iter(cell["arms"]))
-        L.append(f"| arm | rounds (tok/s) | median | min | max | ratio vs {first} | peak VRAM MiB |")
-        L.append("|---|---|---:|---:|---:|---:|---:|")
+        L.append(f"| arm | rounds (tok/s) | median | min | max | ratio vs {first} | peak VRAM MiB | optional planes |")
+        L.append("|---|---|---:|---:|---:|---:|---:|---|")
         for label, data in cell["arms"].items():
             ratio = data.get("ratio_vs_first")
             med = f"{data['median']:,.1f}" if data["median"] is not None else "—"
@@ -1562,7 +1638,15 @@ def write_summary_md(path: Path, summary: dict[str, Any]) -> None:
             ratio_s = f"{ratio:.4f}×" if ratio is not None else "—"
             peak = data.get("peak_vram_mib")
             peak_s = f"{peak:,.0f}" if isinstance(peak, (int, float)) else "—"
-            L.append(f"| {label} | {_fmt_vals(data['values'])} | {med} | {low} | {high} | {ratio_s} | {peak_s} |")
+            skips = data.get("optional_plane_skips")
+            if skips is None:
+                planes_s = "—"
+            elif skips:
+                fams = ", ".join(data.get("optional_plane_skipped_families") or [])
+                planes_s = f"**{skips} skipped**" + (f" ({fams})" if fams else "")
+            else:
+                planes_s = f"0 skipped / {data.get('optional_plane_admitted') or 0} admitted"
+            L.append(f"| {label} | {_fmt_vals(data['values'])} | {med} | {low} | {high} | {ratio_s} | {peak_s} | {planes_s} |")
         L.append("")
         if cell.get("bars"):
             L.append("Bars:")
@@ -1574,6 +1658,22 @@ def write_summary_md(path: Path, summary: dict[str, Any]) -> None:
                 pct = f"{bar['pct']:+.2f}%" if bar.get("pct") is not None else "—"
                 L.append(f"| {bar.get('issue') or '—'} | {bar['arm']} / {bar['base']} | {bar.get('criterion', '—')} | {ratio} | {pct} | {bar.get('separation', '—')} | **{bar['verdict']}** |")
             L.append("")
+    if summary.get("plane_skips"):
+        L.append("## Optional-plane skips")
+        L.append("")
+        L.append("| cell | round | arm | skipped | admitted | families |")
+        L.append("|---|---:|---|---:|---:|---|")
+        for item in summary["plane_skips"]:
+            L.append(f"| {item['cell']} | {item['round']} | {item['arm']} | {item['skipped']} | "
+                     f"{item['admitted'] if item['admitted'] is not None else '—'} | "
+                     f"{', '.join(item['families']) or '—'} |")
+        L.append("")
+    if summary.get("plane_skip_failures"):
+        L.append("## Plane-skip failures (strict)")
+        L.append("")
+        for item in summary["plane_skip_failures"]:
+            L.append(f"- {item}")
+        L.append("")
     for item in summary.get("identity", []):
         L.append(f"## Identity: {item['name']} ({item['tokens']} greedy tokens)")
         L.append("")
@@ -1671,6 +1771,19 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return 0
 
 
+def _plane_policy(cfg: dict[str, Any], args: argparse.Namespace) -> tuple[bool, bool]:
+    """`(strict, allowed)` for optional-plane skips (#1133).
+
+    `[run].require_zero_plane_skips` or `--strict-planes` asks for zero skipped
+    planes; `--allow-plane-skips` is the explicit override and wins over both the
+    flag and the config (the help text promises exactly that).
+    """
+    strict_flag = bool(getattr(args, "strict_planes", False))
+    allowed = bool(getattr(args, "allow_plane_skips", False))
+    required = strict_flag or bool(cfg.get("run", {}).get("require_zero_plane_skips", False))
+    return (required and not allowed), allowed
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.config))
     outdir = Path(args.out).resolve()
@@ -1690,6 +1803,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     # Snapshot the config beside the results so report --out can regenerate the summary.
     shutil.copyfile(Path(cfg["_path"]), outdir / "config.toml")
+    strict_planes, plane_skips_allowed = _plane_policy(cfg, args)
     errors: list[str] = []
     identity_out: list[dict[str, Any]] = []
     nsys_out: list[dict[str, Any]] = []
@@ -1723,12 +1837,16 @@ def cmd_run(args: argparse.Namespace) -> int:
                 except Exception:
                     pass
     # Recompute cells from the full rounds file (resume-safe).
-    summary = build_summary(outdir, cfg, env, cells, identity_out, nsys_out, errors, args.strict_bars)
+    summary = build_summary(outdir, cfg, env, cells, identity_out, nsys_out, errors,
+                            args.strict_bars, strict_planes=strict_planes,
+                            plane_skips_allowed=plane_skips_allowed)
     checks = summary["checks"]
     print(f"summary: {outdir / 'summary.md'} / {outdir / 'summary.json'}")
     ok = (checks["command_failures"] == 0 and checks["identity_failures"] == 0
           and checks["nsys_expected_failures"] == 0 and checks["provenance_failures"] == 0)
     if args.strict_bars and checks["bar_misses"]:
+        ok = False
+    if checks["plane_skip_failures"]:
         ok = False
     return 0 if ok else 1
 
@@ -1759,8 +1877,13 @@ def cmd_report(args: argparse.Namespace) -> int:
             errors = json.loads(old_summary.read_text()).get("errors", [])
         except Exception:
             pass
-    summary = build_summary(outdir, cfg, env, cfg.get("cell", []), identity_out, nsys_out, errors, args.strict_bars)
+    strict_planes, plane_skips_allowed = _plane_policy(cfg, args)
+    summary = build_summary(outdir, cfg, env, cfg.get("cell", []), identity_out, nsys_out, errors,
+                            args.strict_bars, strict_planes=strict_planes,
+                            plane_skips_allowed=plane_skips_allowed)
     print(f"summary: {outdir / 'summary.md'} / {outdir / 'summary.json'} (cells={len(summary['cells'])})")
+    if summary["checks"].get("plane_skip_failures"):
+        return 1
     return 0
 
 
@@ -1789,10 +1912,24 @@ if argv and argv[0] == "bench":
         elif a == "-n":
             n = int(argv[i + 1])
     val = float(os.environ.get("FAKE_BASE", "100")) * float(os.environ.get("FAKE_FACTOR", "1"))
+    skips = int(os.environ.get("FAKE_PLANE_SKIPS", "0"))
+    admitted = int(os.environ.get("FAKE_PLANE_ADMITTED", "3"))
+    planes = {
+        "admitted": admitted,
+        "skipped": skips,
+        "admitted_families": {"q80_pad48": admitted} if admitted else {},
+        "skipped_families": ([{"family": "q6k_dsc", "count": skips, "tensor": "blk.0.ffn_down",
+                               "need_bytes": 1024, "reason": "fake low memory"}] if skips else []),
+        "load": {"free_start_bytes": 16 << 30, "total_bytes": 124 << 30,
+                 "raw_bytes": 9 << 30, "reserve_bytes": 4 << 30,
+                 "cap_bytes": 3 << 30, "used_bytes": 1 << 30},
+    }
     if p > 0:
-        test_out.append({"test": f"pp{p}", "ts_mean": val, "samples_ts": [val, val, val]})
+        test_out.append({"test": f"pp{p}", "ts_mean": val, "samples_ts": [val, val, val],
+                         "optional_planes": planes})
     if n > 0:
-        test_out.append({"test": f"tg{n}", "ts_mean": val * 0.5, "samples_ts": [val * 0.5]})
+        test_out.append({"test": f"tg{n}", "ts_mean": val * 0.5, "samples_ts": [val * 0.5],
+                         "optional_planes": planes})
     print(json.dumps(test_out, indent=2))
     sys.exit(0)
 if "--greedy" in argv:
@@ -1898,6 +2035,25 @@ def selftest() -> int:
                                         {"test": "tg8", "ts_mean": 9.0}]),
                              "pp2048")
     check("minfer-json", bool(m and m["value"] == 123.5 and m["samples"] == [123.0, 124.0]), repr(m))
+    # #1133: a bench row may carry the optional-plane report; older binaries
+    # and the table fallback have none (None), and the report normalizes.
+    pm = parse_minfer_output(json.dumps([{
+        "test": "pp2048", "ts_mean": 100.0, "samples_ts": [100.0],
+        "optional_planes": {
+            "admitted": 2, "skipped": 1,
+            "admitted_families": {"q80_pad48": 2},
+            "skipped_families": [{"family": "q80_p32", "count": 1, "tensor": "attn_k",
+                                  "need_bytes": 64, "reason": "cap 0"}],
+            "load": {"free_start_bytes": 1, "total_bytes": 2, "raw_bytes": 3,
+                     "reserve_bytes": 4, "cap_bytes": 5, "used_bytes": 6},
+        },
+    }]), "pp2048")
+    check("minfer-json-optional-planes",
+          bool(pm and isinstance(pm.get("optional_planes"), dict)
+               and _plane_totals(pm["optional_planes"]) == (2, 1, ["q80_p32"])), repr(pm))
+    check("minfer-json-no-planes",
+          (parse_minfer_output('[{"test": "pp8", "ts_mean": 1.0}]', "pp8") or {}).get("optional_planes") is None)
+    check("plane-totals-none", _plane_totals(None) == (None, None, []))
     ll = parse_llama_output(json.dumps([{"test": "pp2048", "avg_ts": 99.25, "build_commit": "ca3d5a3e1",
                                          "samples_ts": [99.0]}]),
                             "pp2048")
@@ -2000,6 +2156,34 @@ def selftest() -> int:
         except BenchError:
             got = False
         check(label, got == want, f"got={got}")
+    # #1133: [run].require_zero_plane_skips must be a bool, and the strict/allow
+    # flag combination is a usage error rather than one silently winning.
+    plane_cfg = {
+        "run": {"name": "selftest", "require_zero_plane_skips": True},
+        "models": {"m": "x.gguf"},
+        "binaries": {"b": "x"},
+        "cell": [{"name": "c", "model": "m", "mode": "prefill", "pp": 8,
+                  "arm": [{"label": "a", "kind": "minfer", "binary": "b"}]}],
+    }
+    validate_config(plane_cfg)
+    check("require-zero-planes-bool-ok", True)
+    try:
+        validate_config({**plane_cfg, "run": {**plane_cfg["run"], "require_zero_plane_skips": "yes"}})
+        planes_cfg_ok = True
+    except BenchError:
+        planes_cfg_ok = False
+    check("require-zero-planes-must-be-bool", not planes_cfg_ok, f"got={planes_cfg_ok}")
+    from argparse import Namespace as _NS
+    check("plane-policy-config-strict",
+          _plane_policy({"run": {"require_zero_plane_skips": True}},
+                        _NS(strict_planes=False, allow_plane_skips=False)) == (True, False))
+    check("plane-policy-allow-overrides-config",
+          _plane_policy({"run": {"require_zero_plane_skips": True}},
+                        _NS(strict_planes=False, allow_plane_skips=True)) == (False, True))
+    check("plane-policy-flag-strict",
+          _plane_policy({"run": {}}, _NS(strict_planes=True, allow_plane_skips=False)) == (True, False))
+    check("plane-policy-allow-wins-flags",
+          _plane_policy({"run": {}}, _NS(strict_planes=True, allow_plane_skips=True)) == (False, True))
     ident = parse_identity_output("Prompt: 134 tokens\nPrefill: 134 tokens in 0.1s\nhello\n---\nGenerated: 40 tokens in 0.1s\n")
     check("identity-parse", ident["prompt_tokens"] == 134 and ident["text"] == "hello\n---" and ident["sha256"], repr(ident))
     check("identity-empty", parse_identity_output("Prefill: x\n\nGenerated: y\n")["error"] is not None)
@@ -2180,6 +2364,16 @@ expect = {{ gemm_f16_nt = 386, total_kernel_launches = 828 }}
                                      and cell["arms"]["a_fuse1"]["median"] == 160.0
                                      and cell["arms"]["pre1005"]["median"] == 160.0), repr(cell))
         check("e2e-bars", bool(cell and [b["verdict"] for b in cell["bars"]] == ["pass", "pass", "fail"]), repr(cell.get("bars") if cell else None))
+        check("e2e-planes-clean", bool(
+            summary.get("plane_skips") == []
+            and summary.get("checks", {}).get("plane_skip_rounds") == 0
+            and summary.get("checks", {}).get("plane_skip_failures") == 0
+            and cell and cell["arms"]["default"]["optional_plane_skips"] == 0
+            and cell["arms"]["default"]["optional_plane_admitted"] == 3
+            and cell["arms"]["llama"]["optional_plane_skips"] is None),
+            repr(summary.get("plane_skips")))
+        md_main = (out / "summary.md").read_text() if (out / "summary.md").exists() else ""
+        check("e2e-planes-md", "0 skipped / 3 admitted" in md_main, md_main[:400])
         tg = next((c for c in summary.get("cells", []) if c["name"] == "selftest-tg"), None)
         check("e2e-decode", bool(tg and tg["test"] == "tg128" and tg["arms"]["default"]["median"] == 50.0), repr(tg))
         peak_cell = next((c for c in summary.get("cells", []) if c["name"] == "selftest-peak"), None)
@@ -2242,6 +2436,123 @@ expect = {{ gemm_f16_nt = 386, total_kernel_launches = 828 }}
                              "--only", "cells", "--strict-bars"],
                             text=True, capture_output=True, timeout=120, env=fake_env)
         check("strict-bars-fails", p5.returncode == 1, f"rc={p5.returncode}\n{p5.stderr[-400:]}")
+        # #1133: a low-memory minfer arm reports skipped planes; the summary
+        # records them, --strict-planes (or require_zero_plane_skips) fails,
+        # and --allow-plane-skips is the explicit override.
+        cfg_planes = root / "planes.toml"
+        cfg_planes.write_text(f'''
+[run]
+name = "selftest-planes"
+models_root = "{model_dir}"
+n_ctx = 4096
+
+[binaries]
+minfer_current = "{fakes['minfer']}"
+
+[models."qwen3-0.6b-q8_0"]
+path = "qwen3-0.6b-q8_0.gguf"
+
+[[cell]]
+name = "planes-pp"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 8
+minfer_n = 8
+rounds = 1
+reps = 1
+
+[[cell.arm]]
+label = "lowmem"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+FAKE_PLANE_SKIPS = "2"
+FAKE_PLANE_ADMITTED = "1"
+''')
+
+        def _run_planes(outdir: Path, *extra: str):
+            return subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg_planes),
+                 "--out", str(outdir), "--gpu", "GPU-selftest", "--no-gpu-probe",
+                 "--only", "cells", *extra],
+                text=True, capture_output=True, timeout=120, env=fake_env)
+
+        out_p = root / "out-planes"
+        p_planes = _run_planes(out_p)
+        s_planes = json.loads((out_p / "summary.json").read_text()) if (out_p / "summary.json").exists() else {}
+        skips = s_planes.get("plane_skips", [])
+        check("plane-skips-recorded", bool(
+            p_planes.returncode == 0 and len(skips) == 1
+            and skips[0].get("cell") == "planes-pp" and skips[0].get("arm") == "lowmem"
+            and skips[0].get("skipped") == 2 and skips[0].get("families") == ["q6k_dsc"]
+            and s_planes.get("checks", {}).get("plane_skip_rounds") == 1
+            and s_planes.get("checks", {}).get("plane_skip_failures") == 0
+            and s_planes.get("checks", {}).get("strict_planes") is False),
+            f"rc={p_planes.returncode} skips={skips!r} checks={s_planes.get('checks')}")
+        arm_p = next((c for c in s_planes.get("cells", []) if c["name"] == "planes-pp"), {})
+        arm_low = arm_p.get("arms", {}).get("lowmem", {})
+        check("plane-skips-arm-summary", bool(
+            arm_low.get("optional_plane_skips") == 2
+            and arm_low.get("optional_plane_admitted") == 1
+            and arm_low.get("optional_plane_skipped_families") == ["q6k_dsc"]),
+            repr(arm_low))
+        md_p = (out_p / "summary.md").read_text() if (out_p / "summary.md").exists() else ""
+        check("plane-skips-md", "Optional-plane skips" in md_p and "**2 skipped**" in md_p
+              and "| lowmem |" in md_p, md_p[-400:])
+
+        out_strict = root / "out-planes-strict"
+        p_strict = _run_planes(out_strict, "--strict-planes")
+        s_strict = json.loads((out_strict / "summary.json").read_text()) if (out_strict / "summary.json").exists() else {}
+        fails = s_strict.get("plane_skip_failures", [])
+        check("strict-planes-fails", bool(
+            p_strict.returncode == 1
+            and s_strict.get("checks", {}).get("plane_skip_failures") == 1
+            and s_strict.get("checks", {}).get("strict_planes") is True
+            and len(fails) == 1 and "2 optional plane(s) skipped (q6k_dsc)" in fails[0]),
+            f"rc={p_strict.returncode} fails={fails!r} checks={s_strict.get('checks')}")
+
+        out_allow = root / "out-planes-allow"
+        p_allow = _run_planes(out_allow, "--strict-planes", "--allow-plane-skips")
+        s_allow = json.loads((out_allow / "summary.json").read_text()) if (out_allow / "summary.json").exists() else {}
+        check("allow-plane-skips-overrides", bool(
+            p_allow.returncode == 0
+            and s_allow.get("checks", {}).get("plane_skip_failures") == 0
+            and s_allow.get("checks", {}).get("strict_planes") is False
+            and s_allow.get("checks", {}).get("plane_skips_allowed") is True),
+            f"rc={p_allow.returncode} checks={s_allow.get('checks')}")
+
+        # The config can demand zero skips itself; the override still works.
+        cfg_planes_req = root / "planes-req.toml"
+        cfg_planes_req.write_text(cfg_planes.read_text().replace(
+            "n_ctx = 4096", "n_ctx = 4096\nrequire_zero_plane_skips = true", 1))
+        out_req = root / "out-planes-req"
+        p_req = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg_planes_req),
+             "--out", str(out_req), "--gpu", "GPU-selftest", "--no-gpu-probe", "--only", "cells"],
+            text=True, capture_output=True, timeout=120, env=fake_env)
+        s_req = json.loads((out_req / "summary.json").read_text()) if (out_req / "summary.json").exists() else {}
+        check("require-zero-planes-config-fails", bool(
+            p_req.returncode == 1
+            and s_req.get("checks", {}).get("plane_skip_failures") == 1
+            and s_req.get("checks", {}).get("strict_planes") is True),
+            f"rc={p_req.returncode} checks={s_req.get('checks')}")
+        out_req_allow = root / "out-planes-req-allow"
+        p_req_allow = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "run", "--config", str(cfg_planes_req),
+             "--out", str(out_req_allow), "--gpu", "GPU-selftest", "--no-gpu-probe",
+             "--only", "cells", "--allow-plane-skips"],
+            text=True, capture_output=True, timeout=120, env=fake_env)
+        check("require-zero-planes-allow-override", p_req_allow.returncode == 0,
+              f"rc={p_req_allow.returncode}\n{p_req_allow.stderr[-400:]}")
+        # report re-evaluates the recorded cells, including the strict plane check.
+        p_report = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "report", "--out", str(out_strict), "--strict-planes"],
+            text=True, capture_output=True, timeout=120, env=fake_env)
+        p_report_ok = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "report", "--out", str(out_strict)],
+            text=True, capture_output=True, timeout=120, env=fake_env)
+        check("report-strict-planes", p_report.returncode == 1 and p_report_ok.returncode == 0,
+              f"strict_rc={p_report.returncode} plain_rc={p_report_ok.returncode}")
         # The shipped first-user config must parse and validate in CI (no model files needed).
         shipped = REPO_ROOT / "scripts" / "bench_cells" / "1010-nuc11.toml"
         try:
@@ -2257,6 +2568,23 @@ expect = {{ gemm_f16_nt = 386, total_kernel_launches = 828 }}
             check("1038-config-parses", bool(parsed.get("cell")) and any(c.get("peak_vram") for c in parsed["cell"]))
         except Exception as exc:
             check("1038-config-parses", False, repr(exc))
+        readme_cfg_path = REPO_ROOT / "scripts" / "bench_cells" / "readme-perf-gb10.toml"
+        try:
+            readme_cfg = load_config(readme_cfg_path)
+            check("readme-config-requires-zero-plane-skips",
+                  readme_cfg.get("run", {}).get("require_zero_plane_skips") is True
+                  and len(readme_cfg.get("cell", [])) == 16,
+                  repr(readme_cfg.get("run")))
+        except Exception as exc:
+            check("readme-config-requires-zero-plane-skips", False, repr(exc))
+        plane_fixture = REPO_ROOT / "scripts" / "bench_cells" / "1133-plane-report.toml"
+        try:
+            pf = load_config(plane_fixture)
+            check("1133-config-parses",
+                  bool(pf.get("cell")) and pf.get("run", {}).get("require_zero_plane_skips") is True,
+                  repr(pf.get("run")))
+        except Exception as exc:
+            check("1133-config-parses", False, repr(exc))
         refresh_cfg = REPO_ROOT / "scripts" / "bench_cells" / "1058-gb10.toml"
         try:
             parsed = load_config(refresh_cfg)
@@ -2741,10 +3069,19 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "run":
             p.add_argument("--resume", action="store_true", help="skip completed cell rounds in an existing out dir")
             p.add_argument("--strict-bars", action="store_true", help="exit non-zero when a pre-registered bar misses")
+            p.add_argument("--strict-planes", action="store_true",
+                           help="fail when a minfer arm reports skipped optional planes "
+                                "(also implied by [run].require_zero_plane_skips)")
+            p.add_argument("--allow-plane-skips", action="store_true",
+                           help="explicitly allow optional-plane skips despite --strict-planes or the config")
             p.add_argument("--nsys", help="nsys binary path (default: $NSYS or PATH)")
     pr = sub.add_parser("report")
     pr.add_argument("--out", required=True)
     pr.add_argument("--strict-bars", action="store_true")
+    pr.add_argument("--strict-planes", action="store_true",
+                    help="exit non-zero when the recorded minfer cells skipped optional planes")
+    pr.add_argument("--allow-plane-skips", action="store_true",
+                    help="explicitly allow recorded optional-plane skips")
     return ap
 
 
