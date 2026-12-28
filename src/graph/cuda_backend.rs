@@ -83,10 +83,31 @@ pub struct CudaBackend {
     /// positions. That is invisible when they coincide — which is exactly why the
     /// degenerate E1b fixture (`positions` `[0, 2]` == the span's `lo` block) and
     /// every causal graph passed, while a windowed graph with a real prompt
-    /// produced garbage (plan §14). Keyed by source buffer id; the buffers are
-    /// reused (a tiny pool) and re-converted every window, so a stale value can
-    /// never be read.
+    /// produced garbage (plan §14). Keyed by source buffer id; `pos_memo`
+    /// tracks which inputs were already converted in the current window.
     pos_scratch: std::collections::HashMap<usize, (*mut std::ffi::c_void, usize)>,
+    /// #1142: per-input conversion memo for [`Self::positions_i32`] — input
+    /// buffer id → `(exec_gen, pool_gen)` of the last `bits_to_i32` into that
+    /// input's scratch. A hit skips the launch and reuses the scratch pointer:
+    /// every consumer of one input inside the same execution window needs the
+    /// same int32 values. `exec_gen` advances in `synchronize()` and `retire()`
+    /// (the boundaries that also clear the MMQ cache), `pool_gen` invalidates
+    /// on any pool/scratch/staging reallocation, and `write_host_window` drops
+    /// the entry of the input it overwrites. A capture window clears it too,
+    /// so the conversion kernel is always recorded in the graph.
+    pos_memo: std::collections::HashMap<usize, (u64, u64)>,
+    /// #1142: one execution-window generation for `pos_memo`, bumped at every
+    /// window boundary and when a capture window opens.
+    exec_gen: u64,
+    /// Test-only (#1142): when false, `positions_i32` ignores memo hits so a
+    /// differential gate can compare memo-on and memo-off bitwise; the scratch
+    /// stays per input and every request re-launches the conversion.
+    #[cfg(test)]
+    pos_memo_enabled: bool,
+    /// Test-only (#1142): number of `f32_bits_to_i32` launches issued by
+    /// `positions_i32`, asserted by the memo gates.
+    #[cfg(test)]
+    pos_conversions: u64,
     /// #862: the causal prefill **window** bound the host has announced per
     /// positions-input buffer id (`GraphAllocator::fill_input_i32` records
     /// `max(position) + 1`; the window itself is device data by the time attention
@@ -99,13 +120,6 @@ pub struct CudaBackend {
     /// captured prefill that embedded the old plane address must re-capture rather
     /// than replay into freed memory.
     kv_stage_bytes: usize,
-    /// D3-7 2c: one-execution-window memo for positions_i32 — (input buf id,
-    /// pool_gen) of the last conversion. Every Rope/KvcacheStore/Attn node
-    /// re-converted the same positions buffer (240 launches/step at 14B
-    /// decode, ~0.28 ms of pure launch overhead); the i32 result is a pure
-    /// function of the input content, identical for all consumers within one
-    /// serial execution pass. Cleared in synchronize() next to the MmqCache
-    /// clear (same split-boundary reuse-of-pool-ids lifecycle).
     /// Captured CUDA Graphs (Phase 7d), keyed by (graph uid, split node
     /// range) and valid only for the pool_gen captured at. Few entries: one
     /// per executed split of each reused graph (decode captures; a one-shot
@@ -769,6 +783,12 @@ impl CudaBackend {
             plane_rows: std::collections::HashMap::new(),
             kv_stage_bytes: 0,
             pos_scratch: std::collections::HashMap::new(),
+            pos_memo: std::collections::HashMap::new(),
+            exec_gen: 0,
+            #[cfg(test)]
+            pos_memo_enabled: true,
+            #[cfg(test)]
+            pos_conversions: 0,
             graph_execs: Vec::new(),
             graph_runs: std::collections::HashMap::new(),
             fused_a_transposed: std::collections::HashSet::new(),
@@ -1025,6 +1045,19 @@ impl CudaBackend {
         self.graph_runs.clear();
     }
 
+    /// #1142: disable memo hits for a differential gate (the scratch stays
+    /// per input; every request re-launches the conversion).
+    #[cfg(test)]
+    pub(crate) fn set_pos_memo_enabled_for_test(&mut self, enabled: bool) {
+        self.pos_memo_enabled = enabled;
+    }
+
+    /// #1142: number of `f32_bits_to_i32` launches issued by `positions_i32`.
+    #[cfg(test)]
+    pub(crate) fn pos_conversion_count_for_test(&self) -> u64 {
+        self.pos_conversions
+    }
+
     /// Phase 7d (CUDA Graph capture/replay), llama.cpp's state machine:
     ///
     /// - executions 1 and 2 of a `(uid, range)` split run direct launches
@@ -1125,6 +1158,12 @@ impl CudaBackend {
             // backend's own stream, and the mode is thread-local, so no other
             // backend's work can be recorded into this graph or invalidate it.
             if self.state.graph_begin_capture() {
+                // #1142: a capture window must record the conversion kernel for
+                // every input the split touches. A memo hit is not captured, so
+                // clear any direct-warmup entry before opening the window; a
+                // replayed graph then re-reads the input from its new contents.
+                self.exec_gen = self.exec_gen.wrapping_add(1);
+                self.pos_memo.clear();
                 self.capturing = Some(key);
             } else {
                 eprintln!("CUDA: stream capture unavailable; graphs disabled for this session");
@@ -2909,15 +2948,29 @@ impl CudaBackend {
     /// the whole path on-device — no host sync, and the pointer stays stable
     /// across steps (a precondition for CUDA Graph replay in Phase 7d).
     fn positions_i32(&mut self, id: usize) -> Result<*mut std::ffi::c_void, String> {
-        // One staging buffer **per source input**, converted on every request: a
-        // graph converts `positions` for the store and `attn_span` for attention
-        // inside the same window, and sharing one buffer made the second
-        // conversion clobber the first before its launch ran (see the field
-        // comment). Buffers are reused across windows, so this is a kernel launch
-        // plus a small memcpy per i32 input per step — the same cost the memo hit
-        // saved only for the *repeated* consumer of one input.
+        // One staging buffer **per source input**, converted once per execution
+        // window (#1142): a graph converts `positions` for the store and
+        // `attn_span` for attention inside the same window, and sharing one
+        // buffer made the second conversion clobber the first before its launch
+        // ran (see the field comment). The memo is keyed by source buffer id, so
+        // a hit reuses only that input's already-converted scratch.
         let src = self.ptr_of(id)?;
         let bytes = self.pool[id].bytes;
+        // A hit is valid only in the execution window (`exec_gen`) and pool
+        // generation (`pool_gen`) the conversion was recorded in, and only while
+        // the scratch still covers the buffer. `write_host_window` drops the
+        // entry of a buffer it overwrites; `synchronize()`/`retire()` advance
+        // the generation at every window boundary.
+        if let Some(&(ptr, have)) = self.pos_scratch.get(&id) {
+            let hit = !ptr.is_null()
+                && have >= bytes
+                && self.pos_memo.get(&id).copied() == Some((self.exec_gen, self.pool_gen));
+            #[cfg(test)]
+            let hit = hit && self.pos_memo_enabled;
+            if hit {
+                return Ok(ptr);
+            }
+        }
         let slot = match self.pos_scratch.get(&id) {
             Some(&(ptr, have)) if have >= bytes && !ptr.is_null() => (ptr, have),
             _ => {
@@ -2939,6 +2992,11 @@ impl CudaBackend {
             }
         };
         self.state.bits_to_i32(src, slot.0, bytes / 4);
+        self.pos_memo.insert(id, (self.exec_gen, self.pool_gen));
+        #[cfg(test)]
+        {
+            self.pos_conversions += 1;
+        }
         Ok(slot.0)
     }
 
@@ -3437,6 +3495,11 @@ impl Backend for CudaBackend {
                 "cuda: buffer {id} too small: writing {bytes} bytes at offset {base} runs past {have} bytes"
             ));
         }
+        // #1142: overwriting a pool buffer makes its memoized positions_i32
+        // conversion stale. Drop the entry before the write so a direct-launch
+        // step that fills new `positions`/`cells` without a window boundary
+        // re-converts on its next consumer.
+        self.pos_memo.remove(&id);
         // 7e⑥: pinned-staged async fill (same-stream ordering makes this
         // race-free with the kernels that read the input; the ring syncs
         // only if more than STAGING_SLOTS fills queue up without a sync).
@@ -3455,9 +3518,13 @@ impl Backend for CudaBackend {
         // A split boundary / next execution reuses the same pool buffer ids for
         // different data, so the cached (src,nt,id) must not leak across it.
         self.state.clear_mmq_cache();
-        // No i32-memo reset is needed any more: `positions_i32` re-converts on
-        // every request into a stable per-input buffer, so a stale value cannot
-        // survive a boundary (the buffers themselves are reused).
+        // #1142: the positions_i32 memo has the same one-window lifetime as the
+        // MMQ cache above — a split boundary / next execution may reuse the same
+        // input and scratch buffer ids for different data. Advance the window
+        // generation and drop the entries; `retire()` does the same for split
+        // boundaries that do not block the host.
+        self.exec_gen = self.exec_gen.wrapping_add(1);
+        self.pos_memo.clear();
         self.close_capture_or_sync(true);
     }
 
@@ -3480,6 +3547,10 @@ impl Backend for CudaBackend {
             let _sg = self.stream_guard();
         }
         self.state.clear_mmq_cache();
+        // #1142: same one-window lifetime as `synchronize`; this CUDA split ends
+        // here on the way to a cross-backend consumer.
+        self.exec_gen = self.exec_gen.wrapping_add(1);
+        self.pos_memo.clear();
         self.close_capture_or_sync(false);
     }
 
