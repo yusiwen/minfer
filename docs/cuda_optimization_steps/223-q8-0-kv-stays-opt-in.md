@@ -10,7 +10,7 @@
 > **Date**: 2026-12-28. **Boxes**: the numbers below are GB10 (`dgxspark`) and A2000 (`nuc11`) runs
 > recorded in [221](./221-hd64-elem-4cell-attention.md), [222](./222-hd128-packed-hybrid.md) and
 > [113](./113-c4-packed-decode-metal-fused-epilogue.md); no new measurement was run for this decision.
-> **Commit**: code `cd70b56` (comment + test only; this record and the docs follow in the next commit).
+> **Commit**: code `1e42e0e` (comment + test only; this record and the docs follow in the next commit).
 
 ## 1. The question
 
