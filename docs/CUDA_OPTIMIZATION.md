@@ -28,7 +28,10 @@
 > landed/falsified levers and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md),
 > with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md).
 > Open tickets: #1135 and #1142 (Qwen3 Q8_0 remaining gap after records 217/218; #1141 docs drift
-> fixed in record 218) and #1143 (Q4_K `od=1024`); #1105, #1107, #1108, #1109 and #1111 are closed.
+> fixed in record 218) and #1151 (Q4_K decode dense split layout, follow-up to #1143); #1105, #1107,
+> #1108, #1109 and #1111 are closed. #1143's geometry microbench is a measured negative — [record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md):
+> od=1024 group 183–185 GB/s (record-215 accounting 193–194), Q4_K total 199–200 GB/s (209–210);
+> only k gains 1.23×, bars ≥220 GB/s / e2e ≥1.02 MISSED, no code landed, existing path kept.
 > Landed: #1110 (q5_K decode v1/v2 shape table — v1 for partial tails and full super-blocks
 > `id <= 8192`, v2 above; 7B `ffn_down` id 18944 stays v2; q4_K/q6_K unchanged), [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md):
 > 7B Q5_K_M tg128 40.2 → 43.8 tok/s = **1.0896× baseline / 1.0242× llama** (crosses parity),
