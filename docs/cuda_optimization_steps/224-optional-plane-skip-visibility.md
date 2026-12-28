@@ -12,7 +12,7 @@
 > incident (records [214](./214-q5-0-decode-mmvq.md) §5, [216](./216-qwen3-mixed-qkv-epilogue.md) §5):
 > 14B prefill **2,034 → 1,622 tok/s** and 7B Q8_0 **4,077 → 3,973 tok/s** when 14–19 GiB free skipped
 > 2–4 optional planes.
-> **Commit**: code `a16454a`; harness + fixture `c60f63d`. **Date**: 2026-12-28. **Box**:
+> **Commit**: code `dd3e0c3`; harness + fixture `67a2a20`. **Date**: 2026-12-28. **Box**:
 > `dgxspark` (aarch64, GB10 sm_121, 48 SMs, CUDA 13.0, Rust 1.100.1).
 
 ## 1. Background — why a visible skip was missing
