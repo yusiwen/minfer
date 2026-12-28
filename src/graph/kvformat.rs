@@ -172,6 +172,19 @@ pub const AUTO_F16_MIN_KV_ELEMS: usize = 8192;
 /// the value that sizes the region and the value the kernels read cannot differ, and so
 /// two engines with different dims can pick different layouts in one process. The CPU is
 /// never auto-f16: `resolve` maps F16 back to F32 there.
+///
+/// **Selection policy (decided 2026-12-28, issue #849, record 223): `q8_0` is never
+/// auto-selected.** The packed format is 1.88x smaller than f16 (3.76x than f32), but its
+/// speed is class- and backend-dependent: at KV depth 2048 the packed decode is 6.7 %
+/// faster than f16 at hd 128 (Qwen3-0.6B, record 222) and 1.8 % slower at hd 64
+/// (Qwen2.5-0.5B, record 221); prefill is 1.01-1.05x slower (records 115/116); Metal
+/// decode is 1.04-1.07x slower at hd 64 and 1.00-1.07x at hd 128 after the #844 fused
+/// epilogue (record 113); and the CPU packed-vs-f16 ratio
+/// is unrecorded (the CPU resolves f16 to f32). An auto arm would also change what every
+/// reader gets without setting `MINFER_CACHE_TYPE`, which needs an ADR. `q8_0` therefore
+/// stays an explicit opt-in (`MINFER_CACHE_TYPE=q8_0`); the decision and its evidence are
+/// in `docs/cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md` and
+/// `docs/KV-CACHE-DESIGN.md` §3.
 pub fn auto_device_format(device: Device, n_layers: usize, n_kv_embd: usize) -> KvFormat {
     if device != Device::Cpu && n_layers * n_kv_embd >= AUTO_F16_MIN_KV_ELEMS {
         KvFormat::F16
@@ -185,7 +198,8 @@ pub fn auto_device_format(device: Device, n_layers: usize, n_kv_embd: usize) -> 
 /// Pure, so the whole matrix is covered by CI (which has no GPU). The rules:
 ///
 /// - unset/empty → the device's own auto policy ([`auto_device_format`]: f16 for the 7B
-///   class on a device, f32 on the CPU and for small models);
+///   class on a device, f32 on the CPU and for small models; never `q8_0`, which stays
+///   opt-in — issue #849, record 223);
 /// - `f32`, `f16`, `q8_0` → that format;
 /// - `f16` on CPU → F32: the CPU has no f16 KV kernel and
 ///   `docs/BACKENDS.md` documents "CPU: f32 regions", so an env var set for a GPU run

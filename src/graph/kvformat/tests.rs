@@ -165,6 +165,17 @@ fn the_auto_policy_is_a_pure_function_of_the_dims() {
     assert_eq!(auto_device_format(Device::Cuda, 24, 341), KvFormat::F32);
     assert_eq!(auto_device_format(Device::Cpu, 80, 1024), KvFormat::F32);
     assert_eq!(auto_device_format(Device::Metal, 28, 1024), KvFormat::F16);
+    // #849 (record 223): the auto policy never returns Q8_0 — the packed format is opt-in
+    // only, on every device and at every size.
+    for device in [Device::Cpu, Device::Cuda, Device::Metal] {
+        for (n_layers, n_kv_embd) in [(1, 32), (24, 128), (28, 1024), (80, 1024), (80, 2560)] {
+            assert_ne!(
+                auto_device_format(device, n_layers, n_kv_embd),
+                KvFormat::Q8_0,
+                "auto_device_format must never select q8_0 ({device:?}, {n_layers} x {n_kv_embd})"
+            );
+        }
+    }
 }
 
 #[test]
