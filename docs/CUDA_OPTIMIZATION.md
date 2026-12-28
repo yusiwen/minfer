@@ -29,7 +29,12 @@
 > with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md).
 > Open tickets: #1135 and #1142 (Qwen3 Q8_0 remaining gap after records 217/218; #1141 docs drift
 > fixed in record 218) and #1151 (Q4_K decode dense split layout, follow-up to #1143); #1105, #1107,
-> #1108, #1109 and #1111 are closed. #1143's geometry microbench is a measured negative — [record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md):
+> #1108, #1109, #1111 and #851 are closed. #851's hd-64 f16/f32 decode attention (four KV cells per
+> warp + shared split-combine weights) landed as [record 221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md):
+> f16 attention 21.06–21.18 → **14.37–14.40 µs/layer** (partial 18.30 → 12.16, combine 2.78 → 2.21),
+> 0.5B Q4_K_M depth-2048 decode **349.9 → 371.1 tok/s = 1.0606× baseline / 0.9609× llama** (empty-KV
+> README row flat at 1.0053×, f32 KV 1.0805×, q8_0 KV 1.0040×), 12/12 bars, tolerance class
+> (40-step max|Δlogit| 0.4898, greedy identical), A2000 smoke +12.6 % at depth 2048. #1143's geometry microbench is a measured negative — [record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md):
 > od=1024 group 183–185 GB/s (record-215 accounting 193–194), Q4_K total 199–200 GB/s (209–210);
 > only k gains 1.23×, bars ≥220 GB/s / e2e ≥1.02 MISSED, no code landed, existing path kept.
 > Landed: #1110 (q5_K decode v1/v2 shape table — v1 for partial tails and full super-blocks

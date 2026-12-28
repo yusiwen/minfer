@@ -268,7 +268,7 @@ Notes:
   (**1.068×**); Qwen3-0.6B `-p 8` 4 255.3 → 4 538.0 (**1.066×**), `-p 2048` 5 633.8 → 5 644.3
   (**1.002×**) — and the fused arm is **bit-equal** to the unfused chain. Record:
   [`cuda_optimization_steps/113`](./cuda_optimization_steps/113-c4-packed-decode-metal-fused-epilogue.md).
-  The residual is the packed **read** path, not node count ([#851](https://github.com/yusiwen/minfer/issues/851)). The stage is f32, not
+  The residual is the packed **read** path, not node count ([#1153](https://github.com/yusiwen/minfer/issues/1153)). The stage is f32, not
   f16: f16 staging's second rounding was measured to amplify to 16.9 logit delta on Qwen3-0.6B over 8
   decode steps, outside the inherited C4 class; f32 staging restores it (1.28 / 0.36) at parity speed.
   `docs/METAL-BACKEND-DESIGN.md` §4.4 records the mechanisms, the measurements and the gates.
@@ -394,7 +394,7 @@ differs by platform:
   host-encode totals on that model — not per-label dispatch counts; Metal has no
   per-op device profiler, so the 6-dispatches-per-layer figure comes from the
   graph, not from a device measurement). The rest of the packed
-  gap is the **read** path, not node count ([#851](https://github.com/yusiwen/minfer/issues/851)).
+  gap is the **read** path, not node count ([#1153](https://github.com/yusiwen/minfer/issues/1153)).
   The port landed because the ticket's premise (a 270–600 µs node-overhead
   slice) had to be tested, and because a bitwise-gated arm is cheap to keep; it
   is **not** a claim of a material speed-up.

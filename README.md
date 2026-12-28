@@ -161,8 +161,12 @@ activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-s
 Raw medians, ranges and commands: [record 218](docs/cuda_optimization_steps/218-positions-cells-i32-memo.md)
 (Qwen3-0.6B rows), [record 219](docs/cuda_optimization_steps/219-q5k-decode-shape-table.md)
 (Qwen2.5-7B Q5_K_M row) and [record 216](docs/cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)
-(the other five rows); the previous Qwen3 window is
-[record 217](docs/cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md); the #1108 baseline measurements are
+(the other five rows); the 0.5B row's empty-KV tg128 number is unchanged by
+[record 221](docs/cuda_optimization_steps/221-hd64-elem-4cell-attention.md) (411.7 → 413.9 tok/s,
+1.0053× baseline; candidate 1.0161× llama in that window), which instead moves the 0.5B row's
+**KV-depth-2048** decode step 349.9 → 371.1 tok/s = **1.0606× baseline / 0.9609× llama**; the
+previous Qwen3 window is [record 217](docs/cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md);
+the #1108 baseline measurements are
 [record 215](docs/cuda_optimization_steps/215-small-id-mmvq-shape-table.md), and the prior eight-row windows are
 [record 214](docs/cuda_optimization_steps/214-q5-0-decode-mmvq.md) and
 [record 209](docs/cuda_optimization_steps/209-decode-mmvq-shape-gates.md), then
@@ -173,10 +177,13 @@ The 7B Q8_0 `Weights+planes` cell reflects the #1116 consumer-aware plane fix
 **Tolerance-class note:** the affected decode rows (Qwen3-0.6B Q8_0/Q4_K_M, Qwen2.5-0.5B Q4_K_M,
 Qwen2.5-7B Q5_K_M, and the affected control Qwen2.5-7B Q4_K_M whose Q6_K attn_v moved and which flips
 at token 85) exercise the [#1107](https://github.com/yusiwen/minfer/issues/1107) gates and, for the
-0.5B Q4_K_M row, the [#1111](https://github.com/yusiwen/minfer/issues/1111) Q5_0 decode MMVQ path —
-both are q8-activation tolerance classes: greedy output may differ from the f32 arm on near-ties; no
-bitwise claim. The 0.5B `q4_k_m` file is actually a Q5_0/Q8_0/Q6_K/Q4_K mixture (record 214 §1; only
-`ffn_down` is a K-quant), not a plain Q4_K file. The #1108 shape table, #1109 mixed-QKV epilogue and
+0.5B Q4_K_M row, the [#1111](https://github.com/yusiwen/minfer/issues/1111) Q5_0 decode MMVQ path and
+[#851](https://github.com/yusiwen/minfer/issues/851)'s hd-64 four-cell f16 attention body (an
+accumulation-order tolerance class: f16 partial+combine 21.06 → 14.40 µs/layer, 40-step max|Δlogit|
+0.4898 vs the baseline body with identical greedy output; [record 221](docs/cuda_optimization_steps/221-hd64-elem-4cell-attention.md)) —
+all are q8-activation or attention-reduction tolerance classes: greedy output may differ from the f32
+arm on near-ties; no bitwise claim for those rows. The 0.5B `q4_k_m` file is actually a
+Q5_0/Q8_0/Q6_K/Q4_K mixture (record 214 §1; only `ffn_down` is a K-quant), not a plain Q4_K file. The #1108 shape table, #1109 mixed-QKV epilogue and
 #1135 concat epilogue and #1142 positions/cells memo are bitwise by construction (their parity
 gates assert it) and add no new tolerance class. The refreshed Qwen2.5-7B Q5_K_M row adds
 [#1110](https://github.com/yusiwen/minfer/issues/1110)'s q5_K v1/v2 **accumulation-order** class on
