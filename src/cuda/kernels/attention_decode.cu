@@ -986,6 +986,69 @@ __device__ __forceinline__ void h4w_h8_to_f8(const uint4 u, float4& f0, float4& 
     f1 = make_float4(c.x, c.y, d.x, d.y);
 }
 
+
+// ─── #848: the packed Q8_0 sibling of the h4w body ──────────────────────────
+// The hybrid body's lane t owns dims [16t, 16t+16). A Q8_0 block is 32 elements
+// in 34 bytes (`f16 d; i8 qs[32]`), so those 16 dims are one half of exactly
+// one block and share its scale. `WIDE` selects the two-16-bit-load form of
+// #202 for the 16 quants; the block base is 34*k (even) and the half offset is
+// 0 or 16 (even), so the 2-byte loads are always aligned.
+template <bool WIDE>
+__device__ __forceinline__ void h4w_kv16_q8_0_packed(
+    const char* row, int elem, int ki[4], float& d
+) {
+    const unsigned char* blk =
+        reinterpret_cast<const unsigned char*>(row) + (size_t)(elem >> 5) * Q8_0_BLOCK_BYTES;
+    d = __half2float(*reinterpret_cast<const __half*>(blk));
+    const unsigned char* p = blk + 2 + (elem & 31);
+    #pragma unroll
+    for (int i = 0; i < 4; i++) {
+        if (WIDE) {
+            const unsigned lo = *reinterpret_cast<const unsigned short*>(p + 4 * i);
+            const unsigned hi = *reinterpret_cast<const unsigned short*>(p + 4 * i + 2);
+            ki[i] = (int)(lo | (hi << 16));
+        } else {
+            const unsigned char* b = p + 4 * i;
+            ki[i] = (int)(unsigned char)b[0] | ((int)(unsigned char)b[1] << 8) |
+                    ((int)(unsigned char)b[2] << 16) | ((int)(unsigned char)b[3] << 24);
+        }
+    }
+}
+
+// One packed int8 quad plus its block scale -> four floats: `kv4<Q8_0>`'s
+// arithmetic (`d * (signed char)q`), element for element.
+__device__ __forceinline__ float4 h4w_unpack_q8_4(int q, float d) {
+    return make_float4(d * (float)(signed char)(q & 0xff),
+                       d * (float)(signed char)((q >> 8) & 0xff),
+                       d * (float)(signed char)((q >> 16) & 0xff),
+                       d * (float)(signed char)((q >> 24) & 0xff));
+}
+
+// The same 16 quants as four float4s (the V load and the convert-arm K load).
+template <bool WIDE>
+__device__ __forceinline__ void h4w_v16_q8_0_packed(
+    const char* row, int elem, float4& f0, float4& f1, float4& f2, float4& f3
+) {
+    int ki[4];
+    float d;
+    h4w_kv16_q8_0_packed<WIDE>(row, elem, ki, d);
+    f0 = h4w_unpack_q8_4(ki[0], d);
+    f1 = h4w_unpack_q8_4(ki[1], d);
+    f2 = h4w_unpack_q8_4(ki[2], d);
+    f3 = h4w_unpack_q8_4(ki[3], d);
+}
+
+// Pack four f32 query values into one little-endian int8 quad for `__dp4a`:
+// the #186 per-block query quantize, here over a lane's 16-dim half-block.
+__device__ __forceinline__ int h4w_q8_0_pack4(const float4 qv, float qid) {
+    const signed char c0 = (signed char)(int)fminf(127.0f, fmaxf(-128.0f, rintf(qv.x * qid)));
+    const signed char c1 = (signed char)(int)fminf(127.0f, fmaxf(-128.0f, rintf(qv.y * qid)));
+    const signed char c2 = (signed char)(int)fminf(127.0f, fmaxf(-128.0f, rintf(qv.z * qid)));
+    const signed char c3 = (signed char)(int)fminf(127.0f, fmaxf(-128.0f, rintf(qv.w * qid)));
+    return ((int)(unsigned char)c0) | ((int)(unsigned char)c1 << 8) |
+           ((int)(unsigned char)c2 << 16) | ((int)(unsigned char)c3 << 24);
+}
+
 template <bool MAP>
 __device__ __forceinline__ void attn_split_h4w_body(
     const float* __restrict__ q,
@@ -1167,6 +1230,222 @@ gqa_attn_split_partial_hybrid(
     if (((chunk + 3) >> 2) < H4W_MIN_RPW) return;
     attn_split_h4w_body<MAP>(q, k, v, partial, bound, 0, row0, nkv, blockIdx.x, blockIdx.y,
                              nh, nk, hd, scale, pstr);
+}
+
+// ─── #848: the packed Q8_0 sibling of the hybrid body ───────────────────────
+// Same geometry, split range, subgroup reductions, window loop and 4-warp LSE
+// epilogue as `attn_split_h4w_body`; only the K/V loads differ (Q8_0 blocks:
+// 16 dims = one half-block per lane, f16 scale + int8 quants). `Q8DP4A` keeps
+// #186's integer K dot (per-block query quantize, `__dp4a`, one `d_q * d_k`
+// multiply); `Q8WIDE` keeps #202's two-16-bit-load form for the quants. The
+// output is the same one-partial-per-(split, head) layout the combine reads.
+template <bool MAP, bool Q8DP4A, bool Q8WIDE>
+__device__ __forceinline__ void attn_split_h4w_body_q8_0(
+    const float* __restrict__ q,
+    const void* __restrict__ k,
+    const void* __restrict__ v,
+    float* __restrict__ partial,
+    const int* __restrict__ bound, int qt,
+    int row0, int nkv, int sp, int h,
+    int nh, int nk, int hd, float scale, int pstr, size_t row_bytes
+) {
+    const int gqa = nh / nk;
+    const int hk = h / gqa;
+
+    const int lane = threadIdx.x & 31;
+    const int w = threadIdx.x >> 5;  // warp id
+    const int t = lane & 7;          // 16-dim slice (hd=128 -> 8 slices)
+    const int g = lane >> 3;         // row slot within a 4-row pass
+    const int elem = hk * hd + 16 * t;
+
+    // Same device-side range split as the 1-warp kernel (identical [sp] rows,
+    // so the combine sees the same split partitioning).
+    const int chunk = (nkv + ATTN_SPLITS - 1) / ATTN_SPLITS;
+    const int lo = sp * chunk;
+    const int hi = min(nkv, lo + chunk);
+    // Balanced contiguous stripes: warp w owns rows [lo + w*rpw, +rpw).
+    const int rpw = (chunk + 3) >> 2;
+    const int wlo = lo + w * rpw;
+    const int wend = min(hi, wlo + rpw);
+
+    // Q slice dims [16t, 16t+16): replicated across the 4 subgroups of the
+    // warp (llama keeps the same per-thread Q copy per subgroup).
+    const float4* qp = reinterpret_cast<const float4*>(q + (size_t)h * hd + 16 * t);
+    const float4 qc0 = qp[0], qc1 = qp[1], qc2 = qp[2], qc3 = qp[3];
+
+    // #186's per-block query quantization over the lane's 16 dims. The 32-dim
+    // block is split between the two lanes t=2b and t=2b+1 of the same
+    // subgroup, so one xor-1 shuffle gives both the block's amax.
+    int qk[4] = {0, 0, 0, 0};
+    float qscale = 0.0f;
+    if (Q8DP4A) {
+        float amax = fmaxf(fmaxf(fabsf(qc0.x), fabsf(qc0.y)),
+                           fmaxf(fabsf(qc0.z), fabsf(qc0.w)));
+        amax = fmaxf(amax, fmaxf(fmaxf(fabsf(qc1.x), fabsf(qc1.y)),
+                                 fmaxf(fabsf(qc1.z), fabsf(qc1.w))));
+        amax = fmaxf(amax, fmaxf(fmaxf(fabsf(qc2.x), fabsf(qc2.y)),
+                                 fmaxf(fabsf(qc2.z), fabsf(qc2.w))));
+        amax = fmaxf(amax, fmaxf(fmaxf(fabsf(qc3.x), fabsf(qc3.y)),
+                                 fmaxf(fabsf(qc3.z), fabsf(qc3.w))));
+        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 1, 8));
+        qscale = amax / 127.0f;
+        const float qid = (qscale != 0.0f) ? (1.0f / qscale) : 0.0f;
+        qk[0] = h4w_q8_0_pack4(qc0, qid);
+        qk[1] = h4w_q8_0_pack4(qc1, qid);
+        qk[2] = h4w_q8_0_pack4(qc2, qid);
+        qk[3] = h4w_q8_0_pack4(qc3, qid);
+    }
+
+    // Finite mx base: exp(-INF - base) == 0 exactly, and exp(base - base) == 1
+    // for idle warps — no NaN paths anywhere (the same choice as the f16 body).
+    float mx = -1e38f;
+    float S = 0.0f;
+    float4 oc0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 oc1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 oc2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 oc3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    __shared__ float probs[H4W_NTHREADS]; // per-warp 32-float prob stage
+    float* pw = probs + w * 32;
+
+    for (int b = wlo; b < wend; b += 32) {
+        const int wl = min(32, wend - b); // rows in this window (warp-uniform)
+        float kq = -INFINITY;             // this lane's row score
+        float mx_new = mx;
+        const int np = min(8, wl);
+        #pragma unroll
+        for (int p = 0; p < 8; p++) {
+            if (p >= np) break;
+            const int row = b + g * 8 + p;
+            float d = 0.0f;
+            if (row < wend) {
+                const char* krow =
+                    kv_row(k, (long long)kv_cell<MAP>(bound, qt, row0, row), row_bytes);
+                if (Q8DP4A) {
+                    int ki[4];
+                    float kd;
+                    h4w_kv16_q8_0_packed<Q8WIDE>(krow, elem, ki, kd);
+                    int acc = __dp4a(qk[0], ki[0], 0);
+                    acc = __dp4a(qk[1], ki[1], acc);
+                    acc = __dp4a(qk[2], ki[2], acc);
+                    acc = __dp4a(qk[3], ki[3], acc);
+                    d = (float)acc * (qscale * kd);
+                } else {
+                    float4 k0, k1, k2, k3;
+                    h4w_v16_q8_0_packed<Q8WIDE>(krow, elem, k0, k1, k2, k3);
+                    d = qc0.x * k0.x + qc0.y * k0.y + qc0.z * k0.z + qc0.w * k0.w
+                      + qc1.x * k1.x + qc1.y * k1.y + qc1.z * k1.z + qc1.w * k1.w
+                      + qc2.x * k2.x + qc2.y * k2.y + qc2.z * k2.z + qc2.w * k2.w
+                      + qc3.x * k3.x + qc3.y * k3.y + qc3.z * k3.z + qc3.w * k3.w;
+                }
+            }
+            // The subgroup reduce runs for ALL lanes (a full-mask shfl_sync
+            // deadlocks when subgroups diverge on row validity); the guard
+            // selects the score AFTER the reduction.
+            float s = h4w_subgroup_sum8(d) * scale;
+            if (row >= wend) s = -INFINITY;
+            mx_new = fmaxf(mx_new, s);
+            if (t == p) kq = s; // lane (g,t) keeps subgroup g's row (g,p)
+        }
+        // Cross-subgroup window max.
+        #pragma unroll
+        for (int off = 8; off < 32; off <<= 1)
+            mx_new = fmaxf(mx_new, __shfl_xor_sync(0xFFFFFFFFu, mx_new, off));
+        const float wsc = expf(mx - mx_new); // one rescale per 32-row window
+        mx = mx_new;
+        kq = expf(kq - mx); // invalid rows: kq=-INF -> exact 0
+        S = S * wsc + kq;
+        oc0.x *= wsc; oc0.y *= wsc; oc0.z *= wsc; oc0.w *= wsc;
+        oc1.x *= wsc; oc1.y *= wsc; oc1.z *= wsc; oc1.w *= wsc;
+        oc2.x *= wsc; oc2.y *= wsc; oc2.z *= wsc; oc2.w *= wsc;
+        oc3.x *= wsc; oc3.y *= wsc; oc3.z *= wsc; oc3.w *= wsc;
+        __syncwarp();                    // previous window's prob reads done
+        pw[lane] = kq;                   // prob of row b + g*8 + t
+        __syncwarp();
+        const int nvp = min(8, (wl + 3) >> 2);
+        #pragma unroll
+        for (int p = 0; p < 8; p++) {
+            if (p >= nvp) break;
+            const int row = b + 4 * p + g;
+            const float pr = pw[4 * p + g];
+            float4 v0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float4 v1 = v0, v2 = v0, v3 = v0;
+            if (row < wend) {
+                const char* vrow =
+                    kv_row(v, (long long)kv_cell<MAP>(bound, qt, row0, row), row_bytes);
+                h4w_v16_q8_0_packed<Q8WIDE>(vrow, elem, v0, v1, v2, v3);
+            }
+            oc0.x += pr * v0.x; oc0.y += pr * v0.y; oc0.z += pr * v0.z; oc0.w += pr * v0.w;
+            oc1.x += pr * v1.x; oc1.y += pr * v1.y; oc1.z += pr * v1.z; oc1.w += pr * v1.w;
+            oc2.x += pr * v2.x; oc2.y += pr * v2.y; oc2.z += pr * v2.z; oc2.w += pr * v2.w;
+            oc3.x += pr * v3.x; oc3.y += pr * v3.y; oc3.z += pr * v3.z; oc3.w += pr * v3.w;
+        }
+    }
+
+    // ── block epilogue: LSE-merge the 4 warp states, write ONE partial ──
+    // Same layout as the f16 body: (w,g) copy of dim d lands at
+    // vkq_s[w*512 + g*128 + d]; the final per-dim sum is a stride-128 walk.
+    __shared__ __align__(16) float vkq_s[4 * 512];
+    __shared__ float mx_sh[4];
+    __shared__ float s_sh[4];
+    float Sw = warp_reduce_sum(S);
+    if (lane == 0) {
+        mx_sh[w] = mx;
+        s_sh[w] = Sw;
+    }
+    __syncthreads();
+    const float gmax = fmaxf(fmaxf(mx_sh[0], mx_sh[1]), fmaxf(mx_sh[2], mx_sh[3]));
+    const float wsc = expf(mx - gmax); // idle warp: exp(-1e38 - gmax) == 0
+    oc0.x *= wsc; oc0.y *= wsc; oc0.z *= wsc; oc0.w *= wsc;
+    oc1.x *= wsc; oc1.y *= wsc; oc1.z *= wsc; oc1.w *= wsc;
+    oc2.x *= wsc; oc2.y *= wsc; oc2.z *= wsc; oc2.w *= wsc;
+    oc3.x *= wsc; oc3.y *= wsc; oc3.z *= wsc; oc3.w *= wsc;
+    float* vs = vkq_s + (w * 512 + g * 128 + 16 * t);
+    reinterpret_cast<float4*>(vs)[0] = oc0;
+    reinterpret_cast<float4*>(vs)[1] = oc1;
+    reinterpret_cast<float4*>(vs)[2] = oc2;
+    reinterpret_cast<float4*>(vs)[3] = oc3;
+    __syncthreads();
+    float* dst = partial + ((size_t)sp * nh + h) * pstr;
+    const int tid = threadIdx.x;
+    if (tid < hd) {
+        float acc = 0.0f;
+        #pragma unroll
+        for (int w2 = 0; w2 < 4; w2++)
+            #pragma unroll
+            for (int g2 = 0; g2 < 4; g2++)
+                acc += vkq_s[w2 * 512 + g2 * 128 + tid];
+        dst[4 + tid] = acc;
+    }
+    if (tid == 0) {
+        float st = 0.0f;
+        #pragma unroll
+        for (int w2 = 0; w2 < 4; w2++)
+            st += s_sh[w2] * expf(mx_sh[w2] - gmax);
+        dst[0] = gmax;
+        dst[1] = st;
+    }
+}
+
+// #848: the packed sibling of `gqa_attn_split_partial_hybrid`; live only when
+// rpw >= H4W_MIN_RPW (nkv >= 1921) at hd == 128, and only launched for hd 128.
+template <bool CAUSAL, bool MAP, bool Q8DP4A, bool Q8WIDE>
+__global__ void __launch_bounds__(H4W_NTHREADS, 8)
+gqa_attn_split_partial_hybrid_q8_0(
+    const float* __restrict__ q,
+    const void* __restrict__ k,
+    const void* __restrict__ v,
+    float* __restrict__ partial,
+    const int* bound,
+    int nh, int nk, int hd, float scale, int pstr, size_t row_bytes
+) {
+    int row0, nkv;
+    attn_extent<CAUSAL, MAP>(bound, 0, 1, row0, nkv);
+    const int chunk = (nkv + ATTN_SPLITS - 1) / ATTN_SPLITS;
+    if (((chunk + 3) >> 2) < H4W_MIN_RPW) return;
+    attn_split_h4w_body_q8_0<MAP, Q8DP4A, Q8WIDE>(
+        q, k, v, partial, bound, 0, row0, nkv, blockIdx.x, blockIdx.y,
+        nh, nk, hd, scale, pstr, row_bytes);
 }
 
 // C4 S2b: the general kernel is the one a packed cache uses for every nt > 1
@@ -1481,24 +1760,27 @@ void launch_gqa_attn_split_q8_0(
     int n_head, int n_head_kv, int hd,
     float scale, int pstr, size_t row_bytes, int dp4a, int wide, cudaStream_t stream
 ) {
+    // #848: hd == 128 arms the rpw gate on the 1-warp launch and adds the
+    // packed hybrid launch below; every other head dim keeps `rpw_gate = 0`.
+    const int gate = (hd == 128) ? H4W_MIN_RPW : 0;
     if (mode == ATTN_WIN_MAP) {
         if (dp4a && wide) {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__map_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map_wide", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__map_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true,true>");
         } else if (dp4a) {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__map_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map_dp4a", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__map_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true>");
         } else {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__map", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__map", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true>");
         }
     } else if (mode == ATTN_WIN_SPAN) {
@@ -1506,19 +1788,19 @@ void launch_gqa_attn_split_q8_0(
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__span_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span_wide", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__span_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true,true>");
         } else if (dp4a) {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__span_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span_dp4a", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__span_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true>");
         } else {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__span", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__span", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false>");
         }
     } else {
@@ -1526,22 +1808,84 @@ void launch_gqa_attn_split_q8_0(
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal_wide", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__causal_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true,true>");
         } else if (dp4a) {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal_dp4a", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__causal_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true>");
         } else {
             minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false>");
             gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal", 32), 0, stream>>>(
                 q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, 0);
+                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
             minfer_launch_ok("launch:gqa_attn_split_q8_0__causal", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false>");
         }
     }
+    // #848: at hd == 128 the packed cell gets the same 4-warp hybrid geometry
+    // as the f16 arm. Both partial kernels launch with static grids and
+    // self-gate on the device-side nkv (`rpw = ceil(ceil(nkv/32)/4) >= 16`);
+    // the 1-warp launch above carries `rpw_gate = H4W_MIN_RPW` and exits before
+    // touching anything when the hybrid owns the nkv. The variant dispatch
+    // mirrors the 1-warp one so `MINFER_NO_DP4A_Q8_KV` / `MINFER_NO_Q8_KV_WIDE`
+    // keep one geometry. hd 64 and other head dims keep the single 1-warp launch.
+    if (hd == 128) {
+        if (mode == ATTN_WIN_MAP) {
+            if (dp4a && wide) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_map_wide", "gqa_attn_split_partial_hybrid_q8_0<false,true,true,true>");
+                gqa_attn_split_partial_hybrid_q8_0<false, true, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_map_wide", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_map_wide", "gqa_attn_split_partial_hybrid_q8_0<false,true,true,true>");
+            } else if (dp4a) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_map_dp4a", "gqa_attn_split_partial_hybrid_q8_0<false,true,true,false>");
+                gqa_attn_split_partial_hybrid_q8_0<false, true, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_map_dp4a", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_map_dp4a", "gqa_attn_split_partial_hybrid_q8_0<false,true,true,false>");
+            } else {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_map", "gqa_attn_split_partial_hybrid_q8_0<false,true,false,false>");
+                gqa_attn_split_partial_hybrid_q8_0<false, true, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_map", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_map", "gqa_attn_split_partial_hybrid_q8_0<false,true,false,false>");
+            }
+        } else if (mode == ATTN_WIN_SPAN) {
+            if (dp4a && wide) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_span_wide", "gqa_attn_split_partial_hybrid_q8_0<false,false,true,true>");
+                gqa_attn_split_partial_hybrid_q8_0<false, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_span_wide", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_span_wide", "gqa_attn_split_partial_hybrid_q8_0<false,false,true,true>");
+            } else if (dp4a) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_span_dp4a", "gqa_attn_split_partial_hybrid_q8_0<false,false,true,false>");
+                gqa_attn_split_partial_hybrid_q8_0<false, false, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_span_dp4a", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_span_dp4a", "gqa_attn_split_partial_hybrid_q8_0<false,false,true,false>");
+            } else {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_span", "gqa_attn_split_partial_hybrid_q8_0<false,false,false,false>");
+                gqa_attn_split_partial_hybrid_q8_0<false, false, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_span", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_span", "gqa_attn_split_partial_hybrid_q8_0<false,false,false,false>");
+            }
+        } else {
+            if (dp4a && wide) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_causal_wide", "gqa_attn_split_partial_hybrid_q8_0<true,false,true,true>");
+                gqa_attn_split_partial_hybrid_q8_0<true, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_causal_wide", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_causal_wide", "gqa_attn_split_partial_hybrid_q8_0<true,false,true,true>");
+            } else if (dp4a) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_causal_dp4a", "gqa_attn_split_partial_hybrid_q8_0<true,false,true,false>");
+                gqa_attn_split_partial_hybrid_q8_0<true, false, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_causal_dp4a", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_causal_dp4a", "gqa_attn_split_partial_hybrid_q8_0<true,false,true,false>");
+            } else {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_causal", "gqa_attn_split_partial_hybrid_q8_0<true,false,false,false>");
+                gqa_attn_split_partial_hybrid_q8_0<true, false, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__hybrid_causal", H4W_NTHREADS), 0, stream>>>(
+                    q, k, v, partial, bound, n_head, n_head_kv, hd, scale, pstr, row_bytes);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__hybrid_causal", "gqa_attn_split_partial_hybrid_q8_0<true,false,false,false>");
+            }
+        }
+    }
+
     minfer_launch_prelude("launch:gqa_attn_split_q8_0__combine", "gqa_attn_split_combine");
     gqa_attn_split_combine<<<dim3(1, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__combine", hd), 0, stream>>>(
         partial, o, n_head, hd, pstr

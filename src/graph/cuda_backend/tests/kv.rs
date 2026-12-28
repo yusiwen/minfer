@@ -678,6 +678,162 @@ fn cuda_kv_q8_0_roundtrip_attn() {
         );
     }
 }
+
+/// #848: the packed Q8_0 hd-128 decode must take the 4-warp hybrid body when
+/// the split's rows-per-warp reaches `H4W_MIN_RPW` (`rpw = ceil(ceil(nkv/32)/4)
+/// >= 16`, i.e. `nkv >= 1921`) and answer like the CPU reference over the same
+/// dequantized cells. Before #848 the packed arm only had the 1-warp body, so
+/// a packed hd-128 decode at long context ran a different geometry from f16.
+///
+/// The query is Q8_0-representable (values ±1, `amax = 1`), so the dp4a K
+/// dot's per-block query quantize is exact and the comparison isolates the
+/// hybrid body's load/merge arithmetic (the class the D3a f16-hybrid gate
+/// pins at ≤1e-4). `nkv = 1921` makes `rpw = 16` — the first nkv at which the
+/// hybrid owns the split — and the explicit span `[0, 1921)` is the full
+/// stored prefix for the query at position 1920.
+#[test]
+fn cuda_q8_0_hd128_long_context_hybrid_parity() {
+    use crate::graph::kvformat::KvFormat;
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let (nh, nk_h, hd) = (4usize, 2usize, 128usize);
+    let nkt = nk_h * hd;
+    let row_elems = KvFormat::Q8_0.row_elems(nkt);
+    let nkv = 1921usize; // chunk = 61, rpw = 16 -> the hybrid owns this nkv
+    let n_ctx = 2048usize;
+    let pos0 = nkv - 1;
+    let scale = 1.0 / (hd as f32).sqrt();
+    assert_eq!((nkv + 31) / 32, 61, "chunk");
+    assert_eq!(((nkv + 31) / 32 + 3) / 4, 16, "rpw must reach H4W_MIN_RPW");
+
+    let mut b = GraphBuilder::new();
+    b.set_kv_format(KvFormat::Q8_0);
+    b.set_explicit_span(true);
+    let q = b.input("q", [nh * hd, 1, 1, 1], DType::F32);
+    let k = b.input("k", [nkt, nkv, 1, 1], DType::F32);
+    let v = b.input("v", [nkt, nkv, 1, 1], DType::F32);
+    let p = b.input("positions", [1, 1, 1, 1], DType::I32);
+    let store = b.kvcache_store(0, k, v, n_ctx);
+    let load = b.kvcache_load(0, nkt, n_ctx, nk_h);
+    let at = b.attn(
+        q,
+        load,
+        p,
+        AttnMode::Gqa,
+        AttnMeta {
+            layer: 0,
+            n_head: nh,
+            n_head_kv: nk_h,
+            hd,
+            hd_kv: hd,
+            nkt,
+            scale,
+        },
+    );
+    b.output(at);
+    let g = b.build();
+
+    let (xb_q, xb_k, xb_v) = (
+        cb.alloc_buffer(nh * hd),
+        cb.alloc_buffer(nkt * nkv),
+        cb.alloc_buffer(nkt * nkv),
+    );
+    let xb_p = cb.alloc_buffer(1);
+    let xb_c = cb.alloc_buffer(nkv);
+    let xb_w = cb.alloc_buffer(2);
+    let ob_at = cb.alloc_buffer(nh * hd);
+    let (kreg, vreg) = (
+        cb.alloc_buffer(n_ctx * row_elems),
+        cb.alloc_buffer(n_ctx * row_elems),
+    );
+
+    let qs: Vec<f32> = (0..nh * hd)
+        .map(|i| if (i * 7) % 3 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let kv = |seed: usize| -> Vec<f32> {
+        (0..nkt * nkv)
+            .map(|i| ((i * seed + 11) % 2001) as f32 / 1000.0 - 1.0)
+            .collect()
+    };
+    let (ks, vs) = (kv(41), kv(57));
+    let bits = |v: &[u32]| -> Vec<f32> { v.iter().map(|&x| f32::from_bits(x)).collect() };
+    let pos = bits(&[pos0 as u32]);
+    let cells: Vec<u32> = (0..nkv as u32).collect();
+    let span = bits(&[0u32, nkv as u32]);
+    cb.write_host(xb_q, &qs).unwrap();
+    cb.write_host(xb_k, &ks).unwrap();
+    cb.write_host(xb_v, &vs).unwrap();
+    cb.write_host(xb_p, &pos).unwrap();
+    cb.write_host(xb_c, &bits(&cells)).unwrap();
+    cb.write_host(xb_w, &span).unwrap();
+    cb.write_host(kreg, &vec![0f32; n_ctx * row_elems]).unwrap();
+    cb.write_host(vreg, &vec![0f32; n_ctx * row_elems]).unwrap();
+
+    cb.set_kv_q8_for_test();
+    cb.exec_ids(
+        &g.nodes[store],
+        &[xb_k, xb_v, xb_c],
+        kreg,
+        Some((kreg, vreg)),
+    )
+    .unwrap();
+    cb.exec_ids(
+        &g.nodes[at],
+        &[xb_q, kreg, xb_p, xb_w],
+        ob_at,
+        Some((kreg, vreg)),
+    )
+    .unwrap();
+    let got = cb.copy_to_host(ob_at).unwrap();
+    assert!(
+        got.iter().any(|x| x.abs() > 1e-4),
+        "the packed hd-128 hybrid decode returned all zeros"
+    );
+
+    // Reference: unpack the same packed cells and run CPU attention over the
+    // identical [0, nkv) window.
+    let pk = cb.copy_to_host(kreg).unwrap();
+    let pv = cb.copy_to_host(vreg).unwrap();
+    let mut rk = vec![0f32; nkv * nkt];
+    let mut rv = vec![0f32; nkv * nkt];
+    crate::graph::kvformat::unpack_q8_0_cells(&pk, nkt, 0, nkv, &mut rk);
+    crate::graph::kvformat::unpack_q8_0_cells(&pv, nkt, 0, nkv, &mut rv);
+    let mut want = vec![0f32; nh * hd];
+    crate::graph::cpu_backend::cpu_gqa_attn(
+        &qs,
+        &rk,
+        &rv,
+        &crate::graph::cpu_backend::causal_span(&[pos0]),
+        1,
+        nh,
+        nk_h,
+        hd,
+        hd,
+        nkt,
+        &mut want,
+        scale,
+    )
+    .unwrap();
+    let worst = got
+        .iter()
+        .zip(&want)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst <= 1e-4,
+        "packed hd-128 hybrid decode (nkv={nkv}, rpw=16) vs CPU reference: \
+         max |Δ| = {worst}"
+    );
+    eprintln!(
+        "[848] packed hd-128 hybrid decode (nkv={nkv}, rpw=16) vs CPU: \
+         max |Δ| = {worst}, dp4a arm {}",
+        crate::cuda::q8_kv_dp4a_enabled()
+    );
+}
+
 /// #144 item 1: the **packed fused decode epilogue** must write the unfused
 /// chain's bytes. The reference is the CPU quantizer (`quants::
 /// quantize_row_q8_0`) run over the roped / bias-added values computed on the
