@@ -605,6 +605,12 @@ jobs:
         run: python3 scripts/check_doc_pins.py
       - name: The doc-pin checker's own pass/fail cases
         run: python3 scripts/check_doc_pins.py --selftest
+      # #1140/#1163: the Repoint-pins bot's pin grammar is `check_doc_pins.py`'s — case-insensitive,
+      # and one sentence across a wrapped blockquote line — so a pin the checker accepts cannot
+      # escape the repair bot. Its selftest is the only place the tree-twin rewrite runs without a
+      # merge: canonical, lowercase, wrapped and alternate-phrase pins, plus one untwinnable pin.
+      - name: The pin-repoint bot's own pass/fail cases
+        run: python3 scripts/repoint_unreachable_pins.py --selftest
       # #906: the anchor grammar only sees an adjacent `path:NNN`. The walkthrough also cites
       # `` `path` LNNN ``, `line NNN` and the spaced `` `path` `:NNN` `` — 79 locators when this
       # landed, 40 of them in chapter 08. This checker attaches each to the nearest repository

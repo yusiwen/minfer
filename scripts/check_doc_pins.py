@@ -70,13 +70,17 @@ CHAPTER_DIR = "docs/inference_e2e_walkthrough"
 CHAPTER_GLOB = "[0-9][0-9]-*.md"
 HEADER_LINES = 40
 
+#: One separator between pin tokens: any whitespace run, optionally crossing the blockquote
+#: marker of a wrapped line (`verified` / `> at`). The 09 chapter wraps this sentence across two
+#: blockquote lines; `pin_match` matches the raw header so a caller can rewrite the hash in
+#: place, and `repoint_unreachable_pins.py` reuses this grammar (#1140, #1163).
+_PIN_SEP = r"\s+>?\s*"
+
 #: `Lines verified at `<rev>``, `lines verified against commit <rev>`, `verified at `<rev>``.
-#: The 09 chapter wraps this sentence across two blockquote lines, so the header is joined before
-#: matching rather than scanned line by line.
 PIN = re.compile(
-    r"(?:lines?\s+verified(?:\s+at|\s+against)?(?:\s+commit)?"
-    r"|verified\s+at(?:\s+commit)?)"
-    r"\s*`?([0-9a-f]{7,40})`?",
+    r"(?:lines?\s+verified(?:" + _PIN_SEP + r"(?:at|against))?(?:" + _PIN_SEP + r"commit)?"
+    r"|verified" + _PIN_SEP + r"(?:at|against)(?:" + _PIN_SEP + r"commit)?)"
+    + _PIN_SEP + r"`?([0-9a-f]{7,40})`?",
     re.IGNORECASE,
 )
 
@@ -127,14 +131,21 @@ def assert_judgeable(root: Path) -> None:
         )
 
 
+def pin_match(text: str) -> re.Match[str] | None:
+    """The chapter's verification pin in the raw header text, if any.
+
+    The header is the first [`HEADER_LINES`] lines. Matching the raw text (the sentence may wrap
+    across two blockquote lines, as 09 does) keeps the offsets usable in place: group 1 is the
+    revision, and its span is an offset into ``text``, so `repoint_unreachable_pins.py` can
+    rewrite the hash without re-rendering the sentence's capitalization or wrapping.
+    """
+    header = "".join(text.splitlines(keepends=True)[:HEADER_LINES])
+    return PIN.search(header)
+
+
 def pinned_rev(text: str) -> str | None:
     """The revision the page says its lines were verified against, if any."""
-    header = "\n".join(text.splitlines()[:HEADER_LINES])
-    # The header is a blockquote: strip the `>` markers before joining, so a sentence that wraps
-    # across two quoted lines (09 does) reads as one sentence.
-    header = re.sub(r"(?m)^\s*>\s?", "", header)
-    header = re.sub(r"\s+", " ", header)
-    match = PIN.search(header)
+    match = pin_match(text)
     return match.group(1) if match else None
 
 
