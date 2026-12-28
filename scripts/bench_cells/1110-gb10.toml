@@ -529,8 +529,10 @@ MINFER_CACHE_TYPE = "f16"
 # `$` endpoint never matches. The first formal window's nsys cases used `$` and
 # reported the five families as 0 (launch totals matched: 16898 / 14518 /
 # 25534); the raw kernel CSVs already give the registered counts under `\b`.
-# The regexes were corrected in the follow-up fixture commit and the nsys
-# section re-collected with `--only nsys`; timing, identity and bars unchanged.
+# The regexes are TOML *literal* strings (single-quoted) so `\b` reaches Python
+# as a regex word boundary rather than a TOML backspace escape. They were
+# corrected in the follow-up fixture commit and the nsys section re-collected
+# with `--only nsys`; timing, identity and bars unchanged.
 
 [[nsys]]
 name = "gb10-1110-7b-q5km-decode-baseline"
@@ -541,7 +543,7 @@ graph_trace = "node"
 n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
-families = { q5k_v1 = "^q5_k_q8_mmvq\b", q5k_v2 = "^q5_k_q8_mmvq_v2\b", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+families = { q5k_v1 = '^q5_k_q8_mmvq\b', q5k_v2 = '^q5_k_q8_mmvq_v2\b', q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 0, q5k_v2 = 4760, q6k_mmvq = 986, f32_bits_to_i32 = 136, total_kernel_launches = 16898 }
 
 [[nsys]]
@@ -553,7 +555,7 @@ graph_trace = "node"
 n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
-families = { q5k_v1 = "^q5_k_q8_mmvq\b", q5k_v2 = "^q5_k_q8_mmvq_v2\b", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+families = { q5k_v1 = '^q5_k_q8_mmvq\b', q5k_v2 = '^q5_k_q8_mmvq_v2\b', q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 4284, q5k_v2 = 476, q6k_mmvq = 986, f32_bits_to_i32 = 136, total_kernel_launches = 16898 }
 
 [[nsys]]
@@ -565,7 +567,7 @@ graph_trace = "node"
 n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
-families = { q5k_v1 = "^q5_k_q8_mmvq\b", q5k_v2 = "^q5_k_q8_mmvq_v2\b", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+families = { q5k_v1 = '^q5_k_q8_mmvq\b', q5k_v2 = '^q5_k_q8_mmvq_v2\b', q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 0, q5k_v2 = 3808, q6k_mmvq = 986, f32_bits_to_i32 = 136, total_kernel_launches = 14518 }
 
 [[nsys]]
@@ -577,7 +579,7 @@ graph_trace = "node"
 n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
-families = { q5k_v1 = "^q5_k_q8_mmvq\b", q5k_v2 = "^q5_k_q8_mmvq_v2\b", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+families = { q5k_v1 = '^q5_k_q8_mmvq\b', q5k_v2 = '^q5_k_q8_mmvq_v2\b', q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 3808, q5k_v2 = 0, q6k_mmvq = 986, f32_bits_to_i32 = 136, total_kernel_launches = 14518 }
 
 [[nsys]]
@@ -589,7 +591,7 @@ graph_trace = "node"
 n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
-families = { q5k_v1 = "^q5_k_q8_mmvq\b", q5k_v2 = "^q5_k_q8_mmvq_v2\b", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+families = { q5k_v1 = '^q5_k_q8_mmvq\b', q5k_v2 = '^q5_k_q8_mmvq_v2\b', q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 0, q5k_v2 = 6528, q6k_mmvq = 1666, f32_bits_to_i32 = 136, total_kernel_launches = 25534 }
 
 [[nsys]]
@@ -601,5 +603,5 @@ graph_trace = "node"
 n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
-families = { q5k_v1 = "^q5_k_q8_mmvq\b", q5k_v2 = "^q5_k_q8_mmvq_v2\b", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+families = { q5k_v1 = '^q5_k_q8_mmvq\b', q5k_v2 = '^q5_k_q8_mmvq_v2\b', q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 5712, q5k_v2 = 816, q6k_mmvq = 1666, f32_bits_to_i32 = 136, total_kernel_launches = 25534 }
