@@ -21,6 +21,18 @@
 > **Commit**: `c08589d` (no repo change — a measurement and this record).
 > **Date**: 2026-11-25. **Box**: dgxspark (aarch64, GB10 sm_121, driver 580.178.04,
 > CUDA 13.0, nsys 2025.3.2).
+>
+> **Update 2026-12-28 (#848, [record 222](./222-hd128-packed-hybrid.md)).** The geometry this record
+> priced at ≤0.9 % of a decode step was implemented: the packed q8_0 cell now has a 4-warp hybrid
+> sibling at hd 128 (`rpw >= 16`, nkv >= 1921). In the #848 formal GB10 window (5 rounds × 3 reps,
+> Qwen3-0.6B Q8_0, depth 2048) the q8_0 decode step rose **218.57 → 239.28 tok/s = 1.0948×
+> baseline**, and the same-geometry q8_0/f16 throughput ratio moved from **0.9758×** (q8_0 2.4 %
+> slower) to **1.0666×** (q8_0 6.7 % faster); per layer the q8_0 attention stream fell **44.48–44.58
+> → 30.53–30.62 µs** because the packed hybrid runs 27.5 µs against the f16 hybrid's 39.4 µs (half
+> the bytes, `__dp4a`). Prefill is unchanged (q8_0/f16 throughput 0.9515× → 0.9561×). The ≤0.9 %
+> estimate assumed the packed hybrid would run at the f16 hybrid's speed; the packed body is 1.44×
+> faster than the f16 one, which is why the step moved ~9 % instead. Record 222 carries the current
+> hd-128 numbers; the 1.0043× decode ratio in this record's summary is a 2026-11-25 measurement.
 
 ## 1. Background — where things stood
 

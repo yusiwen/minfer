@@ -230,8 +230,9 @@ Notes:
   f16-tile staging dequantizes each packed block, so the tensor-core route is
   offered for a packed cell too (#144: Qwen3-0.6B `pp2048` 564.5 → 8231.1 tok/s).
   Still off their tuned route, and stated: the verify band (`1 < nt ≤ 16`) takes
-  the general layout-tagged kernel and the hybrid 4-warp decode dispatch is
-  f16-typed. The **`dp4a` packed K dot is not a follow-up** — it landed in
+  the general layout-tagged kernel; the hybrid 4-warp decode dispatch has a packed
+  q8_0 sibling at hd 128 since [#848](https://github.com/yusiwen/minfer/issues/848)
+  ([record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md)). The **`dp4a` packed K dot is not a follow-up** — it landed in
   [#186](https://github.com/yusiwen/minfer/issues/186) (`cc19b4f`, 2026-09-27) as
   the packed decode route, and `docs/ARCHITECTURE-EXECUTION-PLAN.md` §C4 #186
   records it **DONE** with its tolerance class re-measured. The general
@@ -244,9 +245,12 @@ Notes:
   (records 111-112): decode **0.970x** f16, i.e. **3.0% faster** (was 1.230x before
   #633/#843); prefill **1.0102x** at 2k and **1.0380x** at 8k, both arms on the FA route since
   [#845](https://github.com/yusiwen/minfer/issues/845) (record 115 — 4.32x/5.22x over the legacy
-  body, which is what made the ratio fall), and at hd 128 **1.0206x** since
+  body, which is what made the ratio fall); at hd 128 prefill is **1.0206x** since
   [#858](https://github.com/yusiwen/minfer/issues/858) stages the packed window once per layer
-  instead of once per query tile (record 116); Metal's packed decode is a separate
+  instead of once per query tile (record 116), and decode is **1.0666x throughput**
+  (q8_0 6.7 % faster; 0.94x latency) since [#848](https://github.com/yusiwen/minfer/issues/848)
+  gave the packed cell the 4-warp hybrid body ([record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md);
+  was 0.9758x, 2.4 % slower); Metal's packed decode is a separate
   1.20x / 1.10x ([#844](https://github.com/yusiwen/minfer/issues/844)).
 - **Metal ([#310](https://github.com/yusiwen/minfer/issues/310)) — enabled.**
   `kernel_store_kv_q8_0` writes the same bytes as the CPU quantizer. Two read mechanisms cover every
