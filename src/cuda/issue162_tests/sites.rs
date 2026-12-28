@@ -549,15 +549,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
     // the 1-warp launch above (now with `rpw_gate = H4W_MIN_RPW`) plus the
     // packed hybrid, both sharing `__combine`. The hd != 128 loop above drove
     // only the single incumbent launch; drive every hd-128 variant explicitly.
-    for (
-        mode,
-        inc_base,
-        inc_dp4a,
-        inc_wide,
-        hyb_base,
-        hyb_dp4a,
-        hyb_wide,
-    ) in [
+    for (mode, inc_base, inc_dp4a, inc_wide, hyb_base, hyb_dp4a, hyb_wide) in [
         (
             MAP,
             "launch:gqa_attn_split_q8_0__map",
@@ -592,11 +584,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             (inc_wide, hyb_wide, 1, 1),
         ] {
             go!(
-                &[
-                    incumbent,
-                    hybrid,
-                    "launch:gqa_attn_split_q8_0__combine"
-                ],
+                &[incumbent, hybrid, "launch:gqa_attn_split_q8_0__combine"],
                 || unsafe {
                     launch_gqa_attn_split_q8_0(
                         ctx.cf(0),
