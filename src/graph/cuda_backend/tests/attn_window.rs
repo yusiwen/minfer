@@ -1283,8 +1283,9 @@ fn cuda_verify_attention_nt_invariance() {
     let _guard = crate::cuda::CudaState::model_load_guard();
 
     let nts = [3usize, 8usize];
-    let shapes: [(usize, usize, usize, usize, f32); 2] = [
+    let shapes: [(usize, usize, usize, usize, f32); 3] = [
         (4, 2, 8, 100, 0.3),                    // parity fixture dims
+        (14, 2, 64, 512, 0.125),                // #851: 0.5B decode dims (hd 64)
         (40, 8, 128, 512, 0.08838834764831845), // 14B decode dims
     ];
     for (nh, nk, hd, prefix, scale) in shapes {

@@ -210,6 +210,13 @@ def validate_config(cfg: dict[str, Any]) -> None:
         if mode == "prefill":
             if not isinstance(cell.get("pp"), int) or cell["pp"] <= 0:
                 raise BenchError(f"{where} ({name}): prefill cell needs a positive integer pp")
+        # #851: a decode cell may carry `pp` > 0 to measure decode at depth:
+        # minfer runs `-p pp -n n` (prefill then decode); llama-bench runs
+        # `-p 0 -n n -d pp`. pp = 0 (or absent) is the existing empty-KV cell.
+        if mode == "decode" and "pp" in cell:
+            if not isinstance(cell["pp"], int) or cell["pp"] < 0:
+                raise BenchError(
+                    f"{where} ({name}): decode pp must be a non-negative integer (prefill depth)")
         if cell.get("minfer_n") is not None and not isinstance(cell["minfer_n"], int):
             raise BenchError(f"{where} ({name}): minfer_n must be an integer")
         if cell.get("reps") is not None and (not isinstance(cell["reps"], int) or cell["reps"] <= 0):
@@ -912,7 +919,10 @@ def build_arm_command(arm: dict[str, Any], cell: dict[str, Any], settings: dict[
         if settings["mode"] == "prefill":
             cmd += ["-p", str(settings["pp"]), "-n", str(settings["n"])]
         else:
-            cmd += ["-p", "0", "-n", str(settings["n"])]
+            # #851: `pp` on a decode cell is the prefill depth for the decode
+            # measurement (minfer's tg test always prefills first); 0 keeps the
+            # empty-KV protocol.
+            cmd += ["-p", str(settings["pp"]), "-n", str(settings["n"])]
         cmd += ["-r", str(settings["reps"]), "--n-ctx", str(settings["n_ctx"]), "-o", "json"]
         cmd += extra + [model_path]
         return cmd
@@ -921,7 +931,8 @@ def build_arm_command(arm: dict[str, Any], cell: dict[str, Any], settings: dict[
         p_arg, n_arg = str(settings["pp"]), "0"
     else:
         p_arg, n_arg = "0", str(settings["n"])
-    cmd = [bin_path, "-p", p_arg, "-n", n_arg, "-r", str(settings["reps"])] + LLAMA_FIXED_ARGS
+    depth_args = ["-d", str(settings["pp"])] if settings["mode"] == "decode" and settings["pp"] > 0 else []
+    cmd = [bin_path, "-p", p_arg, "-n", n_arg, "-r", str(settings["reps"])] + depth_args + LLAMA_FIXED_ARGS
     if not any(a in extra for a in ("-o", "--output")):
         cmd += ["-o", "json"]
     cmd += extra + ["-m", model_path]
@@ -1898,6 +1909,31 @@ def selftest() -> int:
                                       and old_llama["build_commit"] == "ca3d5a3e1"), repr(old_llama))
     check("commit-match", commit_matches("ca3d5a3e1", "ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc")
           and not commit_matches("ca3d5a3e1", "184f65360"), "commit prefix check failed")
+    # #851: decode-at-depth cells (pp > 0 on a decode cell). minfer prefills pp
+    # then decodes n; llama-bench decodes n at KV depth d pp. pp = 0 stays the
+    # empty-KV protocol (existing cells unchanged).
+    depth_cfg = {"run": {"minfer_reps": 3, "n_ctx": 4096, "rounds": 5}}
+    depth_cell = {"name": "depth", "model": "m", "mode": "decode", "pp": 2048, "minfer_n": 128}
+    depth_set = _cell_settings(depth_cfg, depth_cell)
+    depth_bins = {"b": {"path": "minfer"}, "l": {"path": "llama-bench"}}
+    dm = build_arm_command({"kind": "minfer", "binary": "b", "label": "baseline"}, depth_cell,
+                           depth_set, depth_bins, "model.gguf")
+    dl = build_arm_command({"kind": "llama", "binary": "l", "label": "llama"}, depth_cell,
+                           depth_set, depth_bins, "model.gguf")
+    d0_cell = {"name": "d0", "model": "m", "mode": "decode", "minfer_n": 128}
+    d0_cmd = build_arm_command({"kind": "minfer", "binary": "b", "label": "baseline"}, d0_cell,
+                               _cell_settings(depth_cfg, d0_cell), depth_bins, "model.gguf")
+    check("decode-depth-minfer", dm[1:7] == ["bench", "-p", "2048", "-n", "128", "-r"], repr(dm))
+    check("decode-depth-llama", dl[1:8] == ["-p", "0", "-n", "128", "-r", "3", "-d"]
+          and dl[8] == "2048", repr(dl))
+    check("decode-depth-zero", d0_cmd[1:7] == ["bench", "-p", "0", "-n", "128", "-r"], repr(d0_cmd))
+    check("decode-depth-test-name", depth_set["test"] == "tg128", repr(depth_set))
+    # llama-bench's -d JSON carries no `test` field; the n_gen/n_prompt fallback
+    # must still resolve the tg test.
+    depth_llama = parse_llama_output(json.dumps([{"n_prompt": 0, "n_gen": 128, "n_depth": 2048,
+                                                   "avg_ts": 385.2,
+                                                   "build_commit": "ca3d5a3e1"}]), "tg128")
+    check("llama-json-depth", bool(depth_llama and depth_llama["value"] == 385.2), repr(depth_llama))
     rows = parse_nsys_csv(
         "Generating SQLite...\n"
         "Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name\n"

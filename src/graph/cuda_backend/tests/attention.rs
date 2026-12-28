@@ -922,6 +922,16 @@ fn cuda_attn_split_decode_parity() {
             208usize,
             [2usize, 32, 62, 63, 64, 126, 127, 128, 190, 206, 207],
         ),
+        // #851: the hd-64 element 4-cell body (four 8-lane groups, 8 dims per
+        // lane) — the 0.5B decode shape. The pos0 sweep covers full/partial
+        // groups and idle splits at the same boundaries.
+        (
+            4usize,
+            2usize,
+            64usize,
+            208usize,
+            [2usize, 32, 62, 63, 64, 126, 127, 128, 190, 206, 207],
+        ),
         (
             4usize,
             2usize,
