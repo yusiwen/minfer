@@ -297,9 +297,8 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
         // preserved, plus a standalone quantize only under MINFER_NO_DECODE_A_FUSE.
         // The packed q8_0 KV concat arm keeps the old chain
         // (quantize + matmul + 2 rms_norm + packed epilogue = 5).
-        let q80_mmvq = ne >= crate::cuda::CudaState::Q80_DECODE_MIN_ID
-            && ne % 32 == 0
-            && !cfg.no_q80_mmvq;
+        let q80_mmvq =
+            ne >= crate::cuda::CudaState::Q80_DECODE_MIN_ID && ne % 32 == 0 && !cfg.no_q80_mmvq;
         let a_fuse_extra = if no_decode_a_fuse && q80_mmvq { 1 } else { 0 };
         let new_concat_launches = 2 + a_fuse_extra;
         let old_concat_launches = 4 + usize::from(q80_mmvq);
@@ -449,7 +448,11 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
             } else {
                 format!("decode step {}", step - 1)
             };
-            assert_eq!(argmax(la), argmax(lb), "[{tag}] {what}: greedy token differs");
+            assert_eq!(
+                argmax(la),
+                argmax(lb),
+                "[{tag}] {what}: greedy token differs"
+            );
             assert_eq!(
                 la, lb,
                 "[{tag}] {what}: fused vs unfused logits must be bit-identical on CUDA"
@@ -789,7 +792,8 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
         let unfused_expected = unfused_layer_launches * n_layer;
         // Post-#1109 master (this branch's baseline): mixed layers already fused
         // (3 matmuls + epilogue), concat layers still on the old chain.
-        let post_1109_expected = mixed_launches * expected_mixed + old_concat_launches * concat_count;
+        let post_1109_expected =
+            mixed_launches * expected_mixed + old_concat_launches * concat_count;
         // Pre-#1109 master: mixed layers unfused, concat layers old.
         let pre_1109_expected =
             unfused_layer_launches * expected_mixed + old_concat_launches * concat_count;

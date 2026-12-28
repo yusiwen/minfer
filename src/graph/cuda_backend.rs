@@ -1535,9 +1535,7 @@ impl CudaBackend {
         let qkv_norm_keeps_mmq_cache = match (&node.op, &node.meta) {
             (Op::FusedQkvNorm { .. }, NodeMeta::FusedQkvNorm(m)) => match &m.weights {
                 FusedQkvNormWeights::Mixed { .. } => true,
-                FusedQkvNormWeights::Concat { .. } => {
-                    self.kv_layout != crate::cuda::KV_LAYOUT_Q8_0
-                }
+                FusedQkvNormWeights::Concat { .. } => self.kv_layout != crate::cuda::KV_LAYOUT_Q8_0,
             },
             _ => false,
         };
