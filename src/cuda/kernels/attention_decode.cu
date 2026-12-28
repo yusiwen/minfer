@@ -522,6 +522,173 @@ __device__ __forceinline__ void attn_split_1w_body_q8_4cell(
     }
 }
 
+// #851: the element-format sibling of `attn_split_1w_body_q8_4cell` for
+// `hd == 64`. Four 8-lane groups hold four KV cells in flight, each lane owns
+// 8 dims (two float4s) so the K dot is two float4 products plus one 8-wide
+// shuffle reduction (3 shuffles instead of the 16-lane body's 5) and the query
+// is read as two float4s. The four groups' (mx, S, oc) merge pairwise with the
+// split-combine formula — a different association from the 16-lane body, so
+// this is a tolerance class, not bitwise. `hd == 64` only (caller gates it),
+// and only for the element layouts (f16/f32); the packed Q8_0 arm keeps its own
+// 4-cell body and hd 128 keeps the 1-warp / 4-warp hybrid bodies.
+// #851: 8-element K/V load for the hd-64 element 4-cell body. An F16 row is
+// 16-byte aligned at every 8-dim boundary (`hk * hd * 2` is a multiple of 128
+// and `d0 * 2 = li * 16`), so eight halves load as one 16-byte transaction and
+// convert through four `__half2` pairs; F32 is two float4 loads. The returned
+// `a`/`b` hold dims d0..d0+3 and d0+4..d0+7 — the same per-dim values the
+// 16-lane body's `kv4<LAYOUT>` reads in two calls.
+template <int LAYOUT>
+static __device__ __forceinline__ void kv8_elem(
+    const char* row, int elem, float4& a, float4& b
+) {
+    if constexpr (LAYOUT == KV_LAYOUT_F16) {
+        const uint4 raw = *reinterpret_cast<const uint4*>(
+            reinterpret_cast<const __half*>(row) + elem);
+        const float2 f0 = __half22float2(*reinterpret_cast<const __half2*>(&raw.x));
+        const float2 f1 = __half22float2(*reinterpret_cast<const __half2*>(&raw.y));
+        const float2 f2 = __half22float2(*reinterpret_cast<const __half2*>(&raw.z));
+        const float2 f3 = __half22float2(*reinterpret_cast<const __half2*>(&raw.w));
+        a = make_float4(f0.x, f0.y, f1.x, f1.y);
+        b = make_float4(f2.x, f2.y, f3.x, f3.y);
+    } else {
+        a = *reinterpret_cast<const float4*>(row + (size_t)elem * 4);
+        b = *reinterpret_cast<const float4*>(row + (size_t)(elem + 4) * 4);
+    }
+}
+
+template <int LAYOUT, bool MAP>
+__device__ __forceinline__ void attn_split_1w_body_elem_4cell(
+    const float* __restrict__ q,
+    const void* __restrict__ k,
+    const void* __restrict__ v,
+    float* __restrict__ partial,
+    const int* __restrict__ bound, int qt,
+    int row0, int nkv, int sp, int h,
+    int nh, int nk, int hd, float scale, int pstr, size_t row_bytes, int lane_id
+) {
+    constexpr int SPLITS = ATTN_SPLITS;
+    const int chunk = (nkv + SPLITS - 1) / SPLITS;
+    const int lo = sp * chunk;
+    const int hi = min(nkv, lo + chunk);
+    const int quart = (chunk + 3) / 4;  // cells per group (loop bound, uniform)
+    const int g = lane_id >> 3;         // 0..3
+    const int li = lane_id & 7;
+    const int d0 = li * 8;
+    const bool live = d0 < hd;
+    const int lo_g = lo + g * quart;
+    const int hi_g = min(hi, lo_g + quart);
+    const int len_g = hi_g - lo_g;      // 0 on an empty group / idle split
+
+    const int gqa = nh / nk;
+    const int hk = h / gqa;
+    const float4 qa = live ? *reinterpret_cast<const float4*>(q + h * hd + d0)
+                           : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 qb = live ? *reinterpret_cast<const float4*>(q + h * hd + d0 + 4)
+                           : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    float mx = -INFINITY, S = 0.0f;
+    float4 oa = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 ob = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    for (int base_l = 0; base_l < quart; base_l += 4) {
+        const int nr = min(4, quart - base_l);  // warp-uniform
+        const int base = lo_g + base_l;
+        int cell[4];
+        {
+            // Same C8b S4 batch walk as the q8 4-cell body: a map's runs are
+            // long, so resolve the first row and its run length once; a run
+            // boundary inside the batch falls back to the walk. Contiguous
+            // modes fold back to `base + j`.
+            int left;
+            const int at = kv_cell_left<MAP>(bound, qt, row0, base, left);
+            #pragma unroll
+            for (int j = 0; j < 4; j++)
+                cell[j] = (j < left) ? (at + j) : kv_cell<MAP>(bound, qt, row0, base + j);
+        }
+        float4 ka[4], kb[4], va[4], vb[4];
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            const bool use = live && j < nr && (base_l + j < len_g);
+            if (use) {
+                kv8_elem<LAYOUT>(kv_row(k, cell[j], row_bytes), hk * hd + d0, ka[j], kb[j]);
+                kv8_elem<LAYOUT>(kv_row(v, cell[j], row_bytes), hk * hd + d0, va[j], vb[j]);
+            } else {
+                ka[j] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                kb[j] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                va[j] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                vb[j] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            if (j >= nr) break;  // warp-uniform: all lanes exit together
+            float d = qa.x * ka[j].x + qa.y * ka[j].y + qa.z * ka[j].z + qa.w * ka[j].w
+                    + qb.x * kb[j].x + qb.y * kb[j].y + qb.z * kb[j].z + qb.w * kb[j].w;
+            #pragma unroll
+            for (int off = 4; off > 0; off >>= 1)
+                d += __shfl_xor_sync(0xFFFFFFFF, d, off, 8);
+            const bool valid = live && (base_l + j < len_g);
+            const float s = valid ? d * scale : -INFINITY;
+            // Masked, not branched: an invalid row must not enter the online
+            // softmax (`expf(-INF - -INF)` is NaN and would poison the merge).
+            const float nmx = valid ? fmaxf(mx, s) : mx;
+            const float corr = valid ? expf(mx - nmx) : 1.0f;
+            const float e = valid ? expf(s - nmx) : 0.0f;
+            S = S * corr + e;
+            mx = nmx;
+            if (live) {
+                oa.x = oa.x * corr + e * va[j].x;
+                oa.y = oa.y * corr + e * va[j].y;
+                oa.z = oa.z * corr + e * va[j].z;
+                oa.w = oa.w * corr + e * va[j].w;
+                ob.x = ob.x * corr + e * vb[j].x;
+                ob.y = ob.y * corr + e * vb[j].y;
+                ob.z = ob.z * corr + e * vb[j].z;
+                ob.w = ob.w * corr + e * vb[j].w;
+            }
+        }
+    }
+
+    // Merge the four groups pairwise (offset 8, then 16) with the split-combine
+    // formula; two empty groups must stay -INF rather than NaN.
+    #pragma unroll
+    for (int lvl = 0; lvl < 2; lvl++) {
+        const int off = 8 << lvl;
+        const float pmx = __shfl_xor_sync(0xFFFFFFFF, mx, off);
+        const float pS = __shfl_xor_sync(0xFFFFFFFF, S, off);
+        const float4 pa = shfl4_xor(oa, off);
+        const float4 pb = shfl4_xor(ob, off);
+        if (!(mx == -INFINITY && pmx == -INFINITY)) {
+            const float m = fmaxf(mx, pmx);
+            const float wA = expf(mx - m);
+            const float wB = expf(pmx - m);
+            S = S * wA + pS * wB;
+            oa.x = oa.x * wA + pa.x * wB;
+            oa.y = oa.y * wA + pa.y * wB;
+            oa.z = oa.z * wA + pa.z * wB;
+            oa.w = oa.w * wA + pa.w * wB;
+            ob.x = ob.x * wA + pb.x * wB;
+            ob.y = ob.y * wA + pb.y * wB;
+            ob.z = ob.z * wA + pb.z * wB;
+            ob.w = ob.w * wA + pb.w * wB;
+            mx = m;
+        }
+    }
+
+    // Group 0 owns the split's one partial.
+    if (g == 0) {
+        float* dst = partial + ((size_t)sp * nh + h) * pstr;
+        if (li == 0) {
+            dst[0] = mx;
+            dst[1] = S;
+        }
+        if (live) {
+            *reinterpret_cast<float4*>(dst + 4 + d0) = oa;
+            *reinterpret_cast<float4*>(dst + 4 + d0 + 4) = ob;
+        }
+    }
+}
+
 template <int LAYOUT, bool CAUSAL, bool MAP, bool Q8DP4A = false, bool Q8WIDE = false>
 __global__ void gqa_attn_split_partial(
     const float* __restrict__ q,
@@ -558,29 +725,71 @@ __global__ void gqa_attn_split_partial(
             return;
         }
     }
+    // #851: the element layouts take the same four-cells-per-warp shape at
+    // hd 64 (the 16-lane body leaves half the warp idle there). The packed
+    // Q8_0 convert arm (`LAYOUT == KV_LAYOUT_Q8_0`, Q8DP4A false) keeps the
+    // 16-lane body so the q8_0 control arms are unchanged.
+    if constexpr (!Q8DP4A && LAYOUT != KV_LAYOUT_Q8_0) {
+        if (hd == 64) {
+            attn_split_1w_body_elem_4cell<LAYOUT, MAP>(q, k, v, partial, bound, 0, row0, nkv,
+                                                       blockIdx.x, blockIdx.y, nh, nk, hd, scale,
+                                                       pstr, row_bytes, threadIdx.x);
+            return;
+        }
+    }
     attn_split_1w_body<LAYOUT, CAUSAL, MAP, Q8DP4A, Q8WIDE>(q, k, v, partial, bound, 0, row0, nkv,
                                             blockIdx.x, blockIdx.y, nh, nk, hd, scale, pstr,
                                             row_bytes, threadIdx.x);
 }
 
+// #851: the split-combine kernel computes each split's max and expf weight
+// once per head (32 values in shared memory) instead of independently in every
+// output thread, and keeps the sequential ascending-split sums for S and each
+// output dim — identical values in identical order, so the output is
+// bitwise-equal to the per-thread form. Launch shape unchanged: grid (1, nh),
+// block hd.
 __global__ void gqa_attn_split_combine(
     const float* __restrict__ partial,
     float* __restrict__ o,
     int nh, int hd, int pstr
 ) {
-    int h = blockIdx.y;
-    int i = threadIdx.x; // hd threads
+    __shared__ float s_mx[ATTN_SPLITS];
+    __shared__ float s_w[ATTN_SPLITS];
+    __shared__ float s_gmx;
+    __shared__ float s_S;
+    const int h = blockIdx.y;
+    const int i = threadIdx.x; // hd threads
+    const int nb = (int)blockDim.x;
+    for (int sp = i; sp < ATTN_SPLITS; sp += nb)
+        s_mx[sp] = partial[((size_t)sp * nh + h) * pstr];
+    __syncthreads();
+    if (i == 0) {
+        float gmx = -INFINITY;
+        for (int sp = 0; sp < ATTN_SPLITS; sp++)
+            gmx = fmaxf(gmx, s_mx[sp]);
+        s_gmx = gmx;
+    }
+    __syncthreads();
+    const float gmx = s_gmx;
+    for (int sp = i; sp < ATTN_SPLITS; sp += nb)
+        s_w[sp] = expf(s_mx[sp] - gmx);
+    __syncthreads();
+    if (i == 0) {
+        float S = 0.0f;
+        for (int sp = 0; sp < ATTN_SPLITS; sp++) {
+            const float* p = partial + ((size_t)sp * nh + h) * pstr;
+            S += p[1] * s_w[sp];
+        }
+        s_S = S;
+    }
+    __syncthreads();
     if (i >= hd) return;
-    float gmx = -INFINITY;
-    for (int sp = 0; sp < ATTN_SPLITS; sp++)
-        gmx = fmaxf(gmx, partial[((size_t)sp * nh + h) * pstr]);
-    float S = 0.0f, acc = 0.0f;
+    float acc = 0.0f;
     for (int sp = 0; sp < ATTN_SPLITS; sp++) {
         const float* p = partial + ((size_t)sp * nh + h) * pstr;
-        float w = expf(p[0] - gmx);
-        S += p[1] * w;
-        acc += p[4 + i] * w;
+        acc += p[4 + i] * s_w[sp];
     }
+    const float S = s_S;
     o[h * hd + i] = (S > 0.0f) ? acc / S : 0.0f;
 }
 
@@ -614,6 +823,18 @@ __global__ void gqa_attn_split_partial_bt(
     const int t = blockIdx.z;
     int row0, nkv;
     attn_extent<CAUSAL, MAP>(bound, t, nt, row0, nkv);
+    // #851: the hd-64 element layouts keep the verify batch and the sequential
+    // decode path bitwise-equal by sharing the four-cell body with it.
+    if constexpr (LAYOUT != KV_LAYOUT_Q8_0) {
+        if (hd == 64) {
+            attn_split_1w_body_elem_4cell<LAYOUT, MAP>(
+                q + (size_t)t * nh * hd, k, v,
+                partial + (size_t)t * ATTN_SPLITS * nh * pstr,
+                bound, t, row0, nkv,
+                blockIdx.x, blockIdx.y, nh, nk, hd, scale, pstr, row_bytes, threadIdx.x);
+            return;
+        }
+    }
     attn_split_1w_body<LAYOUT, CAUSAL, MAP, false>(
         q + (size_t)t * nh * hd, k, v,
         partial + (size_t)t * ATTN_SPLITS * nh * pstr,
