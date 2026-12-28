@@ -12,13 +12,13 @@
 > while `cuda_map_window_matches_the_span_over_the_same_rows` and
 > `cuda_verify_attention_nt_invariance` stay **bitwise**.
 > **Bar** (pre-registered on [#851](https://github.com/yusiwen/minfer/issues/851), 2026-12-28, in a
-> comment posted before the formal window; fixture `scripts/bench_cells/851-gb10.toml` at `cbb219f`,
-> amended at `0447bc5` for a 7B identity token-count typo only): f16 attention partial+combine
+> comment posted before the formal window; fixture `scripts/bench_cells/851-gb10.toml` at `02642f4`,
+> amended at `6e80788` for a 7B identity token-count typo only): f16 attention partial+combine
 > median ≤ **14.6 µs/layer**; 0.5B Q4_K_M `bench -p 2048 -n 128 -r 3 --n-ctx 4096`
 > candidate/baseline ≥ **1.02** and candidate/llama at depth 2048 ≥ **0.93**; controls ≥ 0.99;
 > tolerance class. Verdict: **MET** — kernel **14.37–14.40 µs/layer**, step **1.0606× baseline /
 > 0.9609× llama**, every control ≥ 0.99, identities identical.
-> **Commit**: code `d7a9f35`; fixture `cbb219f` + amendment `0447bc5`. **Date**: 2026-12-28.
+> **Commit**: code `d795958`; fixture `02642f4` + amendment `6e80788`. **Date**: 2026-12-28.
 > **Box**: `dgxspark` (aarch64, GB10 sm_121, 48 SMs, driver 580.196.07, CUDA 13.0, Rust 1.100.1);
 > baseline binary `368a392e…` (master `bbba6e3`), candidate `e9421e49…`.
 
@@ -135,7 +135,7 @@ for (int sp = 0; sp < ATTN_SPLITS; sp++) acc += partial[((size_t)sp*nh + h)*pstr
   `-p pp -n n`, llama-bench `-p 0 -n n -d pp`) with five selftest checks; `pp = 0` is unchanged.
 - **The 7B identity expected-token count was wrong in the first fixture commit.** The 7B tokenizer maps
   `identity-134.txt` to 155 tokens (the 1110 fixture records 155); the first window's identity arms
-  were already byte-identical, only the count assertion failed. Amendment `0447bc5` fixed the count
+  were already byte-identical, only the count assertion failed. Amendment `6e80788` fixed the count
   and the identity cases were re-run with `--resume` (cells skipped); no cell, arm or bar changed.
 
 ## 4. Verification
