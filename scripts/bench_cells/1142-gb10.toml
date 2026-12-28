@@ -19,21 +19,29 @@
 #   (RoPE, attention) and `cells` (KV store / fused epilogue). Baseline:
 #   28 layers * 3 requests = 84 `f32_bits_to_i32`/token (56 QKV + 28 attention)
 #   for both Q4_K_M and Q8_0.
-#   Steady state: 2 conversions per decode forward. First warmup forward = 3:
-#   the first `positions` request allocates its scratch (pool_gen +1), the
-#   first `cells` request allocates its scratch (pool_gen +1), so the layer-1
-#   attention request for `positions` re-converts once. Second forward = 2;
-#   the third execution captures the graph with both conversion kernels, and
-#   the remaining 31 forwards replay it = 62. Total 34-forward count:
-#   3 + 2 + 31*2 = 69 (2.03/token, acceptance <= 4).
-#   Decode totals: Q4_K_M 17238 -> 14451 (~425/token, -82); Q8_0 16286 ->
-#   13499 (~397/token, -82); the other family counts are unchanged from #1135.
+#   The graph has two CUDA splits that consume positions_i32: `cells` is
+#   predeclared after the embedding (a CPU input node), and layer 1's
+#   lazily-created `attn_span`/`seq_ids` inputs add another CPU split before
+#   its attention. Each split converts `positions` and `cells` once (2 + 2 = 4
+#   conversions per decode forward; the memo is invalidated at a split
+#   boundary exactly as the MMQ cache is), so 34 forwards = 136 (4.00/token,
+#   the acceptance ceiling). The reduction is exactly 80 launches/token:
+#   Q4_K_M 17238 -> 14518 (507 -> 427/token), Q8_0 16286 -> 13566 (479 -> 399/
+#   token); all other family counts are unchanged from #1135.
 #   Prefill (pp2048, 2 forwards = 1 warmup + 1 measured, never captured;
 #   baseline 224 = 112/forward = 4/layer: q-RoPE, k-RoPE, KV store, attention):
-#   first forward = 5 (positions scratch allocation, cells scratch allocation,
-#   the layer-1 attention re-conversion that follows, then the first prefill
-#   staging-plane growth bumps pool_gen so layer 2 re-converts positions and
-#   cells); second forward = 2; total 7. Total launches 1300 -> 1083.
+#   three CUDA splits consume positions_i32, created by the lazy `cells`,
+#   `attn_span` and `seq_ids` inputs. First forward = 5 (ROPE split: positions
+#   scratch allocation; store split: cells scratch allocation; attention split:
+#   layer-1 positions, layer-2 positions after the first prefill staging-plane
+#   growth bumps pool_gen, and layer-2 cells); second forward = 4 (one per
+#   split plus layer 2's cells conversion); total 9. Launches 1300 -> 1085.
+#
+# nsys expectation correction: the first pre-registration predicted 69 decode
+# and 7 prefill conversions assuming a single positions-using CUDA split. The
+# candidate nsys dry run before the formal A/B showed 136/9 because of the
+# CPU-input split boundaries above; this fixture expects the observed model
+# (4.00/token, acceptance <= 4) and the pre-registered bars are unchanged.
 #
 # Pre-registered bars (issue #1142, 2026-12-28, before candidate measurement):
 #   primary Qwen3-0.6B Q4_K_M tg128: candidate/baseline >= 1.02;
@@ -369,16 +377,16 @@ MINFER_CACHE_TYPE = "f16"
 #     rms_norm_f32 0, attn_norm_rope_store 952, attn_rope_store 0,
 #     q4k_mmvq 3808, q6k_mmvq 986, quantize_q8_0_pad40 952,
 #     f32_bits_to_i32 2856; total 507/token.
-#   Q4_K_M candidate (14451): same families except f32_bits_to_i32 69
-#     (2.03/token); total ~425/token (-82).
+#   Q4_K_M candidate (14518): same families except f32_bits_to_i32 136
+#     (4.00/token); total 427/token (-80).
 #   Q8_0 baseline (post-#1135, 16286): rope_f32 0, store_kv_f16 0,
 #     rms_norm_f32 0, attn_norm_rope_store 952, attn_rope_store 0,
 #     quantize_q8_0_pad40 952, f32_bits_to_i32 2856; total 479/token.
-#   Q8_0 candidate (13499): same except f32_bits_to_i32 69; total ~397/token.
+#   Q8_0 candidate (13566): same except f32_bits_to_i32 136; total 399/token.
 #   Prefill baseline (1300): rope_f32 112, store_kv_f16 112, rms_norm_f32 112,
 #     attn_norm_rope_store 0, attn_rope_store 0, quantize_q8_0_pad40 2,
 #     f32_bits_to_i32 224, mmq_raw_nb_bt 386, fa_prefill_kv 56.
-#   Prefill candidate (1083): same except f32_bits_to_i32 7.
+#   Prefill candidate (1085): same except f32_bits_to_i32 9.
 # The built-in `quantize_q8_0_pad40`, `mmq_raw_nb_bt` and `fa_prefill_kv`
 # families must not be redefined under `families`.
 
@@ -404,7 +412,7 @@ n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
 families = { rope_f32 = "^rope_f32", store_kv_f16 = "^store_kv_f16", rms_norm_f32 = "^rms_norm_f32", attn_norm_rope_store = "^attn_norm_rope_store", attn_rope_store = "^attn_rope_store", q4k_mmvq = "^q4_k_q8_mmvq", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
-expect = { rope_f32 = 0, store_kv_f16 = 0, rms_norm_f32 = 0, attn_norm_rope_store = 952, attn_rope_store = 0, q4k_mmvq = 3808, q6k_mmvq = 986, quantize_q8_0_pad40 = 952, f32_bits_to_i32 = 69, total_kernel_launches = 14451 }
+expect = { rope_f32 = 0, store_kv_f16 = 0, rms_norm_f32 = 0, attn_norm_rope_store = 952, attn_rope_store = 0, q4k_mmvq = 3808, q6k_mmvq = 986, quantize_q8_0_pad40 = 952, f32_bits_to_i32 = 136, total_kernel_launches = 14518 }
 
 [[nsys]]
 name = "gb10-1142-q80-decode-baseline"
@@ -428,7 +436,7 @@ n = 16
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
 families = { rope_f32 = "^rope_f32", store_kv_f16 = "^store_kv_f16", rms_norm_f32 = "^rms_norm_f32", attn_norm_rope_store = "^attn_norm_rope_store", attn_rope_store = "^attn_rope_store", f32_bits_to_i32 = "^f32_bits_to_i32" }
-expect = { rope_f32 = 0, store_kv_f16 = 0, rms_norm_f32 = 0, attn_norm_rope_store = 952, attn_rope_store = 0, quantize_q8_0_pad40 = 952, f32_bits_to_i32 = 69, total_kernel_launches = 13499 }
+expect = { rope_f32 = 0, store_kv_f16 = 0, rms_norm_f32 = 0, attn_norm_rope_store = 952, attn_rope_store = 0, quantize_q8_0_pad40 = 952, f32_bits_to_i32 = 136, total_kernel_launches = 13566 }
 
 # Prefill control: nt > 1 uses the unfused QKV chain and is never captured in
 # this two-pass window; memo collapses its conversion launches from 224 to 7.
@@ -451,4 +459,4 @@ pp = 2048
 n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
 families = { rope_f32 = "^rope_f32", store_kv_f16 = "^store_kv_f16", rms_norm_f32 = "^rms_norm_f32", attn_norm_rope_store = "^attn_norm_rope_store", attn_rope_store = "^attn_rope_store", f32_bits_to_i32 = "^f32_bits_to_i32" }
-expect = { rope_f32 = 112, store_kv_f16 = 112, rms_norm_f32 = 112, attn_norm_rope_store = 0, attn_rope_store = 0, quantize_q8_0_pad40 = 2, f32_bits_to_i32 = 7, mmq_raw_nb_bt = 386, fa_prefill_kv = 56, total_kernel_launches = 1083 }
+expect = { rope_f32 = 112, store_kv_f16 = 112, rms_norm_f32 = 112, attn_norm_rope_store = 0, attn_rope_store = 0, quantize_q8_0_pad40 = 2, f32_bits_to_i32 = 9, mmq_raw_nb_bt = 386, fa_prefill_kv = 56, total_kernel_launches = 1085 }
