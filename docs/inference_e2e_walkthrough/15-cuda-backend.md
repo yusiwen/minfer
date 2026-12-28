@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `8eb35cd17e6277388b2b0ec7f18671d0ceb852ae` (2026-12-28).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `d7a9f358839e1c705ff5130a98a53f8dacb48d84` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -829,10 +829,16 @@ writes), grows the partials scratch *once* (a fixed `[32][nh][pstr]` slab —
 and launches two kernels on the stream: the partial kernel and the combine.
 
 The partial kernel's grid is `(ATTN_SPLITS, n_head)` — 32 stripes × heads —
-with one warp (32 threads) per block. Each lane owns 4 consecutive head
-dimensions (a 128-dim head fills all 32 lanes × 4 = 128 dims exactly; the
-dispatch rejects `hd > 128` or `hd % 4 != 0` before launch). The core loop
-is the online softmax of §2.4:
+with one warp (32 threads) per block. The warp's shape depends on the head
+dim: at `hd == 128` each lane owns 4 consecutive head dimensions (a 128-dim
+head fills all 32 lanes × 4 = 128 dims exactly), while since
+[#851](https://github.com/yusiwen/minfer/issues/851) the `hd == 64` f16/f32
+element layouts split the warp into four 8-lane groups — each lane owns 8
+dims and a quarter of the stripe's rows (`quart = ceil(chunk / 4)`), a
+3-step 8-wide shuffle reduces the dot, and the four groups merge pairwise
+with the same `(mx, S, oc)` formula ([record 221](../cuda_optimization_steps/221-hd64-elem-4cell-attention.md)).
+The dispatch rejects `hd > 128` or `hd % 4 != 0` before launch. The core loop
+shown here is the `hd == 128` one-warp body — the online softmax of §2.4:
 
 ```rust
 // src/cuda/kernels/attention_decode.cu:238 (attn_split_1w_body core loop)
@@ -896,17 +902,22 @@ full row dot (5 shuffle rounds), the online-softmax rescale updates `mx`,
 dims*, so there is no cross-lane reduction at the end — lane `i` simply
 writes its 4 accumulator dims into the stripe's partial. Stripes beyond the
 KV end write an empty partial (`mx = -INF`, `S = 0`), which the combine
-weights to zero.
+weights to zero. At `hd == 64` the four 8-lane groups run that same loop on
+disjoint quarters of the stripe's rows, and the pairwise group merge at the
+end of the body leaves group 0 owning the one partial the stripe writes.
 
-The combine kernel is 20 lines and re-derives the whole answer:
+The combine kernel re-derives the whole answer:
 
 <!-- source: src/cuda/kernels/attention_decode.cu -->
 ```rust
-{{#include ../../src/cuda/kernels/attention_decode.cu:566:585}}
+{{#include ../../src/cuda/kernels/attention_decode.cu:751:794}}
 ```
 
 One thread per output dim; 32 reads of the partials slab; the §2.4 merge
-math verbatim. (For f16-KV, hd==128 models at long context, a second
+math verbatim. Since #851 each split's max and `expf` weight are computed
+once per head in shared memory instead of independently in every output
+thread; `S` and every output-dim sum keep the ascending-split order, so the
+combine output is bitwise-identical to the old per-thread form. (For f16-KV, hd==128 models at long context, a second
 4-warp body exists and *both* kernels launch with static grids, each
 self-gating on the device-side context length — the D3-4 record's answer to
 a dispatch that must stay replay-safe.)

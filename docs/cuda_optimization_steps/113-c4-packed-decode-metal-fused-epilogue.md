@@ -201,8 +201,10 @@ rewritten with the measurement rather than left standing.
 
 - **Prefill is untouched** (the fusion is `nt == 1`): the prefill residual is
   [#845](https://github.com/yusiwen/minfer/issues/845).
-- **The ~1–7 % that survives is the packed read path**, not node count — the idle-lane lever
-  is [#851](https://github.com/yusiwen/minfer/issues/851).
+- **The ~1–7 % that survives is the packed read path**, not node count — the read-path residual
+  is [#1153](https://github.com/yusiwen/minfer/issues/1153) (this record originally mis-cited it as
+  #851, which is the CUDA f16/f32 hd-64 body, landed in
+  [record 221](./221-hd64-elem-4cell-attention.md)).
 - **The mixed-quant arm is worth ~0.3 %**, and no measurement here supports a bigger claim.
 - The class-2 path's `supports_op` row is `dtype == DType::F32`: a non-f32 activation type
   would be refused and the layer would keep the unfused chain, which no shipped model hits.

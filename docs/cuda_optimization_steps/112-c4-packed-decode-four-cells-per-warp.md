@@ -28,6 +28,18 @@
 > byte-identical in the 2-cell comparison but is not claimed as such.
 > **Date**: 2026-11-18. **Box**: dgxspark (aarch64, GB10 sm_121, driver 580.178.04,
 > CUDA 13.0). **Base**: `d4818f9` (+ this change).
+>
+> **Update 2026-12-28 — the f16/f32 side moved (#851, [record 221](./221-hd64-elem-4cell-attention.md)).**
+> The hd-64 f16/f32 element layouts now run the same four-cells-per-warp body, so the ratio this
+> record measured is no longer the current one. In the #851 formal GB10 window
+> (`scripts/bench_cells/851-gb10.toml`, `/tmp/bench-851`, 5 rounds × 3 reps, medians, 0.5B Q4_K_M at
+> depth 2048) the same binary pair measured **f16 349.9 → 371.1 tok/s** and **q8_0 363.0 → 364.5
+> tok/s**: the `q8_0/f16` latency ratio moved from **0.964×** (baseline; q8_0 3.6 % faster) to
+> **1.018×** (candidate; q8_0 1.8 % slower). The absolute numbers come from a later session and a
+> different quantization mixture than the 2026-11-18 rows, so the within-window movement, not the
+> cross-record difference with 0.9705×, is the comparable quantity. The "3.0 % faster" headline
+> above is a dated 2026-11-18 result; #849 owns the q8_0-default decision and #848 the hd-128
+> sibling, and #851's attribution rules (do not bundle) still hold.
 
 ## 1. Where it stood
 

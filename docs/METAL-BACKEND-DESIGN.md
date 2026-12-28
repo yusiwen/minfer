@@ -537,7 +537,7 @@ dump files with a non-zero delta), which cost one deliberate numeric change: eve
 re-rounds by ≤ 1 ulp, because the fused epilogue and `kernel_rope_f32` now share one `rope_rotate`
 with an explicit `fma` (before that they differed by exactly one rounding unit, 2⁻²⁴, in the rotated
 words only). The residual is the packed **read** path, not node count —
-[#851](https://github.com/yusiwen/minfer/issues/851) carries that lever. Full record:
+[#1153](https://github.com/yusiwen/minfer/issues/1153) tracks that residual. Full record:
 [`cuda_optimization_steps/113`](./cuda_optimization_steps/113-c4-packed-decode-metal-fused-epilogue.md). `MINFER_PACKED_KV_STAGE=1` on the 0.5B
 `tg64` shape (mechanism B decode: dequantize, then the f32 flash) measures **238.8 tok/s**, ~2.7%
 below mechanism A's 245.5 — the stage cost is small and the mechanism-A decode is the slower one. The
