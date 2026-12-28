@@ -1,0 +1,69 @@
+# #1133 — optional-plane skip visibility: the zero-skip check on real cells.
+#
+# The README window (`readme-perf-gb10.toml`) sets `require_zero_plane_skips`
+# too; this fixture is the small, fast reproduction: two minfer cells (0.5B and
+# 7B Q4_K_M) run in one clean window and must report `optional_planes.skipped
+# == 0` (`minfer bench -o json` → `rounds.jsonl` → `summary.json` plane_skips).
+#
+# Under page-cache pressure the 7B cell's optional planes are skipped and the
+# run fails (exit 1) unless `--allow-plane-skips` is passed. The clean window
+# needs the model files evicted from page cache and >= 50 GiB free of 124 GiB
+# (records 214/216; protocol in docs/BENCHMARK-HARNESS.md): the low-memory pass
+# at ~14-19 GiB free read 14B prefill 2,034 -> 1,622 tok/s and 7B Q8_0
+# 4,077 -> 3,973 tok/s with 2-4 planes skipped.
+#
+# Usage (GB10):
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1133-plane-report.toml --out /tmp/bench-1133 \
+#     --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --cuda-home /usr/local/cuda-13.0
+#
+# `--strict-planes` is optional here because [run] already sets the requirement;
+# `--allow-plane-skips` is the explicit override for a low-memory experiment.
+
+[run]
+name = "gb10-1133-plane-report"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+minfer_reps = 1
+n_ctx = 256
+rounds = 1
+timeout = 900
+require_zero_plane_skips = true
+
+[binaries]
+minfer_current = "./target/release/minfer"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[[cell]]
+name = "gb10-05b-q4km-pp8"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "prefill"
+pp = 8
+minfer_n = 0
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "gb10-7b-q4km-pp8"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 8
+minfer_n = 0
+
+[[cell.arm]]
+label = "default"
+kind = "minfer"
+binary = "minfer_current"
