@@ -654,10 +654,14 @@ which drives the Q/K/V/wo widths, the RoPE dims, the attention scale and the KV 
   is q4_K q/k + q6_K v), then per-head q/k norm + a no-bias rope + K/V store. It exists as a
   separate op because the Qwen2 `attn_bias_rope_store` kernel cannot express the per-head norm; the
   Qwen2 path is untouched. Metal runs the homogeneous concat class; CUDA runs both classes — the
-  homogeneous one since #200 (concat matmul + two in-place `rms_norm` + `attn_rope_store*`, 9
-  dispatches → 4) and the mixed one since #1109 (three matmuls + one `attn_norm_rope_store`
-  epilogue, on the mixed layers 9 → 4; f32/f16 KV and hd 128 only, so a packed q8_0 cache keeps the
-  unfused chain). Qwen3 Q8_0 (homogeneous) and prefill are untouched by the mixed arm.
+  homogeneous one since #200 and the mixed one since #1109. On CUDA f32/f16 KV the homogeneous
+  concat class has folded its per-head norm, rope and store into the same `attn_norm_rope_store`
+  epilogue since #1135 (one concat matmul + one epilogue = 2 launches; 5 → 2 on MMVQ tiers, 4 → 2
+  on the f32-kernel tier; bitwise), while its packed q8_0 KV arm keeps two in-place `rms_norm`
+  launches + `attn_rope_store_q8_0` (4, or 5 with a standalone quantize on MMVQ). The mixed arm is
+  three matmuls + one epilogue (9 → 4; f32/f16 KV and hd 128 only, so a packed q8_0 cache keeps the
+  unfused chain). Metal runs the homogeneous concat class with two `rms_norm` + `attn_rope_store`
+  (9 dispatches → 4). Prefill never fuses.
 - No `QkvBiasRopeStore` class exists for Qwen3 (there are no attention biases to fold).
 - Qwen3 uses the same G3 tail reduction and the same `FusedFFN` gate.
 
@@ -730,7 +734,7 @@ float noise (~1e-6, amplified at large values). The real forward path always run
 | `FusedQKV` | replaces 3 matmul + 3 bias + 2 rope + 2 store (10 dispatches) with one concat matmul + one fused bias/rope/store kernel (2) | Metal and CUDA |
 | `QkvBiasRopeStore` | mixed-quant layers that cannot share a concat matmul: the 3 matmuls stay, but 3 bias + 2 rope + 2 store become 1 epilogue pass (7 nodes → 1) | Metal and CUDA (D3-8 class 2) |
 | `FusedFFN` | replaces 2 matmul + silu + mul (4) with one concat matmul + one in-place swiglu (2); gate `nf <= 16384` | Metal and CUDA |
-| `FusedQkvNorm` | Qwen3's QKV projection (one concat matmul, or three matmuls for the #1109 mixed-quant triple) + per-head q/k norm + no-bias rope/store: 9 dispatches → 4 | Metal (concat class) and CUDA (both classes; mixed arm f32/f16, hd 128) |
+| `FusedQkvNorm` | Qwen3's QKV projection (one concat matmul, or three matmuls for the #1109 mixed-quant triple) + per-head q/k norm + no-bias rope/store: 9 dispatches → 2 (CUDA f32/f16 concat, #1135) or → 4 (mixed arm, Metal concat) | Metal (concat class, 4) and CUDA (both classes; concat f32/f16 runs `attn_norm_rope_store`, packed q8_0 keeps the old chain; mixed f32/f16, hd 128) |
 
 All four are part of the topology, so their enable flags are part of `CParams` and therefore of the
 reuse identity. Fused vs unfused output is bit-identical on the same backend (verified by
@@ -916,7 +920,7 @@ attention, KV, `GetRows` and decode-fused ops; `View`/`Reshape`/`Permute` are ac
 | `KvcacheLoad` | no-op (view of the K region) |
 | `FusedQKV` | concat `quant_matmul_f32_on_gpu_buf` + `attn_bias_rope_store` (3 bias + q/k rope + K/V store in one pass) |
 | `FusedFFN` | concat matmul + `swiglu_f32_off` (in-place on the concat buffer, gate at offset 0, up at `nf`) |
-| `FusedQkvNorm` | concat matmul + two in-place per-head `rms_norm[_256]` (q at byte offset 0, k at `nqt*4`) + `attn_rope_store` |
+| `FusedQkvNorm` | CUDA f32/f16 concat: concat matmul + `attn_norm_rope_store` (per-head norm + rope + store in one launch, #1135); packed q8_0 concat and Metal: two in-place per-head `rms_norm` (q at byte offset 0, k at `nqt*4`) + the no-bias store epilogue |
 | `Scale` / `Softmax` / `BatchMatMul` | `Err` (no kernel) |
 | `QkvBiasRopeStore` | one `attn_bias_rope_store` per section (q, k, v), plus the two packed stores when the cache is `q8_0` |
 
@@ -1075,9 +1079,9 @@ this backend itself owns an open capture window.
 
 `supports_op` is f32-activation only (`dtype != DType::F32` ⇒ `false`). Unconditionally supported:
 `Input`, `Add`, `Mul`, `Silu`, `SwiGLU`, `RmsNorm`, `QkNorm`, `MatMul`, `Attn`, `KvcacheStore`,
-`KvcacheLoad`, `View`, `Reshape`, `Permute`, `GetRows`, `FusedQKV`, `QkvBiasRopeStore`, `FusedFFN`.
-`RoPE` is supported for `RopeStyle::NonInterleaved` only. `FusedQkvNorm` is not supported (Qwen3's
-fused path is Metal-only). `supports_fused` accepts only `FusedOp::SwiGLU`.
+`KvcacheLoad`, `View`, `Reshape`, `Permute`, `GetRows`, `FusedQKV`, `QkvBiasRopeStore`,
+`FusedQkvNorm`, `FusedFFN`. `RoPE` is supported for `RopeStyle::NonInterleaved` only.
+`supports_fused` accepts only `FusedOp::SwiGLU`.
 
 Weight-quant eligibility is a **model-level all-or-nothing gate**, not a per-op one:
 `Qwen2Graph::weights_on_cuda` / `Qwen3Graph::weights_on_cuda` requires every matmul weight to be one

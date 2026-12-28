@@ -346,22 +346,25 @@ Notes on the asymmetries — these are the rows where a model's decode path
 differs by platform:
 
 - **`FusedQkvNorm` is now on both devices ([#200](https://github.com/yusiwen/minfer/issues/200)).**
-  Qwen3 decode fuses one concat matmul + two in-place per-head `rms_norm` launches +
-  the no-bias rope/store epilogue (9 dispatches → 4 per layer), on Metal
-  (`rms_norm_256` + `attn_rope_store`) and on CUDA (`rms_norm` + `attn_rope_store*`,
-  the packed arm included since Qwen3 can run a q8_0 cache on CUDA). The CPU column
-  stays ❌ — no fused arm has a CPU kernel — so a CPU-only engine keeps the unfused
-  chain. The logits are **not** bit-identical to the unfused chain on Q8_0 (the
-  concat matmul groups its per-row reduction differently, ~1e-3 on the final
-  logits); the pinned contract is the same greedy token with a 1e-2 bound, exactly
-  as the Metal gate records.
+  Qwen3 decode fuses one concat matmul + the per-head q/k norm + the no-bias rope/store.
+  On CUDA ([#1135](https://github.com/yusiwen/minfer/issues/1135)) the f32/f16 KV concat arm
+  folds all of the tail into one `attn_norm_rope_store_f32` launch — **2 launches/layer**
+  (5 → 2 on MMVQ decode tiers, 4 → 2 on the f32-kernel tier), bitwise-identical to the
+  unfused chain; its packed q8_0 KV arm keeps two in-place `rms_norm` launches +
+  `attn_rope_store_q8_0` (4, or 5 with a standalone quantize on MMVQ). Metal keeps
+  two `rms_norm_256` launches + `attn_rope_store` (9 dispatches → 4). The CPU column stays
+  ❌ — no fused arm has a CPU kernel — so a CPU-only engine keeps the unfused chain. CUDA's
+  concat matmul is bit-identical to the three separate ones (the #200 gate asserts it);
+  Metal's Q8_0 grouping moves the logits by ~1e-3, so its pinned contract is the same greedy
+  token with a 1e-2 bound, as the Metal gate records.
 - **The mixed-quant `FusedQkvNorm` descriptor is CUDA-only ([#1109](https://github.com/yusiwen/minfer/issues/1109)).**
   Qwen3-0.6B Q4_K_M's 14 mixed layers (q4_K q/k + q6_K v; the other 14 layers are homogeneous
-  q4_K and keep the concat class) cannot share a concat matmul, so they run three separate
+  q4_K and take the concat class) cannot share a concat matmul, so they run three separate
   matmuls into the `q|k|v` sections followed by one `attn_norm_rope_store_f32` epilogue folding
   both per-head norms, the no-bias rope and the K/V store — 9 launches → 4 per mixed layer,
   bitwise-identical to the unfused chain (f32/f16 KV, hd 128). Metal keeps the unfused chain for
-  mixed layers, and a packed q8_0 KV cache does too; the homogeneous Q8_0 path is untouched.
+  mixed layers, and a packed q8_0 KV cache does too. The homogeneous concat class runs the same
+  epilogue on CUDA f32/f16 KV since #1135; its packed q8_0 KV arm keeps the old chain.
 - **`QkvBiasRopeStore` is on both devices since [#844](https://github.com/yusiwen/minfer/issues/844).**
   It is the *mixed-quant* decode epilogue: q/k/v use different quant types (so they
   cannot share `FusedQKV`'s single concat weight), so three separate matmuls (no

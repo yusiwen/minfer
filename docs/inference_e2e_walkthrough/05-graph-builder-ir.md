@@ -11,7 +11,7 @@
 > `src/graph/builder.rs` (`GraphBuilder` :16, `build` :714),
 > `src/models/qwen2/graph.rs` (`Qwen2Graph::build` :37, `forward_cached`
 > :469), `src/graph/params.rs` (`GraphParams` :88), `src/graph/cache.rs`
-> (`try_reuse` :80) — Lines verified at `0048c9f5ba47b9593294ba83617917f4e33fa98b` (2026-12-27).
+> (`try_reuse` :80) — Lines verified at `a5c3728fd254f1acbb23866a4ffae88ee2766801` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -284,7 +284,10 @@ Mixed-quantizer layers (e.g. Q6_K attention-V among Q4_K q/k) cannot share a
 concat weight at all; for those, a second class (`qkv_bias_rope_store`) keeps
 three separate matmuls and fuses only the epilogue. Qwen3 has its own variant,
 `FusedQkvNorm`, which additionally folds the per-head Q/K RMSNorm that Qwen3
-requires: `3 matmul + 2 qk_norm + 2 rope + 2 store → 2`.
+requires: on CUDA f32/f16 KV (#1135) the concat arm is one matmul + one
+`attn_norm_rope_store` epilogue (2 launches); the mixed arm (4) and Metal's
+concat arm (4) keep their own chains, and the packed q8_0 KV concat arm keeps
+two `rms_norm` launches + `attn_rope_store_q8_0`.
 
 Also note the `SwiGLU`/`Silu` rows in the census: on the *unfused* path the
 builder still emits `silu` then `mul`, and a later pass (doc 06) rewrites the

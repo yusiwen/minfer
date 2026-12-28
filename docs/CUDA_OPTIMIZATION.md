@@ -15,15 +15,19 @@
 > 48-byte bank-conflict-free rows, panel-wide staging). Full argument, principles and the candidate list
 > with their ceilings: [CUDA-PREFILL-GEMM-CAMPAIGN.md](./CUDA-PREFILL-GEMM-CAMPAIGN.md).
 >
-> **Decode side (2026-12-27).** The README decode ledger is record
-> [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) (the combined #1108 shape table +
-> #1109 Qwen3 mixed-quant QKV epilogue window; #1108 baseline [record 215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md),
-> previous window [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) for #1111, then
+> **Decode side (2026-12-28).** The README decode ledger is record
+> [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) for the two Qwen3-0.6B rows
+> (#1135 concat epilogue; primary ratio bars missed) and record
+> [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) for the other six rows (the
+> combined #1108 shape table + #1109 Qwen3 mixed-quant QKV epilogue window; #1108 baseline
+> [record 215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md), previous window
+> [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) for #1111, then
 > [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) for #1107 and
 > [204](./cuda_optimization_steps/204-qwen3-readme-performance.md)); the model,
 > landed/falsified levers and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md),
-> with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md) and
-> open tickets #1105, #1110, #1135 (#1107, #1108, #1109 and #1111 landed).
+> with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md).
+> Open tickets: #1135 (Qwen3 Q8_0 remaining gap after record 217), #1142 (positions/cells memo),
+> #1143 (Q4_K `od=1024`), #1110 (Q5_K); #1105, #1107, #1108, #1109 and #1111 are closed.
 
 # CUDA Inference Path — Optimization History and Current State
 
@@ -215,11 +219,11 @@ Chapters in §2 follow this table row by row.
 ### 1.1 Performance summary (DGX Spark GB10, 7B q4_k_m unless noted)
 
 > **Historical snapshot (2026-09 campaign).** Current defaults measured on
-> 2026-12-27 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
-> [record 216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) (the README Performance
-> source; the previous eight-row windows are record 215/214, then record 209, then record 204, the
-> six-row window record 203); the per-step remap regression that sat between the windows is record
-> 202 (#1100).
+> 2026-12-27/28 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
+> [record 217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) (Qwen3-0.6B rows) and
+> [record 216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) (the other six README rows;
+> the previous eight-row windows are record 215/214, then record 209, then record 204, the six-row
+> window record 203); the per-step remap regression that sat between the windows is record 202 (#1100).
 
 llama.cpp reference: llama-bench @ `ca3d5a3e1` (upstream build), 8 threads,
 `-ngl 99`.
