@@ -23,7 +23,7 @@
 >
 > **Measurement stamp**: the current README decode rows are record
 > [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) for the two Qwen3-0.6B rows
-> (2026-12-28, `dgxspark`, GB10 sm_121, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `351bb8c9…`,
+> (2026-12-28, `dgxspark`, GB10 sm_121, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `a66d02e4…`,
 > #1135 concat epilogue after #1108/#1109) and record
 > [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) for the other six rows (2026-12-27,
 > binary `1bd1216c…`, the combined #1108 shape table + #1109 mixed-quant QKV epilogue window; #1108
@@ -556,7 +556,7 @@ record 209), #1108 (shape table, closed, record 215), #1109 (mixed-QKV epilogue,
 
 - **README decode ledger (record 217 Qwen3 rows + record 216 other six rows; records 215/214/209/204
   previous)**: GB10 `dgxspark` (aarch64, sm_121, CUDA 13.0, driver 580.196.07), default env, f16 KV,
-  `n_ctx=4096`, one minfer binary per window (`351bb8c9…` for the record-217 Qwen3 rows, `1bd1216c…`
+  `n_ctx=4096`, one minfer binary per window (`a66d02e4…` for the record-217 Qwen3 rows, `1bd1216c…`
   for record 216's six rows, `43401a8e…` for record 214, `977384ef…` for record 209, `610b0bbc…` for
   record 204), llama.cpp `llama-bench` at `ca3d5a3e1` (`ba18aeb9…` / `17a3e3ee…`), `pp2048` and
   `tg128`, 3 reps × 5 strict alternating rounds, medians; the README window is report-only, the formal
