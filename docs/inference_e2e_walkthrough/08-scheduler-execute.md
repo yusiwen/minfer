@@ -10,7 +10,7 @@
 > (`retire_backend` :2468, `sync_backend` :2460, `copy_across` :2509,
 > `cross_input_ready` :2760); the three `execute_node` implementations in
 > `src/graph/cpu_backend.rs`, `src/graph/metal_backend.rs`,
-> `src/graph/cuda_backend.rs`. Lines verified at `0048c9f5ba47b9593294ba83617917f4e33fa98b` (2026-12-27).
+> `src/graph/cuda_backend.rs`. Lines verified at `a5c3728fd254f1acbb23866a4ffae88ee2766801` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -150,7 +150,7 @@ never differs), and an **all-Metal graph is likewise one split**. In practice
 minfer runs are overwhelmingly single-split: Metal and CUDA are enabled
 **all-or-nothing** per model — a GPU backend runs only when *every* graph
 weight is registered on it (`Qwen2Graph::weights_on_gpu`; "same all-or-nothing
-    rule as Metal", `src/graph/cuda_backend.rs:3042-3044`). Mixed multi-split
+    rule as Metal", `src/graph/cuda_backend.rs:3064-3066`). Mixed multi-split
 graphs are real but rare — they occur when one backend rejects an op the other
 supports (CUDA has accepted both RoPE pairings since #735) — and the
 code still handles them matter-of-factly (`src/graph/scheduler.rs:339-361` analyzes
