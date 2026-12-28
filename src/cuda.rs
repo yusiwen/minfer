@@ -728,9 +728,11 @@ unsafe impl Sync for CaptureStaging {}
 /// instead of re-launching `quantize_q8_0_pad40_t`.
 ///
 /// Correctness relies on two rules (both conservative, no write-tracking):
-///   * It is valid ONLY across CONSECUTIVE prefill-MMQ MatMul nodes. Any other
-///     node kind clears it (see `CudaBackend::execute_node_inner`), so a late
-///     buffer-id reuse by the liveness allocator can never alias the cached A.
+///   * It is valid ONLY across CONSECUTIVE prefill-MMQ MatMul nodes. Any node
+///     outside the preserve set (`MatMul`, `FusedFFN`, and the `FusedQkvNorm`
+///     arms whose internal matmul is the unfused chain's `MatMul`; see
+///     `CudaBackend::execute_node_inner`) clears it, so a late buffer-id reuse
+///     by the liveness allocator can never alias the cached A.
 ///   * It is cleared at split boundaries (`CudaBackend::synchronize`) so a
 ///     cache from a previous graph execution never leaks stale data into a
 ///     later one (the same pool buffer id holds different data each step).

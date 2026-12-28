@@ -894,9 +894,12 @@ fn cuda_q8_0_fused_epilogue_matches_the_cpu_quantizer() {
 /// test's, minus the bias: the host's rope expression feeding the CPU quantizer
 /// (`quants::quantize_row_q8_0`) — an implementation the kernel does not share —
 /// so a wrong block index, rope pairing, scale offset or quant offset moves a
-/// value by whole quant steps. The per-head norm is not this kernel's job (it is
-/// two `rms_norm` launches, gated by the CPU-parity tests); this test feeds the
-/// epilogue its input directly and pins exactly what it owns.
+/// value by whole quant steps. The per-head norm is not this kernel's job: since
+/// #1135 the production concat f32/f16 path runs `attn_norm_rope_store` (norm
+/// folded in; pinned bitwise by the mixed/model gates below), while the packed
+/// q8_0 concat arm alone still runs two `rms_norm` launches before
+/// `attn_rope_store_q8_0`; this test feeds the epilogue its input directly and
+/// pins exactly what it owns.
 #[test]
 fn cuda_qkv_norm_epilogue_matches_the_cpu_quantizer() {
     use crate::graph::kvformat::KvFormat;
@@ -1126,14 +1129,16 @@ fn cuda_qkv_norm_epilogue_matches_the_cpu_quantizer() {
     );
 }
 
-/// #1109: the mixed-quant Qwen3 decode epilogue (`attn_norm_rope_store_f32`)
-/// must be the unfused chain's bytes, at Qwen3-0.6B geometry (16 q heads, 8 kv
-/// heads, hd 128): per-head Q/K RMSNorm (`rms_norm_f32`) + no-bias rope
-/// (`rope_f32`) + KV store (`store_kv_f32` / `store_kv_f16`). The oracle is the
-/// three kernels the unfused graph would launch, run on the same inputs and
-/// device, compared **bit for bit** on the roped q and on both KV regions for
-/// f32 and f16 stores. The weights are not all 1.0, so a wrong per-head weight
-/// index moves a value; the angle is non-zero, so the rope is not the identity.
+/// #1109/#1135: the Qwen3 decode epilogue (`attn_norm_rope_store_f32`) must be
+/// the unfused chain's bytes, at Qwen3-0.6B geometry (16 q heads, 8 kv heads,
+/// hd 128): per-head Q/K RMSNorm (`rms_norm_f32`) + no-bias rope (`rope_f32`) +
+/// KV store (`store_kv_f32` / `store_kv_f16`). It is the mixed-quant arm's
+/// epilogue (#1109) and the f32/f16 concat arm's epilogue (#1135), so this
+/// single kernel differential pins both. The oracle is the three kernels the
+/// unfused graph would launch, run on the same inputs and device, compared
+/// **bit for bit** on the roped q and on both KV regions for f32 and f16
+/// stores. The weights are not all 1.0, so a wrong per-head weight index moves
+/// a value; the angle is non-zero, so the rope is not the identity.
 #[test]
 fn cuda_mixed_qkv_norm_rope_store_epilogue_matches_the_unfused_chain() {
     let Some(mut cb) = pool() else {

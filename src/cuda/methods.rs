@@ -254,8 +254,10 @@ impl CudaState {
     /// pointer; the decode matmul group that consumes it hits the cache and
     /// skips the standalone `quantize_q8_0_pad40` launch. Same window-safety
     /// contract as the prefill MmqCache: the plane is a pure function of
-    /// (src, nt, id), any non-(MatMul|FusedFFN) node clears the entry, and
-    /// `synchronize` clears it at execution boundaries. The hit path
+    /// (src, nt, id), any node outside the preserve set (`MatMul`, `FusedFFN`,
+    /// and the `FusedQkvNorm` arms whose internal matmul is the unfused chain's
+    /// `MatMul` — #1109 mixed / #1135 concat on f32/f16 KV) clears the entry,
+    /// and `synchronize` clears it at execution boundaries. The hit path
     /// re-validates the physical pointer (a `get_or_grow` between record and
     /// consult must not have moved the plane — a grown-over entry falls back
     /// to the standalone launch, which re-quantizes from the live f32 src).

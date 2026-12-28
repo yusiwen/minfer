@@ -1527,14 +1527,21 @@ impl CudaBackend {
         // its internal three matmuls are the unfused chain's three MatMul nodes,
         // so the first one must hit the pad40 plane the preceding rms_norm just
         // recorded (otherwise the fused node would pay a standalone quantize the
-        // unfused chain did not). Scoped to `Mixed` so the homogeneous Q8_0 arm
-        // stays launch-for-launch identical to its #200 baseline.
-        let mixed_qkv_norm = matches!(
-            (&node.op, &node.meta),
-            (Op::FusedQkvNorm { .. }, NodeMeta::FusedQkvNorm(m))
-                if matches!(&m.weights, FusedQkvNormWeights::Mixed { .. })
-        );
-        if !matches!(&node.op, Op::MatMul { .. } | Op::FusedFFN) && !mixed_qkv_norm {
+        // unfused chain did not).
+        // #1135: the concat arm's internal matmul is the unfused chain's single
+        // MatMul node, so its f32/f16 KV path preserves the same plane. The
+        // packed q8_0 KV concat arm keeps the pre-#1135 clear (its launch stream
+        // is otherwise unchanged), and Metal has its own backend.
+        let qkv_norm_keeps_mmq_cache = match (&node.op, &node.meta) {
+            (Op::FusedQkvNorm { .. }, NodeMeta::FusedQkvNorm(m)) => match &m.weights {
+                FusedQkvNormWeights::Mixed { .. } => true,
+                FusedQkvNormWeights::Concat { .. } => {
+                    self.kv_layout != crate::cuda::KV_LAYOUT_Q8_0
+                }
+            },
+            _ => false,
+        };
+        if !matches!(&node.op, Op::MatMul { .. } | Op::FusedFFN) && !qkv_norm_keeps_mmq_cache {
             self.state.clear_mmq_cache();
         }
         match &node.op {
@@ -2139,10 +2146,12 @@ impl CudaBackend {
             }
             // #200 / #1109: Qwen3's fused decode QKV spine. Two weight classes:
             // - homogeneous (`Concat`): one concat matmul (blk.{i}.attn_qkv),
-            //   two in-place `rms_norm` launches at the q/k section bases (the
-            //   unfused `Op::QkNorm`'s body), then the no-bias rope + KV store
-            //   epilogue (`attn_rope_store` / `attn_rope_store_q8_0`), all
-            //   sharing `minfer_rope_pair`;
+            //   then (#1135) the same `attn_norm_rope_store` epilogue for f32/f16
+            //   KV — per-head Q/K RMSNorm + no-bias rope + K/V store in one
+            //   launch, replacing two `rms_norm_f32` + `attn_rope_store`. The
+            //   packed q8_0 KV cache keeps its own arm: two in-place `rms_norm`
+            //   launches at the q/k section bases (the unfused `Op::QkNorm`'s
+            //   body), then `attn_rope_store_q8_0`;
             // - mixed quant (`Mixed`, #1109): three separate matmuls (mixed types
             //   cannot share a concat matmul) into the q|k|v sections of the same
             //   output buffer, then ONE `attn_norm_rope_store` launch that folds
@@ -2151,7 +2160,8 @@ impl CudaBackend {
             //   `minfer_rope_pair` + the store conversions), and each decode
             //   MMVQ row depends only on (ttype, id, nt), so the three matmuls
             //   are bitwise the unfused chain's three MatMul nodes.
-            //   Both arms: 9 launches → 4 per layer.
+            //   Both classes: 9 launches → 4 per layer (mixed) or 5 → 2
+            //   (concat f32/f16; 4 → 2 on f32-kernel tiers).
             Op::FusedQkvNorm { layer } => {
                 let meta = match &node.meta {
                     NodeMeta::FusedQkvNorm(m) => m,
@@ -2251,34 +2261,36 @@ impl CudaBackend {
                             nt,
                             self.state.is_weight_padded(weight),
                         )?;
-                        // 2) per-head Q/K RMSNorm IN PLACE on the concat buffer:
-                        //    the q rows start at offset 0, the k rows at `nqt`
-                        //    f32 words.
+                        // 2) per-head Q/K RMSNorm + no-bias rope + K/V store.
+                        //    The q rows start at offset 0, the k rows at `nqt`
+                        //    f32 words, the v rows at `nqt + nkt`.
                         let q_ptr = self.ptr_of_ref(out_buf)? as *mut f32;
                         let (k_sec, v_sec) =
                             unsafe { (q_ptr.add(meta.nqt), q_ptr.add(meta.nqt + meta.nkt)) };
-                        self.state.rms_norm(
-                            q_ptr as *mut std::ffi::c_void,
-                            Some(qn),
-                            q_ptr as *mut std::ffi::c_void,
-                            meta.hd,
-                            meta.nh,
-                            meta.eps,
-                        );
-                        self.state.rms_norm(
-                            k_sec as *mut std::ffi::c_void,
-                            Some(kn),
-                            k_sec as *mut std::ffi::c_void,
-                            meta.hd,
-                            meta.nk,
-                            meta.eps,
-                        );
-                        // 3) no-bias rope + KV store
                         let (k_id, v_id) = kv_pair
                             .ok_or_else(|| format!("KV regions for layer {layer} not allocated"))?;
-                        let pos = self.positions_i32(in_bufs[1].id)?;
-                        let cells = self.positions_i32(in_bufs[2].id)?;
                         if self.kv_layout == crate::cuda::KV_LAYOUT_Q8_0 {
+                            // Packed q8_0 cell: the per-block quantizing epilogue
+                            // needs the norm applied first (two `rms_norm`
+                            // launches, unchanged from #200/#144).
+                            self.state.rms_norm(
+                                q_ptr as *mut std::ffi::c_void,
+                                Some(qn),
+                                q_ptr as *mut std::ffi::c_void,
+                                meta.hd,
+                                meta.nh,
+                                meta.eps,
+                            );
+                            self.state.rms_norm(
+                                k_sec as *mut std::ffi::c_void,
+                                Some(kn),
+                                k_sec as *mut std::ffi::c_void,
+                                meta.hd,
+                                meta.nk,
+                                meta.eps,
+                            );
+                            let pos = self.positions_i32(in_bufs[1].id)?;
+                            let cells = self.positions_i32(in_bufs[2].id)?;
                             self.state.attn_rope_store_q8_0(
                                 q_ptr as *mut std::ffi::c_void,
                                 k_sec as *const std::ffi::c_void,
@@ -2296,15 +2308,25 @@ impl CudaBackend {
                                 self.kv_row_bytes(meta.nkt),
                             );
                         } else {
-                            self.state.attn_rope_store(
+                            // #1135: one epilogue launch for the per-head Q/K
+                            // RMSNorm (same shared helpers as `rms_norm_f32`),
+                            // the no-bias rope and the K/V store. Q is roped in
+                            // place; K/V are not written back because attention
+                            // reads the persistent regions.
+                            let pos = self.positions_i32(in_bufs[1].id)?;
+                            let cells = self.positions_i32(in_bufs[2].id)?;
+                            self.state.attn_norm_rope_store(
                                 q_ptr as *mut std::ffi::c_void,
-                                k_sec as *mut std::ffi::c_void,
-                                v_sec as *mut std::ffi::c_void,
+                                k_sec as *const std::ffi::c_void,
+                                v_sec as *const std::ffi::c_void,
+                                qn,
+                                kn,
                                 self.ptr_of(k_id)?,
                                 self.ptr_of(v_id)?,
                                 meta.nqt,
                                 meta.nkt,
                                 meta.hd,
+                                meta.eps,
                                 meta.freq_base,
                                 meta.freq_scale,
                                 freqs_arg(meta.freqs.as_deref()),
@@ -3032,10 +3054,10 @@ pub fn supports_op(op: &Op, dtype: DType) -> bool {
         // D3-8: mixed-quant QKV epilogue (class 2) — same pointer-form
         // kernel as FusedQKV's epilogue on three separate matmul outputs
         | Op::QkvBiasRopeStore { .. }
-        // #200: Qwen3's per-head Q/K-norm decode spine — concat matmul + two
-        // in-place `rms_norm` launches at the q/k section bases + the no-bias
-        // rope/store epilogue (f32/f16 or packed q8_0). Until this ticket the
-        // op was Metal-only, so CUDA Qwen3 decode ran the unfused chain.
+        // #200/#1135: Qwen3's per-head Q/K-norm decode spine — concat matmul +
+        // the no-bias rope/store epilogue (f32/f16 runs the fused
+        // `attn_norm_rope_store`; packed q8_0 keeps two `rms_norm` launches +
+        // `attn_rope_store_q8_0`). Metal's concat arm is unchanged.
         | Op::FusedQkvNorm { .. }
         | Op::FusedFFN => true,
         // MatMul ttype gating happens at the model level (weights must all

@@ -347,14 +347,17 @@ pub struct FusedFfnMeta {
 ///
 /// A homogeneous triple (one quant type, one input dim) shares one
 /// loader-registered concat weight (`blk.{i}.attn_qkv`, rows q|k|v) and one
-/// matmul. A **mixed-quant** triple (#1109, e.g. Qwen3-0.6B Q4_K_M: q4_K q/k
-/// + q6_K v) cannot be concatenated — the matmul dispatch takes one weight
-/// type — so the backend runs three separate matmuls and its fused epilogue
-/// folds the per-head Q/K norm, the no-bias RoPE and the K/V store into one
-/// launch.
+/// matmul; on CUDA its f32/f16 KV epilogue (#1135) folds the per-head Q/K
+/// norm, the no-bias RoPE and the K/V store into one launch, while a packed
+/// q8_0 KV cache keeps the two-norm + packed-store chain. A **mixed-quant**
+/// triple (#1109, e.g. Qwen3-0.6B Q4_K_M: q4_K q/k + q6_K v) cannot be
+/// concatenated — the matmul dispatch takes one weight type — so the backend
+/// runs three separate matmuls and its fused epilogue folds the same tail
+/// into one launch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FusedQkvNormWeights {
-    /// Homogeneous: one loader-registered concat weight (rows q|k|v).
+    /// Homogeneous: one loader-registered concat weight (rows q|k|v); see
+    /// #1135 for the CUDA f32/f16 fused epilogue and the packed arm.
     Concat {
         weight: String,
         weight_ttype: TensorType,
