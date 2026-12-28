@@ -527,10 +527,11 @@ fn cuda_q6k_decode_mmvq_parity() {
 /// kernel (q4_K shape with the q5 high-bit plane folded in). Scale bytes
 /// cover the full 0..255 range so the get_scale_min_k4 high-bit splicing
 /// (bits 6..7 of bytes 0..3 feeding the upper scales — the 8e lesson that
-/// %63 data never reaches those paths) is exercised. No local model
-/// carries Q5_K tensors (the "q5_k_m"-branded 0.5B GGUF actually stores
-/// Q5_1/Q8_0/Q6_K), so parity rests on this synthetic; real-weight
-/// parity lands when a model with Q5_K tensors is used.
+/// %63 data never reaches those paths) is exercised. The real-weight
+/// parity now also runs on the cached Qwen3-0.6B Q5_K_M / 7B Q5_K_M models
+/// (`q5k_decode.rs` real-model tolerance); this synthetic pins both kernels:
+/// 2176 (partial tail → v1), 2560 (full super-block at/below #1110's
+/// `Q5K_V1_MAX_ID` → v1) and 8448 (above it → v2).
 #[test]
 fn cuda_q5k_decode_mmvq_parity() {
     let Some(mut cb) = pool() else {
@@ -543,11 +544,17 @@ fn cuda_q5k_decode_mmvq_parity() {
     let _bound = cb.bind();
     // serialize against the other mmvq parity tests (shared scratch)
     let _guard = crate::cuda::CudaState::model_load_guard();
-    // two shapes: 2176 (partial tail super-block → v1 kernels) and 2560
-    // (full super-blocks → the R2 v2 weight-streaming kernels)
-    for (i, (od, id_, nt)) in [(128usize, 2176usize, 1usize), (128usize, 2560usize, 1usize)]
-        .into_iter()
-        .enumerate()
+    // three shapes cover both kernel families under #1110's shape table:
+    // 2176 (partial tail super-block → v1), 2560 (full super-blocks at or
+    // below Q5K_V1_MAX_ID → v1) and 8448 (above the threshold → the R2 v2
+    // weight-streaming kernels).
+    for (i, (od, id_, nt)) in [
+        (128usize, 2176usize, 1usize),
+        (128usize, 2560usize, 1usize),
+        (128usize, 8448usize, 1usize),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut rng_state = 54321u64;
         let xs: Vec<f32> = (0..id_ * nt)

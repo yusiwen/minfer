@@ -5,6 +5,10 @@
 
 use super::*;
 
+/// #1110 test seam: 0 = the Q5_K shape table, 1 = force v1, 2 = force v2.
+#[cfg(test)]
+static Q5K_KERNEL_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 extern "C" {
     pub(crate) fn launch_q4_k_q8_mmvq(
         weights: *const u8,
@@ -759,7 +763,7 @@ impl CudaState {
         let q8 = self.decode_quantize_native(x as *const f32, id, nt);
         let stream = self.stream();
         unsafe {
-            if Self::mmvq_v2(id) {
+            if Self::q5k_use_v2(id) {
                 launch_q5_k_q8_mmvq_v2_multi(
                     wptr as *const u8,
                     q8 as *const u8,
@@ -846,7 +850,7 @@ impl CudaState {
         let q8 = self.decode_quantize_native(x as *const f32, id, nt);
         let stream = self.stream();
         unsafe {
-            if Self::mmvq_v2(id) {
+            if Self::q5k_use_v2(id) {
                 launch_q5_k_q8_mmvq_v2(
                     wptr as *const u8,
                     q8 as *const u8,
@@ -873,7 +877,37 @@ impl CudaState {
     /// R2: the v2 weight-streaming MMVQ kernels need full 256-element
     /// super-blocks (chunk/pair indexing) — `MINFER_MMVQ_V1=1` forces the
     /// 8e kernels for A/B on shapes that would otherwise take v2.
-    fn mmvq_v2(id: usize) -> bool {
+    pub(crate) fn mmvq_v2(id: usize) -> bool {
         id % 256 == 0 && !crate::config::get().mmvq_v1
+    }
+
+    /// #1110: Q5_K decode kernel choice (single-token and nt 2..=8). Below
+    /// `Q5K_V1_MAX_ID` (or on a partial tail) the v1 sub-block kernel wins on
+    /// active lanes; above it the v2 weight-streaming kernel wins (7B
+    /// `ffn_down` id 18944, record 219). `MINFER_MMVQ_V1=1` still forces v1
+    /// through `mmvq_v2`; q4_K/q6_K keep `mmvq_v2` unchanged. Both q5_K
+    /// wrappers use this one predicate so single-token and multi-token stay
+    /// bitwise-equal on every shape.
+    fn q5k_use_v2(id: usize) -> bool {
+        let selected = Self::mmvq_v2(id) && !Self::q5k_decode_uses_v1(id);
+        #[cfg(test)]
+        {
+            match Q5K_KERNEL_FORCE.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => return false,
+                2 => return id % 256 == 0,
+                _ => {}
+            }
+        }
+        selected
+    }
+
+    /// #1110 test seam: override the Q5_K decode kernel for the v1-vs-v2
+    /// differentials — `0` is the production shape table, `1` forces v1 and
+    /// `2` forces v2 (full-superblock ids only). `#[cfg(test)]` keeps the
+    /// atomic and the branch out of production builds.
+    #[cfg(test)]
+    pub(crate) fn set_q5k_kernel_force_for_test(mode: u8) {
+        assert!(mode <= 2, "Q5_K kernel force mode {mode} out of range");
+        Q5K_KERNEL_FORCE.store(mode, std::sync::atomic::Ordering::Relaxed);
     }
 }

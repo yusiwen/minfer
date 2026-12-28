@@ -196,6 +196,16 @@ impl CudaState {
     /// the existing 256 above. 7B/14B shapes (id >= 3584) stay unchanged.
     pub(crate) const Q6K_BLOCK64_MAX_ID: usize = 1024;
     pub(crate) const Q6K_BLOCK128_MAX_ID: usize = 3072;
+    /// #1110: Q5_K decode v1/v2 shape threshold. The v1 sub-block kernel
+    /// (`id/32` active lanes) keeps twice the active lanes of the v2 pair
+    /// kernel (`id/64`) and wins where a 256-thread block is under-filled:
+    /// measured GB10 per-launch ratios at id 3584 are 1.07-1.17x (7B Q5_K_M)
+    /// and 1.16-1.34x at Qwen3 ids 1024-3072 (record 219). The 7B q5_K
+    /// `ffn_down` shape (id 18944, 296 v2 pairs) is the measured exception —
+    /// v2 wins by 1.9 % — so `id > 8192` keeps the v2 kernel. Partial tails
+    /// (`id % 256 != 0`) already require v1. `nt 2..=8` follows the same
+    /// table so serial-vs-batch stays bitwise.
+    pub(crate) const Q5K_V1_MAX_ID: usize = 8192;
 
     /// #1107: the resolved `nt == 1` Q4_K id floor for this device (256 on the
     /// measured GB10 row, 2048 on A2000/other tiers). Dispatch and the
@@ -229,6 +239,15 @@ impl CudaState {
         } else {
             256
         }
+    }
+
+    /// #1110: whether a Q5_K decode shape takes the v1 kernel (shape table,
+    /// pure). `id % 256 != 0` shapes already require v1 (partial-tail
+    /// super-blocks); full super-blocks route to v1 up to `Q5K_V1_MAX_ID` and
+    /// to v2 above it. `od` does not enter: every measured `od` at a given
+    /// `id` agreed on the sign and magnitude of the v1/v2 ratio.
+    pub(crate) fn q5k_decode_uses_v1(id: usize) -> bool {
+        id % 256 != 0 || id <= Self::Q5K_V1_MAX_ID
     }
 
     // ─── Kernel launch operations (called from graph/cuda_backend.rs) ──
