@@ -143,6 +143,14 @@ kernel-time decomposition shows this directly:
   `1.0138/1.0227/1.0172`), Q4_K_M **254.24 → 256.09 (+0.73 %**, per-round
   `1.0070/1.0088/1.0061`). This is a smoke, not a bar verdict; A2000's Q4_K floor is 2048, so its
   Q4_K_M concat arm goes 4 → 2 launches (−28/token) vs GB10's 5 → 2 (−42).
+- **Mac verification (Metal path; user-run, log `/home/yusiwen/minfer-1135-mac-test.log`):**
+  `macbook (macOS 27.2.1 build 26B131, arm64, Apple M4 Pro)` / 2026-12-28 / commit `e6b7245`
+  (the only source difference to final head `1e99d34` is the rustfmt-only `e0198cf`; both builds have
+  identical `.text`) / `cargo test --release --no-fail-fast -- --test-threads=1` →
+  **877 passed / 0 failed / 60 ignored** (engine lib 650/0/19; CLI bin 168/0/35; integration 46/0/6;
+  doc-tests 2/0/0); `metal_backend::tests::fusion_shape` **3/3 passed** (including
+  `metal_fused_qkv_norm_refuses_nt_other_than_one`). The change is CUDA-only in behavior; the
+  classifier flags `metal=true` only because `src/models/qwen3/graph.rs` changed.
 
 ### 4.2 A/B fixture (`scripts/bench_cells/1135-gb10.toml`, output `/tmp/bench-1135`)
 
