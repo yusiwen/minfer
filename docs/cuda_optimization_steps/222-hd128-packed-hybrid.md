@@ -18,14 +18,14 @@
 > `nkv = 1921` (the first nkv that opens the hybrid gate).
 > **Bar** (pre-registered on [#848](https://github.com/yusiwen/minfer/issues/848), 2026-12-28, in
 > a comment posted before the candidate was measured; fixture `scripts/bench_cells/848-gb10.toml`
-> committed at `4754537`): q8_0 depth-2048 decode candidate/baseline **≥ 1.02**; candidate
+> committed at `85596ab`): q8_0 depth-2048 decode candidate/baseline **≥ 1.02**; candidate
 > q8_0/f16 throughput at depth 2048 **≥ 0.99** (latency ≤ 1.010; baseline 0.9777); q8_0 attention
 > partial+combine **≤ 41.0 µs/layer** (baseline 44.26–44.48); controls ≥ 0.99; tolerance class;
 > bitwise identity on unchanged paths. Verdict: **MET** on every bar — step **1.0948×**, ratio
 > **1.0666×**, kernel **30.53–30.62 µs/layer**.
-> **Commit**: code `ed313fc`; fixture `4754537`. **Date**: 2026-12-28.
+> **Commit**: code `4dc6419`; fixture `85596ab`. **Date**: 2026-12-28.
 > **Box**: `dgxspark` (aarch64, GB10 sm_121, 48 SMs, CUDA 13.0, Rust 1.100.1); baseline binary
-> `ff81f03f…` (master `9bd53c3`), candidate `988b70b5…` (code `ed313fc`).
+> `ff81f03f…` (master `9bd53c3`), candidate `988b70b5…` (code `4dc6419`).
 
 ## 1. Background — where things stood
 
@@ -97,7 +97,7 @@ estimated from the f16 body's price.
   variants); `tests/fixtures/cuda_launch_sites.tsv` regenerated (199 sites).
 - Tests/gates: `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml` +1 CUDA-gated test
   (GB10 engine lib 724/0/23, all targets 938/0/64).
-- Fixture `scripts/bench_cells/848-gb10.toml` (pre-registered `4754537`); record 114 gets a
+- Fixture `scripts/bench_cells/848-gb10.toml` (pre-registered `85596ab`); record 114 gets a
   dated note pointing here; SUPPORT-MATRIX/KV-CACHE-DESIGN hd-128 ratios updated; campaign,
   CUDA_OPTIMIZATION, CUDA-BACKEND-DESIGN, walkthrough 15 (pin + prose) and tutorial 05 anchor.
 
