@@ -13,13 +13,13 @@
 > bimodality), so the primary miss is a magnitude miss, not window drift. Logits and every layer's
 > K/V cell payloads are bit-identical (f16 + f32 KV; Q8_0 prefill + 4 greedy steps, Q4_K_M prefill +
 > 8 steps), and the packed q8_0 KV concat arm keeps its pre-#1135 chain.
-> **Bar** (pre-registered 2026-12-28 in `scripts/bench_cells/1135-gb10.toml` at commit `7940c4a`
+> **Bar** (pre-registered 2026-12-28 in `scripts/bench_cells/1135-gb10.toml` at commit `7d735c6`
 > and on issue #1135 before the candidate window): Qwen3-0.6B Q8_0 `tg128` candidate/llama
 > **≥ 1.00** and candidate/baseline **≥ 1.03**; Qwen3-0.6B Q4_K_M `tg128` candidate/baseline
 > **≥ 1.00**; controls (Qwen3 Q8_0/Q4_K_M pp2048, Qwen2.5-0.5B/7B/14B Q4_K_M tg128)
 > candidate/baseline **≥ 0.99** — **2/7 bars missed** (both primary Q8_0 ratio bars); 5/7 pass.
-> **Commit**: candidate `e0198cf` (fixture `7940c4a`; `e0198cf` is a `rustfmt`-only commit on the
-> measured `a5c3728`; both binaries have identical `.text`, see §4.1). **Base**: post-#1109 master
+> **Commit**: candidate `184ff34` (fixture `7d735c6`; `184ff34` is a `rustfmt`-only commit on the
+> measured `aa8474d`; both binaries have identical `.text`, see §4.1). **Base**: post-#1109 master
 > `a69dd07` (baseline binary `42d6f8a2…`). **Date**: 2026-12-28. **Box**: `dgxspark` (aarch64, GB10
 > sm_121, CUDA 13.0, Rust 1.100.1). **Issue**: [#1135](https://github.com/yusiwen/minfer/issues/1135).
 
@@ -119,7 +119,7 @@ kernel-time decomposition shows this directly:
   (engine lib 713/0/23; CLI bin 168/0/35; integration 46/0/6), identical to the `a69dd07` baseline
   (`EXIT=0`).
 - **Formatting-only rebuild:** CI's `test-linux-cpu` fmt gate flagged four wrapped expressions; commit
-  `e0198cf` is `rustfmt` only. The pre-format measured binary `351bb8c9…` and the final build
+  `184ff34` is `rustfmt` only. The pre-format measured binary `351bb8c9…` and the final build
   `a66d02e4…` have bit-identical `.text` (`sha256 fffddd799…`), differing only in non-code metadata, so
   the formal window transfers unchanged; `rustfmt --check` on the changed files is clean.
 - **Gate mutation:** disabling the concat `precreate_cells_input` gate (keeping only the mixed arm's
@@ -133,8 +133,8 @@ kernel-time decomposition shows this directly:
   Q8_0 and Q4_K_M tests) **2 passed / 0 failed, 0 errors** (`--error-exitcode 1`, exit 0).
 - `MINFER_TEST_ISSUE162=1` launch-site audit: **5 passed / 0 failed**, **190/190** sites
   (`check_cuda_launch_returns.py --check-fixture` also passes; no new site).
-- Cross-GPU nuc11 (RTX A2000 12 GB, CUDA 12.8, Rust 1.97.1, fresh clone at `a5c3728`, pre-rustfmt;
-  `e0198cf` is formatting-only):
+- Cross-GPU nuc11 (RTX A2000 12 GB, CUDA 12.8, Rust 1.97.1, fresh clone at `aa8474d`, pre-rustfmt;
+  `184ff34` is formatting-only):
   `models::qwen3::graph::tests::cuda_fused` **2/2**, kernel epilogue **1/1**, CPU-quantizer
   epilogue **1/1**, issue162 **5/5** (190/190 sites, 178/178 unique tokens, 0 missing/extra; the
   pre-existing CUDA 12.8 error-name dual acceptance #1129 did not fail); all targeted tests had
@@ -144,8 +144,8 @@ kernel-time decomposition shows this directly:
   `1.0070/1.0088/1.0061`). This is a smoke, not a bar verdict; A2000's Q4_K floor is 2048, so its
   Q4_K_M concat arm goes 4 → 2 launches (−28/token) vs GB10's 5 → 2 (−42).
 - **Mac verification (Metal path; user-run, log `/home/yusiwen/minfer-1135-mac-test.log`):**
-  `macbook (macOS 27.2.1 build 26B131, arm64, Apple M4 Pro)` / 2026-12-28 / commit `e6b7245`
-  (the only source difference to final head `1e99d34` is the rustfmt-only `e0198cf`; both builds have
+  `macbook (macOS 27.2.1 build 26B131, arm64, Apple M4 Pro)` / 2026-12-28 / commit `ae8fbd1`
+  (the only source difference to final head `ce97f35` is the rustfmt-only `184ff34`; both builds have
   identical `.text`) / `cargo test --release --no-fail-fast -- --test-threads=1` →
   **877 passed / 0 failed / 60 ignored** (engine lib 650/0/19; CLI bin 168/0/35; integration 46/0/6;
   doc-tests 2/0/0); `metal_backend::tests::fusion_shape` **3/3 passed** (including
@@ -156,7 +156,7 @@ kernel-time decomposition shows this directly:
 
 Protocol: 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx=4096`, default env; medians of the
 5 round medians. Baseline = post-#1109 master binary `42d6f8a2…` (`a69dd07`); candidate =
-`a5c3728` binary `351bb8c9…` (final formatted commit `e0198cf` builds `a66d02e4…` with identical
+`aa8474d` binary `351bb8c9…` (final formatted commit `184ff34` builds `a66d02e4…` with identical
 `.text`); llama.cpp `ca3d5a3e1` (`ba18aeb9…`, same binary as records 215/216).
 Model files evicted from page cache before the window; free memory was 108 GiB of 121 GiB; all 90
 cell logs have **zero** `optional weight plane ... skipped` lines. `--strict-bars` **failed with
