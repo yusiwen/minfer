@@ -1,7 +1,7 @@
 # 11 · Attention, vec ops, and the KV cache
 
 > **Stage**: CPU matmul kernels (doc 10) → **this stage: every non-matmul op of the layer** → the sampler (doc 12).
-> **Code**: `src/vec_ops/` (`rms_norm`, `softmax`, `silu`, `vec`), `src/graph/cpu_backend.rs` (`cpu_rope`:882, the `KvcacheStore`/`KvcacheLoad`/`Attn` arms at :329/:659/:675, `cpu_gqa_attn_runs`:1044, `attn_heads`:1127), `src/graph/builder.rs:623` (the `attn` node builder). Lines verified at `e0198cfe3ed439d8374632ea73e09089bcc19591` (2026-12-28).
+> **Code**: `src/vec_ops/` (`rms_norm`, `softmax`, `silu`, `vec`), `src/graph/cpu_backend.rs` (`cpu_rope`:882, the `KvcacheStore`/`KvcacheLoad`/`Attn` arms at :329/:659/:675, `cpu_gqa_attn_runs`:1044, `attn_heads`:1127), `src/graph/builder.rs:623` (the `attn` node builder). Lines verified at `184ff34722b02474f4ae0121ffc4da87cebf86d9` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
