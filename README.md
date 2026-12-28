@@ -150,7 +150,7 @@ strict alternating rounds. The six non-Qwen3 rows are
 [#1111](https://github.com/yusiwen/minfer/issues/1111) Q5_0 decode MMVQ path). The two
 Qwen3-0.6B rows are re-measured in
 [record 217](docs/cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)'s clean window
-(candidate `a5c3728` / binary `351bb8c9…`, adding #1135's concat epilogue). `Weights+planes`
+(candidate `e0198cf` / binary `a66d02e4…`, adding #1135's concat epilogue). `Weights+planes`
 is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
 activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).

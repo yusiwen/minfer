@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `a5c3728fd254f1acbb23866a4ffae88ee2766801` (2026-12-28).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `e0198cfe3ed439d8374632ea73e09089bcc19591` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -635,11 +635,11 @@ capture-window duty:
 
 <!-- source: src/graph/cuda_backend.rs -->
 ```rust
-{{#include ../../src/graph/cuda_backend.rs:2634:2643}}
+{{#include ../../src/graph/cuda_backend.rs:2632:2641}}
 ...
-{{#include ../../src/graph/cuda_backend.rs:2650:2653}}
+{{#include ../../src/graph/cuda_backend.rs:2648:2651}}
 ...
-{{#include ../../src/graph/cuda_backend.rs:2665:2679}}
+{{#include ../../src/graph/cuda_backend.rs:2663:2677}}
 ```
 
 A tour of the arms, in execution order per layer, tells you what actually
@@ -1000,7 +1000,7 @@ The pool mirrors Metal's (doc 14): a `Vec<CudaBuf>` plus a byte-length-matched
 free list. Two details are CUDA-specific:
 
 ```rust
-// src/graph/cuda_backend.rs:3265 (`alloc_buffer`) (alloc_buffer)
+// src/graph/cuda_backend.rs:3263 (`alloc_buffer`) (alloc_buffer)
 fn alloc_buffer(&mut self, size: usize) -> usize {
     let _sg = self.stream_guard(); // cudaMalloc syncs the device
     let bytes = size * 4;

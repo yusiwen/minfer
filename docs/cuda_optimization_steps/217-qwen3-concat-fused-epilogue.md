@@ -18,9 +18,10 @@
 > **≥ 1.00** and candidate/baseline **≥ 1.03**; Qwen3-0.6B Q4_K_M `tg128` candidate/baseline
 > **≥ 1.00**; controls (Qwen3 Q8_0/Q4_K_M pp2048, Qwen2.5-0.5B/7B/14B Q4_K_M tg128)
 > candidate/baseline **≥ 0.99** — **2/7 bars missed** (both primary Q8_0 ratio bars); 5/7 pass.
-> **Commit**: candidate `a5c3728` (fixture `7940c4a`). **Base**: post-#1109 master `a69dd07`
-> (baseline binary `42d6f8a2…`). **Date**: 2026-12-28. **Box**: `dgxspark` (aarch64, GB10 sm_121,
-> CUDA 13.0, Rust 1.100.1). **Issue**: [#1135](https://github.com/yusiwen/minfer/issues/1135).
+> **Commit**: candidate `e0198cf` (fixture `7940c4a`; `e0198cf` is a `rustfmt`-only commit on the
+> measured `a5c3728`; both binaries have identical `.text`, see §4.1). **Base**: post-#1109 master
+> `a69dd07` (baseline binary `42d6f8a2…`). **Date**: 2026-12-28. **Box**: `dgxspark` (aarch64, GB10
+> sm_121, CUDA 13.0, Rust 1.100.1). **Issue**: [#1135](https://github.com/yusiwen/minfer/issues/1135).
 
 ## 1. Background — what the concat arm ran before #1135
 
@@ -117,6 +118,10 @@ kernel-time decomposition shows this directly:
 - Full CUDA suite (`scripts/cuda_test.sh --no-fail-fast`): **927 passed / 0 failed / 64 ignored**
   (engine lib 713/0/23; CLI bin 168/0/35; integration 46/0/6), identical to the `a69dd07` baseline
   (`EXIT=0`).
+- **Formatting-only rebuild:** CI's `test-linux-cpu` fmt gate flagged four wrapped expressions; commit
+  `e0198cf` is `rustfmt` only. The pre-format measured binary `351bb8c9…` and the final build
+  `a66d02e4…` have bit-identical `.text` (`sha256 fffddd799…`), differing only in non-code metadata, so
+  the formal window transfers unchanged; `rustfmt --check` on the changed files is clean.
 - **Gate mutation:** disabling the concat `precreate_cells_input` gate (keeping only the mixed arm's
   precreate) makes the Q8_0 gate fail with `[f16] input 'cells' sits between a concat
   FusedQkvNorm's pre-norm and the node; that split boundary clears the MmqCache` (Q4_K_M mixed gate
@@ -128,7 +133,8 @@ kernel-time decomposition shows this directly:
   Q8_0 and Q4_K_M tests) **2 passed / 0 failed, 0 errors** (`--error-exitcode 1`, exit 0).
 - `MINFER_TEST_ISSUE162=1` launch-site audit: **5 passed / 0 failed**, **190/190** sites
   (`check_cuda_launch_returns.py --check-fixture` also passes; no new site).
-- Cross-GPU nuc11 (RTX A2000 12 GB, CUDA 12.8, Rust 1.97.1, fresh clone at `a5c3728`):
+- Cross-GPU nuc11 (RTX A2000 12 GB, CUDA 12.8, Rust 1.97.1, fresh clone at `a5c3728`, pre-rustfmt;
+  `e0198cf` is formatting-only):
   `models::qwen3::graph::tests::cuda_fused` **2/2**, kernel epilogue **1/1**, CPU-quantizer
   epilogue **1/1**, issue162 **5/5** (190/190 sites, 178/178 unique tokens, 0 missing/extra; the
   pre-existing CUDA 12.8 error-name dual acceptance #1129 did not fail); all targeted tests had
@@ -142,7 +148,8 @@ kernel-time decomposition shows this directly:
 
 Protocol: 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx=4096`, default env; medians of the
 5 round medians. Baseline = post-#1109 master binary `42d6f8a2…` (`a69dd07`); candidate =
-`a5c3728` binary `351bb8c9…`; llama.cpp `ca3d5a3e1` (`ba18aeb9…`, same binary as records 215/216).
+`a5c3728` binary `351bb8c9…` (final formatted commit `e0198cf` builds `a66d02e4…` with identical
+`.text`); llama.cpp `ca3d5a3e1` (`ba18aeb9…`, same binary as records 215/216).
 Model files evicted from page cache before the window; free memory was 108 GiB of 121 GiB; all 90
 cell logs have **zero** `optional weight plane ... skipped` lines. `--strict-bars` **failed with
 2 bar misses**; command/provenance/identity failures were 0.
@@ -202,7 +209,8 @@ the record-216/217 footer and checked.
   (`check_docs_links`, `check_doc_line_anchors`, `check_doc_pins`, `check_anchor_drift`,
   `check_doc_includes`, `check_doc_hashes`, `check_doc_code_copies`, `check_doc_citations`,
   `check_doc_counts`, `check_book_coverage`, `check_figures --strict`, `check_figures_tests`),
-  mdBook 0.4.37 `build_book.sh` and `check_book_links`: **all pass**. `check_dead_code_oracle
+  mdBook 0.4.37 `build_book.sh` and `check_book_links`: **all pass**; `rustfmt --check` on the changed
+  Rust files: clean. `check_dead_code_oracle
   --config cuda` is left to CI's `build-linux-cuda` job (no new `allow(dead_code)` or item in the
   diff; a local run would rebuild the dependency graph under `RUSTFLAGS`).
 - Test counts are unchanged if the suite stays at the `a69dd07` baseline (lib 713/0/23, all targets
