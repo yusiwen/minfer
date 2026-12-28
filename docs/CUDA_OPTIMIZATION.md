@@ -28,8 +28,11 @@
 > landed/falsified levers and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md),
 > with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md).
 > Open tickets: #1135 and #1142 (Qwen3 Q8_0 remaining gap after records 217/218; #1141 docs drift
-> fixed in record 218), #1143 (Q4_K `od=1024`), #1110 (Q5_K); #1105, #1107, #1108, #1109 and #1111
-> are closed.
+> fixed in record 218) and #1143 (Q4_K `od=1024`); #1105, #1107, #1108, #1109 and #1111 are closed.
+> Landed: #1110 (q5_K decode v1/v2 shape table — v1 for partial tails and full super-blocks
+> `id <= 8192`, v2 above; 7B `ffn_down` id 18944 stays v2; q4_K/q6_K unchanged), [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md):
+> 7B Q5_K_M tg128 40.2 → 43.8 tok/s = **1.0896× baseline / 1.0242× llama** (crosses parity),
+> Qwen3-0.6B Q5_K_M 1.1362× baseline, 14B Q5_K_M control 1.0345×; 10/10 bars.
 
 # CUDA Inference Path — Optimization History and Current State
 
@@ -222,9 +225,10 @@ Chapters in §2 follow this table row by row.
 
 > **Historical snapshot (2026-09 campaign).** Current defaults measured on
 > 2026-12-27/28 with the uniform pp2048/tg128 protocol (llama.cpp `ca3d5a3e1`) are in
-> [record 217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) (Qwen3-0.6B rows) and
-> [record 216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) (the other six README rows;
-> the previous eight-row windows are record 215/214, then record 209, then record 204, the six-row
+> [record 218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) (Qwen3-0.6B rows),
+> [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md) (Qwen2.5-7B Q5_K_M row) and
+> [record 216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) (the other five README rows;
+> the previous eight-row windows are record 217, 215/214, then record 209, then record 204, the six-row
 > window record 203); the per-step remap regression that sat between the windows is record 202 (#1100).
 
 llama.cpp reference: llama-bench @ `ca3d5a3e1` (upstream build), 8 threads,
