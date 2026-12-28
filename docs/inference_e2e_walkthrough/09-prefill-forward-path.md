@@ -14,7 +14,7 @@
 > `forward_batch` (:493), `src/graph/params.rs` (`GraphParams` :88),
 > `src/trace.rs::begin_phase` (:71); the CLI's half is the call and the
 > presentation, `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified
-> at `bc41e54` (2026-12-04).
+> at `a16454a913c3d0b42399035f6731dbef348d051c` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -795,7 +795,7 @@ slice?** §2.6 gave the mechanics; the ownership-shaped summary:
   across runs of different prompt lengths (or across builds with different
   fusion env toggles) mixes steady-state prefill cost with build/first-submit
   cost. For steady-state numbers use `minfer bench` (warmup + reps,
-  `crates/minfer-cli/src/bench.rs:300`), not the CLI's single-shot print.
+  `crates/minfer-cli/src/bench.rs:308`), not the CLI's single-shot print.
 - **`n_out` is part of the reuse identity.** Changing it rebuilds the graph
   (it changes the tail topology). The CLI never does mid-run; the server
   could, and the params comparison handles it (`params_match`, doc 07

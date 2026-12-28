@@ -46,6 +46,20 @@ consumer-aware admission as the Q5_K `W_dsc` gates
 (`q5k_dsc_plane_admitted`, ADR-0085). Registration, ledger ownership and the
 gate family are described in [CUDA-BACKEND-DESIGN.md](./CUDA-BACKEND-DESIGN.md).
 
+**Skip visibility (#1133).** A load that skips a plane is a different measurement,
+not a silently smaller one: `minfer bench -o json` reports the load's plan and
+admission tally as `optional_planes`, and `scripts/bench_matrix.py` records
+`plane_skips` and can fail the run (`[run].require_zero_plane_skips` or
+`--strict-planes`, overridden by `--allow-plane-skips`). The measured impact of a
+page-cache-limited load: the first README-refresh pass (14–19 GiB free of 124 GiB)
+skipped four q6_K/q4_K planes on 14B Q4_K_M and two q80 planes on 7B Q8_0, reading
+14B prefill 1,622 vs 2,034 tok/s and 7B Q8_0 3,973 vs 4,077 tok/s after eviction
+(records [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) §5 and
+[216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) §5). The
+README-window protocol and the eviction recipe are in
+[BENCHMARK-HARNESS.md](./BENCHMARK-HARNESS.md); the change record is
+[record 224](./cuda_optimization_steps/224-optional-plane-skip-visibility.md).
+
 ## 2. Layer offload is one plan read in three places (E5)
 
 14. **Layer offload is one plan read in three places (E5).** `graph/offload.rs` owns `OffloadPlan { gpu_layers, n_layers }`: blocks `0..gpu_layers` run on the device and the rest on the CPU, and tensors *outside* any block (embedding, final norm, `lm_head`) follow the device only when **every** block is offloaded (`device_holds_unblocked` — llama.cpp's `n_gpu_layers > n_layer` convention, stated once). The request is `--gpu-layers N` (CLI) or `MINFER_GPU_LAYERS=N` (environment; unset = every block a device can hold, the pre-E5 behaviour); `OffloadRequest::plan` resolves it **purely** (CI-tested), and a spelling that is not a block count is a refused load, never a guess. The three readers must agree on the same number: (a) the **loader** registers a tensor on the device only when `OffloadPlan::allows_weight(name)` says so, taking the block from the registry name (`block_of`: `{ns}blk.{i}.…`, including the fused `blk.{i}.attn_qkv` / `blk.{i}.ffn_gu` concat copies); (b) the **builder** stamps `CNode.layer` (`GraphBuilder::set_layer`, once per block) and gates the device-only fused forms on `layer_gpu = gpu && il < gpu_layers`; (c) the **assignment pass** (`BackendScheduler::assign_backends` → `GraphAllocator::supports_for(op, dtype, layer)`) never offers the device for a block past the plan. `CParams.gpu_layers` carries it into the reuse identity, because the assignment is topology. The load verifies the plan against what was registered and drops to CPU-only with a printed reason when the offloaded blocks' weights are not usable there; `offload_report` prints where the blocks landed with the measured device bytes. **S2 (the automatic fit)** adds the `auto` spelling: the loader measures each block's weight bytes from the **GGUF index** (`GgufTensorInfo::nbytes`, before anything is loaded — the filter *is* the plan) and fits the largest **prefix** into the weight budget (`fit_blocks`, pure: a prefix, not a knapsack, because the plan is `0..gpu_layers` and a gap would put a CPU block between two device blocks for nothing), holding back a quarter for the KV arenas and the activation pool. The budget is `MINFER_GPU_MEM=<MiB>` if set, else **three quarters of the device's own answer** (CUDA's free bytes; Metal's `recommendedMaxWorkingSetSize` since [#53](https://github.com/yusiwen/minfer/issues/53)) — the same default E4's feasibility gate uses, and the same resolver (`models::device_memory()`), so the fit and the gate talk about one number (`weight_budget`). Both device backends report a number on their platform; only a device with no state at all (the CPU, or a singleton that could not be created) fits nothing without `MINFER_GPU_MEM`, and a **failed** device query refuses `auto` naming the real error instead of reading it as "0 bytes free" ([#122](https://github.com/yusiwen/minfer/issues/122)).

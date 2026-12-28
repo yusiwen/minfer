@@ -60,8 +60,10 @@ recorded. `--no-gpu-probe` exists for offline selftests/CI only.
 
 One TOML file describes one campaign or matrix. The shipped example is the nuc11 first user.
 
-- `[run]`: `name`, `models_root`, optional `cuda_home`, `llama_build_commit`, and defaults for
-  `minfer_reps`, `n_ctx`, `rounds`, `timeout`.
+- `[run]`: `name`, `models_root`, optional `cuda_home`, `llama_build_commit`, defaults for
+  `minfer_reps`, `n_ctx`, `rounds`, `timeout`, and optional `require_zero_plane_skips = true`
+  (fail a run whose minfer arms skipped an optional weight plane, unless `--allow-plane-skips` is
+  passed; see "Optional planes and the page-cache precondition" below).
 - `[binaries]`: binary label → path or PATH name. Labels are referenced by arms; the values can be
   overridden on the command line. A label may be used only as one kind (minfer or llama).
 - `[models."alias"]`: either `path` + `sha256`, or `parts = [{ file, sha256 }, ...]` for split GGUFs.
@@ -110,6 +112,72 @@ A cell, identity case or nsys case can be selected with `--cell`, `--identity-ca
 `--nsys-case`; `--only preflight,cells,identity,nsys` restricts sections. Selecting a case does not
 implicitly disable the other sections: run one cell with `--only cells --cell NAME`.
 
+## Optional planes and the page-cache precondition (README window)
+
+The CUDA backend's **optional weight planes** — q6_K `dpl`/`exp`/`dsc`, q4_K/q5_K `dsc`, q8_0
+`p32`/`kmajor`/`pad48` — are pre-expansion/scale copies with a raw fallback; their classes,
+sizes and defaults are in [MEMORY-POLICY-DESIGN.md §1.1](MEMORY-POLICY-DESIGN.md). Whether a
+plane is admitted is decided at load by the #1038 budget, sized from free device memory at load
+start. A page cache full of GGUF files therefore changes **what a benchmark measured**: the first
+README-refresh pass loaded the 14B Q4_K_M and 7B Q8_0 cells with only ~14–19 GiB free of 124 GiB,
+skipped four and two planes, and read 14B prefill **1,622 tok/s** (0.955× llama) and 7B Q8_0
+**3,973 tok/s**; after evicting the model files from page cache (`POSIX_FADV_DONTNEED`, free 52 GiB,
+a second window at 51 GiB) the same binaries read **2,034 tok/s** and **4,077 tok/s** with zero
+skips — records [214](cuda_optimization_steps/214-q5-0-decode-mmvq.md) §5 and
+[216](cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) §5, issue
+[#1133](https://github.com/yusiwen/minfer/issues/1133). The clean 8-model windows started at
+**50–52 GiB free of 124 GiB**; treat that as the observed minimum, or assert zero skips below.
+
+**Structured visibility.** `minfer bench -o json` carries the load's report on every row (and
+prints a one-line summary to stderr):
+
+```json
+"optional_planes": {
+  "admitted": 12,
+  "skipped": 0,
+  "admitted_families": {"q80_pad48": 4, "q80_p32": 4, "q4k_dsc": 4},
+  "skipped_families": [],
+  "load": {"free_start_bytes": 46000000000, "total_bytes": 130000000000,
+           "raw_bytes": 5000000000, "reserve_bytes": 11500000000,
+           "cap_bytes": 29500000000, "used_bytes": 1200000000}
+}
+```
+
+`skipped_families` entries carry `family`, `count` (every skip in the family), and the first
+skip's `tensor` / `need_bytes` / `reason`; `load` is `null` when the loader never set a plan
+(direct registrations), and the whole field is `null` for a non-CUDA run. `bench_matrix.py`
+copies the report into each `rounds.jsonl` record, summarises it per arm
+(`optional_plane_skips`, `optional_plane_admitted`, `optional_plane_skipped_families`), lists
+every skipped cell round under `plane_skips` in `summary.json` and as an "Optional-plane skips"
+section in `summary.md`, and counts `checks.plane_skip_rounds`.
+
+**Asserting zero skips.** `[run].require_zero_plane_skips = true` (set by
+[`readme-perf-gb10.toml`](../scripts/bench_cells/readme-perf-gb10.toml)) or `--strict-planes`
+fails the run when any cell round reports `skipped > 0` (`checks.plane_skip_failures`, exit 1);
+`--allow-plane-skips` is the explicit override for a deliberate low-memory experiment and wins
+over both the flag and the config. `report --strict-planes` re-evaluates the recorded cells
+without re-running them. Non-CUDA arms and binaries older than #1133 report nothing and are not
+flagged.
+
+**README-window protocol.** Before a refresh, evict the model files from page cache and then
+require zero skips — either run with `--strict-planes` / `require_zero_plane_skips`, or check
+`checks.plane_skip_rounds == 0` in `summary.json`; `grep -c "optional weight plane .* skipped"
+logs/*.log` must be 0. Evicting the config's model files without dropping the whole cache:
+
+```bash
+python3 - <<'PY'
+import os, pathlib, tomllib
+cfg = tomllib.loads(pathlib.Path("scripts/bench_cells/readme-perf-gb10.toml").read_text())
+root = pathlib.Path(cfg["run"]["models_root"]).expanduser()
+for spec in cfg["models"].values():
+    files = [spec] if isinstance(spec, str) else [p["file"] for p in spec.get("parts", [])]
+    for rel in files:
+        fd = os.open(root / rel, os.O_RDONLY)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+PY
+```
+
 ## Adding a case
 
 Edit the config: a new model, cell, identity case, `nsys` case or pre-registered bar. If the fixture
@@ -156,22 +224,24 @@ cannot be confused.
 - `env.json` — preflight/provenance snapshot;
 - `config.toml` — the exact config snapshot used (enables `report`);
 - `rounds.jsonl` — one record per cell × round × arm: value, samples, exit, seconds, log path,
-  exact argv, arm env, GPU, timestamp, llama build commit when present, and for `peak_vram` cells
-  `peak_vram_mib` / `vram_samples`;
+  exact argv, arm env, GPU, timestamp, llama build commit when present, `optional_planes` when a
+  minfer binary reported one (#1133), and for `peak_vram` cells `peak_vram_mib` / `vram_samples`;
 - `logs/` — raw stdout+stderr for every cell invocation;
 - `identity/` — per-case JSON and per-arm logs;
 - `nsys/` — per-case `.nsys-rep`, `.log`, `.kernels.csv`, `.summary.json`;
-- `summary.json` and `summary.md` — the regenerated tables, bars, identity/nsys results, errors and
-  check counts.
+- `summary.json` and `summary.md` — the regenerated tables, bars, identity/nsys results, optional-
+  plane skips (`plane_skips`, `plane_skip_failures`) when any, errors and check counts.
 
 `--resume` skips cell arm-rounds already recorded with exit 0 and a value; failed or missing records
 are re-run. Identity and nsys are re-run when selected. `report` rebuilds the summary from the
 captured files (it does not re-execute anything).
 
 Exit status: a failed command, missing parsed value, identity divergence/empty output/token-count
-mismatch, an unmet nsys `expect`, or a llama build-commit mismatch exits non-zero. Bar misses are
-data unless `--strict-bars` is given. Preflight errors (missing binary/model, hash mismatch, busy GPU
-without `--allow-busy`, unknown GPU at the probe) fail before any timed work.
+mismatch, an unmet nsys `expect`, a llama build-commit mismatch, or (under `--strict-planes` /
+`require_zero_plane_skips`) a skipped optional weight plane exits non-zero. Bar misses are data
+unless `--strict-bars` is given; plane skips are recorded data unless strict. Preflight errors
+(missing binary/model, hash mismatch, busy GPU without `--allow-busy`, unknown GPU at the probe)
+fail before any timed work.
 
 ## Offline tests and CI
 
@@ -181,9 +251,12 @@ python3 scripts/bench_matrix.py --selftest
 
 The selftest needs no GPU, model or network. It covers the JSON/table parsers (including the
 ca3d5a3e1-era llama JSON and template-bearing `nsys` names), identity extraction/token checks,
-bar/separation logic, an end-to-end fake `minfer`/`llama-bench`/`nsys` run (alternation, resume,
-`--strict-bars`), and parse/validation of the shipped record-186 config and prompt hash. The
-`check-docs` CI job runs it. If you add a parser shape or a subcommand, add its case here.
+bar/separation logic, the optional-plane report and strict/allow policy (#1133: recorded skips,
+`--strict-planes`, `--allow-plane-skips`, `require_zero_plane_skips`, `report --strict-planes`),
+an end-to-end fake `minfer`/`llama-bench`/`nsys` run (alternation, resume, `--strict-bars`), and
+parse/validation of the shipped configs (record-186, the README window's
+`require_zero_plane_skips`) and prompt hash. The `check-docs` CI job runs it. If you add a parser
+shape or a subcommand, add its case here.
 
 ## What stays outside
 

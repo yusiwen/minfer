@@ -11,8 +11,8 @@
 > `sample_with_config` :1202); the decode loop moved to
 > `src/engine/generate.rs` (:322–394), with the seeded RNG at :167, the sampling
 > call at :206 and the stop gates at :215–234. `GenParams` defaults live in
-> `crates/minfer-cli/src/main.rs:93-143`. Lines verified at `f6153cd`
-> (2026-12-04).
+> `crates/minfer-cli/src/main.rs:93-143`. Lines verified at `a16454a913c3d0b42399035f6731dbef348d051c`
+> (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -134,7 +134,7 @@ is: **always take the highest-probability token**. That is called **greedy
 decoding** (or *argmax sampling* — "argmax" means "the index of the
 maximum"). It is fully deterministic and it is the right default for
 benchmarking and correctness gates — minfer's own `bench` uses it
-(`crates/minfer-cli/src/bench.rs:24,384`), and the CUDA optimization campaign's second gate is
+(`crates/minfer-cli/src/bench.rs:24,392`), and the CUDA optimization campaign's second gate is
 "greedy byte-for-byte identity" before/after a kernel change
 (`docs/cuda_optimization_steps/77-verification-methodology.md` §2.2).
 

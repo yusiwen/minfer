@@ -106,7 +106,9 @@ reached ~202 GB/s (target ≥ 180 GB/s). The remaining 0.5B gap is the f16 hd64 
 the Q8_0 small-id path (`output` + 12 `attn_v`, 28.3 % of kernel time; #1108), and ~2.1 %
 standalone activation quantize. The README window re-ran its 7B Q8_0 and 14B cells after
 page-cache pressure skipped optional planes ([#1133](https://github.com/yusiwen/minfer/issues/1133));
-the clean values are the ones in record 214 §5.
+the clean values are the ones in record 214 §5; the visibility side is now structured
+(`minfer bench -o json` `optional_planes`, and the README fixture requires zero skips —
+[record 224](./cuda_optimization_steps/224-optional-plane-skip-visibility.md)).
 
 **Record 216 update (2026-12-27).** The combined #1108 + #1109 window (record
 [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md); #1108 baseline
@@ -119,8 +121,10 @@ QKV spine 196 → 126, −70), replaced-kernel group **103.84 → 42.63 µs/toke
 to the unfused chain. Qwen3 Q8_0 decode is 0.965× (record 214 0.962×); 7B Q4_K_M 1.118×, 7B Q5_K_M
 0.951×, 7B Q4_0 1.031×, 0.5B 0.994×, 7B Q8_0 0.975× and 14B 1.047×; prefill 1.055–1.318×. As in
 record 214, the 14B and 7B Q8_0 cells were re-run after page-cache pressure skipped optional planes
-([#1133](https://github.com/yusiwen/minfer/issues/1133)); the clean rerun cells are in the table. The
-formal A/B bars are in record 216 §4.2.
+([#1133](https://github.com/yusiwen/minfer/issues/1133)); the clean rerun cells are in the table (now
+protected by `readme-perf-gb10.toml`'s `require_zero_plane_skips`, record
+[224](./cuda_optimization_steps/224-optional-plane-skip-visibility.md)). The formal A/B bars are in
+record 216 §4.2.
 
 **Record 217 update (2026-12-28).** [#1135](https://github.com/yusiwen/minfer/issues/1135) folded the
 homogeneous concat `FusedQkvNorm` tail into `attn_norm_rope_store_f32` on CUDA f32/f16 KV and preserved
@@ -576,9 +580,9 @@ new layout: both registered 7B bars hold (43.8 tok/s = 1.0896× baseline / 1.024
 [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md), #1135 partial in
 [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md), #1142 partial in
 [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md), #1110 in [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md), #1143 measured negative in
-[220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md), #851 in [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md), #848 in [222](./cuda_optimization_steps/222-hd128-packed-hybrid.md), #849 in [223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md)): #1135 (Qwen3 Q8_0 remaining
-gap after record 217), #1142 (remaining Q8_0 gap after record 218), #1151 (Q4_K decode dense split layout, follow-up to #1143),
-#1133 (optional-plane skip visibility); attention/KV: none open; cross-GPU #1069, #1070, #1071;
+[220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md), #851 in [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md), #848 in [222](./cuda_optimization_steps/222-hd128-packed-hybrid.md), #849 in [223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md), #1133 in [224](./cuda_optimization_steps/224-optional-plane-skip-visibility.md)): #1135 (Qwen3 Q8_0 remaining
+gap after record 217), #1142 (remaining Q8_0 gap after record 218), #1151 (Q4_K decode dense split layout, follow-up to #1143);
+attention/KV: none open; cross-GPU #1069, #1070, #1071;
 tokenizer-adjacent #1093/#1094/#1104 are not GPU decode. Historical closed tickets: #871 (prefill
 umbrella, closed), #977 (prefill rewrite, closed), #1022 (non-raw prefill, closed), #1031 (Q5_K W_dsc,
 closed), #1036/#1038/#1039/#1040 (cross-GPU blockers, closed), #1100 (decode remap, closed),
