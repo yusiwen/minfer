@@ -545,6 +545,81 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             });
         }
     }
+    // #848: at hd == 128 the packed launcher also takes a dual-kernel path —
+    // the 1-warp launch above (now with `rpw_gate = H4W_MIN_RPW`) plus the
+    // packed hybrid, both sharing `__combine`. The hd != 128 loop above drove
+    // only the single incumbent launch; drive every hd-128 variant explicitly.
+    for (
+        mode,
+        inc_base,
+        inc_dp4a,
+        inc_wide,
+        hyb_base,
+        hyb_dp4a,
+        hyb_wide,
+    ) in [
+        (
+            MAP,
+            "launch:gqa_attn_split_q8_0__map",
+            "launch:gqa_attn_split_q8_0__map_dp4a",
+            "launch:gqa_attn_split_q8_0__map_wide",
+            "launch:gqa_attn_split_q8_0__hybrid_map",
+            "launch:gqa_attn_split_q8_0__hybrid_map_dp4a",
+            "launch:gqa_attn_split_q8_0__hybrid_map_wide",
+        ),
+        (
+            SPAN,
+            "launch:gqa_attn_split_q8_0__span",
+            "launch:gqa_attn_split_q8_0__span_dp4a",
+            "launch:gqa_attn_split_q8_0__span_wide",
+            "launch:gqa_attn_split_q8_0__hybrid_span",
+            "launch:gqa_attn_split_q8_0__hybrid_span_dp4a",
+            "launch:gqa_attn_split_q8_0__hybrid_span_wide",
+        ),
+        (
+            CAUSAL,
+            "launch:gqa_attn_split_q8_0__causal",
+            "launch:gqa_attn_split_q8_0__causal_dp4a",
+            "launch:gqa_attn_split_q8_0__causal_wide",
+            "launch:gqa_attn_split_q8_0__hybrid_causal",
+            "launch:gqa_attn_split_q8_0__hybrid_causal_dp4a",
+            "launch:gqa_attn_split_q8_0__hybrid_causal_wide",
+        ),
+    ] {
+        for (incumbent, hybrid, dp4a, wide) in [
+            (inc_base, hyb_base, 0i32, 0i32),
+            (inc_dp4a, hyb_dp4a, 1, 0),
+            (inc_wide, hyb_wide, 1, 1),
+        ] {
+            go!(
+                &[
+                    incumbent,
+                    hybrid,
+                    "launch:gqa_attn_split_q8_0__combine"
+                ],
+                || unsafe {
+                    launch_gqa_attn_split_q8_0(
+                        ctx.cf(0),
+                        ctx.p(1),
+                        ctx.p(2),
+                        ctx.f(3),
+                        ctx.f(4),
+                        ctx.ci32(5),
+                        mode,
+                        4,
+                        2,
+                        128,
+                        0.125,
+                        132,
+                        272,
+                        dp4a,
+                        wide,
+                        st,
+                    );
+                }
+            );
+        }
+    }
     // hd == 128 takes the dual-kernel (h4w + hybrid) path; hd != 128 the
     // single incumbent one. Both share `__combine`.
     for (mode, mtag) in [(MAP, "map"), (SPAN, "span"), (CAUSAL, "causal")] {
