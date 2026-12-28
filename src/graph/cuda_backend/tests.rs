@@ -27,6 +27,8 @@ mod mmvq_small_id;
 mod offload_long_prefill;
 mod pad40_attn;
 mod pool;
+mod positions_memo;
+mod positions_memo_real;
 mod prefill;
 mod rope;
 mod skip_f32;
