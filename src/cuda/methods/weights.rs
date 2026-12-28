@@ -37,6 +37,8 @@ impl CudaState {
             .store(fingerprint, std::sync::atomic::Ordering::Relaxed);
         // #1038: a new load starts without the previous model's plane budget.
         *self.optional_plane_plan.lock().unwrap() = None;
+        // #1133: the tally belongs to the same load boundary as the plan.
+        *self.optional_plane_tally.lock().unwrap() = OptionalPlaneTally::default();
         std::sync::Arc::new(CudaModelRegistration::new(id))
     }
 
@@ -51,6 +53,11 @@ impl CudaState {
     /// reserve check and reports the failed query itself.
     pub fn begin_optional_plane_plan(&self, raw_device_bytes: usize) {
         self.ensure_device();
+        // #1133: the loader reaches this before the first optional registration;
+        // a load that sets a plan starts its tally here as well as at
+        // `begin_model`, so a direct caller cannot inherit the previous load's
+        // skip list.
+        *self.optional_plane_tally.lock().unwrap() = OptionalPlaneTally::default();
         let (mut free, mut total) = (0usize, 0usize);
         let rc = unsafe { cudaMemGetInfo(&mut free, &mut total) };
         let plan = if rc == 0 {
@@ -1051,6 +1058,26 @@ impl CudaState {
             .is_some_and(|(_, size)| *size == bytes)
     }
 
+    /// #1133: record one admitted optional-plane request for the current load.
+    fn record_plane_admit(&self, kind: &'static str) {
+        self.optional_plane_tally.lock().unwrap().admit(kind);
+    }
+
+    /// #1133: record one skipped optional-plane request; returns `true` on the
+    /// first skip in `kind` for this load (the caller prints the log line).
+    fn record_plane_skip(
+        &self,
+        kind: &'static str,
+        name: &str,
+        extra_bytes: usize,
+        reason: &str,
+    ) -> bool {
+        self.optional_plane_tally
+            .lock()
+            .unwrap()
+            .skip(kind, name, extra_bytes, reason)
+    }
+
     /// doc 104: register a Q8_0 tensor ALSO as the p32 split-plane layout —
     /// payload plane (32 B/block, 16B-aligned for uint4 loads) + dense d
     /// plane (2 B/block). The raw registration stays untouched (the f32
@@ -1073,6 +1100,11 @@ impl CudaState {
     /// map miss — so a failed query keeps the planes **off** (the conservative
     /// branch, unchanged) but no longer silently (issue #122): the discarded
     /// return code used to make a broken query look like "not enough memory".
+    ///
+    /// #1133: every request is recorded in the load's tally (admitted or
+    /// skipped), and the skip log line is printed on the first skip in each
+    /// family *of this load* — `minfer bench -o json` and `bench_matrix.py`
+    /// surface the same tally as structured `optional_planes` / `plane_skips`.
     fn plane_budget_ok(&self, kind: &'static str, name: &str, extra_bytes: usize) -> bool {
         self.ensure_device();
         let mut free: usize = 0;
@@ -1088,6 +1120,18 @@ impl CudaState {
                     rc
                 );
             }
+            let detail = format!(
+                "optional-plane free-memory query failed: {} (code {})",
+                cuda_error_name(rc),
+                rc
+            );
+            if self.record_plane_skip(kind, name, extra_bytes, &detail) {
+                eprintln!(
+                    "CUDA: optional weight plane '{kind}' for '{name}' skipped: needs {} MiB; \
+                     {detail}; raw paths serve the rest",
+                    extra_bytes / (1024 * 1024),
+                );
+            }
             return false;
         }
         let detail: String;
@@ -1096,6 +1140,7 @@ impl CudaState {
             if plan.used_bytes.saturating_add(extra_bytes) <= plan.cap_bytes && free > extra_bytes {
                 plan.used_bytes += extra_bytes;
                 *self.optional_plane_plan.lock().unwrap() = Some(plan);
+                self.record_plane_admit(kind);
                 return true;
             }
             detail = format!(
@@ -1110,6 +1155,7 @@ impl CudaState {
                 plan.total_bytes / (1024 * 1024)
             );
         } else if crate::graph::allocplan::optional_plane_admitted(free, extra_bytes) {
+            self.record_plane_admit(kind);
             return true;
         } else {
             detail = format!(
@@ -1121,18 +1167,11 @@ impl CudaState {
                 extra_bytes / 4 / (1024 * 1024)
             );
         }
-        // #1038: record why the optional plane was skipped (once per family, so a
-        // 7B load does not print a line per tensor). The raw path serves the
-        // tensor; the raw weights and the reserve stay charged once.
-        static SKIP_LOGGED: std::sync::OnceLock<
-            std::sync::Mutex<std::collections::HashSet<&'static str>>,
-        > = std::sync::OnceLock::new();
-        if SKIP_LOGGED
-            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-            .lock()
-            .unwrap()
-            .insert(kind)
-        {
+        // #1038/#1133: record why the optional plane was skipped (once per
+        // family per load, so a 7B load does not print a line per tensor) and
+        // keep the tally for the structured bench report. The raw path serves
+        // the tensor; the raw weights and the reserve stay charged once.
+        if self.record_plane_skip(kind, name, extra_bytes, &detail) {
             eprintln!(
                 "CUDA: optional weight plane '{kind}' for '{name}' skipped: needs {} MiB; \
                  {detail}; raw paths serve the rest",
@@ -1140,6 +1179,19 @@ impl CudaState {
             );
         }
         false
+    }
+
+    /// #1133 test hook: drive the admission gate without registering a real
+    /// plane. Only `cuda::plane_report_tests::the_optional_plane_report_tracks_admissions_and_skips`
+    /// calls it; it is `#[cfg(test)]` so the non-test build has no extra surface.
+    #[cfg(test)]
+    pub(crate) fn plane_budget_ok_for_test(
+        &self,
+        kind: &'static str,
+        name: &str,
+        extra_bytes: usize,
+    ) -> bool {
+        self.plane_budget_ok(kind, name, extra_bytes)
     }
 
     pub fn register_weight_q80_p32(&self, name: &str, data: &[u8], od: usize, id: usize) {

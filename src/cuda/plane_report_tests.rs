@@ -1,0 +1,150 @@
+//! `#[cfg(test)] mod plane_report_tests` for `src/cuda.rs` — #1133.
+//!
+//! The optional-plane admission tally is the structured counterpart of the
+//! #1038 skip log line: `minfer bench -o json` and `scripts/bench_matrix.py`
+//! report it as `optional_planes` / `plane_skips`, and the README window
+//! asserts zero skips. These two gates pin it:
+//!
+//! * `the_optional_plane_tally_aggregates_families_and_keeps_the_first_skip`
+//!   is pure — it needs no device and runs on the always-on `--features cuda`
+//!   test build;
+//! * `the_optional_plane_report_tracks_admissions_and_skips` drives the real
+//!   `plane_budget_ok` gate through a zero cap (skips) and a zero-raw plan
+//!   (admit), then reads the process-wide `optional_plane_report()`. It skips
+//!   without a device, like the sibling `q80_plane_lifecycle_tests`.
+
+use super::*;
+
+const CAP: OptionalPlanePlan = OptionalPlanePlan {
+    cap_bytes: 1000,
+    used_bytes: 400,
+    raw_bytes: 5000,
+    reserve_bytes: 2000,
+    total_bytes: 12000,
+    free_start_bytes: 9000,
+};
+
+#[test]
+fn the_optional_plane_tally_aggregates_families_and_keeps_the_first_skip() {
+    let mut tally = OptionalPlaneTally::default();
+    assert!(tally.skip("q80_p32", "attn_k", 300, "cap 0 of 0 MiB"));
+    assert!(!tally.skip("q80_p32", "attn_v", 400, "cap 0 of 0 MiB"));
+    assert!(tally.skip("q6k_dpl", "ffn_down", 512, "cap 0 of 0 MiB"));
+    tally.admit("q80_pad48");
+    tally.admit("q80_pad48");
+    tally.admit("q4k_dsc");
+
+    let report = tally.report(Some(CAP));
+    assert_eq!(report.skipped, 3);
+    assert_eq!(report.admitted, 3);
+    assert_eq!(
+        report.admitted_families,
+        vec![("q4k_dsc", 1), ("q80_pad48", 2)]
+    );
+    assert_eq!(
+        report.load,
+        Some(OptionalPlaneLoad {
+            free_start_bytes: 9000,
+            total_bytes: 12000,
+            raw_bytes: 5000,
+            reserve_bytes: 2000,
+            cap_bytes: 1000,
+            used_bytes: 400,
+        })
+    );
+    // BTreeMap order: q6k_dpl before q80_p32. The first skip in the family owns
+    // the tensor/need/reason; `count` covers the rest.
+    assert_eq!(
+        report.skipped_families,
+        vec![
+            OptionalPlaneSkip {
+                family: "q6k_dpl",
+                count: 1,
+                first_tensor: "ffn_down".to_string(),
+                first_need_bytes: 512,
+                reason: "cap 0 of 0 MiB".to_string(),
+            },
+            OptionalPlaneSkip {
+                family: "q80_p32",
+                count: 2,
+                first_tensor: "attn_k".to_string(),
+                first_need_bytes: 300,
+                reason: "cap 0 of 0 MiB".to_string(),
+            },
+        ]
+    );
+    // Without a plan the tallies still report (a direct-registration fallback).
+    let no_plan = tally.report(None);
+    assert_eq!(no_plan.load, None);
+    assert_eq!(no_plan.skipped, 3);
+}
+
+/// Restores the load boundary for the next test: `begin_model(0)` clears the
+/// plan and the tally and allocates nothing.
+struct LoadReset;
+
+impl Drop for LoadReset {
+    fn drop(&mut self) {
+        if let Some(state) = CudaState::get() {
+            drop(state.begin_model(0));
+        }
+    }
+}
+
+#[test]
+fn the_optional_plane_report_tracks_admissions_and_skips() {
+    CudaState::init();
+    let Some(state) = CudaState::get() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _load_guard = CudaState::model_load_guard();
+    let _reset = LoadReset;
+
+    // A clean boundary first: no plan, no tally -> the process-wide report is None.
+    drop(state.begin_model(0));
+    assert!(
+        super::optional_plane_report().is_none(),
+        "a load that never reached the optional-plane path must not report"
+    );
+
+    // Cap 0 (raw = usize::MAX) forces every request to skip; the first skip in
+    // each family owns the tensor/need/reason, and count covers repeats.
+    drop(state.begin_model(0));
+    state.begin_optional_plane_plan(usize::MAX);
+    assert!(!state.plane_budget_ok_for_test("q80_p32", "blk.0.attn_k", 128));
+    assert!(!state.plane_budget_ok_for_test("q80_p32", "blk.0.attn_v", 256));
+    assert!(!state.plane_budget_ok_for_test("q6k_dpl", "blk.0.ffn_down", 512));
+    let report = super::optional_plane_report().expect("a load with skips reports");
+    let load = report.load.expect("the loader set a plan");
+    assert_eq!(load.cap_bytes, 0);
+    assert_eq!(load.raw_bytes, usize::MAX);
+    assert_eq!(report.skipped, 3);
+    assert_eq!(report.admitted, 0);
+    assert!(report.admitted_families.is_empty());
+    let by_family: std::collections::BTreeMap<&str, &OptionalPlaneSkip> = report
+        .skipped_families
+        .iter()
+        .map(|s| (s.family, s))
+        .collect();
+    let p32 = by_family["q80_p32"];
+    assert_eq!(p32.count, 2);
+    assert_eq!(p32.first_tensor, "blk.0.attn_k");
+    assert_eq!(p32.first_need_bytes, 128);
+    assert!(!p32.reason.is_empty());
+    let dpl = by_family["q6k_dpl"];
+    assert_eq!(dpl.count, 1);
+    assert_eq!(dpl.first_tensor, "blk.0.ffn_down");
+
+    // A fresh load with a zero-raw plan admits a small request; the previous
+    // load's skips are gone.
+    drop(state.begin_model(0));
+    state.begin_optional_plane_plan(0);
+    assert!(state.plane_budget_ok_for_test("q80_p32", "blk.1.attn_k", 1));
+    let admitted = super::optional_plane_report().expect("an admission reports");
+    assert_eq!(admitted.skipped, 0);
+    assert_eq!(admitted.admitted, 1);
+    assert_eq!(admitted.admitted_families, vec![("q80_p32", 1)]);
+    assert!(admitted.skipped_families.is_empty());
+    assert!(admitted.load.is_some());
+}
