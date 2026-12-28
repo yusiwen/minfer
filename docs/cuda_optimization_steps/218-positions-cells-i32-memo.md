@@ -14,14 +14,14 @@
 > Q4_K_M 8). `f32_bits_to_i32` is **4.00 launches/token**, at the issue's ≤4 ceiling, and the total
 > census drops by exactly the issue's ~80 launches/token. `#1142` remains open for the remaining Q8_0
 > gap.
-> **Bar** (pre-registered 2026-12-28 in `scripts/bench_cells/1142-gb10.toml` at commit `d9a7bec` and
-> on issue #1142; the nsys expectation was corrected at `ad9a6ae` after the candidate dry run, with
+> **Bar** (pre-registered 2026-12-28 in `scripts/bench_cells/1142-gb10.toml` at commit `d54db83` and
+> on issue #1142; the nsys expectation was corrected at `1023afe` after the candidate dry run, with
 > the bars unchanged): Qwen3-0.6B Q4_K_M `tg128` candidate/baseline **≥ 1.02**; Qwen3-0.6B Q8_0
 > `tg128` candidate/baseline **≥ 1.02**; controls (Qwen3 Q8_0/Q4_K_M pp2048, Qwen2.5-0.5B/7B/14B
 > Q4_K_M tg128) candidate/baseline **≥ 0.99**; greedy identity equal — **6/7 bars pass, 1/7 miss
 > (Q8_0 primary)**. The issue's conversion acceptance (`f32_bits_to_i32 ≤ 4/token`) is met at
 > **4.00/token**; bitwise logits and all-layer K/V are asserted by the gates below.
-> **Commit**: candidate `2785244` (fixture `ad9a6ae`; binary `7ba63973…`). **Base**: post-#1135
+> **Commit**: candidate `1349b3c` (fixture `1023afe`; binary `7ba63973…`). **Base**: post-#1135
 > master `f2ac6fa` (binary `8e6a3385…`). **Date**: 2026-12-28. **Box**: `dgxspark` (aarch64, GB10
 > sm_121, CUDA 13.0, Rust 1.100.1). **llama.cpp**: `ca3d5a3e1` (`ba18aeb9…`). **Issue**:
 > [#1142](https://github.com/yusiwen/minfer/issues/1142).
@@ -86,7 +86,7 @@ difference is graph structure, not a missed memo hit:
   the layer-1 attention conversion after the second allocation, and layer 2's re-conversions after
   the first staging-plane `pool_gen` bump), second forward 4 → **9** conversions over two forwards
   (224 → 9; total launches 1,300 → 1,085).
-- The original fixture expectation (69/7) was corrected to the observed split model in `ad9a6ae`
+- The original fixture expectation (69/7) was corrected to the observed split model in `1023afe`
   after the candidate nsys dry run and documented on issue #1142; the bars were not changed. The
   acceptance ceiling is `≤ 4/token`; the implementation lands exactly on **4.00/token**. A future
   lever that predeclares the lazy CPU inputs at graph head would merge the splits and halve the
@@ -164,7 +164,7 @@ The scheduler capture gate alone stays green without the capture-open clear beca
   256.33 (+1.56 %)**, candidate ahead in all 6 paired rounds, zero optional-plane skips. This is a
   smoke, not a formal bar verdict; A2000 is not as fixed-launch-bound and does not reach GB10's 1.02
   bar.
-- **Doc gates and #1141**: every doc gate passes on the final tree — `check_docs_links` (2,482 links in
+- **Doc gates and #1141**: every doc gate passes on the final tree — `check_docs_links` (2,481 links in
   399 files), `check_doc_line_anchors` (0 misses), `check_doc_pins` (16 chapters, 0 findings),
   `check_anchor_drift origin/master` (0 stale), `check_doc_hashes` (1,306 tokens, 0 unexcused),
   `check_doc_includes`, `check_doc_counts`, `check_doc_code_copies`, `check_doc_citations`,
@@ -175,10 +175,10 @@ The scheduler capture gate alone stays green without the capture-open clear beca
 
 ## 5. Formal GB10 A/B and nsys
 
-Fixture: `scripts/bench_cells/1142-gb10.toml` (`ad9a6ae`), 3 reps × 5 strict alternating rounds,
+Fixture: `scripts/bench_cells/1142-gb10.toml` (`1023afe`), 3 reps × 5 strict alternating rounds,
 f16 KV, `n_ctx=4096`, default env, page cache evicted before the window (free 116 GiB of 121 GiB);
 all 90 cell logs have zero `optional weight plane ... skipped` lines. Baseline = post-#1135 master
-`f2ac6fa` (`8e6a3385…`); candidate = `2785244` (`7ba63973…`); llama.cpp `ca3d5a3e1` (`ba18aeb9…`;
+`f2ac6fa` (`8e6a3385…`); candidate = `1349b3c` (`7ba63973…`); llama.cpp `ca3d5a3e1` (`ba18aeb9…`;
 seen in every run JSON). Output `/tmp/bench-1142`.
 
 | cell | baseline | candidate | llama | candidate/baseline | candidate/llama | bar |
@@ -194,7 +194,8 @@ seen in every run JSON). Output `/tmp/bench-1142`.
 `--strict-bars`: **6/7 bars pass, 1 miss** (Q8_0 primary); command/provenance/identity failures 0;
 greedy 134-token prompt × 20 tokens identical on both files (`04c38178…` Q8_0, `d3636ae6…` Q4_K_M).
 The 0.5B control also benefits (a Qwen2.5 decode graph converts positions/cells too); 7B/14B move
-by +0.4 %/+0.3 %.
+by +0.4 %/+0.3 %. The Q4_K_M prefill baseline had one 27,151 tok/s outlier round (the other four
+were 29,276–29,686); its median 29,521 is unaffected and the cell is not separated.
 
 **nsys census** (`graph_trace="node"`, `bench -p 0 -n 16 -r 1`, `MINFER_BENCH_WARMUP_MS=0`; 34
 decode forwards / 2 prefill forwards): all six expect sets pass, including every family count.
@@ -209,12 +210,13 @@ All other family counts are unchanged from #1135. In the nsys kernel-time sums, 
 falls **68.3 → 3.8 µs/token** (Q8_0) and **72.4 → 3.8 µs/token** (Q4_K_M) — a ~64–69 µs/token
 saving. The wall deltas are **−59 µs/token** for Q8_0 (3.429 → 3.370 ms) and **−60 µs/token** for
 Q4_K_M (2.644 → 2.584 ms), matching the conversion kernel time; the remainder is window noise. The
-Q8_0 primary bar (≥1.02 = ~−67 µs/token at this window's baseline) was therefore 0.23 points above
-this lever's ~60 µs/token budget. The Q8_0 row is still 0.990× llama; Q4_K_M is 1.020×.
+Q8_0 primary bar needed ~67 µs/token at this window's baseline; the measured wall saving was
+59 µs/token, leaving the bar 0.23 percentage points beyond the measured gain. The Q8_0 row is still
+0.990× llama; Q4_K_M is 1.020×.
 
 ## 6. README Performance window and SVG
 
-README's two Qwen3-0.6B rows are refreshed from this window (candidate `2785244` / binary
+README's two Qwen3-0.6B rows are refreshed from this window (candidate `1349b3c` / binary
 `7ba63973…`; same-window llama); the other six rows remain record 216. Qwen3-0.6B Q8_0: prefill
 28,411 tok/s / 1.234×, decode 296.8 tok/s / 0.990× (llama 299.8); Qwen3-0.6B Q4_K_M: prefill 29,720
 / 1.324×, decode 387.0 / 1.020× (llama 379.4). The SVG is regenerated from these medians (record-218
