@@ -59,6 +59,22 @@
 #   Qwen3 Q5_K_M candidate: total 14518; q5k_v1 3808, q5k_v2 0, q6k 986,
 #     f32_bits_to_i32 136.
 #
+# PRE-REGISTRATION AMENDED 2026-12-28, before the formal candidate A/B (the
+# original pre-registration is commit 1795926): the cached Qwen2.5-14B Q5_K_M
+# file finished downloading, so it is added as a generalization control
+# (candidate/baseline >= 0.99) with its nsys v1/v2 split. The 14B Q5_K_M
+# recipe is mixed in a different way from 7B: 24 layers each have q5_K
+# attn_v and 24 have q5_K ffn_down, but not the same 24 (the trace shows
+# 192 q5_K launches/token):
+#     (od=1024,id=5120) x24   attn_k, v-q6_K layers
+#     (od=7168,id=5120) x24   fused qkv, v-q5_K layers (5120+1024+1024)
+#     (od=5120,id=5120) x72   attn_q x24 + attn_output x48
+#     (od=27648,id=5120) x48  fused ffn gate+up (13824+13824)
+#     (od=5120,id=13824) x24  ffn_down q5_K layers -> v2 stays
+#   q6_K 49/token (attn_v x24, ffn_down x24, output x1). Candidate: 5,712
+#   launches move to v1 and the 816 id=13824 ffn_down launches stay v2; total
+#   launches 25,534 unchanged. The original bars are unchanged.
+#
 # Run from the repository root:
 #   python3 scripts/bench_matrix.py preflight \
 #     --config scripts/bench_cells/1110-gb10.toml --out /tmp/bench-1110 \
@@ -122,6 +138,13 @@ parts = [
   { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00001-of-00003.gguf", sha256 = "a09ea5e7b1eafb1b30b241726c3cc3c905c96f14ad41e246ffa5f44e53904f68" },
   { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00002-of-00003.gguf", sha256 = "76381062629fd77990317093fbcd7ac3e5883520ecc55bfd21ceb7114ae2cd4b" },
   { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00003-of-00003.gguf", sha256 = "56d56b6972c706341bd3fac4c9b64a9c91d18f0ede448213344d35ce57ed9ade" },
+]
+
+[models."qwen2.5-14b-q5_k_m"]
+parts = [
+  { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q5_k_m-00001-of-00003.gguf", sha256 = "5899521e6d7196db09bc78dc50c066b1514e48f0cd6ae085e481ee06e2134ac6" },
+  { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q5_k_m-00002-of-00003.gguf", sha256 = "ada99d5a4222c0d2b0394f35ad4cd4281bdd1d8b7e9fa4be4f80f036621c580a" },
+  { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q5_k_m-00003-of-00003.gguf", sha256 = "02a06964fa37f5e9cd21c92aa3851309ae3f3dcc2f52d631f1ce31b5b93640c0" },
 ]
 
 # --- primary: Qwen2.5-7B Q5_K_M decode (140 q5_K launches/token: 126 v1 + 14 v2) ---
@@ -360,6 +383,34 @@ binary = "minfer_candidate"
 [cell.arm.env]
 MINFER_CACHE_TYPE = "f16"
 
+# --- generalization control: Qwen2.5-14B Q5_K_M (id 5120 -> v1, id 13824 -> v2) ---
+
+[[cell]]
+name = "gb10-14b-q5km-tg128"
+model = "qwen2.5-14b-q5_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.99, issue = "#1110" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
 # --- identity: unaffected models stay bitwise-identical over 20 greedy tokens ---
 
 [[identity]]
@@ -522,3 +573,27 @@ n_ctx = 4096
 env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
 families = { q5k_v1 = "^q5_k_q8_mmvq$", q5k_v2 = "^q5_k_q8_mmvq_v2$", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
 expect = { q5k_v1 = 3808, q5k_v2 = 0, q6k_mmvq = 986, f32_bits_to_i32 = 136, total_kernel_launches = 14518 }
+
+[[nsys]]
+name = "gb10-1110-14b-q5km-decode-baseline"
+model = "qwen2.5-14b-q5_k_m"
+binary = "minfer_baseline"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q5k_v1 = "^q5_k_q8_mmvq$", q5k_v2 = "^q5_k_q8_mmvq_v2$", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+expect = { q5k_v1 = 0, q5k_v2 = 6528, q6k_mmvq = 1666, f32_bits_to_i32 = 136, total_kernel_launches = 25534 }
+
+[[nsys]]
+name = "gb10-1110-14b-q5km-decode-candidate"
+model = "qwen2.5-14b-q5_k_m"
+binary = "minfer_candidate"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q5k_v1 = "^q5_k_q8_mmvq$", q5k_v2 = "^q5_k_q8_mmvq_v2$", q6k_mmvq = "^q6_k_q8_mmvq", f32_bits_to_i32 = "^f32_bits_to_i32" }
+expect = { q5k_v1 = 5712, q5k_v2 = 816, q6k_mmvq = 1666, f32_bits_to_i32 = 136, total_kernel_launches = 25534 }
