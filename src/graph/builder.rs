@@ -134,12 +134,12 @@ impl GraphBuilder {
     ///
     /// Inputs are I32, so the allocator assigns them to the CPU backend; an
     /// input first requested mid-graph becomes a CPU node between two CUDA
-    /// nodes and therefore a split boundary (and a host-to-device copy). The
-    /// mixed `FusedQkvNorm` node (#1109) relies on the MmqCache entry its
-    /// preceding `attn_norm` recorded, and `retire` clears that cache at a
-    /// split boundary — so the fused QKV/Qwen3 builder declares `cells` before
-    /// the pre-norm to keep that producer→consumer window inside one CUDA
-    /// split. Idempotent: a later `cells_input` returns the same node.
+    /// nodes and therefore a split boundary (and a host-to-device copy). Every
+    /// `FusedQkvNorm` arm that keeps its pre-norm's MmqCache plane (#1109
+    /// mixed, #1135 concat on f32/f16 KV) relies on that entry, and `retire`
+    /// clears the cache at a split boundary — so the Qwen3 builder declares
+    /// `cells` before the pre-norm. Metal and the packed q8_0 concat arm keep
+    /// the lazy layout. Idempotent: a later `cells_input` returns the same node.
     pub(crate) fn precreate_cells_input(&mut self, nt: usize) {
         let _ = self.cells_input(nt);
     }

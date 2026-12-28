@@ -131,8 +131,8 @@ extern "C" {
         row_bytes: usize,
         stream: *mut std::ffi::c_void,
     );
-    // #1109: the mixed-quant Qwen3 decode epilogue — per-head Q/K RMSNorm +
-    // no-bias rope + K/V store in one launch (three separate matmuls feed it).
+    // #1109/#1135: the Qwen3 decode epilogue — per-head Q/K RMSNorm + no-bias
+    // rope + K/V store in one launch (concat or three mixed matmuls feed it).
     pub(crate) fn launch_attn_norm_rope_store(
         q: *mut f32,
         k: *const f32,
@@ -400,6 +400,11 @@ impl CudaState {
     /// the q and k section bases first, so this is the same kernel with the three
     /// adds removed. The rope math, store addresses and conversions are shared
     /// with the bias arm through `minfer_rope_pair`, so the two cannot drift.
+    ///
+    /// Since #1135 the production concat f32/f16 path runs
+    /// [`Self::attn_norm_rope_store`] instead (the per-head norm is folded into
+    /// the epilogue); this wrapper stays as the #200 kernel contract's
+    /// differential oracle and for the packed q8_0 arm's sibling below.
     #[allow(clippy::too_many_arguments)]
     pub fn attn_rope_store(
         &self,
@@ -492,17 +497,18 @@ impl CudaState {
         }
     }
 
-    /// #1109: the mixed-quant Qwen3 decode epilogue — per-head Q/K RMSNorm +
-    /// no-bias rope + K/V store in one launch, for the f32 and f16 KV layouts.
+    /// #1109/#1135: the Qwen3 decode epilogue — per-head Q/K RMSNorm + no-bias
+    /// rope + K/V store in one launch, for the f32 and f16 KV layouts.
     ///
-    /// The three projections are three separate matmuls (a mixed quant triple
-    /// cannot share a concat matmul), so `q`/`k`/`v` point at the q|k|v sections
-    /// of the `FusedQkvNorm` output buffer. The norm is the `rms_norm_f32` body
-    /// (`minfer_rms_norm_scale`/`_apply`, common.cuh), the rope is
+    /// `q`/`k`/`v` point at the q|k|v sections of the `FusedQkvNorm` output
+    /// buffer, filled by the concat matmul (#200/#1135) or by three separate
+    /// matmuls for a mixed quant triple (#1109). The norm is the `rms_norm_f32`
+    /// body (`minfer_rms_norm_scale`/`_apply`, common.cuh), the rope is
     /// `minfer_rope_pair`, and the store addresses/conversions are the unfused
     /// `store_kv_f32`/`store_kv_f16` ones at `cells[0]`. The q section is roped
     /// in place; K/V stay unwritten. A packed Q8_0 cell has no arm here — the
-    /// builder keeps the unfused chain for a packed cache — so `Q8_0` is
+    /// mixed builder keeps the unfused chain and the concat builder keeps the
+    /// two-`rms_norm` + [`Self::attn_rope_store_q8_0`] chain — so `Q8_0` is
     /// refused loudly rather than addressed as f32/f16 rows.
     #[allow(clippy::too_many_arguments)]
     pub fn attn_norm_rope_store(
@@ -527,8 +533,9 @@ impl CudaState {
     ) {
         assert!(
             layout != KV_LAYOUT_Q8_0,
-            "cuda: the mixed-quant Qwen3 epilogue has no packed store (a Q8_0 block needs all 32 \
-             elements) — a packed engine keeps the unfused chain (#1109)"
+            "cuda: the Qwen3 norm/rope/store epilogue has no packed store (a Q8_0 block needs \
+             all 32 elements) — a packed engine keeps the unfused mixed chain or the \
+             two-norm + attn_rope_store_q8_0 concat chain (#1109/#1135)"
         );
         let stream = self.stream();
         unsafe {

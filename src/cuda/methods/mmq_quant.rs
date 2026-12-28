@@ -204,8 +204,9 @@ impl CudaState {
     /// matmul group's `mmq_quantize_transposed` hits the cache (same
     /// (src, nt, id) key, same buf_qa8_t/buf_sda_t pointers) and skips its
     /// own prepass launch. The cache-window rules are unchanged: any
-    /// non-MatMul node clears the entry (the producer's own execution is the
-    /// set point — the backend's clear runs before the node executes), and
+    /// node outside the backend's preserve set clears the entry (the producer's
+    /// own execution is the set point — the backend's clear runs before the
+    /// node executes), and
     /// `synchronize` clears it at split boundaries, so a stale plane can
     /// never be consumed. r52: `dead_write` marks mode-2 entries (the f32
     /// src was NOT written — see the mode-2 refusal guards in

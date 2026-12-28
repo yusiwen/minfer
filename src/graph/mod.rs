@@ -315,8 +315,8 @@ impl ComputeGraph {
     ///
     /// Mode-1 fusion only writes the f32 output, so it can tolerate the looser
     /// traversal; skip-write cannot. A direct non-MatMul consumer would read
-    /// the unwritten f32, and an intervening non-MatMul node would clear the
-    /// cache entry (and its `dead_write` refusal) before the MatMuls run.
+    /// the unwritten f32, and an intervening node outside the MatMul preserve
+    /// set would clear the cache entry (and its `dead_write` refusal) first.
     /// Since #1013 the K-quant mode-2 skip gate shares this same direct query
     /// (`fused_a_kquant_skip` in the CUDA backend) instead of the traversed
     /// `matmul_consumers` query used by mode 1.

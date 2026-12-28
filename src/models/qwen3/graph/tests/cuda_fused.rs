@@ -3,10 +3,12 @@
 //! `Op::FusedQkvNorm` (one concat matmul + the per-head Q/K RMSNorm + the
 //! no-bias rope/store epilogue) was Metal-only until #200. This gate is the
 //! CUDA arm of the property the Metal test
-//! (`fused_qkv_norm_matches_unfused_decode`) pins, and it runs it on **two
-//! engines**: the default f32 KV and a packed q8_0 one, loaded through
-//! `load_model_configured`'s explicit cache type — no `MINFER_CACHE_TYPE`
-//! mutation, no process global (#99, #153).
+//! (`fused_qkv_norm_matches_unfused_decode`) pins, and it runs it on **three
+//! engines**: f16 KV (the Qwen3-0.6B default on CUDA), f32 KV, and a packed
+//! q8_0 one, loaded through `load_model_configured`'s explicit cache type — no
+//! `MINFER_CACHE_TYPE` mutation, no process global (#99, #153). On f32/f16 KV
+//! the concat arm runs the #1135 `attn_norm_rope_store` epilogue; the packed
+//! q8_0 arm keeps the old two-`rms_norm` + `attn_rope_store_q8_0` chain.
 //!
 //! The comparison class is **bit equality**, which CUDA can demand where Metal
 //! cannot: the concat matmul (od_total rows in one launch) and the three separate
@@ -42,18 +44,20 @@ fn cached_q4km_path() -> Option<std::path::PathBuf> {
 /// - an `attn_q/k/v.weight` `MatMul` = 1 (decode MMVQ);
 /// - `QkNorm` = 1 (`rms_norm_f32`), `RoPE` = 1 (`rope_f32`);
 /// - `KvcacheStore` = 2 (one `store_kv_*` launch for K and one for V);
-/// - `FusedQkvNorm` = the caller-supplied per-class count. The concat arm is 4
-///   (concat matmul + two `rms_norm` + the epilogue) or 5 when its concat
-///   matmul takes the MMVQ path: the node clears the `MmqCache` its preceding
-///   `rms_norm` filled, so that matmul pays a standalone quantize; the f32
-///   kernel (A2000 tier) needs none. The mixed arm (#1109) is 4 (three separate
-///   matmuls + the one fused norm/rope/store epilogue) with default decode
-///   A-fuse, because the preserved cache makes the first matmul a hit.
+/// - `FusedQkvNorm` = the caller-supplied per-class count. With default decode
+///   A-fuse the mixed arm (#1109) is 4 (three separate matmuls + the fused
+///   norm/rope/store epilogue), and the f32/f16 KV concat arm (#1135) is 2
+///   (concat matmul + the same fused epilogue): both preserve the `MmqCache`
+///   plane their preceding `rms_norm` recorded. The packed q8_0 KV concat arm
+///   keeps the old chain: 4 (concat matmul + two `rms_norm` + packed epilogue)
+///   plus 1 when its matmul takes MMVQ (the node clears the cache, so the
+///   matmul pays a standalone quantize; the f32 kernel on A2000 needs none).
 ///
-/// With `MINFER_NO_DECODE_A_FUSE=1`, a node whose downstream MMVQ matmul misses
-/// the (empty) cache pays one standalone quantize; the caller adds that to both
-/// the unfused and mixed counts. The nsys census remains the authority on the
-/// absolute launch count.
+/// With `MINFER_NO_DECODE_A_FUSE=1`, the pre-norm records nothing, so each
+/// downstream MMVQ matmul pays one standalone quantize: the caller adds 1 per
+/// concat matmul (if MMVQ), and 1 per MMVQ matmul in the mixed/unfused chains
+/// (3 on GB10 for Q4_K_M, 1 on A2000 where q4_K uses the f32 kernel). The nsys
+/// census remains the authority on the absolute launch count.
 fn qkv_spine_launches(
     g: &crate::graph::ComputeGraph,
     concat_launches: usize,
@@ -104,12 +108,22 @@ fn kv_payload_bits(region: &[f32], n_written: usize, cell_words: usize) -> Vec<u
     region[..n].iter().map(|x| x.to_bits()).collect()
 }
 
-/// Fused vs `MINFER_NO_FUSE_QKV=1` on the device, f32 and q8_0 KV.
+/// Qwen3-0.6B Q8_0 (all 28 layers homogeneous concat) fused vs unfused decode,
+/// f16 / f32 / packed q8_0 KV.
+///
+/// #200 pinned greedy identity + bit equality already; #1135 extends the
+/// assertion to a longer greedy sequence and, for f16 and f32 KV, every layer's
+/// written K/V cell payloads, because the concat arm now runs the fused
+/// `attn_norm_rope_store` epilogue and preserves the `MmqCache` plane its
+/// pre-norm recorded. The packed q8_0 KV arm keeps the old concat chain (two
+/// `rms_norm` launches + `attn_rope_store_q8_0`) and is checked graph- and
+/// logits-wise here.
 ///
 /// `MINFER_NO_FUSE_QKV` is process-wide, so this gate assumes the serial CUDA
 /// suite (`scripts/cuda_test.sh`); the Metal twin makes the same assumption.
 #[test]
 fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
+    use crate::graph::kvformat::KvFormat;
     use crate::graph::ops::{FusedQkvNormWeights, NodeMeta, Op};
     use crate::graph::params::{CParams, GraphParams, GraphType};
     use crate::models::{Device, ModelDef};
@@ -123,16 +137,26 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
     let ids = tok.encode("The capital of France is");
     assert!(!ids.is_empty());
     let positions: Vec<usize> = (0..ids.len()).collect();
+    let nt = ids.len();
+    let n_decode = 4usize;
+    // A small arena keeps every layer's KV readback cheap; prefill (nt rows)
+    // plus the greedy decode rows must fit.
+    let n_ctx = 64usize;
+    assert!(nt + n_decode <= n_ctx);
+    let n_written = nt + n_decode;
 
-    for cache_type in [None, Some("q8_0")] {
-        let tag = cache_type.unwrap_or("default-f32");
+    let cfg = crate::config::get();
+    let no_decode_a_fuse = cfg.no_decode_a_fuse;
+
+    for cache_type in [Some("f16"), Some("f32"), Some("q8_0")] {
+        let tag = cache_type.unwrap();
         let model = crate::models::load_model_configured(
             &gguf,
             "",
             crate::graph::offload::OffloadRequest::Default,
             cache_type,
         )
-        .expect("load a #200 gate engine");
+        .expect("load a #200/#1135 gate engine");
         assert_eq!(
             model.device(),
             Device::Cuda,
@@ -143,17 +167,24 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
             .as_any()
             .downcast_ref::<Qwen3Model>()
             .expect("qwen3 model");
-        if cache_type == Some("q8_0") {
-            assert_eq!(
-                q3.kv_format,
-                crate::graph::kvformat::KvFormat::Q8_0,
-                "[{tag}] the engine must carry the format it was asked for"
-            );
-        }
-        let n_ctx = q3.hparams.max_seq_len as usize;
-        let nt = ids.len();
+        let expected_format = match tag {
+            "f16" => KvFormat::F16,
+            "f32" => KvFormat::F32,
+            "q8_0" => KvFormat::Q8_0,
+            other => panic!("unexpected cache type {other}"),
+        };
+        assert_eq!(
+            q3.kv_format, expected_format,
+            "[{tag}] the engine must carry the format it was asked for"
+        );
+        // The fused epilogue has f32/f16 store arms only; packed q8_0 KV keeps
+        // the pre-#1135 concat chain.
+        let fused_epilogue = q3.kv_format != KvFormat::Q8_0;
+        let n_layer = q3.layers.len();
+        let ne = q3.hparams.n_embd as usize;
+        let nkt = q3.hparams.n_kv_embd as usize;
 
-        // --- node presence (build only, no execute) ---
+        // --- node presence and launch model (build only, no execute) ---
         let cparams = CParams {
             n_ctx,
             flash_attn: false,
@@ -179,9 +210,9 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
                 .any(|n| matches!(n.op, Op::FusedQkvNorm { .. })),
             "[{tag}] decode graph with fuse_qkv=true must contain FusedQkvNorm on CUDA"
         );
-        // #1109: the homogeneous Q8_0 engine must stay on the concat class —
-        // no mixed-quant descriptor is built, and the mixed epilogue path is
-        // not entered (launch- and byte-identical to its #200 baseline).
+        // #1109/#1135: the homogeneous Q8_0 engine stays on the concat class —
+        // no mixed-quant descriptor is built — but on f32/f16 KV the concat arm
+        // now runs the fused norm/rope/store epilogue.
         let fused_nodes: Vec<_> = fg
             .nodes
             .iter()
@@ -189,7 +220,7 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
             .collect();
         assert_eq!(
             fused_nodes.len(),
-            q3.layers.len(),
+            n_layer,
             "[{tag}] every layer must fuse on the homogeneous Q8_0 path"
         );
         assert!(
@@ -201,6 +232,99 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
             "[{tag}] Qwen3 Q8_0 must stay homogeneous concat FusedQkvNorm (#1109 mixed \
              descriptor is CUDA mixed-quant only)"
         );
+        assert_eq!(
+            fg.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::QkNorm { .. }))
+                .count(),
+            0,
+            "[{tag}] the fused spine replaces both qk_norm launches"
+        );
+        assert_eq!(
+            fg.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::RoPE { .. }))
+                .count(),
+            0,
+            "[{tag}] the fused spine replaces both rope launches"
+        );
+        assert_eq!(
+            fg.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::KvcacheStore { .. }))
+                .count(),
+            0,
+            "[{tag}] the fused spine replaces both KV store launches"
+        );
+        assert_eq!(
+            fg.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::MatMul { .. }))
+                .count(),
+            4 * n_layer + 1,
+            "[{tag}] the QKV matmul is folded into FusedQkvNorm; the remaining matmuls \
+             are attn_o/gate/up/down + lm_head"
+        );
+        assert!(
+            fg.nodes.iter().any(|n| n.is_input() && n.name == "cells"),
+            "[{tag}] the fused spine must consume the shared `cells` input"
+        );
+        // The fused arms that preserve the pre-norm's MmqCache plane need the
+        // `cells` input declared before the pre-norm: an Input node between the
+        // producer rms_norm and FusedQkvNorm is a CPU/CUDA split boundary whose
+        // retire clears the cache. Pin it for the f32/f16 arm. The packed q8_0
+        // concat arm intentionally keeps its pre-#1135 lazy layout.
+        if fused_epilogue {
+            for n in &fused_nodes {
+                let norm_id = n.src[0];
+                assert!(
+                    matches!(fg.node(norm_id).op, Op::RmsNorm { .. }),
+                    "[{tag}] FusedQkvNorm {} producer is not an rms_norm",
+                    n.name
+                );
+                for id in (norm_id + 1)..n.id {
+                    assert!(
+                        !matches!(fg.node(id).op, Op::Input),
+                        "[{tag}] input '{}' sits between a concat FusedQkvNorm's pre-norm \
+                         and the node; that split boundary clears the MmqCache",
+                        fg.node(id).name
+                    );
+                }
+            }
+        }
+        // Q8_0 decode takes the Q8_0 MMVQ arm for id 1024; the concat arm is
+        // 2 launches (matmul + one epilogue) when the MmqCache plane is
+        // preserved, plus a standalone quantize only under MINFER_NO_DECODE_A_FUSE.
+        // The packed q8_0 KV concat arm keeps the old chain
+        // (quantize + matmul + 2 rms_norm + packed epilogue = 5).
+        let q80_mmvq = ne >= crate::cuda::CudaState::Q80_DECODE_MIN_ID
+            && ne % 32 == 0
+            && !cfg.no_q80_mmvq;
+        let a_fuse_extra = if no_decode_a_fuse && q80_mmvq { 1 } else { 0 };
+        let new_concat_launches = 2 + a_fuse_extra;
+        let old_concat_launches = 4 + usize::from(q80_mmvq);
+        let concat_launches = if fused_epilogue {
+            new_concat_launches
+        } else {
+            old_concat_launches
+        };
+        assert_eq!(
+            qkv_spine_launches(&fg, concat_launches, 0),
+            concat_launches * n_layer,
+            "[{tag}] QKV-spine launches = {n_layer} x {concat_launches} \
+             ({fused_epilogue} => fused epilogue)"
+        );
+        if fused_epilogue {
+            assert_eq!(
+                old_concat_launches - new_concat_launches,
+                2 + usize::from(q80_mmvq) - a_fuse_extra,
+                "[{tag}] the concat fusion must remove three launches per layer \
+                 (standalone quantize, two rms_norm -> one epilogue; no rms_norm remains), \
+                 or two when MINFER_NO_DECODE_A_FUSE=1 leaves the standalone quantize \
+                 (and when MINFER_NO_Q80_MMVQ=1 leaves the f32 kernel)"
+            );
+        }
+
         let ug = Qwen3Graph::build(
             q3,
             &GraphParams {
@@ -217,12 +341,59 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
                 .any(|n| matches!(n.op, Op::FusedQkvNorm { .. })),
             "[{tag}] decode graph with fuse_qkv=false must NOT contain FusedQkvNorm"
         );
+        assert_eq!(
+            ug.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::QkNorm { .. }))
+                .count(),
+            2 * n_layer,
+            "[{tag}] the unfused graph has two qk_norm nodes per layer"
+        );
+        assert_eq!(
+            ug.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::RoPE { .. }))
+                .count(),
+            2 * n_layer,
+            "[{tag}] the unfused graph has two rope nodes per layer"
+        );
+        assert_eq!(
+            ug.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::KvcacheStore { .. }))
+                .count(),
+            n_layer,
+            "[{tag}] the unfused graph has one KV store node per layer"
+        );
+        assert_eq!(
+            ug.nodes
+                .iter()
+                .filter(|n| matches!(n.op, Op::MatMul { .. }))
+                .count(),
+            7 * n_layer + 1,
+            "[{tag}] the unfused graph runs all seven matmuls per layer + lm_head"
+        );
+        // All three QKV matmuls take the Q8_0 MMVQ arm on Qwen3-0.6B; with
+        // decode A-fuse disabled, each pays one standalone quantize (3/layer).
+        let unfused_launches = 9 + if no_decode_a_fuse && q80_mmvq { 3 } else { 0 };
+        assert_eq!(
+            qkv_spine_launches(&ug, concat_launches, 0),
+            unfused_launches * n_layer,
+            "[{tag}] unfused spine = {unfused_launches} launches/layer"
+        );
 
         // --- numeric A/B: the default (fused) vs `fuse_qkv: false` ---
         let mut a = GraphCache::new();
         let pa = Qwen3Graph::forward_cached(q3, &ids, &positions, 1, n_ctx, &mut a);
-        let next = argmax(&pa);
-        let da = Qwen3Graph::forward_cached(q3, &[next], &[nt], 1, n_ctx, &mut a);
+        let mut a_logits = vec![pa];
+        let mut a_tokens = Vec::with_capacity(n_decode);
+        let mut next = argmax(a_logits.last().unwrap());
+        for step in 0..n_decode {
+            let l = Qwen3Graph::forward_cached(q3, &[next], &[nt + step], 1, n_ctx, &mut a);
+            a_tokens.push(next);
+            a_logits.push(l);
+            next = argmax(a_logits.last().unwrap());
+        }
         {
             let (g, _) = a.current().unwrap();
             assert!(
@@ -234,16 +405,25 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
         }
 
         let mut b = GraphCache::new();
-        let (pb, db) = crate::config::with_config(
+        let b_logits: Vec<Vec<f32>> = crate::config::with_config(
             crate::config::EngineConfig {
                 fuse_qkv: false,
                 ..Default::default()
             },
             || {
                 let pb = Qwen3Graph::forward_cached(q3, &ids, &positions, 1, n_ctx, &mut b);
-                let next = argmax(&pb);
-                let db = Qwen3Graph::forward_cached(q3, &[next], &[nt], 1, n_ctx, &mut b);
-                (pb, db)
+                let mut out = vec![pb];
+                for (step, tok) in a_tokens.iter().enumerate() {
+                    out.push(Qwen3Graph::forward_cached(
+                        q3,
+                        &[*tok],
+                        &[nt + step],
+                        1,
+                        n_ctx,
+                        &mut b,
+                    ));
+                }
+                out
             },
         );
         {
@@ -259,46 +439,80 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
         // prefill never fuses (nt>1): both graphs run the same nodes, so this
         // isolates the decode-only divergence the two arms below pin.
         assert_eq!(
-            pa, pb,
-            "[{tag}] prefill a/b must be bit-identical; the fused node is decode-only"
+            a_logits.len(),
+            b_logits.len(),
+            "[{tag}] prefill + {n_decode} decode logits"
         );
+        for (step, (la, lb)) in a_logits.iter().zip(&b_logits).enumerate() {
+            let what = if step == 0 {
+                "prefill".to_string()
+            } else {
+                format!("decode step {}", step - 1)
+            };
+            assert_eq!(argmax(la), argmax(lb), "[{tag}] {what}: greedy token differs");
+            assert_eq!(
+                la, lb,
+                "[{tag}] {what}: fused vs unfused logits must be bit-identical on CUDA"
+            );
+        }
 
-        // CUDA's concat matmul is bit-identical to the three separate ones: each
-        // output row's dot is computed by the same fixed thread mapping,
-        // independent of how many rows the launch has (unlike Metal, where the
-        // grouping moves the Q8_0 result by ~1e-3 — see the Metal twin's comment).
-        // Measured 0.0 on GB10; a non-zero value here means the matmul dispatch
-        // changed its per-row reduction, which is a numerics change worth
-        // stopping on.
-        assert_eq!(
-            argmax(&da),
-            argmax(&db),
-            "[{tag}] fused vs unfused decode must select the same next token"
+        // ── KV bytes: every layer's written K/V cell payloads, bitwise (f32/f16) ──
+        if fused_epilogue {
+            let cell_words = if q3.kv_format == KvFormat::F16 {
+                nkt / 2
+            } else {
+                nkt
+            };
+            let (_, alloc_a) = a.current().expect("fused cache current");
+            let (_, alloc_b) = b.current().expect("unfused cache current");
+            let mut any_nonzero = false;
+            for layer in 0..n_layer {
+                let (ka, va) = alloc_a.copy_kv_to_cpu(layer).expect("fused KV readback");
+                let (kb, vb) = alloc_b.copy_kv_to_cpu(layer).expect("unfused KV readback");
+                let ka = kv_payload_bits(&ka, n_written, cell_words);
+                let kb = kv_payload_bits(&kb, n_written, cell_words);
+                let va = kv_payload_bits(&va, n_written, cell_words);
+                let vb = kv_payload_bits(&vb, n_written, cell_words);
+                any_nonzero |= ka.iter().chain(va.iter()).any(|w| *w != 0);
+                assert_eq!(ka, kb, "[{tag}] layer {layer} K payload bits differ");
+                assert_eq!(va, vb, "[{tag}] layer {layer} V payload bits differ");
+            }
+            assert!(
+                any_nonzero,
+                "[{tag}] the compared KV payload is all zero; the comparison would be vacuous"
+            );
+        }
+        eprintln!(
+            "[#1135 {tag}] prefill + {n_decode} greedy decode steps: bit-identical logits{}; \
+             spine launches/layer: fused {concat_launches} vs unfused {unfused_launches} \
+             (all {n_layer} layers concat)",
+            if fused_epilogue {
+                " and all layers' K/V cell payloads"
+            } else {
+                " (packed q8_0 KV keeps the old concat chain)"
+            }
         );
-        assert_eq!(
-            da, db,
-            "[{tag}] fused vs unfused decode logits must be bit-identical on CUDA"
-        );
-        eprintln!("[#200 {tag}] prefill and decode logits are bit-identical");
     }
 }
 
-/// #1109: Qwen3-0.6B Q4_K_M mixed-quant decode QKV spine.
+/// #1109 + #1135: Qwen3-0.6B Q4_K_M decode QKV spine (mixed and concat).
 ///
 /// The mixed `Op::FusedQkvNorm` runs three separate matmuls into the q|k|v
 /// sections of the output buffer, then one fused per-head Q/K RMSNorm + no-bias
-/// RoPE + KV-store epilogue (`attn_norm_rope_store_f32`). This gate pins, on
-/// the device:
+/// RoPE + KV-store epilogue (`attn_norm_rope_store_f32`). #1135 folds the
+/// homogeneous concat class into that same epilogue for f32/f16 KV and preserves
+/// the `MmqCache` plane its pre-norm recorded; the packed q8_0 KV concat arm
+/// keeps its old two-`rms_norm` + packed-epilogue chain. This gate pins, on the
+/// device:
 /// - topology: the cached file follows llama.cpp's Q4_K_M recipe — 14 layers
-///   are mixed (q4_K q/k + q6_K v) and 14 are homogeneous q4_K (which already
-///   take the concat `FusedQkvNorm` path on master). Every layer builds one
-///   `FusedQkvNorm` of the right class (no `QkNorm` / `RoPE` / `KvcacheStore` /
-///   QKV `MatMul` nodes). Against `fuse_qkv: false`, QKV-spine launches fall by
-///   ≥100/token (GB10: 252 → 126, i.e. −126; A2000 tier: 252 → 112); the
-///   incremental #1109 saving against master — which already fuses the concat
-///   layers — is 5 launches × the 14 mixed layers = 70. A packed q8_0 KV graph
-///   keeps the concat fusion and falls back to the unfused chain for the mixed
-///   layers;
+///   are mixed (q4_K q/k + q6_K v) and 14 are homogeneous q4_K. Every layer
+///   builds one `FusedQkvNorm` of the right class (no `QkNorm` / `RoPE` /
+///   `KvcacheStore` / QKV `MatMul` nodes). Against `fuse_qkv: false`,
+///   QKV-spine launches fall by ≥100/token (GB10: 252 → 84, i.e. −168; A2000
+///   tier: 252 → 84). Against post-#1109 master (mixed 4 + concat 5 = 126 on
+///   GB10; 112 on A2000), #1135's concat fold is −3 launches × 14 = −42
+///   (A2000: −2 × 14 = −28). A packed q8_0 KV graph keeps the concat fusion
+///   and falls back to the unfused chain for the mixed layers;
 /// - numerics: fused vs `fuse_qkv: false` prefill and 8 greedy decode steps
 ///   produce bit-identical logits and argmax tokens, and every layer's written
 ///   K/V cell payloads are bit-identical, for both f16 (the Qwen3-0.6B default
@@ -483,30 +697,28 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
             n_layer,
             "[{tag}] every QKV layer must fuse, mixed or concat"
         );
-        // #1109: the mixed node's first matmul must hit the MmqCache plane the
-        // preceding `rms_norm` recorded. The shared `cells` input is I32, so it
-        // is CPU-assigned; if the builder created it lazily beside the node it
+        // #1109/#1135: every fused node's internal matmul consumes the MmqCache
+        // plane the preceding `rms_norm` recorded (mixed: its three matmuls;
+        // concat: its one). The shared `cells` input is I32, so it is
+        // CPU-assigned; if the builder created it lazily beside the node it
         // would land between the pre-norm and the fused node as a CPU/CUDA split
-        // boundary, where `retire` clears the cache — making the first mixed
-        // layer pay a standalone quantize the unfused chain does not. Pin the
-        // pre-declared order: no Input node between a mixed layer's pre-norm and
-        // its FusedQkvNorm.
+        // boundary, where `retire` clears the cache — making the first layer of
+        // that class pay a standalone quantize the unfused chain does not. Pin
+        // the pre-declared order: no Input node between any fused layer's
+        // pre-norm and its FusedQkvNorm.
         for n in &fg.nodes {
-            let (Op::FusedQkvNorm { layer }, NodeMeta::FusedQkvNorm(m)) = (&n.op, &n.meta) else {
+            let (Op::FusedQkvNorm { layer }, NodeMeta::FusedQkvNorm(_)) = (&n.op, &n.meta) else {
                 continue;
             };
-            if !matches!(&m.weights, FusedQkvNormWeights::Mixed { .. }) {
-                continue;
-            }
             let norm_id = n.src[0];
             assert!(
                 matches!(fg.node(norm_id).op, Op::RmsNorm { .. }),
-                "[{tag}] mixed FusedQkvNorm layer {layer} producer is not an rms_norm"
+                "[{tag}] FusedQkvNorm layer {layer} producer is not an rms_norm"
             );
             for id in (norm_id + 1)..n.id {
                 assert!(
                     !matches!(fg.node(id).op, Op::Input),
-                    "[{tag}] input '{}' sits between layer {layer}'s pre-norm and its mixed \
+                    "[{tag}] input '{}' sits between layer {layer}'s pre-norm and its \
                      FusedQkvNorm; that split boundary clears the MmqCache",
                     fg.node(id).name
                 );
@@ -537,12 +749,14 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
         // Per-class QKV launch counts under the current device tier / config.
         // The homogeneous layers are all Q4_K in this file; nt==1 Q4_K takes
         // MMVQ iff `ne >= q4k_decode_min_id()` (GB10: 256, A2000: 2048). The
-        // concat FusedQkvNorm clears the MmqCache its preceding rms_norm filled,
-        // so its concat matmul pays a standalone quantize on MMVQ; the f32
-        // kernel (A2000) needs none. A mixed node is 3 matmuls + 1 epilogue,
-        // with the first matmul hitting the preserved plane; with decode A-fuse
-        // disabled the empty cache costs one standalone quantize, in both the
-        // unfused chain and the mixed node.
+        // mixed layers carry q4_K q/k + q6_K v, so on GB10 all three matmuls
+        // take MMVQ; on A2000 only v does. #1135 folds the concat layers' tail
+        // into `attn_norm_rope_store` and preserves the MmqCache plane its
+        // pre-norm recorded: concat goes from 5 (4 + standalone quantize on
+        // MMVQ; A2000: 4) to 2 (`matmul + epilogue`). With decode A-fuse
+        // disabled the pre-norm records no plane, so each MMVQ matmul pays one
+        // standalone quantize: +1 for concat (when its matmul is MMVQ), +3 for
+        // mixed on GB10 / +1 on A2000, and the same +3/+1 on the unfused chain.
         for layer in &concat_layers {
             assert_eq!(
                 q3.layers[*layer].wq.as_ref().unwrap().ttype,
@@ -555,28 +769,36 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
             .unwrap_or(usize::MAX);
         let q4k_mmvq = ne >= q4k_min_id && ne % 32 == 0;
         let q6k_mmvq = nkt * ne >= 100_000 && nkt % 32 == 0 && !crate::config::get().no_kq_mmvq;
-        let a_fuse_extra = if crate::config::get().no_decode_a_fuse && (q4k_mmvq || q6k_mmvq) {
-            1
+        let no_decode_a_fuse = crate::config::get().no_decode_a_fuse;
+        let mixed_mmvq_matmuls = (if q4k_mmvq { 2 } else { 0 }) + usize::from(q6k_mmvq);
+        let a_fuse_extra_mixed = if no_decode_a_fuse {
+            mixed_mmvq_matmuls
         } else {
             0
         };
-        let concat_launches = 4 + if q4k_mmvq { 1 } else { 0 };
-        let mixed_launches = 4 + a_fuse_extra;
-        let unfused_layer_launches = 9 + a_fuse_extra;
-        let fused_expected =
-            mixed_launches * expected_mixed + concat_launches * (n_layer - expected_mixed);
+        // The packed q8_0 KV arm (and pre-#1135 master) keeps the old concat
+        // chain: 4 launches + one standalone quantize when the matmul is MMVQ.
+        let old_concat_launches = 4 + usize::from(q4k_mmvq);
+        // #1135 concat arm on f32/f16 KV: matmul + one fused epilogue; the cache
+        // hit removes the standalone quantize unless decode A-fuse is disabled.
+        let new_concat_launches = 2 + if no_decode_a_fuse && q4k_mmvq { 1 } else { 0 };
+        let mixed_launches = 4 + a_fuse_extra_mixed;
+        let unfused_layer_launches = 9 + a_fuse_extra_mixed;
+        let concat_count = n_layer - expected_mixed;
+        let fused_expected = mixed_launches * expected_mixed + new_concat_launches * concat_count;
         let unfused_expected = unfused_layer_launches * n_layer;
-        // Master already concat-fuses the homogeneous layers (same launch count
-        // before and after #1109), so its QKV spine is the unfused count on the
-        // mixed layers plus the fused concat count on the rest.
-        let master_expected =
-            unfused_layer_launches * expected_mixed + concat_launches * (n_layer - expected_mixed);
+        // Post-#1109 master (this branch's baseline): mixed layers already fused
+        // (3 matmuls + epilogue), concat layers still on the old chain.
+        let post_1109_expected = mixed_launches * expected_mixed + old_concat_launches * concat_count;
+        // Pre-#1109 master: mixed layers unfused, concat layers old.
+        let pre_1109_expected =
+            unfused_layer_launches * expected_mixed + old_concat_launches * concat_count;
         assert_eq!(
-            qkv_spine_launches(&fg, concat_launches, mixed_launches),
+            qkv_spine_launches(&fg, new_concat_launches, mixed_launches),
             fused_expected,
             "[{tag}] fused QKV launches = {expected_mixed} mixed x {mixed_launches} + {} \
-             concat x {concat_launches}",
-            n_layer - expected_mixed
+             concat x {new_concat_launches}",
+            concat_count
         );
 
         let ug = Qwen3Graph::build(
@@ -615,7 +837,7 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
             "[{tag}] the unfused graph runs all seven matmuls per layer + lm_head"
         );
         assert_eq!(
-            qkv_spine_launches(&ug, concat_launches, mixed_launches),
+            qkv_spine_launches(&ug, new_concat_launches, mixed_launches),
             unfused_expected,
             "[{tag}] the unfused spine is {unfused_layer_launches} launches per layer"
         );
@@ -625,19 +847,25 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
             "[{tag}] the fused spine removes at least 100 QKV launches/token vs \
              `MINFER_NO_FUSE_QKV=1`; got {saved}"
         );
-        // Master already concat-fuses the homogeneous layers, so the incremental
-        // #1109 launch saving against master is the mixed layers' 9 -> 4 only
-        // (the concat arm's launches are identical on master and candidate).
-        let incremental = master_expected - fused_expected;
+        // #1135 incremental saving against post-#1109 master: the concat
+        // layers' old chain (5 on GB10 / 4 on A2000) -> 2.
+        let incremental_1109 = post_1109_expected - fused_expected;
         assert_eq!(
-            incremental,
-            5 * expected_mixed,
-            "[{tag}] incremental saving vs master must be 5 launches per mixed layer"
+            incremental_1109,
+            (old_concat_launches - new_concat_launches) * concat_count,
+            "[{tag}] incremental #1135 saving vs post-#1109 master must be the concat \
+             layers' old-chain launches minus the 2-launch fused arm"
         );
         assert!(
-            incremental >= 60,
-            "[{tag}] the corrected #1109 bar is at least 60 fewer QKV launches/token vs \
-             master; got {incremental}"
+            incremental_1109 >= 28,
+            "[{tag}] #1135 removes at least 28 QKV launches/token vs post-#1109 master \
+             (GB10 42, A2000 28); got {incremental_1109}"
+        );
+        let incremental_pre_1109 = pre_1109_expected - fused_expected;
+        assert_eq!(
+            incremental_pre_1109,
+            5 * expected_mixed + (old_concat_launches - new_concat_launches) * concat_count,
+            "[{tag}] total saving vs pre-#1109 master = mixed 9->4 + concat old->new"
         );
         assert_eq!(
             ug.nodes.len() - fg.nodes.len(),
@@ -726,8 +954,8 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
             "[{tag}] packed fallback runs both qk_norm nodes on each mixed layer"
         );
         assert_eq!(
-            qkv_spine_launches(&pg, concat_launches, mixed_launches),
-            master_expected,
+            qkv_spine_launches(&pg, old_concat_launches, mixed_launches),
+            pre_1109_expected,
             "[{tag}] packed fallback: concat layers stay fused, mixed layers run unfused"
         );
 
@@ -872,15 +1100,12 @@ fn mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda() {
             "[{tag}] the compared KV payload is all zero; the comparison would be vacuous"
         );
         eprintln!(
-            "[#1109 {tag}] prefill+decode logits and all {n_layer} layers' K/V cell payloads \
-             are bit-identical; {expected_mixed} mixed + {} concat layers; qkv launches: \
-             candidate {} vs fuse_qkv=false {} (saved {}), vs master-est {} (incremental {})",
-            n_layer - expected_mixed,
-            qkv_spine_launches(&fg, concat_launches, mixed_launches),
-            qkv_spine_launches(&ug, concat_launches, mixed_launches),
-            saved,
-            master_expected,
-            incremental
+            "[#1109/#1135 {tag}] prefill+decode logits and all {n_layer} layers' K/V cell \
+             payloads are bit-identical; {expected_mixed} mixed + {concat_count} concat layers; \
+             qkv launches: candidate {} vs fuse_qkv=false {} (saved {saved}), vs post-#1109 \
+             master-est {post_1109_expected} (incremental {incremental_1109})",
+            qkv_spine_launches(&fg, new_concat_launches, mixed_launches),
+            qkv_spine_launches(&ug, new_concat_launches, mixed_launches),
         );
     }
 }

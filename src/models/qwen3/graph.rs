@@ -132,10 +132,17 @@ impl Qwen3Graph {
             // q6_K v) cannot share the concat matmul, so the fused node takes
             // the mixed descriptor: three separate matmuls into the q|k|v
             // sections of the same output buffer, then one epilogue kernel that
-            // folds the per-head Q/K norm, the no-bias rope and the K/V store
-            // (the homogeneous concat class above is untouched). This arm is
-            // CUDA-only, f32/f16 KV only and hd 128 only (all Qwen3 heads are
-            // 128); a packed cache or a Metal device keeps the unfused chain.
+            // folds the per-head Q/K norm, the no-bias rope and the K/V store.
+            // This arm is CUDA-only, f32/f16 KV only and hd 128 only (all
+            // Qwen3 heads are 128); a packed cache or a Metal device keeps the
+            // unfused chain.
+            //
+            // #1135: on CUDA the homogeneous concat class also folds its
+            // per-head Q/K norm + no-bias rope + K/V store into that same
+            // epilogue for f32/f16 KV, so both classes run the fused tail. The
+            // packed q8_0 KV cache keeps the concat class's packed epilogue
+            // (two rms_norm launches + `attn_rope_store_q8_0`), and Metal keeps
+            // its homogeneous concat path unchanged.
             let common_qkv_norm_ok = nt == 1
                 && layer_gpu
                 && params.cparams.fuse_qkv
@@ -152,17 +159,24 @@ impl Qwen3Graph {
                 && nkt == nk * hd
                 && Self::qkv_mixed_available(&l.wq, &l.wk, &l.wv, ne, nh * hd, nkt);
             let fuse_qkv_norm = concat_qkv_norm_ok || mixed_qkv_norm_ok;
-            // #1109: the mixed fused node needs the shared `cells` input. The
-            // builder creates it lazily on first use, and that Input node is
-            // CPU-assigned (I32) — if it were emitted next to the node it would
-            // cut a CPU/CUDA split boundary between `attn_norm` and QKV, where
-            // `retire` clears the MmqCache, making the first mixed layer pay a
-            // standalone activation quantize the unfused chain does not.
-            // Declaring it before the pre-norm keeps the producer→matmul window
-            // inside one CUDA split. Gated on the mixed arm, so the homogeneous
-            // concat path (and the Qwen3 Q8_0 control) keeps its exact node
-            // order and split layout.
-            if mixed_qkv_norm_ok {
+            // #1109/#1135: every fused node that keeps the preceding
+            // `attn_norm`'s MmqCache plane needs the shared `cells` input
+            // declared before its pre-norm. The builder creates `cells` lazily
+            // on first use, and that Input node is CPU-assigned (I32) — emitted
+            // next to the node it would cut a CPU/CUDA split boundary between
+            // `attn_norm` and QKV, where `retire` clears the MmqCache, making
+            // the first such layer pay a standalone activation quantize the
+            // unfused chain does not. Declaring it ahead of the pre-norm keeps
+            // the producer→matmul window inside one CUDA split.
+            //
+            // Gated on the fused-arm configurations so the pre-#1135 layouts
+            // stay exact for Metal (homogeneous concat) and for CUDA's packed
+            // q8_0 KV concat arm (which keeps the old clear-and-requantize
+            // stream).
+            let concat_fused_epilogue_ok = concat_qkv_norm_ok
+                && device == crate::models::Device::Cuda
+                && !b.kv_is_packed();
+            if mixed_qkv_norm_ok || concat_fused_epilogue_ok {
                 b.precreate_cells_input(nt);
             }
 
