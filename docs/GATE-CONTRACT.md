@@ -674,7 +674,12 @@ PR on every merge that moved a pinned source file (four times in #955). The `Rep
 `master`: for each pin whose commit is unreachable it finds the **reachable commit with the same tree** (the
 merged twin of the rewritten commit) and rewrites the pin to it, then commits and pushes as the Actions bot. A
 pin with no tree-twin is **left alone and reported** — the script exits 1, so the human decision stays with a
-human. The script has a `--selftest`.
+human. It scans the same chapter headers `check_doc_pins.py` judges and imports its pin grammar
+([#1140](https://github.com/yusiwen/minfer/issues/1140), [#1163](https://github.com/yusiwen/minfer/issues/1163)):
+the phrase is case-insensitive and a sentence wrapped across blockquote lines is one pin, so a pin the checker
+accepts cannot escape the bot; the hash is rewritten in place, keeping the sentence's capitalization and
+wrapping. Its `--selftest` covers canonical, lowercase, wrapped, against-commit and untwinnable pins, and runs
+in `check-docs`.
 
 The third locator class, after `path:NNN` and a relative link: a backticked commit hash. Neither
 checker sees one, so
