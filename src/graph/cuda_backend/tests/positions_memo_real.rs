@@ -20,7 +20,7 @@ use super::*;
 use crate::graph::kvformat::KvFormat;
 use crate::models::qwen3::graph::Qwen3Graph;
 use crate::models::qwen3::Qwen3Model;
-use crate::models::{Device, ModelDef};
+use crate::models::Device;
 
 /// Raw f32-word bits of the first `n_written` KV cells of one region. On the
 /// CUDA backend an f16 cell occupies `nkt / 2` f32 words; words past the
