@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `184ff34722b02474f4ae0121ffc4da87cebf86d9` (2026-12-28).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `2785244d772fbf2a11c0ce602b38961eaef766a8` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -383,7 +383,7 @@ rejoin the free list.
 | MMQ activation scratch | `[nt][id/32]` × 40 B padded int8 blocks (+ transposed variant for the raw kernels) | `CudaState` grow-on-demand scratch buffers (`buf_q8_prefill`, `buf_q8_decode`) |
 | MMQ precomputed planes | q6_K expanded-B / scale planes, q4_K f32 scale-pair planes (~3 GB total on 7B) | keyed by weight device pointer in `CudaState` maps |
 | KV regions | per layer, `[n_ctx][row_elems]` f32, f16 or packed q8_0 (auto-selected, §2.6) | the pool's persistent regions (`kv_pair(layer)`, doc 07) |
-| Positions | `[nt]` I32 — arriving as `f32::from_bits` bit patterns (doc 07), decoded *on device* to raw int32 by a tiny kernel | `pos_scratch`, memoized per execution window |
+| Positions | `[nt]` I32 — arriving as `f32::from_bits` bit patterns (doc 07), decoded *on device* to raw int32 by a tiny kernel | one `pos_scratch` per source input, reused by the per-input `pos_memo` for one execution window |
 | Host→device input fills | Rust `&[f32]` → pinned staging slot → `cudaMemcpyAsync` H2D | 8 × 2 MiB `cudaHostAlloc` ring (`staging`) |
 | Device→host readback | logits (and viz/trace node dumps) D2H through a pinned readback buffer | `readback` / `CaptureStaging` (128 MB ceiling) |
 
@@ -635,11 +635,11 @@ capture-window duty:
 
 <!-- source: src/graph/cuda_backend.rs -->
 ```rust
-{{#include ../../src/graph/cuda_backend.rs:2632:2641}}
+{{#include ../../src/graph/cuda_backend.rs:2671:2680}}
 ...
-{{#include ../../src/graph/cuda_backend.rs:2648:2651}}
+{{#include ../../src/graph/cuda_backend.rs:2687:2690}}
 ...
-{{#include ../../src/graph/cuda_backend.rs:2663:2677}}
+{{#include ../../src/graph/cuda_backend.rs:2702:2716}}
 ```
 
 A tour of the arms, in execution order per layer, tells you what actually
@@ -912,7 +912,7 @@ counter per key), and `capturing` (an open capture window, closed by
 `synchronize`):
 
 ```rust
-// src/graph/cuda_backend.rs:1044 (`graph_replay_step`) (abridged)
+// src/graph/cuda_backend.rs:1077 (`graph_replay_step`) (abridged)
 let key = (uid, range);
 if let Some(pos) = self.graph_execs
     .iter().position(|g| g.uid == uid && g.range == range)
@@ -976,11 +976,11 @@ Every line answers a "what could go wrong":
   stream and capture runs in `cudaStreamCaptureModeThreadLocal`, so another
   backend's stream work (the CPU-side fills of a mixed split boundary, another
   model slot's launches) cannot be recorded into this graph. `stream_guard`
-  survives as a `None`-returning shim (`cuda_backend.rs:1141`) so the historical
+  survives as a `None`-returning shim (`cuda_backend.rs:1180`) so the historical
   call sites read as the no-ops they now are.
 
 Closing the window happens in `synchronize` → `close_capture_or_sync`
-(`cuda_backend.rs:1145`): end capture, **instantiate**, launch once so the
+(`cuda_backend.rs:1184`): end capture, **instantiate**, launch once so the
 step still produces output, and cache the exec. If instantiate/launch fails, the
 recorded launches never executed —
 this step's outputs are undefined, and the code says so out loud (graphs
@@ -1000,7 +1000,7 @@ The pool mirrors Metal's (doc 14): a `Vec<CudaBuf>` plus a byte-length-matched
 free list. Two details are CUDA-specific:
 
 ```rust
-// src/graph/cuda_backend.rs:3263 (`alloc_buffer`) (alloc_buffer)
+// src/graph/cuda_backend.rs:3321 (`alloc_buffer`) (alloc_buffer)
 fn alloc_buffer(&mut self, size: usize) -> usize {
     let _sg = self.stream_guard(); // cudaMalloc syncs the device
     let bytes = size * 4;
@@ -1044,8 +1044,13 @@ replacing what would otherwise be a per-node full-stream sync.
 `synchronize` (called by the scheduler at split boundaries) closes the
 capture window if one is open — otherwise it plain-syncs — and also clears
 the two execution-window memos (the MMQ A-quantize cache and the positions
-i32 conversion), because at a boundary the pool reuses buffer ids for
-*different* data and a stale memo would alias old content onto a new node.
+i32 conversion): the boundary advances `exec_gen` and drops `pos_memo`
+entries, because at a boundary the pool reuses buffer ids for *different*
+data and a stale memo would alias old content onto a new node. The
+non-blocking `retire()` boundary does the same, and inside a window
+`write_host_window` drops the entry of the input it overwrites. A capture
+window clears the memo when it opens, so every input's conversion kernel is
+recorded in the graph.
 The sync itself is bounded and checked, per GPU_SAFETY:
 
 <!-- source: src/cuda/methods/events.rs -->
@@ -1170,15 +1175,24 @@ story of §3.2.1.
 - **Positions and ids cross the host boundary as bit patterns.** The
   allocator fills I32 inputs as `f32::from_bits` (doc 07); the GPU never
   converts them on the host — `positions_i32` runs a tiny device kernel
-  (`bits_to_i32`) once per execution window (memoized), and the embed
-  kernel reads token ids with `__float_as_int` (the 7e③ record warns that
-  `__float2int_rn` would read the denormal float and always yield 0).
+  (`bits_to_i32`) into a scratch **per source input** (so `positions` and
+  `attn_span` cannot clobber each other — the `4c52802` bug) and memoizes
+  it per execution window (#1142), so each input converts once per window;
+  the embed kernel reads token ids with `__float_as_int` (the 7e③ record
+  warns that `__float2int_rn` would read the denormal float and always
+  yield 0).
 - **Memo lifecycles are execution-window-bounded.** The MmqCache, the
   positions memo, and the capture staging all key on or clear at
-  `synchronize` — pool buffer ids are recycled across executions, so a memo
-  that leaked past a boundary would alias *different data* under the same
-  id. The `positions_i32` scratch growth even bumps `pool_gen`, because the
-  freed scratch pointer may be embedded in captured graphs.
+  `synchronize` (and the non-blocking `retire` clears both memos too) —
+  pool buffer ids are recycled across executions, so a memo that leaked
+  past a boundary would alias *different data* under the same id. The
+  positions memo is keyed by input buffer id and valid only for the
+  `(exec_gen, pool_gen)` it was recorded under: `exec_gen` advances at every
+  window boundary, `pool_gen` moves when the positions scratch (or prefill
+  staging plane) grows, a capture window clears the memo so the conversion
+  is recorded in the graph, and `write_host_window` drops the entry of a
+  buffer it overwrites. The `positions_i32` scratch growth bumps `pool_gen`
+  because the freed scratch pointer may be embedded in captured graphs.
 - **Device memory is not host memory.** On GB10, plain `memcpy` of a device
   pointer SIGSEGVs (GPU_SAFETY rule 3); every D2H goes through
   `copy_to_host`/pinned staging, and `read_host` returns `None` so no

@@ -395,8 +395,8 @@ pub fn alloc_persistent(&mut self, name, backend, size) -> BufRef;
 
 I32 inputs (token ids, positions, tail ids) are stored as `f32::from_bits` bit patterns — exact for
 `|v| < 2^24`, which covers every supported model's vocab and context. CPU and Metal read them back
-with `to_bits()`; CUDA converts the buffer to a real `i32` plane on device, memoized per execution
-window.
+with `to_bits()`; CUDA converts each buffer to a real `i32` plane on device (one scratch per source
+input, memoized per execution window).
 
 Cross-backend staging is deliberately **not** an overwrite of the node's canonical buffer.
 `copy_across` allocates a staging buffer on the consumer's backend (once per graph, then rewritten on
@@ -1109,9 +1109,10 @@ inside `execute_node` and return `Err` — never a silent CPU fallback.
 | `FusedFFN` | concat matmul + in-place offset swiglu (decode) |
 | any op with no kernel | `Err("cuda: op ... has no kernel ...")` |
 
-Two implementation details matter to the graph contract: the positions buffer is converted to a real
-`i32` plane on device and memoized per execution window (the causal bound is derived device-side, so
-no host scalar crosses — a precondition for capture), and the MMQ activation-quantize memo is
+Two implementation details matter to the graph contract: each positions input buffer is converted to
+a real `i32` plane on device (one scratch per input, memoized per execution window and cleared when a
+capture window opens so the conversion is recorded; the causal bound is derived device-side, so no
+host scalar crosses — a precondition for capture), and the MMQ activation-quantize memo is
 invalidated at every non-matmul node.
 
 ### 9.4 CUDA Graph capture/replay
