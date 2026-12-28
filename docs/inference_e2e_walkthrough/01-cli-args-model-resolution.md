@@ -9,7 +9,7 @@
 > `crates/minfer-cli/src/download/mod.rs` (`resolve`, `resolve_cached_name`, `download_hf`,
 > `download_ollama`, `list_local`).
 > **Sizes**: the line counts in this page are measured at `c252e24`.
-> Lines verified at `a16454a913c3d0b42399035f6731dbef348d051c` (2026-12-28).
+> Lines verified at `dd3e0c32ae912de8fe3a88555ddd94b4a5aa7c99` (2026-12-28).
 
 ## 1. Background — where this stage sits
 

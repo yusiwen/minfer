@@ -11,7 +11,7 @@
 > `sample_with_config` :1202); the decode loop moved to
 > `src/engine/generate.rs` (:322–394), with the seeded RNG at :167, the sampling
 > call at :206 and the stop gates at :215–234. `GenParams` defaults live in
-> `crates/minfer-cli/src/main.rs:93-143`. Lines verified at `a16454a913c3d0b42399035f6731dbef348d051c`
+> `crates/minfer-cli/src/main.rs:93-143`. Lines verified at `dd3e0c32ae912de8fe3a88555ddd94b4a5aa7c99`
 > (2026-12-28).
 
 ## 1. Background — where this stage sits
