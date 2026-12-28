@@ -173,9 +173,8 @@ impl Qwen3Graph {
             // stay exact for Metal (homogeneous concat) and for CUDA's packed
             // q8_0 KV concat arm (which keeps the old clear-and-requantize
             // stream).
-            let concat_fused_epilogue_ok = concat_qkv_norm_ok
-                && device == crate::models::Device::Cuda
-                && !b.kv_is_packed();
+            let concat_fused_epilogue_ok =
+                concat_qkv_norm_ok && device == crate::models::Device::Cuda && !b.kv_is_packed();
             if mixed_qkv_norm_ok || concat_fused_epilogue_ok {
                 b.precreate_cells_input(nt);
             }
