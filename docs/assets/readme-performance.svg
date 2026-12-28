@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 602" width="900" height="602" role="img" aria-label="minfer versus llama.cpp on Qwen2.5 and Qwen3 on NVIDIA GB10, throughput ratio (minfer divided by llama.cpp; 1.00x is parity). Prefill pp2048: Qwen2.5-0.5B Q4_K_M 1.129x, Qwen3-0.6B Q8_0 1.234x, Qwen3-0.6B Q4_K_M 1.324x, Qwen2.5-7B Q4_K_M 1.196x, Qwen2.5-7B Q5_K_M 1.103x, Qwen2.5-7B Q4_0 1.055x, Qwen2.5-7B Q8_0 1.092x, Qwen2.5-14B Q4_K_M 1.195x. Decode tg128: Qwen2.5-0.5B Q4_K_M 0.994x, Qwen3-0.6B Q8_0 0.990x, Qwen3-0.6B Q4_K_M 1.020x, Qwen2.5-7B Q4_K_M 1.118x, Qwen2.5-7B Q5_K_M 0.951x, Qwen2.5-7B Q4_0 1.031x, Qwen2.5-7B Q8_0 0.975x, Qwen2.5-14B Q4_K_M 1.047x. Absolute tok/s and resident weights plus planes are in the README table below.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 602" width="900" height="602" role="img" aria-label="minfer versus llama.cpp on Qwen2.5 and Qwen3 on NVIDIA GB10, throughput ratio (minfer divided by llama.cpp; 1.00x is parity). Prefill pp2048: Qwen2.5-0.5B Q4_K_M 1.129x, Qwen3-0.6B Q8_0 1.234x, Qwen3-0.6B Q4_K_M 1.324x, Qwen2.5-7B Q4_K_M 1.196x, Qwen2.5-7B Q5_K_M 1.094x, Qwen2.5-7B Q4_0 1.055x, Qwen2.5-7B Q8_0 1.092x, Qwen2.5-14B Q4_K_M 1.195x. Decode tg128: Qwen2.5-0.5B Q4_K_M 0.994x, Qwen3-0.6B Q8_0 0.990x, Qwen3-0.6B Q4_K_M 1.020x, Qwen2.5-7B Q4_K_M 1.118x, Qwen2.5-7B Q5_K_M 1.024x, Qwen2.5-7B Q4_0 1.031x, Qwen2.5-7B Q8_0 0.975x, Qwen2.5-14B Q4_K_M 1.047x. Absolute tok/s and resident weights plus planes are in the README table below.">
   <!-- Self-contained for README: GitHub strips inline SVG and CSS custom properties do not cross an <img> boundary, so the two colour modes are literal colours behind prefers-color-scheme (same convention as docs/assets/architecture.svg). -->
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -75,9 +75,9 @@
   <line class="stem-a" x1="296.6" y1="320" x2="428.4" y2="320"/>
   <circle class="dot-a" cx="428.4" cy="320" r="5.5"/>
   <text class="val-a" x="428.4" y="309" text-anchor="middle">1.196×</text>
-  <line class="stem-a" x1="296.6" y1="366" x2="365.9" y2="366"/>
-  <circle class="dot-a" cx="365.9" cy="366" r="5.5"/>
-  <text class="val-a" x="365.9" y="355" text-anchor="middle">1.103×</text>
+  <line class="stem-a" x1="296.6" y1="366" x2="359.9" y2="366"/>
+  <circle class="dot-a" cx="359.9" cy="366" r="5.5"/>
+  <text class="val-a" x="359.9" y="355" text-anchor="middle">1.094×</text>
   <line class="stem-a" x1="296.6" y1="412" x2="333.6" y2="412"/>
   <circle class="dot-a" cx="333.6" cy="412" r="5.5"/>
   <text class="val-a" x="333.6" y="401" text-anchor="middle">1.055×</text>
@@ -110,9 +110,9 @@
   <line class="stem-a" x1="787.3" y1="320" x2="850.0" y2="320"/>
   <circle class="dot-a" cx="850.0" cy="320" r="5.5"/>
   <text class="val-a" x="850.0" y="309" text-anchor="middle">1.118×</text>
-  <line class="stem-b" x1="787.3" y1="366" x2="761.3" y2="366"/>
-  <circle class="dot-b" cx="761.3" cy="366" r="5.5"/>
-  <text class="val-b" x="761.3" y="355" text-anchor="middle">0.951×</text>
+  <line class="stem-a" x1="787.3" y1="366" x2="800.0" y2="366"/>
+  <circle class="dot-a" cx="800.0" cy="366" r="5.5"/>
+  <text class="val-a" x="800.0" y="355" text-anchor="middle">1.024×</text>
   <line class="stem-a" x1="787.3" y1="412" x2="803.8" y2="412"/>
   <circle class="dot-a" cx="803.8" cy="412" r="5.5"/>
   <text class="val-a" x="803.8" y="401" text-anchor="middle">1.031×</text>
@@ -131,6 +131,6 @@
   <text class="row" x="28" y="462">Qwen2.5-7B Q8_0</text>
   <text class="row" x="28" y="508">Qwen2.5-14B Q4_K_M</text>
   <line class="rule" x1="28" y1="542" x2="872" y2="542"/>
-  <text class="foot" x="28" y="560">Source: records 216 (six rows) and 218 (Qwen3-0.6B rows) · same-window medians per row; absolute tok/s and resident weights+planes are in the README table.</text>
+  <text class="foot" x="28" y="560">Source: records 216 (five rows), 218 (Qwen3-0.6B rows) and 219 (Qwen2.5-7B Q5_K_M) · same-window medians per row; absolute tok/s and resident weights+planes are in the README table.</text>
   <text class="foot" x="28" y="577">Prefill pp2048 = 2,048-token prompt, no generation; decode tg128 = 128 generated tokens from an empty KV context; default env, 5 alternating rounds × 3 reps.</text>
 </svg>

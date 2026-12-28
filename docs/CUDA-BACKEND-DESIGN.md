@@ -648,6 +648,20 @@ first fused layer a standalone quantize the unfused chain does not pay.
   and `nt 2..8` at `id >= 2048` (`id % 32 == 0`; `MINFER_NO_Q50_MMVQ=1` reverts), reading the raw
   blocks with 2-byte-half loads and no optional plane; F32 weights use
   `f32_f32_matmul_vec`/`_scalar`.
+- **Q5_K decode kernel shape table (#1110)**: after the shape gate, q5_K picks between the v1
+  32-element sub-block kernel (`id/32` active lanes) and the v2 64-element pair kernel (`id/64`
+  lanes) with the pure predicate `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:249`):
+  `id % 256 != 0 || id <= Q5K_V1_MAX_ID`, where `Q5K_V1_MAX_ID` (`src/cuda/methods/dispatch.rs:208`)
+  is 8192. Both the `nt == 1` and `nt 2..8` q5_K wrappers call
+  `q5k_use_v2` (`src/cuda/methods/mmvq.rs:891`), which is `mmvq_v2(id) && !q5k_decode_uses_v1(id)`,
+  so single-token and multi-token keep the same kernel per shape. Measured on GB10, v1 is
+  1.07–1.17× faster per launch at the 7B `id = 3584` shapes and 1.16–1.34× at Qwen3-0.6B ids
+  1024–3072; the 7B homogeneous-layer `ffn_down` shape `(od=3584, id=18944)` is the 1.9 % exception
+  where v2 wins, so `id > 8192` keeps v2 ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)). q4_K/q6_K are unchanged
+  (q6_K's dense split-plane path still runs ahead of `mmvq_v2` (`src/cuda/methods/mmvq.rs:880`)),
+  and `MINFER_MMVQ_V1=1` still forces v1 where that gate applies. v1 and v2 share the q8 activations
+  and integer dp4a and differ only in lane mapping and float accumulation order (tolerance class,
+  not bitwise).
 - **f16 weights (#141)**: `f16_f32_matmul_vec` when `id % 8 == 0`, else `f16_f32_matmul_scalar` — for
   every `nt`, because f16 is not an MMQ *format* (MMQ streams quantized bytes) and the f16-wmma path
   is the `MINFER_MMQ=0` fallback for the quantized types, not an f16-weight kernel. The weight bytes
