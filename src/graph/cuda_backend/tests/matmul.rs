@@ -414,8 +414,10 @@ fn cuda_kquant_matmul_parity() {
 ///   - q4_K id 3584 (3584 % 256 == 0 → v2 family) and id 3904
 ///     (id % 256 != 0 → v1 family), both above the nt == 1 Q4_K floor
 ///     (the #1107 256 on GB10, the 8e 2048 elsewhere),
-///   - q5_K od·id 25.2M ≥ the #1107 100k floor so nt == 1 rides MMVQ too
-///     (v2: id 3072, v1: id 3104),
+///   - q5_K od·id 25.2M ≥ the #1107 100k floor so nt == 1 rides MMVQ too.
+///     #1110's shape table routes both to v1 (id 3072 ≤ Q5K_V1_MAX_ID,
+///     id 3104 is a partial tail); id 18944 covers the v2 family above the
+///     threshold (7B Q5_K_M ffn_down shape),
 ///   - q6_K od·id 4.19M ≥ the #1107 100k floor (padded 224B registration →
 ///     v2 family; raw 210B → v1 family),
 ///   - the legacy f32 kernels (q8_0 / q4_0 with id > 8192 so the 8c
@@ -468,8 +470,9 @@ fn cuda_multi_token_matmul_bitwise() {
         let cases: Vec<(&str, TensorType, usize, usize, bool)> = vec![
             ("q4k_v2", TensorType::Q4_K, 2048, 3584, false),
             ("q4k_v1", TensorType::Q4_K, 512, 3904, false),
-            ("q5k_v2", TensorType::Q5_K, 8192, 3072, false),
-            ("q5k_v1", TensorType::Q5_K, 8192, 3104, false),
+            ("q5k_v1_full", TensorType::Q5_K, 8192, 3072, false),
+            ("q5k_v1_tail", TensorType::Q5_K, 8192, 3104, false),
+            ("q5k_v2_big", TensorType::Q5_K, 3584, 18944, false),
             ("q6k_padded", TensorType::Q6_K, 2048, 2048, true),
             ("q6k_raw", TensorType::Q6_K, 2048, 2048, false),
             ("q8_0", TensorType::Q8_0, 512, 2048, false),

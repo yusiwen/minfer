@@ -273,7 +273,7 @@ pub(super) fn gen_q4k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     w
 }
 
-fn gen_q5k(od: usize, id: usize, seed: u64) -> Vec<u8> {
+pub(super) fn gen_q5k(od: usize, id: usize, seed: u64) -> Vec<u8> {
     let nbe = id.div_ceil(256);
     let mut w = Vec::new();
     for r in 0..od {
@@ -431,6 +431,7 @@ fn cuda_decode_mmvq_shape_gates() {
     assert_eq!(crate::cuda::CudaState::Q4K_R8_MIN_OD, 2048);
     assert_eq!(crate::cuda::CudaState::Q6K_BLOCK64_MAX_ID, 1024);
     assert_eq!(crate::cuda::CudaState::Q6K_BLOCK128_MAX_ID, 3072);
+    assert_eq!(crate::cuda::CudaState::Q5K_V1_MAX_ID, 8192);
 
     // ── Q8_0: nt == 1 id floor (256) ───────────────────────────────────
     {
