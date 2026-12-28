@@ -41,7 +41,10 @@
 #     candidate f32 greedy identical >= 40/40; `cuda_map_window_matches_the_span_
 #     over_the_same_rows` and `cuda_verify_attention_nt_invariance` stay bitwise;
 #   IDENTITY (bitwise) on unchanged models: Qwen3-0.6B Q4_K_M and Qwen2.5-7B
-#     Q4_K_M 134-token prompt x 20 greedy tokens.
+#     Q4_K_M on the identity-134 prompt x 20 greedy tokens (7B tokenizes it to
+#     155 tokens; the first pre-registration commit cbb219f expected 134, fixed
+#     in the amendment commit before closing the window; both arms' output
+#     hashes were identical).
 #
 # Run from the repository root:
 #   python3 scripts/bench_matrix.py preflight \
@@ -415,7 +418,7 @@ name = "gb10-7b-q4km-134x20"
 model = "qwen2.5-7b-q4_k_m"
 prompt = "tests/fixtures/bench/identity-134.txt"
 prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
-expected_prompt_tokens = 134
+expected_prompt_tokens = 155
 tokens = 20
 n_ctx = 4096
 seed = 42
