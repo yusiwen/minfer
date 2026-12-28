@@ -255,6 +255,14 @@ pub fn run(prog: &str, args: &[String]) -> i32 {
     if let Some(line) = model.offload_report() {
         eprintln!("minfer: {line}");
     }
+    // #1133: the load's optional-plane admission summary. It is the same
+    // snapshot `-o json` writes as every row's `optional_planes` field, so a
+    // low-memory load (planes skipped) is distinguishable without reading the
+    // per-load skip lines.
+    let optional_planes = optional_plane_json();
+    if let Some(report) = &optional_planes {
+        print_optional_plane_summary(report);
+    }
     let tokenizer = match minfer::tokenizer::Tokenizer::load(ctx) {
         Ok(t) => t,
         Err(e) => {
@@ -399,7 +407,15 @@ pub fn run(prog: &str, args: &[String]) -> i32 {
     match out_fmt {
         Format::Md => print_md(&model_name, total_bytes, n_params, backend, threads, &rows),
         Format::Csv => print_csv(&model_name, total_bytes, n_params, backend, threads, &rows),
-        Format::Json => print_json(&model_name, total_bytes, n_params, backend, threads, &rows),
+        Format::Json => print_json(
+            &model_name,
+            total_bytes,
+            n_params,
+            backend,
+            threads,
+            &rows,
+            optional_planes.as_ref(),
+        ),
     }
     0
 }
@@ -555,6 +571,7 @@ fn print_json(
     backend: &str,
     threads: usize,
     rows: &[BenchRow],
+    optional_planes: Option<&serde_json::Value>,
 ) {
     let r2 = |x: f64| (x * 100.0).round() / 100.0;
     let arr: Vec<serde_json::Value> = rows
@@ -570,6 +587,10 @@ fn print_json(
                 "ts_mean": r2(r.mean),
                 "ts_stddev": r2(r.stdev),
                 "samples_ts": r.samples.iter().map(|s| r2(*s)).collect::<Vec<f64>>(),
+                "optional_planes": match optional_planes {
+                    Some(v) => v.clone(),
+                    None => serde_json::Value::Null,
+                },
             })
         })
         .collect();
@@ -577,6 +598,105 @@ fn print_json(
         "{}",
         serde_json::to_string_pretty(&arr).unwrap_or_else(|_| "[]".to_string())
     );
+}
+
+/// #1133: the current CUDA load's optional-plane snapshot for `-o json` and
+/// the stderr summary, or `None` for a CPU/Metal run (the JSON field is then
+/// `null`). The report is produced by `minfer::cuda::optional_plane_report()`.
+#[cfg(feature = "cuda")]
+fn optional_plane_json() -> Option<serde_json::Value> {
+    let r = minfer::cuda::optional_plane_report()?;
+    let load = r.load.map(|l| {
+        serde_json::json!({
+            "free_start_bytes": l.free_start_bytes,
+            "total_bytes": l.total_bytes,
+            "raw_bytes": l.raw_bytes,
+            "reserve_bytes": l.reserve_bytes,
+            "cap_bytes": l.cap_bytes,
+            "used_bytes": l.used_bytes,
+        })
+    });
+    let admitted_families: serde_json::Map<String, serde_json::Value> = r
+        .admitted_families
+        .iter()
+        .map(|(family, count)| (family.to_string(), serde_json::json!(count)))
+        .collect();
+    let skipped_families: Vec<serde_json::Value> = r
+        .skipped_families
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "family": s.family,
+                "count": s.count,
+                "tensor": s.first_tensor,
+                "need_bytes": s.first_need_bytes,
+                "reason": s.reason,
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "admitted": r.admitted,
+        "skipped": r.skipped,
+        "admitted_families": admitted_families,
+        "skipped_families": skipped_families,
+        "load": load,
+    }))
+}
+
+#[cfg(not(feature = "cuda"))]
+fn optional_plane_json() -> Option<serde_json::Value> {
+    None
+}
+
+/// #1133: the stderr line that mirrors the JSON snapshot, so a log reader sees
+/// the admission summary without parsing fields.
+fn print_optional_plane_summary(report: &serde_json::Value) {
+    let admitted = report.get("admitted").and_then(|v| v.as_u64()).unwrap_or(0);
+    let skipped = report.get("skipped").and_then(|v| v.as_u64()).unwrap_or(0);
+    let families = report
+        .get("skipped_families")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| {
+                    Some(format!(
+                        "{} x{}",
+                        s.get("family")?.as_str()?,
+                        s.get("count")?.as_u64()?
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let skipped_part = if families.is_empty() {
+        format!("skipped {skipped}")
+    } else {
+        format!("skipped {skipped} ({families})")
+    };
+    if let Some(load) = report.get("load").and_then(|v| v.as_object()) {
+        let mib = |k: &str| {
+            load.get(k)
+                .and_then(|v| v.as_u64())
+                .map(|b| b / (1024 * 1024))
+                .unwrap_or(0)
+        };
+        eprintln!(
+            "optional planes: admitted {admitted}, {skipped_part}; load started with {} MiB \
+             free of {} MiB (raw {} MiB, reserve {} MiB, cap {} MiB, used {} MiB)",
+            mib("free_start_bytes"),
+            mib("total_bytes"),
+            mib("raw_bytes"),
+            mib("reserve_bytes"),
+            mib("cap_bytes"),
+            mib("used_bytes"),
+        );
+    } else {
+        eprintln!(
+            "optional planes: admitted {admitted}, {skipped_part}; no load plan (direct \
+             registrations)"
+        );
+    }
 }
 
 /// Backend label from the engine's own availability report (device presence +

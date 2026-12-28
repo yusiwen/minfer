@@ -819,6 +819,136 @@ pub(crate) struct OptionalPlanePlan {
     pub free_start_bytes: usize,
 }
 
+/// #1133: the load-time optional-plane plan as the bench diagnostics report it.
+/// Every value is bytes; `cap_bytes = free_start_bytes - raw_bytes - reserve_bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionalPlaneLoad {
+    pub free_start_bytes: usize,
+    pub total_bytes: usize,
+    pub raw_bytes: usize,
+    pub reserve_bytes: usize,
+    pub cap_bytes: usize,
+    pub used_bytes: usize,
+}
+
+/// #1133: one optional-plane family whose requests were skipped during the
+/// current model load. `count` is every skip in the family; the other fields
+/// describe the first one (the tensor the once-per-load log line names).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionalPlaneSkip {
+    pub family: &'static str,
+    pub count: usize,
+    pub first_tensor: String,
+    pub first_need_bytes: usize,
+    pub reason: String,
+}
+
+/// #1133: snapshot of the current load's optional-plane admission.
+///
+/// `load` is `None` when the loader never set a plan (a direct registration
+/// path, or a failed free-memory query); the tallies still count every plane
+/// request either way. [`optional_plane_report`] returns `None` when there is
+/// no CUDA state or the current load never touched the optional-plane path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionalPlaneReport {
+    pub load: Option<OptionalPlaneLoad>,
+    pub admitted: usize,
+    pub skipped: usize,
+    pub admitted_families: Vec<(&'static str, usize)>,
+    pub skipped_families: Vec<OptionalPlaneSkip>,
+}
+
+/// #1133: per-load optional-plane admission tally. Reset with the plan at the
+/// load boundary; kept beside `optional_plane_plan` so a bench row can report
+/// whether a run admitted the same planes as the previous window.
+#[derive(Debug, Default)]
+pub(crate) struct OptionalPlaneTally {
+    pub admitted: usize,
+    pub skipped: usize,
+    pub admitted_families: std::collections::BTreeMap<&'static str, usize>,
+    pub skipped_families: std::collections::BTreeMap<&'static str, OptionalPlaneSkip>,
+}
+
+impl OptionalPlaneTally {
+    /// Record one admitted optional-plane request for `kind`.
+    pub(crate) fn admit(&mut self, kind: &'static str) {
+        self.admitted += 1;
+        *self.admitted_families.entry(kind).or_insert(0) += 1;
+    }
+
+    /// Record one skipped optional-plane request; returns `true` on the first
+    /// skip in `kind` (the caller prints the once-per-family log line).
+    pub(crate) fn skip(
+        &mut self,
+        kind: &'static str,
+        name: &str,
+        extra_bytes: usize,
+        reason: &str,
+    ) -> bool {
+        self.skipped += 1;
+        if let Some(rec) = self.skipped_families.get_mut(kind) {
+            rec.count += 1;
+            return false;
+        }
+        self.skipped_families.insert(
+            kind,
+            OptionalPlaneSkip {
+                family: kind,
+                count: 1,
+                first_tensor: name.to_string(),
+                first_need_bytes: extra_bytes,
+                reason: reason.to_string(),
+            },
+        );
+        true
+    }
+
+    /// Snapshot the tally with the load plan (if any) in report form.
+    pub(crate) fn report(&self, plan: Option<OptionalPlanePlan>) -> OptionalPlaneReport {
+        OptionalPlaneReport {
+            load: plan.map(|p| OptionalPlaneLoad {
+                free_start_bytes: p.free_start_bytes,
+                total_bytes: p.total_bytes,
+                raw_bytes: p.raw_bytes,
+                reserve_bytes: p.reserve_bytes,
+                cap_bytes: p.cap_bytes,
+                used_bytes: p.used_bytes,
+            }),
+            admitted: self.admitted,
+            skipped: self.skipped,
+            admitted_families: self
+                .admitted_families
+                .iter()
+                .map(|(k, v)| (*k, *v))
+                .collect(),
+            skipped_families: self.skipped_families.values().cloned().collect(),
+        }
+    }
+}
+
+impl CudaState {
+    /// #1133: snapshot of the current load's optional-plane plan and tally.
+    pub fn optional_plane_report(&self) -> OptionalPlaneReport {
+        let plan = *self.optional_plane_plan.lock().unwrap();
+        let tally = self.optional_plane_tally.lock().unwrap();
+        tally.report(plan)
+    }
+}
+
+/// #1133: the current CUDA load's optional-plane report, or `None` when there
+/// is no CUDA state or the load never reached the optional-plane path (a
+/// CPU/Metal run with CUDA compiled in). `minfer bench -o json` writes this as
+/// the row's `optional_planes` field (or `null` when `None`).
+pub fn optional_plane_report() -> Option<OptionalPlaneReport> {
+    let state = CudaState::get()?;
+    let report = state.optional_plane_report();
+    if report.load.is_none() && report.admitted == 0 && report.skipped == 0 {
+        None
+    } else {
+        Some(report)
+    }
+}
+
 pub struct CudaState {
     stream: Mutex<CudaPtr>,
     /// The CUDA ordinal these context-scoped resources (stream, weights,
@@ -859,6 +989,9 @@ pub struct CudaState {
     /// #1038: optional-plane admission budget for the model currently loading;
     /// `None` when the loader did not set one (direct tests) or before a load.
     optional_plane_plan: Mutex<Option<OptionalPlanePlan>>,
+    /// #1133: what the current load's optional-plane requests admitted and
+    /// skipped; reset at the same load boundary as the plan.
+    optional_plane_tally: Mutex<OptionalPlaneTally>,
     /// [#758] every model-scoped device allocation, keyed by the pointer as
     /// `usize`. This is the ownership ledger: a released registration frees each
     /// allocation whose owner list becomes empty, unless a captured graph still
@@ -1210,6 +1343,12 @@ mod device_bind_tests;
 // ────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod q80_plane_lifecycle_tests;
+
+// ────────────────────────────────────────────────────────────────────
+// #1133: the optional-plane admission tally behind the bench report
+// ────────────────────────────────────────────────────────────────────
+#[cfg(test)]
+mod plane_report_tests;
 
 // ────────────────────────────────────────────────────────────────────
 // D3-8 probes: FusedQKV decode fusion (CUDA port of the Metal G4 path)
