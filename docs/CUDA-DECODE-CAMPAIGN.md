@@ -23,8 +23,11 @@
 > [record 214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md)),
 > [#851](https://github.com/yusiwen/minfer/issues/851) (closed — hd-64 f16/f32 four-cell decode
 > attention + shared combine, [record 221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md);
-> 0.5B depth-2048 decode 1.0606× baseline / 0.9609× llama). Attention and KV:
-> [#848](https://github.com/yusiwen/minfer/issues/848), [#849](https://github.com/yusiwen/minfer/issues/849).
+> 0.5B depth-2048 decode 1.0606× baseline / 0.9609× llama),
+> [#848](https://github.com/yusiwen/minfer/issues/848) (closed — hd-128 packed decode takes the
+> 4-warp hybrid body, [record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md);
+> depth-2048 decode 1.0948× baseline, q8_0/f16 ratio 0.9758× → 1.0666×, prefill unchanged).
+> Attention and KV: [#849](https://github.com/yusiwen/minfer/issues/849).
 > Cross-GPU: [#1069](https://github.com/yusiwen/minfer/issues/1069),
 > [#1070](https://github.com/yusiwen/minfer/issues/1070), [#1071](https://github.com/yusiwen/minfer/issues/1071).
 >
@@ -345,10 +348,13 @@ The model:
   record [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md) takes f16 attention
   21.06–21.18 → 14.37–14.40 µs/layer and the 0.5B Q4_K_M depth-2048 decode step 349.9 → 371.1 tok/s =
   1.0606× baseline / 0.9609× llama, with the empty-KV README row flat (1.0053×), f32 KV 1.0805× and
-  the packed q8_0 arm 1.0040× (shared-weight combine only). At hd 128, packed q8_0 decode runs a
-  1-warp body while f16 runs a 4-warp hybrid; #848 is the same-geometry question for packed KV, and
-  #848 becomes first-order only if q8_0 KV is chosen (#849). The 0.5B row now carries #851's
-  accumulation-order tolerance class alongside #1107/#1111.
+  the packed q8_0 arm 1.0040× (shared-weight combine only). At hd 128 **#848 landed the same
+  4-warp hybrid geometry for the packed q8_0 cell** (record
+  [222](./cuda_optimization_steps/222-hd128-packed-hybrid.md)): depth-2048 decode 218.57 → 239.28
+  tok/s = **1.0948× baseline**, q8_0/f16 throughput 0.9758× → **1.0666×**, attention kernel
+  44.5 → 30.6 µs/layer (the packed hybrid runs 27.5 µs vs f16's 39.4 µs); prefill is unchanged
+  (q8_0/f16 0.9515× → 0.9561×). #849 is now a policy decision with both decode columns measured.
+  The 0.5B row carries #851's accumulation-order tolerance class alongside #1107/#1111.
 - **Packed KV** is a format trade: 1.88× smaller than f16 and ~1.4 % faster decode at hd 64 (#112),
   with the prefill routes in records [107](./cuda_optimization_steps/107-c4-packed-q8-kv-cuda.md),
   [115](./cuda_optimization_steps/115-c4-packed-q8-kv-hd64-prefill.md),
@@ -528,7 +534,8 @@ not measurements and must be re-registered in each ticket before implementation.
 | Q5_K decode v1/v2 shape table — **LANDED in [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)** | [#1110](https://github.com/yusiwen/minfer/issues/1110) | 7B Q5_K_M was the remaining 7B gap; the probe's global-V1 run measured +8.4 % at id 3584, and the formal node trace measured 1.045–1.167× per launch at 7B id=3584 shapes and 1.169–1.301× at Qwen3-0.6B ids 1024–3072; the 7B homogeneous-layer `ffn_down` shape `(od=3584, id=18944)` stays v2 (1.9 % probe win, unchanged in the formal window) | 7B Q5_K_M tg128 candidate/baseline ≥ 1.05 and candidate/llama ≥ 1.00; Qwen3-0.6B Q5_K_M tg128 candidate/baseline ≥ 1.05; controls candidate/baseline ≥ 0.99 (7B/14B/0.5B Q4_K_M, Qwen3 Q6_K/Q8_0, 7B Q5_K_M pp2048, 14B Q5_K_M); tolerance class (not bitwise) — **MET: 7B 43.8 = 1.0896× / 1.0242× llama; Qwen3 Q5_K_M 1.1362×; 14B control 1.0345×; 10/10 bars** |
 | Q5_0 decode MMVQ / small-id path — **LANDED in [record 214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md)** | [#1111](https://github.com/yusiwen/minfer/issues/1111) | 0.5B's q5_0 tensors had no MMVQ; raw 22-B + r8 geometry; 0.5B now 0.992× llama, Q5_0 stream ~202 GB/s | 0.5B Q4_K_M ≥0.95×; Q5_0 kernel bandwidth ≥180 GB/s; tolerance package (MET) |
 | hd-64 f16/f32 decode attention — **LANDED in [record 221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md)** | [#851](https://github.com/yusiwen/minfer/issues/851) | 0.5B f16 KV ran 16 idle lanes; four cells per warp + shared-weight combine: f16 attention 21.06–21.18 → 14.37–14.40 µs/layer; depth-2048 step 349.9 → 371.1 tok/s = **1.0606× baseline / 0.9609× llama**; empty-KV row flat 1.0053×; f32 KV 1.0805×; q8_0 KV 1.0040×; 12/12 bars; tolerance class (max\|Δlogit\| 0.4898, greedy identical); verify/map-window bitwise | f16 attention ≤14.6 µs/layer; 0.5B depth-2048 step ≥1.02 baseline and ≥0.93 llama; controls ≥0.99 — **MET** |
-| Packed hd128 decode geometry / q8_0 KV policy | [#848](https://github.com/yusiwen/minfer/issues/848), [#849](https://github.com/yusiwen/minfer/issues/849) | only after short-context weights settle, or if q8_0 KV becomes default | same-geometry hd128 A/B; pre-registered KV policy. #851's window moved the 0.5B depth-2048 q8_0/f16 latency ratio 0.964× → 1.018×, so #849 starts with f16 ahead at hd 64 depth |
+| hd-128 packed decode hybrid geometry — **LANDED in [record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md)** | [#848](https://github.com/yusiwen/minfer/issues/848) | At hd 128 the packed q8_0 arm ran the 1-warp body against f16's 4-warp hybrid; the packed sibling keeps the same rpw >= 16 geometry (dp4a/wide/convert variants); packed hybrid 27.5 µs/layer vs f16 hybrid 39.4 µs; depth-2048 decode 218.57 → 239.28 tok/s = 1.0948× baseline; q8_0/f16 throughput 0.9758× → 1.0666×; prefill unchanged; kernel 44.5 → 30.6 µs/layer; tolerance class 0.506/greedy identical; 12/12 bars | depth-2048 q8_0 decode ≥1.02×; q8_0/f16 throughput ≥0.99×; kernel ≤41.0 µs/layer; controls ≥0.99 — **MET** |
+| q8_0 KV auto-selection policy | [#849](https://github.com/yusiwen/minfer/issues/849) | Both decode columns measured: hd 64 q8_0/f16 1.018× latency (f16 ahead, record 221) and hd 128 0.94× (q8_0 ahead, record 222); prefill 1.01–1.05× latency; Metal 1.20×/1.10× slower; regions 1.88× smaller | decide whether q8_0 stays opt-in (and write the decision + a test) or gets an auto arm with an ADR |
 | Cross-GPU decode/prefill parity | [#1069](https://github.com/yusiwen/minfer/issues/1069), [#1070](https://github.com/yusiwen/minfer/issues/1070), [#1071](https://github.com/yusiwen/minfer/issues/1071) | A2000/Turing are separate cards with different ceilings; GB10 conclusions do not transfer | per-card, separate fixtures |
 
 **Ordering and stacking.** #1107 is the common base for the small-model rows; #1111 landed the q5_0
@@ -537,10 +544,11 @@ Qwen3 mixed-QKV epilogue (record 216), #1135 the concat epilogue (record 217; pa
 bars missed), #1142 the positions/cells memo (record 218; partial — Q4_K_M bar passed, Q8_0
 passed at 0.23 points short) and #1110 the q5_K v1/v2 shape table ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md); 7B Q5_K_M
 1.024× llama, Qwen3 Q5_K_M 1.136× baseline, 14B control 1.035×), #851 the hd-64 f16/f32 attention body ([record 221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md);
-0.5B depth-2048 decode 1.061× baseline / 0.961× llama, empty-KV row flat). #1143's geometry microbench was measured negative
+0.5B depth-2048 decode 1.061× baseline / 0.961× llama, empty-KV row flat) and #848 the hd-128 packed hybrid ([record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md);
+depth-2048 decode 1.095× baseline, q8_0/f16 ratio 0.976× → 1.067×, prefill unchanged). #1143's geometry microbench was measured negative
 ([record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md); no code landed, existing path kept) and its
-remaining layout lever is #1151. What remains is #1151 (Q4_K dense split layout) and the
-open Q8_0 gap on #1135/#1142. Do not mix them in one PR: each
+remaining layout lever is #1151. What remains is #1151 (Q4_K dense split layout), the open Q8_0
+gap on #1135/#1142 and the #849 q8_0 policy decision. Do not mix them in one PR: each
 needs its own per-gate/per-shape A/B and tolerance package, and a combined probe cannot attribute
 which lever met which bar.
 
@@ -563,9 +571,9 @@ new layout: both registered 7B bars hold (43.8 tok/s = 1.0896× baseline / 1.024
 [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md), #1135 partial in
 [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md), #1142 partial in
 [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md), #1110 in [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md), #1143 measured negative in
-[220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md), #851 in [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md)): #1135 (Qwen3 Q8_0 remaining
+[220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md), #851 in [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md), #848 in [222](./cuda_optimization_steps/222-hd128-packed-hybrid.md)): #1135 (Qwen3 Q8_0 remaining
 gap after record 217), #1142 (remaining Q8_0 gap after record 218), #1151 (Q4_K decode dense split layout, follow-up to #1143),
-#1133 (optional-plane skip visibility); attention/KV #848, #849; cross-GPU #1069, #1070, #1071;
+#1133 (optional-plane skip visibility); attention/KV #849 (q8_0 policy); cross-GPU #1069, #1070, #1071;
 tokenizer-adjacent #1093/#1094/#1104 are not GPU decode. Historical closed tickets: #871 (prefill
 umbrella, closed), #977 (prefill rewrite, closed), #1022 (non-raw prefill, closed), #1031 (Q5_K W_dsc,
 closed), #1036/#1038/#1039/#1040 (cross-GPU blockers, closed), #1100 (decode remap, closed),

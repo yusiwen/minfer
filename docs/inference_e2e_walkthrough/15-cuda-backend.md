@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `d7959589d980090db7d6d8709ec78bd7b817bad0` (2026-12-28).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `ed313fc364f08e77b7f60b0a535c6bdbe1ee95ce` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -917,10 +917,12 @@ One thread per output dim; 32 reads of the partials slab; the §2.4 merge
 math verbatim. Since #851 each split's max and `expf` weight are computed
 once per head in shared memory instead of independently in every output
 thread; `S` and every output-dim sum keep the ascending-split order, so the
-combine output is bitwise-identical to the old per-thread form. (For f16-KV, hd==128 models at long context, a second
-4-warp body exists and *both* kernels launch with static grids, each
-self-gating on the device-side context length — the D3-4 record's answer to
-a dispatch that must stay replay-safe.)
+combine output is bitwise-identical to the old per-thread form. (At hd==128
+models at long context a second 4-warp body exists — for f16-KV since D3-4,
+and for the packed q8_0 cell since [#848](https://github.com/yusiwen/minfer/issues/848)/[record 222](../cuda_optimization_steps/222-hd128-packed-hybrid.md)
+— and *both* kernels launch with static grids, each self-gating on the
+device-side context length (`rpw >= 16`, nkv >= 1921): the D3-4 record's
+answer to a dispatch that must stay replay-safe.)
 
 Two design consequences to keep: the grid is **static** — no kernel reads
 `n_past` on the host to size the launch, so capturing this launch in a CUDA

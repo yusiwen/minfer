@@ -443,7 +443,7 @@ expression, same `cosf/sinf`. "Verbatim" is a hard requirement: the fused
 kernel had to be *bit-identical* to the seven-kernel chain it replaced (the
 header comment, `kv_store.cu:135-152`, lists each correspondence) —
 fusion is only free when the answer does not change. The A/B proof lives in
-the parity test `cuda_kv_f16_roundtrip_attn` (`cuda_backend/tests/kv.rs:1546`
+the parity test `cuda_kv_f16_roundtrip_attn` (`cuda_backend/tests/kv.rs:1702`
 exercises the f16 round trip end to end).
 
 **Section 2 — k: bias + RoPE + store into the cache** `attn_bias_rope_store_f32` (`kv_store.cu:153`).
@@ -582,7 +582,7 @@ read bandwidth", and the Rust `store_kv_f16` doc comment (`src/cuda/methods/kvst
 print — *the region stays f32-sized; the f16 view uses the first half of the bytes*:
 allocation does not shrink, the bytes written per store and read per attention call do
 (§4 does the arithmetic). The correctness story for the f16 round trip is test
-`cuda_kv_f16_roundtrip_attn` (`cuda_backend/tests/kv.rs:1546`).
+`cuda_kv_f16_roundtrip_attn` (`cuda_backend/tests/kv.rs:1702`).
 
 <figure class="book-figure">{{#include ../figures/47-f16-kv-view.svg}}</figure>
 
@@ -900,7 +900,7 @@ launch overhead" at a 14B decode (`cuda_backend.rs:`, the positions-memo comment
 launch, right in TECH-PRIMER's band. §3.2's fusion is the same arithmetic at
 graph level — the 7-launch QKV tail becomes 1 ("−310 launches/step" across a
 whole model, `docs/CUDA-TECH-PRIMER.md:283-287` (§6 "Element-wise and fused epilogue kernels")  — and the dispatch notes
-price even one wasted launch at "~1-2 us/layer" (`attention_decode.cu:1357`, the split-K dispatch note).
+price even one wasted launch at "~1-2 us/layer" (`attention_decode.cu:1636`, the split-K dispatch note).
 
 **f16 KV bytes per token per layer.** With `nkt = n_head_kv · hd`, each region
 stores `nkt` elements per position. Qwen2.5-0.5B: `nkt = 2·64 = 128` elements
@@ -916,7 +916,7 @@ per position *touched*, though the regions stay f32-sized in allocation
 (§3.3). The flip side is precision: K/V are rounded to f16 on store and every
 downstream kernel reads the rounded values — which is why the parity tests
 compare against the *f16-rounded* reference, not f32
-(`cuda_kv_f16_roundtrip_attn`, `cuda_backend/tests/kv.rs:1546`).
+(`cuda_kv_f16_roundtrip_attn`, `cuda_backend/tests/kv.rs:1702`).
 
 **Prefill attention: the tiling win in one number.** The legacy per-(token,
 head) kernel re-read the K history once per query token per head: at 7B @2K
