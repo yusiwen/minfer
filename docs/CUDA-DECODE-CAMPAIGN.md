@@ -599,9 +599,9 @@ Landed: #1110 (Q5_K decode v1/v2 shape table; [record 219](./cuda_optimization_s
   [204](./cuda_optimization_steps/204-qwen3-readme-performance.md) eight-row window,
   [205](./cuda_optimization_steps/205-decode-gate-probe.md) gate probe.
 - #1110 in [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md): the q5_K decode v1/v2 shape table; the formal GB10 window (fixture
-  `scripts/bench_cells/1110-gb10.toml`, pre-registered `1795926`, amended `72714f6`) and its nsys
+  `scripts/bench_cells/1110-gb10.toml`, pre-registered `77819d4`, amended `aec8a8a`) and its nsys
   v1/v2 launch split for 7B Q5_K_M, Qwen3-0.6B Q5_K_M and the 14B Q5_K_M control; the nsys custom
-  families were corrected after the window (`c526f68`/`d9303cb`).
+  families were corrected after the window (`9b55314`/`94b00ab`).
 - This page: issue [#1113](https://github.com/yusiwen/minfer/issues/1113); prefill counterpart:
   [`CUDA-PREFILL-GEMM-CAMPAIGN.md`](./CUDA-PREFILL-GEMM-CAMPAIGN.md); historical ledger:
   [`CUDA_OPTIMIZATION.md`](./CUDA_OPTIMIZATION.md); index:
@@ -626,8 +626,8 @@ Landed: #1110 (Q5_K decode v1/v2 shape table; [record 219](./cuda_optimization_s
   pairing, no correctness/tolerance/argmax/greedy gates. The probe worktree was temporary and removed;
   only the numbers in record 205 are durable.
 - **#1110 q5_K shape-table window ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md))**: pre-registered in
-  `scripts/bench_cells/1110-gb10.toml` (commit `1795926`; the 14B generalization control was added
-  by amendment `72714f6`): GB10 `dgxspark`, default env, f16 KV, `n_ctx=4096`, 3 reps × 5 strict
+  `scripts/bench_cells/1110-gb10.toml` (commit `77819d4`; the 14B generalization control was added
+  by amendment `aec8a8a`): GB10 `dgxspark`, default env, f16 KV, `n_ctx=4096`, 3 reps × 5 strict
   alternating rounds, medians; primary 7B Q5_K_M `tg128` candidate/baseline ≥ 1.05 and
   candidate/llama ≥ 1.00; secondary Qwen3-0.6B Q5_K_M `tg128` ≥ 1.05; controls ≥ 0.99 (7B/14B/0.5B
   Q4_K_M, Qwen3 Q6_K and Q8_0, 7B Q5_K_M `pp2048`, 14B Q5_K_M); node-trace nsys census of the v1/v2

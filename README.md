@@ -153,7 +153,7 @@ Qwen3-0.6B rows are re-measured in
 (candidate `1349b3c` / binary `7ba63973…`, adding #1142's per-input positions/cells i32 memo on top of
 #1135's concat epilogue). The Qwen2.5-7B Q5_K_M row is refreshed in
 [record 219](docs/cuda_optimization_steps/219-q5k-decode-shape-table.md)'s clean window
-(candidate `3df9f12` / binary `2dea89ed…`, adding #1110's Q5_K decode v1/v2 shape table on top of
+(candidate `8eb35cd` / binary `2dea89ed…`, adding #1110's Q5_K decode v1/v2 shape table on top of
 #1142; baseline `da779c4` / binary `d548ecb2…`). `Weights+planes`
 is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the

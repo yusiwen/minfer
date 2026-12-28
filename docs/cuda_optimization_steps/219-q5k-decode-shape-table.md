@@ -1,8 +1,8 @@
 # 219 · #1110 — Q5_K decode v1/v2 shape table (7B Q5_K_M crosses parity)
 
 > **Result**: Qwen2.5-7B Q5_K_M `tg128` **40.2 → 43.8 tok/s** = **1.0896×** the registered baseline and **1.0242×** same-window llama.cpp (42.8) — clearing the pre-registered **≥ 1.05× baseline** and **≥ 1.00× llama** bars, crossing parity. The 34-forward `nsys --cuda-graph-trace=node` decomposition puts the q5_K decode time at **19,522 → 17,196 µs/forward (1.135×)**; in the formal window the v1 kernel wins at every shape with `id <= 8192` (per launch **1.05–1.17×** on 7B, **1.17–1.30×** on Qwen3) and the 7B homogeneous-layer `ffn_down` (`id = 18944`) stays on v2 unchanged (1.001×). Qwen3-0.6B Q5_K_M `tg128` **297.0 → 337.5 tok/s = 1.1362× baseline** (secondary ≥ 1.05 PASS; 0.9697× llama). 14B Q5_K_M generalization control **20.3 → 21.0 = 1.0345×**; prefill control 0.9947×; controls 0.9998–1.0006×; identity identical. **10/10 bars pass**, `--strict-bars` exit 0. Correctness is an accumulation-order tolerance class: kernel-level v1-vs-v2 max|Δ| **1.3–2.1e-7** relative; 128-step real-model dumps show 7B Q5_K_M greedy identical (128/128 argmax, max|Δlogit| 0.5501) and Qwen3-0.6B Q5_K_M flipping a near-tie at position 160 (margins 0.0696 / 0.0139 against a 0.3245 local Δ; pre-divergence max|Δlogit| 0.5570). CUDA (Compute Unified Device Architecture) suite: 3 new gates, lib **723/0/23** (all targets **937/0/64**), A2000 **725/0/24** / **939/0/65**, sanitizer 0 errors, issue162 5/0 and 190/190 launch sites.
-> **Bar** (pre-registered 2026-12-28 in `scripts/bench_cells/1110-gb10.toml` at commit `1795926` and amended at `72714f6` to add the 14B Q5_K_M control, both before the formal candidate A/B; also on issue #1110): primary Qwen2.5-7B Q5_K_M `tg128` candidate/baseline **≥ 1.05** AND candidate/llama **≥ 1.00**; secondary Qwen3-0.6B Q5_K_M `tg128` candidate/baseline **≥ 1.05**; controls Qwen2.5-7B/14B/0.5B Q4_K_M, Qwen3 Q6_K, Qwen3 Q8_0, Qwen2.5-7B Q5_K_M `pp2048` and the Qwen2.5-14B Q5_K_M generalization control candidate/baseline **≥ 0.99**; greedy identity (134-token prompt × 20 tokens) on Qwen3 Q4_K_M/Q6_K/Q8_0 and Qwen2.5-7B Q4_K_M; nsys v1/v2 launch split (7B 4,284 v1 + 476 v2; Qwen3 3,808 v1 + 0 v2; 14B 5,712 v1 + 816 v2; totals unchanged) — **10/10 bars pass, 0 identity failures, 0 nsys expectation failures, 0 command/provenance failures**, `--strict-bars` exit 0.
-> **Commit**: candidate `3df9f12` (binary `2dea89ed…`); fixture `1795926` / `72714f6`. **Base**: post-#1142 master `da779c4` (binary `d548ecb2…`). **llama.cpp**: `ca3d5a3e1` (`ba18aeb9…`). **Date**: 2026-12-28. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver 580.196.07, Rust 1.100.1). **Issue**: [#1110](https://github.com/yusiwen/minfer/issues/1110).
+> **Bar** (pre-registered 2026-12-28 in `scripts/bench_cells/1110-gb10.toml` at commit `77819d4` and amended at `aec8a8a` to add the 14B Q5_K_M control, both before the formal candidate A/B; also on issue #1110): primary Qwen2.5-7B Q5_K_M `tg128` candidate/baseline **≥ 1.05** AND candidate/llama **≥ 1.00**; secondary Qwen3-0.6B Q5_K_M `tg128` candidate/baseline **≥ 1.05**; controls Qwen2.5-7B/14B/0.5B Q4_K_M, Qwen3 Q6_K, Qwen3 Q8_0, Qwen2.5-7B Q5_K_M `pp2048` and the Qwen2.5-14B Q5_K_M generalization control candidate/baseline **≥ 0.99**; greedy identity (134-token prompt × 20 tokens) on Qwen3 Q4_K_M/Q6_K/Q8_0 and Qwen2.5-7B Q4_K_M; nsys v1/v2 launch split (7B 4,284 v1 + 476 v2; Qwen3 3,808 v1 + 0 v2; 14B 5,712 v1 + 816 v2; totals unchanged) — **10/10 bars pass, 0 identity failures, 0 nsys expectation failures, 0 command/provenance failures**, `--strict-bars` exit 0.
+> **Commit**: candidate `8eb35cd` (binary `2dea89ed…`); fixture `77819d4` / `aec8a8a`. **Base**: post-#1142 master `da779c4` (binary `d548ecb2…`). **llama.cpp**: `ca3d5a3e1` (`ba18aeb9…`). **Date**: 2026-12-28. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver 580.196.07, Rust 1.100.1). **Issue**: [#1110](https://github.com/yusiwen/minfer/issues/1110).
 
 ## 1. Background — what 7B Q5_K_M actually runs
 
@@ -137,7 +137,7 @@ command's exit code.
 | A2000 smoke — Qwen3-0.6B Q5_K_M `tg128`, f16 KV, 5 alternating rounds | — | base 225.53 → **234.16 tok/s (+3.83 %)**, paired 5/0, zero plane skips |
 | docs gates | all green: `check_docs_links`, `check_doc_line_anchors`, `check_doc_pins`, `check_anchor_drift origin/master`, `check_doc_hashes`, `check_doc_includes`, `check_doc_counts`, `check_doc_code_copies`, `check_doc_citations`, `check_status --check`, `check_baselines --check`, `check_support_matrix`, `check_figures --strict`, `build_book.sh`, `check_book_links`, `check_book_coverage`, `bench_matrix.py --selftest` | — |
 
-A2000 candidate binary `75f887cb…` (nuc11 build of `3df9f12`), base `db041dee…` (`da779c4`). The A2000
+A2000 candidate binary `75f887cb…` (nuc11 build of `8eb35cd`), base `db041dee…` (`da779c4`). The A2000
 smoke's +3.83 % is consistent with the shape table (Qwen3 Q5_K_M's 112 q5_K launches/token now v1);
 it is a cross-GPU smoke, not a GB10 bar. On both boxes `cuda_q5k_decode_real_model_tolerance` used the
 cached `qwen3-0.6b-q5_k_m.gguf` and passed (GB10 max|Δlogit| 0.4095, A2000 0.3539; greedy 8/8 on both).
@@ -146,7 +146,7 @@ cached `qwen3-0.6b-q5_k_m.gguf` and passed (GB10 max|Δlogit| 0.4095, A2000 0.35
 ### 4.4 Tolerance calibration — 128-step logit / argmax / greedy
 
 Method: `tests/fixtures/bench/identity-134.txt`, greedy, `--repeat-penalty 1.0 --seed 42 -n 128`,
-f16 KV, `MINFER_GRAPH_DUMP`; baseline (`da779c4`, q5_K v2) vs candidate (`3df9f12`, q5_K shape
+f16 KV, `MINFER_GRAPH_DUMP`; baseline (`da779c4`, q5_K v2) vs candidate (`8eb35cd`, q5_K shape
 table). No model load in either run skipped an optional weight plane.
 
 | box | model | steps | prefill max\|Δ\| | max\|Δlogit\| (before first div.) | argmax agree | first div. (pos, margins, local Δ) | greedy text |
@@ -165,7 +165,7 @@ semantics (already the selected kernel at these ids).
 
 ## 5. Formal GB10 A/B and nsys
 
-Fixture: `scripts/bench_cells/1110-gb10.toml` (`1795926`, amended `72714f6` for the 14B control; the nsys family regexes were corrected after the window in `c526f68`/`d9303cb` — see below), 3 reps × 5 strict alternating rounds, f16 KV, `n_ctx = 4096`, default env; caches dropped before the run; every log has zero `optional weight plane … skipped` lines; `--strict-bars --nsys`.
+Fixture: `scripts/bench_cells/1110-gb10.toml` (`77819d4`, amended `aec8a8a` for the 14B control; the nsys family regexes were corrected after the window in `9b55314`/`94b00ab` — see below), 3 reps × 5 strict alternating rounds, f16 KV, `n_ctx = 4096`, default env; caches dropped before the run; every log has zero `optional weight plane … skipped` lines; `--strict-bars --nsys`.
 
 | cell | baseline | candidate | llama | candidate/baseline | candidate/llama | bar |
 |---|---:|---:|---:|---:|---:|---|
@@ -194,7 +194,7 @@ Fixture: `scripts/bench_cells/1110-gb10.toml` (`1795926`, amended `72714f6` for 
 
 The totals are unchanged; the candidate moves exactly the pre-registered launches: 7B 126 of 140 per token (the 14 `id = 18944` `ffn_down` launches stay v2), Qwen3 all 112, 14B 168 of 192 (the 24 `id = 13824` launches stay v2). The 14B control's shape table is `(1024,5120)×24` attn_k, `(7168,5120)×24` fused qkv, `(5120,5120)×72` attn_q+attn_output, `(27648,5120)×48` fused gate+up, `(5120,13824)×24` ffn_down; q6_K 49/token (1,666 in the window).
 
-**nsys expectation correction.** The first formal window's six nsys cases reported `q5k_v1`/`q5k_v2` as 0 and exited 1 although every launch total and every other family matched: the pre-registered custom regexes used `$`, which does not match nsys's signature-bearing kernel names, and the first fix `"…\b"` was a TOML basic string where `\b` is a backspace escape. Commit `c526f68` replaced `$` with `\b`, commit `d9303cb` made the two strings TOML literals (`'…\b'`); the raw CSVs from the first run already yielded the registered counts under the parsed config (verified case by case), and the nsys section was re-collected with `--only nsys` against the same binaries. The timing cells, identity cells, bars and candidate commit were not re-run or changed; the final summary reports **nsys_expected_failures = 0** and exit 0.
+**nsys expectation correction.** The first formal window's six nsys cases reported `q5k_v1`/`q5k_v2` as 0 and exited 1 although every launch total and every other family matched: the pre-registered custom regexes used `$`, which does not match nsys's signature-bearing kernel names, and the first fix `"…\b"` was a TOML basic string where `\b` is a backspace escape. Commit `9b55314` replaced `$` with `\b`, commit `94b00ab` made the two strings TOML literals (`'…\b'`); the raw CSVs from the first run already yielded the registered counts under the parsed config (verified case by case), and the nsys section was re-collected with `--only nsys` against the same binaries. The timing cells, identity cells, bars and candidate commit were not re-run or changed; the final summary reports **nsys_expected_failures = 0** and exit 0.
 
 ## 6. README Performance window and SVG
 
