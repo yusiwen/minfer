@@ -11,7 +11,9 @@
 > [#1109](https://github.com/yusiwen/minfer/issues/1109) (closed — Qwen3 mixed-quant QKV norm fusion),
 > [#1135](https://github.com/yusiwen/minfer/issues/1135) (open — Qwen3 Q8_0 homogeneous concat epilogue;
 > landed partial in [record 217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md), primary
-> ratio bars missed), [#1142](https://github.com/yusiwen/minfer/issues/1142) (positions/cells i32 memo),
+> ratio bars missed), [#1142](https://github.com/yusiwen/minfer/issues/1142) (open — positions/cells
+> i32 memo; landed partial in [record 218](./cuda_optimization_steps/218-positions-cells-i32-memo.md),
+> Q4_K_M bar passed, Q8_0 primary bar missed; docs drift #1141 fixed),
 > [#1143](https://github.com/yusiwen/minfer/issues/1143) (Q4_K `od=1024` geometry),
 > [#1110](https://github.com/yusiwen/minfer/issues/1110) (Q5_K / 7B Q5_K_M),
 > [#1111](https://github.com/yusiwen/minfer/issues/1111) (closed — Q5_0 / 0.5B,
@@ -22,13 +24,15 @@
 > [#1070](https://github.com/yusiwen/minfer/issues/1070), [#1071](https://github.com/yusiwen/minfer/issues/1071).
 >
 > **Measurement stamp**: the current README decode rows are record
-> [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) for the two Qwen3-0.6B rows
-> (2026-12-28, `dgxspark`, GB10 sm_121, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `a66d02e4…`,
-> #1135 concat epilogue after #1108/#1109) and record
+> [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) for the two Qwen3-0.6B rows
+> (2026-12-28, `dgxspark`, GB10 sm_121, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `7ba63973…`,
+> #1142 positions/cells i32 memo after #1135 concat epilogue/#1108/#1109) and record
 > [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) for the other six rows (2026-12-27,
 > binary `1bd1216c…`, the combined #1108 shape table + #1109 mixed-quant QKV epilogue window; #1108
 > baseline [record 215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md)). The previous README decode
-> rows are record [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) (2026-12-27, binary
+> rows are record [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) (2026-12-28,
+> binary `a66d02e4…`, #1135 concat epilogue), record
+> [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) (2026-12-27, binary
 > `43401a8e…`, after the #1111 Q5_0 MMVQ path), then
 > [209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md) (2026-12-24, binary `977384ef…`,
 > after the #1107 `nt == 1` shape gates landed), then
@@ -42,7 +46,7 @@
 
 ## 1. Where the gap is
 
-Use the README Performance table (record 216) as the current ledger: GB10, default CUDA path, f16 KV,
+Use the README Performance table (records 218 and 216) as the current ledger: GB10, default CUDA path, f16 KV,
 `n_ctx=4096`, `pp2048` prefill and `tg128` decode, 3 reps × 5 strict alternating rounds, same-window
 llama.cpp `ca3d5a3e1`. The table below is the **record-204 pre-gate snapshot** used for the gap
 analysis; the record-214 and record-209 updates follow it. Decode only:
@@ -364,6 +368,7 @@ changed a GB10 wall (or a kernel time the wall follows); falsified levers follow
 | #1108 small/medium-id MMVQ shape table | LANDED | Q4_K half-warp r8 at `id<=1024 && od>=2048`; Q6_K dpl 64/128-thread blocks; Qwen3 Q4_K_M 313.86 → 355.30 tok/s (**1.132× baseline, 0.962× llama**); Q8_0 unchanged; bitwise | [215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md) |
 | #1109 Qwen3 mixed-quant QKV epilogue | LANDED | 14 mixed layers 9 → 4 QKV-spine launches (196 → 126/token; full census 633 → 549); replaced group 106.26 → 41.54 µs/token; bit-identical; Qwen3 Q4_K_M README decode **0.844× → 0.987×** | [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) |
 | #1135 Qwen3 concat `FusedQkvNorm` epilogue + concat `MmqCache` | LANDED (primary bars missed) | concat layers 5 → 2 launches; Q8_0 563 → 479/token, Q4_K_M 549 → 507; Q8_0 0.965× → **0.972×**, Q4_K_M 0.987× → **0.990×**; bitwise; primary Q8_0 bars missed (1.0198× baseline / 0.9719× llama), Q4_K_M gain bar 1.0121× | [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) |
+| #1142 per-input positions/cells i32 conversion memo | LANDED (Q8_0 primary bar missed) | 84 → **4.00** conversions/token (exactly −80 launches/token): Q4_K_M 17,238 → **14,518** (507 → 427), Q8_0 16,286 → **13,566** (479 → 399), prefill 1,300 → 1,085; Q4_K_M tg128 **387.0 tok/s = 1.0233× baseline / 1.0201× llama** (bar ≥1.02 PASS, crosses parity); Q8_0 **296.8 = 1.0177× baseline / 0.9900× llama** (bar ≥1.02 MISS, separated); controls 1.0012×/1.0067× prefill, 0.5B 1.0227×, 7B 1.0041×, 14B 1.0027×; identity identical; bitwise logits + all 28 layers' KV | [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) |
 
 **Falsified or closed — do not spend the next session re-testing these without a new mechanism:**
 
@@ -455,7 +460,10 @@ launch census in record 216 §4.3 quantified it: **633 → 549 launches/token** 
 `MINFER_NO_FUSE_QKV=1`) and a −61.2 µs/token replaced-group kernel time. Record 217 then folded the
 remaining concat tail: Q4_K_M is **507/token** and Q8_0 **479/token**, and the replaced kernels saved
 ~30.8 / ~67.5 µs/token (matching the wall deltas); the 0.990×/0.972× rows are fixed-cost-bound, not
-launch-gap-bound.
+launch-gap-bound. Record 218 then memoized the positions/cells conversion: 84 → **4.00**
+launches/token, Q4_K_M 507 → **427** and Q8_0 479 → **399** launches/token, ~64–69 µs/token of
+`f32_bits_to_i32` kernel time removed; wall **+2.33 %** (Q4_K_M, 1.020× llama) and **+1.77 %**
+(Q8_0, 0.990× llama; 0.23 points short of its ≥1.02 bar).
 
 ## 5. What is left
 
@@ -467,8 +475,8 @@ not measurements and must be re-registered in each ticket before implementation.
 | Re-evaluate nt==1 MMVQ shape gates — **LANDED in [record 209](./cuda_optimization_steps/209-decode-mmvq-shape-gates.md)** | [#1107](https://github.com/yusiwen/minfer/issues/1107) | largest measured gain; additive; Qwen3 Q8_0 → 0.983× and 7B Q5_K_M → 0.969× in the probe; formal gains all pass, 3 ratio bars missed (window drift, recorded), Q4_K tier-aware | Qwen3 Q8_0 ≥0.95×, Qwen3 Q4_K_M ≥0.85×, 0.5B ≥0.90×, 7B Q5_K_M ≥0.95×; no 7B/14B regressions; tolerance/argmax/greedy package (formal: ratio misses recorded; Qwen3 Q8_0 margin gate classified as tolerance-class exception) |
 | Small/medium-id MMVQ geometry (row-per-warp / rows-per-block, shape table) — **LANDED in [record 215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md)** | [#1108](https://github.com/yusiwen/minfer/issues/1108) | removes the 16–112/256 active-lane wall that gates expose; Qwen3 Q4KM/Q8_0 and 0.5B residual | kernel ≥1.5× current small-id MMVQ; Qwen3 Q4_K_M ≥0.95×, Qwen3 Q8_0 ≥1.00×, 0.5B ≥0.95×; controls unchanged (formal: Q4_K_M 1.132×/0.962×, Q8_0 1.0014× unchanged; Q8_0 ≥1.00× deferred to #1135) |
 | Qwen3 mixed-quant QK-norm+RoPE+store epilogue — **LANDED in [record 216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)** | [#1109](https://github.com/yusiwen/minfer/issues/1109) | Qwen3 Q4_K_M's gap vs Qwen3 Q8_0; 14 mixed layers (not 28); corrected bar ≥60 fewer/token vs master / ≥100 vs no-fuse; bitwise-friendly | Qwen3 Q4_K_M ≥0.90× after #1107/#1108; launch count ≥60 fewer/token vs master; Q8_0/prefill/7B/14B ≥0.99 (formal: 0.9747× llama, 5/5 bars; −84/token vs master, −154 vs no-fuse) |
-| Qwen3 Q8_0 homogeneous `FusedQkvNorm` epilogue + concat `MmqCache` preserve — **LANDED (partial) in [record 217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)** | [#1135](https://github.com/yusiwen/minfer/issues/1135) | Qwen3 Q8_0 decode 0.965× (record 216); its small-id Q8_0 kernels are at ~95 % of the DRAM ceiling; the concat epilogue cut Q8_0 563 → 479 and Q4_K_M 549 → 507 launches/token (bitwise), moving the rows to **0.972× / 0.990×**; primary Q8_0 bars missed (1.0198× baseline, 0.9719× llama), Q4_K_M gain bar 1.0121× passed | primary bar remains: Qwen3 Q8_0 ≥1.00× llama; remaining gap is fixed work — D2 #1142 (84 positions/cells conversions/token), attention-output quantize, epilogue geometry; controls unchanged; bitwise |
-| Per-input positions/cells i32 conversion memo | [#1142](https://github.com/yusiwen/minfer/issues/1142) | `f32_bits_to_i32` is 84 launches/token (≈ 67 µs/token) on both Qwen3 rows; D3-7 once cut 14B 239.6 → 1.2 launches/step but shared one scratch, removed in `4c52802`; per-input scratch now makes a safe memo possible | 84 → ≤4 launches/token; 0.6B step +3–5 % estimated; bitwise; windowed/prefill/capture/replay tests; docs drift #1141 |
+| Qwen3 Q8_0 homogeneous `FusedQkvNorm` epilogue + concat `MmqCache` preserve — **LANDED (partial) in [record 217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)** | [#1135](https://github.com/yusiwen/minfer/issues/1135) | Qwen3 Q8_0 decode 0.965× (record 216); its small-id Q8_0 kernels are at ~95 % of the DRAM ceiling; the concat epilogue cut Q8_0 563 → 479 and Q4_K_M 549 → 507 launches/token (bitwise), moving the rows to **0.972× / 0.990×**; primary Q8_0 bars missed (1.0198× baseline, 0.9719× llama), Q4_K_M gain bar 1.0121× passed | primary bar remains: Qwen3 Q8_0 ≥1.00× llama; remaining gap is fixed work — after #1142: attention-output quantize (28/token), split-collapse, epilogue geometry; controls unchanged; bitwise |
+| Per-input positions/cells i32 conversion memo — **LANDED (partial) in [record 218](./cuda_optimization_steps/218-positions-cells-i32-memo.md)** | [#1142](https://github.com/yusiwen/minfer/issues/1142) | `f32_bits_to_i32` was 84 launches/token (≈ 67–72 µs/token) on both Qwen3 rows; D3-7 once cut 14B 239.6 → 1.2 launches/step but shared one scratch, removed in `4c52802`; per-input scratch made a safe memo possible | 84 → ≤4 launches/token; 0.6B step ≥1.02× baseline; bitwise; windowed/prefill/capture/replay tests; docs drift #1141 — **MET at 4.00/token and −80 launches/token; Q4_K_M 1.0233× PASS; Q8_0 1.0177× MISS; controls/identity pass** |
 | Q4_K `od=1024` / small-od geometry or layout | [#1143](https://github.com/yusiwen/minfer/issues/1143) | Q4_K `od=1024` group (k/o/mixed down, 56 launches) runs ~191 GB/s vs Q6_K ~235 GB/s; half-warp r8 has too few blocks at `od=1024` (64 < 48 SMs); microbench first | Q4_K group ≥220 GB/s; 0.6B Q4_K_M +2–6 % estimated; bitwise if order preserved, else tolerance class |
 | Q5_K: gate + q5_K per-shape/v2-vs-v1 or layout | [#1110](https://github.com/yusiwen/minfer/issues/1110) | 7B Q5_K_M is the remaining 7B gap; v1 +8.4 % at id 3584; q4_K v1 loses 6 % at large shapes | 7B Q5_K_M ≥1.00×; q4_K/Q6_K/Q8_0 controls unchanged; per-shape A/B |
 | Q5_0 decode MMVQ / small-id path — **LANDED in [record 214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md)** | [#1111](https://github.com/yusiwen/minfer/issues/1111) | 0.5B's q5_0 tensors had no MMVQ; raw 22-B + r8 geometry; 0.5B now 0.992× llama, Q5_0 stream ~202 GB/s | 0.5B Q4_K_M ≥0.95×; Q5_0 kernel bandwidth ≥180 GB/s; tolerance package (MET) |
@@ -478,18 +486,21 @@ not measurements and must be re-registered in each ticket before implementation.
 
 **Ordering and stacking.** #1107 is the common base for the small-model rows; #1111 landed the q5_0
 path (record 214), #1108 the general geometry lever for Q8_0/Q4_K/Q6_K (record 215), #1109 the
-Qwen3 mixed-QKV epilogue (record 216), and #1135 the concat epilogue (record 217; partial — primary
-bars missed). What remains is #1142 (positions/cells memo), #1143 (Q4_K `od=1024`), #1110 (the q5_K
-path) and #851 (the 0.5B attention piece). Do not mix them in one PR: each needs its own
-per-gate/per-shape A/B and tolerance package, and a combined probe cannot attribute which lever met
-which bar.
+Qwen3 mixed-QKV epilogue (record 216), #1135 the concat epilogue (record 217; partial — primary
+bars missed) and #1142 the positions/cells memo (record 218; partial — Q4_K_M bar passed, Q8_0
+passed at 0.23 points short). What remains is #1143 (Q4_K `od=1024`), #1110 (the q5_K path), #851
+(the 0.5B attention piece) and the open Q8_0 gap on #1135/#1142. Do not mix them in one PR: each
+needs its own per-gate/per-shape A/B and tolerance package, and a combined probe cannot attribute
+which lever met which bar.
 
 **What would change the plan.** A per-gate A/B that misses its bar on one shape (the historical 24M/4M
 crossover is real) narrows that gate rather than abandoning the family; a small-id geometry that
 cannot beat the f32 fallback on a shape keeps that shape's gate; a Qwen3 epilogue that measures
 ~1–2 % is worth landing only as a bitwise launch reduction, not as a ratio-target closer (record 217:
 #1135 cut 84 launches/token but moved Q8_0 only +1.98 %, because a captured CUDA Graph pays kernel
-time, not a per-launch host gap; the remaining 1.00× target needs fixed-work removal such as #1142);
+time, not a per-launch host gap; record 218 then showed #1142's 80 conversions/token are worth
+~60 µs/token = +1.77 % on Q8_0 and +2.33 % on Q4_K_M, again edge-of-magnitude for a 2 % bar, so the
+remaining 1.00× target needs the next fixed-work items);
 a 7B Q5_K_M selector that reaches ≥1.00× closes the q5_K kernel question without a new layout.
 
 ## 6. Tickets and records
@@ -498,8 +509,9 @@ a 7B Q5_K_M selector that reaches ≥1.00× closes the q5_K kernel question with
 [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md), #1108 in
 [215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md), #1109 in
 [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md), #1135 partial in
-[217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)): #1135 (Qwen3 Q8_0 remaining
-gap after record 217), #1142 (positions/cells i32 memo), #1143 (Q4_K `od=1024` geometry), #1110 (Q5_K),
+[217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md), #1142 partial in
+[218](./cuda_optimization_steps/218-positions-cells-i32-memo.md)): #1135 (Qwen3 Q8_0 remaining
+gap after record 217), #1142 (remaining Q8_0 gap after record 218), #1143 (Q4_K `od=1024` geometry), #1110 (Q5_K),
 #1133 (optional-plane skip visibility); attention/KV #848, #851, #849; cross-GPU #1069, #1070, #1071;
 tokenizer-adjacent #1093/#1094/#1104 are not GPU decode. Historical closed tickets: #871 (prefill
 umbrella, closed), #977 (prefill rewrite, closed), #1022 (non-raw prefill, closed), #1031 (Q5_K W_dsc,
@@ -537,8 +549,9 @@ record 209), #1108 (shape table, closed, record 215), #1109 (mixed-QKV epilogue,
 - Cross-GPU and memory: [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)
   (A2000/2080 Ti defaults + memory), [190](./cuda_optimization_steps/190-fused-rope-contraction-parity.md)
   (fused RoPE parity).
-- Current ledger: [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) (#1135 concat
-  epilogue + Qwen3 README rows); [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)
+- Current ledger: [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) (#1142
+  positions/cells memo + Qwen3 README rows); [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)
+  (#1135 concat epilogue); [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)
   (#1108 + #1109 README window, other six rows);
   [215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md) #1108 shape table;
   [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) #1111 Q5_0 decode MMVQ;

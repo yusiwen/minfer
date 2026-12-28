@@ -34,7 +34,7 @@
 - **Self-contained BPE tokenizer** — from GGUF metadata, no tiktoken; special-token templates match llama.cpp exactly
 - **CPU: AVX2 / NEON+SDOT** — all 8 quant dots SIMD'd on NEON+SDOT, 5 of 8 on AVX2 (Q4_0, Q8_0, Q4_K/Q5_K/Q6_K) + persistent thread pool
 - **GPU: Metal** — fused flash attention, simdgroup GEMM, precompiled `.metallib`, f16 KV cache
-- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,120 tok/s @7B q4_K_M prefill (pp2048) = 1.196× llama.cpp**, 53.7 tok/s decode (1.118×); Qwen2.5 and Qwen3 rows below (Qwen3-0.6B Q4_K_M decode 0.990×, Q8_0 0.972× after #1108/#1109/#1135); CUDA Graph capture, flash attention, memory/speed opt-out gates
+- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,120 tok/s @7B q4_K_M prefill (pp2048) = 1.196× llama.cpp**, 53.7 tok/s decode (1.118×); Qwen2.5 and Qwen3 rows below (Qwen3-0.6B Q4_K_M decode 1.020×, Q8_0 0.990× after #1108/#1109/#1135/#1142); CUDA Graph capture, flash attention, memory/speed opt-out gates
 - **Qwen2 / Qwen3 / Llama 3.x** — GQA, SwiGLU, RoPE, RMSNorm; Qwen3 decoupled head dim + per-head Q/K norm; Llama 3.x tied lm_head, no attention bias and its own stop set
 - **Model download** — Hugging Face Hub / Ollama, resumable
 - **Multi-turn conversation CLI** (`--cnv`) — incremental prefill, session persistence
@@ -149,14 +149,16 @@ strict alternating rounds. The six non-Qwen3 rows are
 [#1109](https://github.com/yusiwen/minfer/issues/1109) Qwen3 mixed-quant QKV epilogue and
 [#1111](https://github.com/yusiwen/minfer/issues/1111) Q5_0 decode MMVQ path). The two
 Qwen3-0.6B rows are re-measured in
-[record 217](docs/cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)'s clean window
-(candidate `184ff34` / binary `a66d02e4…`, adding #1135's concat epilogue). `Weights+planes`
+[record 218](docs/cuda_optimization_steps/218-positions-cells-i32-memo.md)'s clean window
+(candidate `2785244` / binary `7ba63973…`, adding #1142's per-input positions/cells i32 memo on top of
+#1135's concat epilogue). `Weights+planes`
 is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
 activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).
-Raw medians, ranges and commands: [record 217](docs/cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)
+Raw medians, ranges and commands: [record 218](docs/cuda_optimization_steps/218-positions-cells-i32-memo.md)
 (Qwen3-0.6B rows) and [record 216](docs/cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)
-(the other six rows); the #1108 baseline measurements are
+(the other six rows); the previous Qwen3 window is
+[record 217](docs/cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md); the #1108 baseline measurements are
 [record 215](docs/cuda_optimization_steps/215-small-id-mmvq-shape-table.md), and the prior eight-row windows are
 [record 214](docs/cuda_optimization_steps/214-q5-0-decode-mmvq.md) and
 [record 209](docs/cuda_optimization_steps/209-decode-mmvq-shape-gates.md), then
@@ -171,19 +173,21 @@ at token 85) exercise the [#1107](https://github.com/yusiwen/minfer/issues/1107)
 both are q8-activation tolerance classes: greedy output may differ from the f32 arm on near-ties; no
 bitwise claim. The 0.5B `q4_k_m` file is actually a Q5_0/Q8_0/Q6_K/Q4_K mixture (record 214 §1; only
 `ffn_down` is a K-quant), not a plain Q4_K file. The #1108 shape table, #1109 mixed-QKV epilogue and
-#1135 concat epilogue are bitwise by construction (their parity gates assert it) and add no new
-tolerance class. Formal bar
+#1135 concat epilogue and #1142 positions/cells memo are bitwise by construction (their parity
+gates assert it) and add no new tolerance class. Formal bar
 verdicts are in record 209 (three ratio misses and the 0.6B pp2048 formal miss with its
 non-reproducing recheck), record 214 (5/5 bars; primary 0.992× llama), record 216 (5/5 bars;
-primary 0.987× llama, formal A/B in §4.2) and record 217 (Qwen3-0.6B Q8_0 primary miss:
+primary 0.987× llama, formal A/B in §4.2), record 217 (Qwen3-0.6B Q8_0 primary miss:
 0.972× llama / 1.020× baseline; Q4_K_M gain bar 1.012× passed; controls and identity passed,
-formal A/B in §4.2).
+formal A/B in §4.2) and record 218 (Qwen3-0.6B Q4_K_M gain bar 1.023× passed and 1.020× llama;
+Q8_0 primary miss: 0.990× llama / 1.018× baseline; controls and identity passed, formal A/B
+in §5).
 
 | Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
 |-------|------------------|--------------|----------------|-----------------|----------------|
 | Qwen2.5-0.5B-Instruct Q4_K_M | 31,488 tok/s | 1.129× (llama 27,878) | 394.8 tok/s | 0.994× (llama 397.1) | 0.90 GiB |
-| Qwen3-0.6B Q8_0 | 28,387 tok/s | 1.223× (llama 23,202) | 293.7 tok/s | 0.972× (llama 302.2) | 1.86 GiB |
-| Qwen3-0.6B Q4_K_M | 29,611 tok/s | 1.317× (llama 22,483) | 380.3 tok/s | 0.990× (llama 384.0) | 1.00 GiB |
+| Qwen3-0.6B Q8_0 | 28,411 tok/s | 1.234× (llama 23,019) | 296.8 tok/s | 0.990× (llama 299.8) | 1.86 GiB |
+| Qwen3-0.6B Q4_K_M | 29,720 tok/s | 1.324× (llama 22,449) | 387.0 tok/s | 1.020× (llama 379.4) | 1.00 GiB |
 | Qwen2.5-7B-Instruct Q4_K_M | **4,120 tok/s** | **1.196×** (llama 3,445) | **53.7 tok/s** | **1.118×** (llama 48.1) | 8.91 GiB |
 | Qwen2.5-7B-Instruct Q5_K_M | 3,723 tok/s | 1.103× (llama 3,375) | 39.7 tok/s | 0.951× (llama 41.8) | 8.23 GiB |
 | Qwen2.5-7B-Instruct Q4_0 | 4,019 tok/s | 1.055× (llama 3,809) | 57.3 tok/s | 1.031× (llama 55.6) | 5.44 GiB |
@@ -194,10 +198,10 @@ formal A/B in §4.2).
 
 *Median throughput ÷ llama.cpp (`ca3d5a3e1`) in the same window per row; 1.00× = parity. Absolute tok/s and resident weights+planes are in the table above.*
 
-Prefill is ahead of llama.cpp on every row (**1.055–1.317×**). Decode is ahead on 7B Q4_K_M (**1.118×**), 7B Q4_0 (**1.031×**) and 14B Q4_K_M (**1.047×**); at parity on Qwen2.5-0.5B Q4_K_M (0.994×) and Qwen3-0.6B Q4_K_M (**0.990×**, up from 0.844× in record 214 after the #1108 shape table, #1109 mixed-quant QKV epilogue and #1135 concat epilogue); behind on Qwen3-0.6B Q8_0 (0.972×, up from 0.965×), 7B Q5_K_M (0.951×) and 7B Q8_0 (0.975×). The Qwen3-0.6B
+Prefill is ahead of llama.cpp on every row (**1.055–1.324×**). Decode is ahead on 7B Q4_K_M (**1.118×**), 7B Q4_0 (**1.031×**), 14B Q4_K_M (**1.047×**) and Qwen3-0.6B Q4_K_M (**1.020×**, up from 0.844× in record 214 after the #1108 shape table, #1109 mixed-quant QKV epilogue, #1135 concat epilogue and #1142 positions memo); at parity on Qwen2.5-0.5B Q4_K_M (0.994×); behind on Qwen3-0.6B Q8_0 (0.990×, up from 0.965×), 7B Q5_K_M (0.951×) and 7B Q8_0 (0.975×). The Qwen3-0.6B
 rows exercise Qwen3's per-head Q/K norm and decoupled head geometry; prefill is
-1.223× (Q8_0) / 1.317× (Q4_K_M) ahead while decode is 0.972× / 0.990×
-(Q8_0 behind, Q4_K_M near parity). The earlier
+1.234× (Q8_0) / 1.324× (Q4_K_M) ahead while decode is 0.990× / 1.020×
+(Q8_0 behind, Q4_K_M ahead). The earlier
 pp3314 protocol measured 7B Q4_K_M at ~3,581 tok/s / 1.080× (the
 8.1×-from-441-tok/s r-series campaign, [CUDA_OPTIMIZATION.md](docs/CUDA_OPTIMIZATION.md) §1.1);
 long-context decode from that campaign (7B @1.6K 1.052×, 14B @3.3K 0.950×) is in
@@ -218,7 +222,9 @@ QKV-spine launches/layer, full decode census 633 → 549 launches/token, bit-ide
 chain; since #1135 the homogeneous concat arm folds the same tail into that epilogue for f32/f16 KV
 and preserves the pre-norm `MmqCache` plane (concat layers 5 → 2 launches; Qwen3-0.6B decode census
 Q8_0 563 → 479, Q4_K_M 549 → 507 launches/token), while its packed q8_0 KV arm keeps the
-two-norm + packed-store chain. `MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
+two-norm + packed-store chain; #1142 memoizes each I32 input's f32-bits→int32 conversion per
+execution window (per-input scratch; 84 → 4 launches/token; Qwen3-0.6B decode census Q8_0 479 → 399
+and Q4_K_M 507 → 427 launches/token), bitwise. `MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
 `MINFER_NO_Q50_MMVQ=1` / `MINFER_NO_Q80_MMVQ=1` revert the legacy-quant decode
 paths. The optional weight
 planes are pre-expansion/scale copies with a raw fallback and a budget gate —

@@ -95,9 +95,9 @@ pub struct CudaBackend {
     pool: Vec<CudaBuf>,                       // id -> { ptr, bytes }
     free: Vec<usize>,                         // byte-length-matched free list
     pool_gen: u64,                            // bumped on every pool allocation
-    pos_scratch: *mut c_void,                 // device i32 positions plane
-    pos_scratch_bytes: usize,
-    pos_memo: Option<(usize, u64)>,           // one-execution-window conversion memo
+    pos_scratch: HashMap<usize, (*mut c_void, usize)>, // one i32 plane per source input
+    pos_memo: HashMap<usize, (u64, u64)>,     // per-input memo: (exec_gen, pool_gen)
+    exec_gen: u64,                            // execution-window generation for pos_memo
     graph_execs: Vec<CapturedGraph>,          // instantiated graphs
     graph_runs: HashMap<(u64, (usize, usize)), u32>, // warmup counters
     capturing: Option<(u64, (usize, usize))>, // open capture window (on `stream`)
@@ -530,7 +530,7 @@ State groups:
 |---|---|---|
 | Device + KV policy | `state`, `kv_f16` | fixed at construction |
 | Pool | `pool`, `free`, `pool_gen` | grows on demand; `free_buffer` only recycles; `alloc_fresh` bypasses the list for split staging; `pool_gen` bumps on every allocation |
-| Positions | `pos_scratch`, `pos_scratch_bytes`, `pos_memo` | grown on demand; the scratch pointer is embedded in captured execs, so growth bumps `pool_gen` to force re-capture |
+| Positions | `pos_scratch`, `pos_memo`, `exec_gen` | one scratch per source input, grown on demand; `pos_memo` reuses each input's conversion while its `(exec_gen, pool_gen)` matches; growth bumps `pool_gen` to force re-capture |
 | Capture | `graph_execs`, `graph_runs`, `capturing`, `graphs_mode`, `prefill_capture` (all on the instance's own stream) | see §4.8 |
 | Trace | `cap` | pinned async D2H staging, see §4.7 |
 
@@ -556,7 +556,7 @@ Pool rules worth restating because they carry correctness weight:
 | `execute_node(node, in_bufs, out_buf, kv_pair)` | wraps `execute_node_inner`; on `Err` with an open capture window it calls `abort_capture` first (§4.8) |
 | `read_host(id)` | **`None`** — a staged D2H cannot return a borrowed `&[f32]` from `&self`; the allocator's `copy_to_cpu` arm calls `copy_to_host` instead |
 | `write_host(id, data)` | size-checked H2D; small inputs go through the pinned async ring (§4.7) |
-| `synchronize()` | clears the MMQ cache + positions memo, then `close_capture_or_sync()` |
+| `synchronize()` | clears the MMQ cache, bumps `exec_gen` and drops the positions memo, then `close_capture_or_sync()`; the non-blocking `retire()` does the same |
 | `graph_replay(uid, range, nt_hint)` | §4.8 state machine |
 
 ### 4.3 Eligibility
@@ -937,10 +937,21 @@ and [ADR-0006](adr/0006-kv-format-is-a-per-engine-gate.md), and the Metal detail
   sync at the split boundary. Node outputs above the ceiling fall back to the per-node synchronous
   copy.
 
-**Caches.** The MMQ A-quantize memo (consecutive-window rule above), the positions→i32 memo (keyed by
-`(input buffer id, pool_gen)`, cleared in `synchronize`), and the optional persistent f16 weight
-cache (`w16_cache`, enabled when quantized matmul weights ≥ 2 GiB and MMQ is off) are all
-execution-window caches with explicit invalidation points rather than long-lived state.
+**Caches.** The MMQ A-quantize memo (consecutive-window rule above), the per-input positions→i32
+conversion memo (#1142), and the optional persistent f16 weight cache (`w16_cache`, enabled when
+quantized matmul weights ≥ 2 GiB and MMQ is off) are all execution-window caches with explicit
+invalidation points rather than long-lived state.
+
+The positions→i32 memo keys on the input buffer id and reuses that input's converted scratch pointer
+while the conversion still belongs to the current `(exec_gen, pool_gen)`: one scratch per source
+input, so `positions` and `attn_span` never clobber each other (the `4c52802` bug; the D3-7 memo's
+single shared scratch is why it was removed), and each input converts once per execution window
+instead of once per consumer. Invalidation: `exec_gen` advances and the memo clears in `synchronize()`
+and `retire()` (the same window boundary that clears the MMQ cache), `write_host_window` drops the
+entry of the input it overwrites, a capture window clears the memo so the conversion kernel is
+always recorded (a memo hit is not captured; replay re-executes the recorded conversion against the
+input's fresh contents), and a `pool_gen` bump — positions-scratch growth, prefill staging-plane
+growth, or a pool allocation — invalidates hits.
 
 ### 4.8 CUDA Graph capture and replay
 
@@ -971,7 +982,9 @@ The state machine:
 
 Replay correctness rests on stable addresses: pool ids never move memory, `copy_across` rewrites the
 same staging buffers each step, and the positions scratch pointer is embedded in captured execs — so
-growing it bumps `pool_gen` and forces re-capture.
+growing it bumps `pool_gen` and forces re-capture. The capture window opens with the positions memo
+cleared, so each input's conversion kernel is recorded in the graph; replay re-executes it against
+the input's fresh contents.
 
 Two interactions are part of the contract:
 

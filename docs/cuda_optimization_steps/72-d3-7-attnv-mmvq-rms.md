@@ -3,6 +3,12 @@
 > **Result**: **2b** — the Q6_K decode dispatch gate `od*id >= 24M` lowered to `>= 4M`, taking 14B attn_v (od 1024 × id 5120 = 5.24M, 11/48 layers) off the padded-f32 kernel: 33.16 → 24.32 µs (**−26.7%**, ~177 GB/s), ×11 layers ≈ 97 µs/step; attn_v and attn_o share an MmqCache hit, so the standalone quantize count is unchanged. **2c** — rms wide-block 32→128 threads (9.43 → 5.66 µs, −40%, −0.35 ms/step) + a positions_i32 per-execution-window memo (239.6 → **1.2** launches/step, −0.28 ms/step), both bitwise. Combined wall clock (SEP): 14B @3254 21.57 → **21.95 (+1.76%)**, tg128 +1.80%; 7B +1.04%/+1.07%; distance to parity −10.8% → **−9.7%**.
 > **Commit**: `1088bc8` (2b, `src/cuda.rs` only, +11−1) + `b3b6077` (2c, `cuda_kernels.cu` + `graph/cuda_backend.rs`). **Date**: 2026-09-08.
 
+> **Later history**: the 2c memo was removed in `4c52802` (2026-09-19), when `positions_i32`
+> moved to one scratch per source input (the single shared scratch could clobber `positions` vs
+> `attn_span`); #1142 re-landed a per-input memo keyed by `(input buffer id, (exec_gen, pool_gen))`.
+> The positions-memo excerpt (Excerpt D) below is the D3-7 implementation, not the current tree;
+> the live lifecycle is documented in `docs/CUDA-BACKEND-DESIGN.md` §4.7.
+
 ## 1. Background — where things stood
 
 The D3-6 session left this closing window two legacies. The first is negative: the attention residual was judged to be exposed latency and every bytes-side lever ruled dead (doc 71) — the largest single item on the Stage-2 list (0.63 ms) moved from "winning-able" to "bookkeeping". The second is deferred: 2b (attn_v-q6K → MMVQ routing) went untouched last session for lack of time, but its mechanism estimate had long been sitting in D3-1's census — attn_v runs the padded-f32 kernel at only **134.8 GB/s**, while its q6_K MMVQ siblings (ffn_up/down, attn_q/k/o) hold the 200–225 GB/s class; D3-1 estimated +0.28 ms/step.
@@ -161,10 +167,10 @@ pub fn rms_norm_quant_on_gpu(&self, x, w, y, d, n, eps) {
 }
 ```
 
-**Excerpt D · the positions_i32 memo (current tree `src/graph/cuda_backend.rs`)** — key `(id, pool_gen)`, one conversion per execution window:
+**Excerpt D · the D3-7 positions_i32 memo (`src/graph/cuda_backend.rs`, D3-7-era; see the later-history note)** — key `(id, pool_gen)`, one conversion per execution window:
 
 ```rust
-// src/graph/cuda_backend.rs (current tree)
+// src/graph/cuda_backend.rs (D3-7-era tree)
 fn positions_i32(&mut self, id: usize) -> Result<*mut std::ffi::c_void, String> {
     // D3-7 2c: one conversion per execution window per input buffer.
     // Capture mode: the first consumer's launch is recorded at capture
@@ -185,7 +191,7 @@ fn positions_i32(&mut self, id: usize) -> Result<*mut std::ffi::c_void, String> 
 }
 ```
 
-Capture safety is a key design clause, with semantics for both modes: during CUDA Graph capture only the **first** consuming node's conversion launch gets recorded into the graph — memo hits never emit, and replay re-executes that one conversion each step; in non-capture mode `synchronize()` clears the memo at the execution boundary (`pos_memo = None`, right next to r49's MmqCache clearing point), guaranteeing the boundary of "one execution window". Sharing the clearing point also means the MmqCache and the pos memo always invalidate in lockstep — the half-state "cache alive, conversion not run" cannot occur.
+At D3-7, capture safety was a key design clause, with semantics for both modes: during CUDA Graph capture only the **first** consuming node's conversion launch was recorded into the graph — memo hits never emitted, and replay re-executed that one conversion each step; in non-capture mode `synchronize()` cleared the memo at the execution boundary (`pos_memo = None`, right next to r49's MmqCache clearing point), guaranteeing the boundary of "one execution window". Sharing the clearing point also meant the MmqCache and the pos memo invalidated in lockstep — the half-state "cache alive, conversion not run" could not occur.
 
 **Excerpt D2 · the kernel the memo eliminated, in full (current tree `src/cuda_kernels.cu`)** — `f32_bits_to_i32` is 8 lines in total; the 0.276 ms/step buys its emission and scheduling × 240:
 
