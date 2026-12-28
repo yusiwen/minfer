@@ -138,9 +138,14 @@ def selftest() -> int:
         git(root, "add", ".")
         git(root, "commit", "-q", "-m", "one")
         branch_hash = git(root, "rev-parse", "--short", "HEAD").stdout.strip()
+        branch_commit = git(root, "rev-parse", "HEAD").stdout.strip()
         tree = git(root, "rev-parse", "HEAD^{tree}").stdout.strip()
         # A second commit with the SAME tree is the merged twin of the rewritten branch commit.
-        merged = git(root, "commit-tree", tree, "-m", "one").stdout.strip()
+        # Its message differs so the two commits can never coincide (a same-second commit-tree
+        # with the same message, tree and author/committer would hash identically and leave the
+        # "branch" commit reachable, silently emptying this selftest — CI hit that race).
+        merged = git(root, "commit-tree", tree, "-m", "merged twin").stdout.strip()
+        assert merged != branch_commit, "the tree-twin must be a distinct commit"
         git(root, "reset", "-q", "--hard", merged)
         # Every pin form check_doc_pins accepts, carrying the unreachable branch hash.
         forms = {
