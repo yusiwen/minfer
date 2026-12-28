@@ -9760,7 +9760,7 @@ unchanged cases, each a real two-commit repository). Re-measured on
 `#299`'s range (`--head eef052b 252932a`) it named **73** anchors — the 69
 [PR #343](https://github.com/yusiwen/minfer/pull/343) fixed and **4 it missed**
 (`docs/ARCHITECTURE-ROADMAP.md:98` and `:452`, `docs/SOURCE-LAYOUT-PLAN.md:56`,
-`docs/inference_e2e_walkthrough/03-model-dispatch-weights.md:705`, each verified by
+`docs/inference_e2e_walkthrough/03-model-dispatch-weights.md:708`, each verified by
 content) — and over `#329`'s (`--head 3bc896c 3bc896c^`) the 7, with both ranges
 green at their re-pointed heads; the third live case, `Cargo.toml:38-43` × 2 in
 `docs/METAL-OBJC2-MIGRATION-PLAN.md` (`--head 506b26c 387fe91` → `(now 47-52)`), is

@@ -28,8 +28,9 @@
 > landed/falsified levers and open fronts are in [CUDA-DECODE-CAMPAIGN.md](./CUDA-DECODE-CAMPAIGN.md),
 > with the direction-only probe in record [205](./cuda_optimization_steps/205-decode-gate-probe.md).
 > Open tickets: #1135 and #1142 (Qwen3 Q8_0 remaining gap after records 217/218; #1141 docs drift
-> fixed in record 218), #1151 (Q4_K decode dense split layout, follow-up to #1143) and #849 (q8_0 KV
-> auto-selection policy); #1105, #1107, #1108, #1109, #1111, #848 and #851 are closed. #848's hd-128
+> fixed in record 218) and #1151 (Q4_K decode dense split layout, follow-up to #1143); #849 closed
+> — q8_0 KV stays an explicit opt-in ([record 223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md):
+> the auto policy never selects it); #1105, #1107, #1108, #1109, #1111, #848 and #851 are closed. #848's hd-128
 > packed decode hybrid ([record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md)): Qwen3-0.6B
 > Q8_0 depth-2048 q8_0 KV decode **218.57 → 239.28 tok/s = 1.0948× baseline**, q8_0/f16 throughput
 > **0.9758× → 1.0666×**, attention 44.5 → 30.6 µs/layer (packed hybrid 27.5 µs vs f16 39.4 µs);

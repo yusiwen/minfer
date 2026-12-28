@@ -223,6 +223,10 @@ Notes:
 - **The default on CUDA/Metal is the model's own auto policy** (f16 when
   `n_layers × n_kv_embd ≥ 8192`, i.e. the 7B class, f32 for small models); the
   table's "default" row is the *region shape*, which f16 does not change.
+- **The auto policy never selects `q8_0`** — the packed cache stays an explicit
+  opt-in (`MINFER_CACHE_TYPE=q8_0`); the decision, the per-class numbers and the
+  rejected alternatives are in
+  [record 223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md) (#849).
 - **Q8_0 is the packed one**: 3.76× smaller than f32 and 1.88× smaller than the
   f16 auto policy. On CUDA a Q8_0 decode runs the layout-tagged split-K kernel
   together with the **packed fused QKV epilogue** (`attn_bias_rope_store_q8_0`,

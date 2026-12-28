@@ -10,7 +10,7 @@
 > `src/metal/runtime.rs::register_weight` / `cuda/methods/weights.rs::register_weight`
 > (per-backend registries), `models/qwen2/graph.rs::weights_on_gpu` (the GPU
 > participation gate).
-> Lines verified at `1f20e3512ef5cadf60fe80dff4f9c128228f9f10` (2026-12-22).
+> Lines verified at `cd70b56ab8dd7e20bbd0203b22005968563994f8` (2026-12-28).
 
 ---
 
@@ -566,7 +566,7 @@ value. The Qwen3 loader reads it *before* the format is resolved (its comment
 says why: the f16 auto-select multiplies `n_layers × n_kv_embd`), and its assert
 turns a wrong `key_length` fallback into a load-time crash instead of
 silently corrupting attention. The policy `graph::kvformat::resolve` implements
-(`src/graph/kvformat.rs:196`) is pure, so CI covers the whole matrix: if
+(`src/graph/kvformat.rs:210`) is pure, so CI covers the whole matrix: if
 `MINFER_CACHE_TYPE` says `f32`/`f16`/`q8_0`, obey (since C4 the value is parsed
 strictly on every device — an unknown spelling fails the load instead of quietly
 running f32, as does a packed format the device's attention kernel cannot read);
@@ -574,7 +574,10 @@ running f32, as does a packed format the device's attention kernel cannot read);
 auto-select — f16 (half precision: 2 bytes per value instead of 4) when the
 device is not the CPU and `n_layers × n_kv_embd ≥ 8192`, i.e. models big enough
 that decode is KV-bandwidth-bound (measured −1 ms/token on the 7B at 2K
-context), f32 for small models where f16 measured ~3% *slower*.
+context), f32 for small models where f16 measured ~3% *slower*. The auto policy never
+selects `q8_0` (the packed cell): it stays an explicit opt-in via
+`MINFER_CACHE_TYPE=q8_0` ([#849](https://github.com/yusiwen/minfer/issues/849),
+[record 223](../cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md)).
 
 Excerpt 7 — the merged tensor index and name lookup.
 (`src/models/qwen2/loader.rs:`)

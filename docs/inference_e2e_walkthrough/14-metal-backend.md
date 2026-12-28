@@ -3,7 +3,7 @@
 > **Stage**: decode loop running (docs 09–13) → **this stage: the same graph, executed on the Apple GPU instead of the CPU kernels of docs 10/11** → the CUDA backend (doc 15).
 > **Code**: `src/graph/metal_backend.rs` (`MetalBackend`, the `Backend` trait implementation — `supports_op` at :673, `execute_node` at :957, `synchronize` at :2377), `src/metal/` (`MpsState` device layer, `MpsCommandBuffer`, `submit` at `src/metal/encode.rs:148`), `src/metal/kernels/` (the Metal Shading Language kernels).
 > **Sizes**: measured at `7985053` (2026-12-04): `metal_backend.rs` 2,419 lines; `src/metal/` 7,534; the kernels 8,574.
-> Lines verified at `0048c9f5ba47b9593294ba83617917f4e33fa98b` (2026-12-27).
+> Lines verified at `cd70b56ab8dd7e20bbd0203b22005968563994f8` (2026-12-28).
 
 ## 1. Background — where this stage sits
 
@@ -546,7 +546,11 @@ production path holds a hand-written chain — so on a Mac with both compiled in
 **Why is the f16 KV cache auto-selected by model size?** `kvformat::auto_device_format`
 (`src/graph/kvformat.rs:174`, reached through `resolve` at the end of a load — `src/models/mod.rs:476`)
 turns f16 on when the device is not the CPU and `n_layers × n_kv_embd ≥ 8192` — the 7B class — and
-keeps f32 for the 0.5B class. The asymmetry is measured, not aesthetic: on the 7B, attention streams the whole KV per decode step, so halving those bytes is a direct win (−~1 ms/token at 2K ctx; #13 measured 1.60 → 0.95 s on a long-context case); on the 0.5B the decode is dispatch-latency-bound, the f16 conversion kernels cost more than the bandwidth saves, and f16 measured ~3 % *slower* (the comment cites the decided-not record). `MINFER_CACHE_TYPE=f16|f32|q8_0` overrides either way (`f16` on the CPU is mapped back to f32, which has
+keeps f32 for the 0.5B class. The asymmetry is measured, not aesthetic: on the 7B, attention streams the whole KV per decode step, so halving those bytes is a direct win (−~1 ms/token at 2K ctx; #13 measured 1.60 → 0.95 s on a long-context case); on the 0.5B the decode is dispatch-latency-bound, the f16 conversion kernels cost more than the bandwidth saves, and f16 measured ~3 % *slower* (the comment cites the decided-not record). The auto policy
+never selects `q8_0` either — the packed cache stays an explicit opt-in
+(`MINFER_CACHE_TYPE=q8_0`; [#849](https://github.com/yusiwen/minfer/issues/849),
+[record 223](../cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md)).
+`MINFER_CACHE_TYPE=f16|f32|q8_0` overrides either way (`f16` on the CPU is mapped back to f32, which has
 no f16 KV kernel).
 
 **Why does `execute_node` return `Err` while some dispatch guards `gpu_abort`?** Two layers, two severities. `Err` is for *graph-level* invariant violations — wrong meta, missing weight, unsupported op — where the scheduler can propagate a clean message naming the node and abort the run. `gpu_abort` is for *dispatch-level* hazards — a shape that would make a shader index out of bounds or overrun threadgroup memory — where the safest thing is to print the actual offending numbers and exit before the GPU ever sees the launch (`GPU_SAFETY.md` §2.3/§4). Both exist because the third option, silently continuing on another path, hides the bug while the model keeps talking.
