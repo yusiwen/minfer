@@ -26,7 +26,8 @@
 > combine count at 952 while `quantize_q8_0_pad40` drops **952 → 0** and total launches **13,566 →
 > 12,614**: combine + quantize falls **98.44 → 69.20 µs/token** (−29.7 %, matching the e2e token
 > time). No new launch site (201), no new `MINFER_*` knob, no ADR. Seven README decode rows and the
-> SVG are refreshed. **Commit**: code + tests `801479bd`, fixture `0c835249`; docs commit follows.
+> SVG are refreshed. **Commit**: PR [#1187](https://github.com/yusiwen/minfer/pull/1187) merged as `9aefb6e9`
+> (rebase): code + tests `5e64e16c`, fixture `52cfa938`, docs `f2b324da` + anchor fix `9aefb6e9`.
 > **ADR**: none — a kernel epilogue and a decode-only producer window; no format, op, vocabulary or
 > default change (the `MmqCache` and its `MINFER_NO_DECODE_A_FUSE` opt-out already existed from
 > D3-5 1a). **Date**: 2026-12-29. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) for the
@@ -135,8 +136,8 @@ and the whole split/combine reduction stay verbatim, and `q8 == nullptr` is the 
 Protocol: GB10 (CUDA 13.0), f16 KV, `n_ctx = 4096`, `tg128` from an empty KV context, 3 reps × 5
 strict alternating rounds, medians; baseline = master `b8598752` (binary `8f3221f6…` = the #1182
 candidate binary, source-identical to master: `git diff 3bf6ad9e b8598752 -- src crates
-scripts/bench_cells` is empty), candidate = this branch (code + tests `801479bd`, fixture
-`0c835249`, binary `ca5298b4…`, the committed tree's build), llama.cpp `ca3d5a3e1` (binary
+scripts/bench_cells` is empty), candidate = this branch (code + tests `5e64e16c`, fixture
+`52cfa938`, binary `ca5298b4…`, the committed tree's build), llama.cpp `ca3d5a3e1` (binary
 `ba18aeb9…`). Page cache was dropped before the formal 7-cell window
 (`~/.cache/minfer/1185/bench-gb10-final/`); every cell admits its full plane set (0 skipped).
 

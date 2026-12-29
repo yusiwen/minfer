@@ -6,7 +6,7 @@
 # Baseline = master b8598752 (binary = the #1182 candidate binary, built from
 # the #1182 branch code commit; `git diff <#1182 code> b8598752 -- src crates
 # scripts/bench_cells` is empty, so the src/crates tree is identical); candidate
-# = the #1185 branch (code + tests commit 801479bd, this fixture commit); llama.cpp
+# = the #1185 branch; llama.cpp
 # = llama-bench at the pinned build below. f16 KV on every minfer arm, n_ctx
 # 4096, decode tg128 from an empty KV context, 3 reps x 5 strict alternating
 # rounds. Pre-registered bars (issue #1185, before any candidate run):
