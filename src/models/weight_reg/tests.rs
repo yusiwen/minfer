@@ -269,6 +269,51 @@ fn q80_planes_require_a_matmul_consumer() {
     ));
 }
 
+/// #1117: the Q8_0 prefill planes (`q80_pad48`, or `q80_kmajor` when pad48 is
+/// off) are device-gated on the MMQ prefill path. Turing/sm_75 (tier
+/// `mmq = false`) and `MINFER_MMQ=0` run the f16 prefill GEMM, so the planes
+/// would be dead weight in the same per-load cap the decode `q80_p32` planes
+/// need; `q80_p32` keeps its #1116 type/consumer rule on every tier (its MMVQ
+/// arm still runs there).
+#[test]
+fn q80_prefill_planes_require_an_mmq_prefill_device() {
+    // The pure admission: family admitted (Q8_0 MatMul, #1116) × device MMQ.
+    assert!(q80_prefill_planes_admitted(true, true));
+    assert!(
+        !q80_prefill_planes_admitted(true, false),
+        "Turing/sm_75 or MINFER_MMQ=0 must drop both prefill planes"
+    );
+    assert!(
+        !q80_prefill_planes_admitted(false, true),
+        "an embedding-only token_embd / non-Q8_0 weight never gets them (#1116)"
+    );
+    assert!(!q80_prefill_planes_admitted(false, false));
+
+    // The family decision the helper consumes is the same #1116 value that gates
+    // the decode p32 plane: an admitted Q8_0 MatMul weight is split by the device
+    // flag, while a refused weight stays refused on an MMQ device.
+    let (id, od) = (3584usize, 152064usize);
+    let q80_planes = |ttype, consumer| match cuda_weight_reg(ttype, 2, 0, od, id, false, consumer) {
+        CudaWeightReg::Raw { q80_planes, .. } => q80_planes,
+        other => panic!("expected Raw, got {other:?}"),
+    };
+    let admitted = q80_planes(TensorType::Q8_0, true);
+    assert!(admitted);
+    assert!(q80_prefill_planes_admitted(admitted, true));
+    assert!(
+        !q80_prefill_planes_admitted(admitted, false),
+        "the decode p32 plane still registers (the family is admitted); only the prefill pair is dropped"
+    );
+    assert!(!q80_prefill_planes_admitted(
+        q80_planes(TensorType::Q8_0, false),
+        true
+    ));
+    assert!(!q80_prefill_planes_admitted(
+        q80_planes(TensorType::Q4_K, true),
+        true
+    ));
+}
+
 /// #1151: the q4_K decode dense split-plane is skipped for a Q4_K tensor whose
 /// `nt == 1` decode matmul is served by a fused concat — the concat weight gets
 /// the plane through `register_cuda_concat_weight`, so the separate tensor's

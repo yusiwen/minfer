@@ -208,6 +208,27 @@ pub(crate) fn cuda_weight_reg(
     CudaWeightReg::None
 }
 
+/// #1117: the Q8_0 **prefill** planes (`q80_pad48`, or `q80_kmajor` when pad48 is
+/// off) are read only by the MMQ prefill path. The decode `q80_p32` plane is read
+/// by the Q8_0 decode MMVQ arm on every tier (Turing included) and under
+/// `MINFER_MMQ=0`, so it keeps its #1116 type/consumer rule alone.
+///
+/// On a device whose tier resolves `mmq = false` (Turing/sm_75, tier key 750) or
+/// under `MINFER_MMQ=0`, `cuda.mmq_active()` is false: prefill runs the f16 GEMM
+/// (`prefill_gemm_f16`) and the two prefill planes are never read. Left ungated
+/// they were dead weight inside the same per-load optional-plane cap the decode
+/// p32 planes need — a Turing 7B Q8_0 load admitted +771.5 MiB of `q80_pad48`
+/// (record/issue #1117 context: predicted first skip at `blk.12`), so the cap
+/// went to planes no kernel could read instead of further `q80_p32` blocks.
+///
+/// `q80_planes` is the #1116 type/consumer decision (`Q8_0` MatMul weight);
+/// `mmq_active` is `cuda.mmq_active()` (tier MMQ flag × `MINFER_MMQ`). The pure
+/// decision keeps the rule CPU-testable, like `q4k_dsc_plane_admitted` and
+/// `q5k_dsc_plane_admitted`.
+pub(crate) fn q80_prefill_planes_admitted(q80_planes: bool, mmq_active: bool) -> bool {
+    q80_planes && mmq_active
+}
+
 /// #1151: the Q4_K weights whose `nt == 1` decode matmul is served by a fused
 /// concat weight (`blk.{i}.attn_qkv` / `blk.{i}.ffn_gu`) instead of the tensor
 /// itself. The separate tensor still registers its raw weight and its prefill
@@ -365,6 +386,13 @@ pub(crate) fn register_cuda_weight(
             // output.weight keep them. The raw registration above is unchanged.
             if q80_planes {
                 cuda.register_weight_q80_p32(reg_name, data, od, id);
+            }
+            // #1117: the two prefill planes are read only by the MMQ prefill path;
+            // Turing/sm_75 (`tier_mmq = false`) and `MINFER_MMQ=0` run the f16 GEMM
+            // instead, so build them only where `cuda.mmq_active()`. The decode p32
+            // registration above is deliberately outside this gate — its MMVQ arm
+            // still runs on those devices.
+            if q80_prefill_planes_admitted(q80_planes, cuda.mmq_active()) {
                 // record 126: the prefill GEMM's chunk-major plane (opt-in, so the
                 // default memory footprint is unchanged). #955 P1: the padded plane
                 // replaces it when enabled — registering both would double the holding
