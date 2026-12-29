@@ -161,7 +161,7 @@ Qwen3-0.6B Q8_0 row (and Q4_K_M's prefill column) are re-measured in
 planes admitted (4B Q4_K_M/Q8_0, 8B Q4_K_M/Q8_0), none skipped). The four Q4_K_M decode rows'
 **decode and `Weights+planes` cells** are refreshed in
 [record 228](docs/cuda_optimization_steps/228-q4k-decode-dense-split-plane.md)'s clean window
-(candidate `f2cea1e` / binary `6f91e25a…`; base `0b6b53c` / binary `763fd66a…`; same-window llama
+(candidate `23ab0222` / binary `6f91e25a…`; base `0b6b53c` / binary `763fd66a…`; same-window llama
 `ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips — `q4k_dpl` 112/140/192/12 planes
 admitted on Qwen3-0.6B/7B/14B/0.5B, all 7 bars pass). `Weights+planes`
 is resident CUDA weight memory
