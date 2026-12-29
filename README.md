@@ -34,7 +34,7 @@
 - **Self-contained BPE tokenizer** — from GGUF metadata, no tiktoken; special-token templates match llama.cpp exactly
 - **CPU: AVX2 / NEON+SDOT** — all 8 quant dots SIMD'd on NEON+SDOT, 5 of 8 on AVX2 (Q4_0, Q8_0, Q4_K/Q5_K/Q6_K) + persistent thread pool
 - **GPU: Metal** — fused flash attention, simdgroup GEMM, precompiled `.metallib`, f16 KV cache
-- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,120 tok/s @7B q4_K_M prefill (pp2048) = 1.196× llama.cpp**, 53.7 tok/s decode (1.118×); Qwen2.5 and Qwen3 rows below (Qwen3-0.6B Q4_K_M decode 1.020×, Q8_0 0.990× after #1108/#1109/#1135/#1142; Qwen3-4B/8B rows added by record 226: Q4_K_M decode 1.095×/1.097× (4B/8B), Q8_0 1.039×/0.981× (4B/8B), prefill 1.036–1.235×); CUDA Graph capture, flash attention, memory/speed opt-out gates
+- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,120 tok/s @7B q4_K_M prefill (pp2048) = 1.196× llama.cpp**, **54.9 tok/s decode (1.137×)**; Qwen2.5 and Qwen3 rows below (Qwen3-0.6B Q4_K_M decode 1.068×, Q8_0 0.990× after #1108/#1109/#1135/#1142/#1151; Qwen3-4B/8B rows added by record 226: Q4_K_M decode 1.095×/1.097× (4B/8B), Q8_0 1.039×/0.981× (4B/8B), prefill 1.036–1.235×); CUDA Graph capture, flash attention, memory/speed opt-out gates
 - **Qwen2 / Qwen3 / Llama 3.x** — GQA, SwiGLU, RoPE, RMSNorm; Qwen3 decoupled head dim + per-head Q/K norm; Llama 3.x tied lm_head, no attention bias and its own stop set
 - **Model download** — Hugging Face Hub / Ollama, resumable
 - **Multi-turn conversation CLI** (`--cnv`) — incremental prefill, session persistence
@@ -137,18 +137,19 @@ f16/bf16 weights, and F32/F16 norms & biases.
 
 **CUDA — NVIDIA GB10 (DGX Spark, sm_121), default path (2026-12-29):**
 
-Four GB10 windows use the same protocol: minfer at this tree (Rust 1.100.1, CUDA 13.0) vs `llama-bench`
+Five GB10 windows use the same protocol: minfer at this tree (Rust 1.100.1, CUDA 13.0) vs `llama-bench`
 at `ca3d5a3e1`, default env, f16 KV, `n_ctx=4096`; prefill is `pp2048` (no
 generation), decode is `tg128` from an empty KV context; medians of 3 reps × 5
-strict alternating rounds. The five remaining non-Qwen3 rows are
+strict alternating rounds. The two remaining record-216 decode rows (7B Q4_0, 7B Q8_0) and
+the prefill columns of 0.5B / 7B Q4_K_M / 14B Q4_K_M are
 [record 216](docs/cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)'s window
 (candidate `0048c9f` / binary `1bd1216c…`; includes the
 [#1100](https://github.com/yusiwen/minfer/issues/1100) decode fix,
 [#1107](https://github.com/yusiwen/minfer/issues/1107) decode shape gates,
 [#1108](https://github.com/yusiwen/minfer/issues/1108) small-id MMVQ shape table,
 [#1109](https://github.com/yusiwen/minfer/issues/1109) Qwen3 mixed-quant QKV epilogue and
-[#1111](https://github.com/yusiwen/minfer/issues/1111) Q5_0 decode MMVQ path). The two
-Qwen3-0.6B rows are re-measured in
+[#1111](https://github.com/yusiwen/minfer/issues/1111) Q5_0 decode MMVQ path). The
+Qwen3-0.6B Q8_0 row (and Q4_K_M's prefill column) are re-measured in
 [record 218](docs/cuda_optimization_steps/218-positions-cells-i32-memo.md)'s clean window
 (candidate `1349b3c` / binary `7ba63973…`, adding #1142's per-input positions/cells i32 memo on top of
 #1135's concat epilogue). The Qwen2.5-7B Q5_K_M row is refreshed in
@@ -157,15 +158,21 @@ Qwen3-0.6B rows are re-measured in
 #1142; baseline `da779c4` / binary `d548ecb2…`). The four Qwen3-4B/8B rows are measured in
 [record 226](docs/cuda_optimization_steps/226-qwen3-4b-8b-rows.md)'s clean window (candidate `386551a` / binary
 `d23dc2cc…`, same-window llama `ca3d5a3e1` / binary `ecbf4d5b…`, zero optional-plane skips; 327/506/328/506
-planes admitted (4B Q4_K_M/Q8_0, 8B Q4_K_M/Q8_0), none skipped). `Weights+planes`
+planes admitted (4B Q4_K_M/Q8_0, 8B Q4_K_M/Q8_0), none skipped). The four Q4_K_M decode rows'
+**decode and `Weights+planes` cells** are refreshed in
+[record 228](docs/cuda_optimization_steps/228-q4k-decode-dense-split-plane.md)'s clean window
+(candidate `f2cea1e` / binary `6f91e25a…`; base `0b6b53c` / binary `763fd66a…`; same-window llama
+`ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips — `q4k_dpl` 112/140/192/12 planes
+admitted on Qwen3-0.6B/7B/14B/0.5B, all 7 bars pass). `Weights+planes`
 is resident CUDA weight memory
 (`memory_report.weights_bytes`: raw weights + optional planes; excludes KV, the
 activation pool and scratch — GB10 does not expose peak VRAM through `nvidia-smi`).
 Raw medians, ranges and commands: [record 218](docs/cuda_optimization_steps/218-positions-cells-i32-memo.md)
 (Qwen3-0.6B rows), [record 219](docs/cuda_optimization_steps/219-q5k-decode-shape-table.md)
 (Qwen2.5-7B Q5_K_M row), [record 226](docs/cuda_optimization_steps/226-qwen3-4b-8b-rows.md) (Qwen3-4B/8B
-rows) and [record 216](docs/cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) (the other five
-rows); the 0.5B row's empty-KV tg128 number is unchanged by
+rows), [record 228](docs/cuda_optimization_steps/228-q4k-decode-dense-split-plane.md) (the four
+Q4_K_M decode cells) and [record 216](docs/cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)
+(the other rows and the four Q4_K_M prefill columns); the 0.5B row's empty-KV tg128 number is unchanged by
 [record 221](docs/cuda_optimization_steps/221-hd64-elem-4cell-attention.md) (411.7 → 413.9 tok/s,
 1.0053× baseline; candidate 1.0161× llama in that window), which instead moves the 0.5B row's
 **KV-depth-2048** decode step 349.9 → 371.1 tok/s = **1.0606× baseline / 0.9609× llama**; the
@@ -188,7 +195,7 @@ accumulation-order tolerance class: f16 partial+combine 21.06 → 14.40 µs/laye
 all are q8-activation or attention-reduction tolerance classes: greedy output may differ from the f32
 arm on near-ties; no bitwise claim for those rows. The 0.5B `q4_k_m` file is actually a
 Q5_0/Q8_0/Q6_K/Q4_K mixture (record 214 §1; only `ffn_down` is a K-quant), not a plain Q4_K file. The #1108 shape table, #1109 mixed-QKV epilogue and
-#1135 concat epilogue and #1142 positions/cells memo are bitwise by construction (their parity
+#1135 concat epilogue, #1142 positions/cells memo and #1151 Q4_K decode dense split-plane are bitwise by construction (their parity
 gates assert it) and add no new tolerance class. The four Qwen3-4B/8B rows inherit that picture:
 the Q4_K_M rows run the #1109 mixed-quant epilogue on their 18 mixed layers (q8-activation
 tolerance class, same as Qwen3-0.6B Q4_K_M; no bitwise claim vs f32) and the #1135 concat
@@ -205,31 +212,33 @@ primary 0.987× llama, formal A/B in §4.2), record 217 (Qwen3-0.6B Q8_0 primary
 0.972× llama / 1.020× baseline; Q4_K_M gain bar 1.012× passed; controls and identity passed,
 formal A/B in §4.2), record 218 (Qwen3-0.6B Q4_K_M gain bar 1.023× passed and 1.020× llama;
 Q8_0 primary miss: 0.990× llama / 1.018× baseline; controls and identity passed, formal A/B
-in §5) and record 219 (10/10 bars: 7B Q5_K_M tg128 43.8 tok/s = 1.0896× baseline / 1.0242× llama,
+in §5) record 219 (10/10 bars: 7B Q5_K_M tg128 43.8 tok/s = 1.0896× baseline / 1.0242× llama,
 crossing parity; Qwen3-0.6B Q5_K_M 1.1362× baseline; 14B Q5_K_M 1.0345×; prefill 0.9947× and
-controls 0.9998–1.0006×; identity identical; formal A/B in §5).
+controls 0.9998–1.0006×; identity identical; formal A/B in §5) and record 228 (7/7 bars: Qwen3-0.6B
+Q4_K_M tg128 382.54 → 397.64 tok/s = 1.0395× baseline / 1.0675× llama; controls 0.9997–1.0133×;
+identity identical; zero plane skips; formal A/B in §4).
 
 | Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
 |-------|------------------|--------------|----------------|-----------------|----------------|
-| Qwen2.5-0.5B-Instruct Q4_K_M | 31,488 tok/s | 1.129× (llama 27,878) | 394.8 tok/s | 0.994× (llama 397.1) | 0.90 GiB |
+| Qwen2.5-0.5B-Instruct Q4_K_M | 31,488 tok/s | 1.129× (llama 27,878) | 411.2 tok/s | 1.034× (llama 397.9) | 0.93 GiB |
 | Qwen3-0.6B Q8_0 | 28,411 tok/s | 1.234× (llama 23,019) | 296.8 tok/s | 0.990× (llama 299.8) | 1.86 GiB |
-| Qwen3-0.6B Q4_K_M | 29,720 tok/s | 1.324× (llama 22,449) | 387.0 tok/s | 1.020× (llama 379.4) | 1.00 GiB |
+| Qwen3-0.6B Q4_K_M | 29,720 tok/s | 1.324× (llama 22,449) | 397.6 tok/s | 1.068× (llama 372.3) | 1.20 GiB |
 | Qwen3-4B Q8_0 | 6,122 tok/s | 1.134× (llama 5,397) | 55.5 tok/s | 1.039× (llama 53.4) | 15.91 GiB |
 | Qwen3-4B Q4_K_M | 6,305 tok/s | 1.235× (llama 5,105) | 89.7 tok/s | 1.095× (llama 81.9) | 5.89 GiB |
-| Qwen2.5-7B-Instruct Q4_K_M | **4,120 tok/s** | **1.196×** (llama 3,445) | **53.7 tok/s** | **1.118×** (llama 48.1) | 8.91 GiB |
+| Qwen2.5-7B-Instruct Q4_K_M | **4,120 tok/s** | **1.196×** (llama 3,445) | **54.9 tok/s** | **1.137×** (llama 48.3) | 11.81 GiB |
 | Qwen2.5-7B-Instruct Q5_K_M | 3,697 tok/s | 1.094× (llama 3,380) | **43.8 tok/s** | **1.024×** (llama 42.8) | 8.23 GiB |
 | Qwen2.5-7B-Instruct Q4_0 | 4,019 tok/s | 1.055× (llama 3,809) | 57.3 tok/s | 1.031× (llama 55.6) | 5.44 GiB |
 | Qwen2.5-7B-Instruct Q8_0 | 4,091 tok/s | 1.092× (llama 3,748) | 30.5 tok/s | 0.975× (llama 31.2) | 24.87 GiB |
 | Qwen3-8B Q8_0 | 3,569 tok/s | 1.036× (llama 3,445) | 28.9 tok/s | 0.981× (llama 29.5) | 30.65 GiB |
 | Qwen3-8B Q4_K_M | 3,753 tok/s | 1.169× (llama 3,211) | 50.5 tok/s | 1.097× (llama 46.1) | 11.52 GiB |
-| Qwen2.5-14B-Instruct Q4_K_M | **2,039 tok/s** | **1.195×** (llama 1,706) | **25.6 tok/s** | **1.047×** (llama 24.4) | 20.37 GiB |
+| Qwen2.5-14B-Instruct Q4_K_M | **2,039 tok/s** | **1.195×** (llama 1,706) | **26.1 tok/s** | **1.063×** (llama 24.6) | 26.34 GiB |
 
-![minfer vs llama.cpp on Qwen2.5 and Qwen3 (NVIDIA GB10): prefill pp2048 is 1.04–1.32× and decode tg128 is 0.98–1.12× across the twelve measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
+![minfer vs llama.cpp on Qwen2.5 and Qwen3 (NVIDIA GB10): prefill pp2048 is 1.04–1.32× and decode tg128 is 0.98–1.14× across the twelve measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
 
 *Median throughput ÷ llama.cpp (`ca3d5a3e1`) in the same window per row; 1.00× = parity. Absolute tok/s and resident weights+planes are in the table above.*
 
-Prefill is ahead of llama.cpp on every row (**1.036–1.324×**). Decode is ahead on 7B Q4_K_M (**1.118×**), 7B Q4_0 (**1.031×**), 7B Q5_K_M (**1.024×**, up from 0.951× after #1110's q5_K v1/v2 shape table), 14B Q4_K_M (**1.047×**), Qwen3-0.6B Q4_K_M (**1.020×**, up from 0.844× in record 214 after the #1108 shape table, #1109 mixed-quant QKV epilogue, #1135 concat epilogue and #1142 positions memo), Qwen3-4B Q4_K_M (**1.095×**), Qwen3-4B Q8_0 (**1.039×**) and Qwen3-8B Q4_K_M (**1.097×**); at parity on Qwen2.5-0.5B Q4_K_M (0.994×); behind on Qwen3-0.6B Q8_0 (0.990×, up from 0.965×), Qwen3-8B Q8_0 (0.981×) and 7B Q8_0 (0.975×). The Qwen3 rows (0.6B/4B/8B) exercise Qwen3's per-head Q/K norm and decoupled head geometry; at 0.6B prefill is
-1.234× (Q8_0) / 1.324× (Q4_K_M) ahead while decode is 0.990× / 1.020×
+Prefill is ahead of llama.cpp on every row (**1.036–1.324×**). Decode is ahead on 7B Q4_K_M (**1.137×**, after #1151's Q4_K dense split-plane), 7B Q4_0 (**1.031×**), 7B Q5_K_M (**1.024×**, up from 0.951× after #1110's q5_K v1/v2 shape table), 14B Q4_K_M (**1.063×**, after #1151), Qwen3-0.6B Q4_K_M (**1.068×**, up from 0.844× in record 214 after the #1108 shape table, #1109 mixed-quant QKV epilogue, #1135 concat epilogue, #1142 positions memo and #1151 Q4_K dense split-plane), Qwen3-4B Q4_K_M (**1.095×**), Qwen3-4B Q8_0 (**1.039×**), Qwen3-8B Q4_K_M (**1.097×**) and Qwen2.5-0.5B Q4_K_M (**1.034×**, after #1151); behind on Qwen3-0.6B Q8_0 (0.990×, up from 0.965×), Qwen3-8B Q8_0 (0.981×) and 7B Q8_0 (0.975×). The Qwen3 rows (0.6B/4B/8B) exercise Qwen3's per-head Q/K norm and decoupled head geometry; at 0.6B prefill is
+1.234× (Q8_0) / 1.324× (Q4_K_M) ahead while decode is 0.990× / 1.068×
 (Q8_0 behind, Q4_K_M ahead), and the medium sizes transfer: Qwen3-4B prefill 1.134×/1.235× and decode 1.039×/1.095×, Qwen3-8B prefill 1.036×/1.169× and decode 0.981×/1.097× (Q8_0/Q4_K_M). The earlier
 pp3314 protocol measured 7B Q4_K_M at ~3,581 tok/s / 1.080× (the
 8.1×-from-441-tok/s r-series campaign, [CUDA_OPTIMIZATION.md](docs/CUDA_OPTIMIZATION.md) §1.1);
@@ -256,13 +265,18 @@ execution window (per-input scratch; 84 → 4 launches/token; Qwen3-0.6B decode 
 and Q4_K_M 507 → 427 launches/token), bitwise; #1110 routes q5_K decode by shape — v1 sub-block
 kernel for partial tails and full super-blocks `id ≤ 8192` (all 7B `id = 3584` shapes and every
 Qwen3 Q5_K_M shape), v2 above (the 7B homogeneous-layer `ffn_down` `id = 18944` stays v2),
-accumulation-order tolerance class. `MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
+accumulation-order tolerance class. Since #1151, Q4_K decode weights with `id % 256 == 0` read a
+dense split-plane sibling (`[qs][sc]` per row, 32-byte aligned; one `LDG.E.ENL2.256` + one `uint4`
+header load per 64-element pair; half-warp `r8_dpl` at `id ≤ 1024`, one-row `v2_dpl` above), bitwise
+against the raw kernels and built on the measured GB10 tier only (`MINFER_Q4K_DPL=0` drops it; the
+plane is in `Weights+planes`). `MINFER_MMQ=0` restores the legacy f16 path; `MINFER_NO_Q40_MMVQ=1` /
 `MINFER_NO_Q50_MMVQ=1` / `MINFER_NO_Q80_MMVQ=1` revert the legacy-quant decode
 paths. The optional weight
 planes are pre-expansion/scale copies with a raw fallback and a budget gate —
 per-class sizes and opt-outs are in [MEMORY-POLICY-DESIGN.md §1.1](docs/MEMORY-POLICY-DESIGN.md);
-`MINFER_MMQ_Q6K_EXP=0` drops the q6_K `W_exp`/`W_dsc` planes and
-`MINFER_MMQ_Q4K_DSC=0` drops the q4_K `W_dsc` plane. Q8_0's weights+planes totals
+`MINFER_MMQ_Q6K_EXP=0` drops the q6_K `W_exp`/`W_dsc` planes,
+`MINFER_MMQ_Q4K_DSC=0` drops the q4_K `W_dsc` plane and `MINFER_Q4K_DPL=0` drops the GB10-only
+q4_K decode dense split-plane. Q8_0's weights+planes totals
 (24.87 GiB for 7B after #1116, 1.86 GiB for Qwen3-0.6B) are mostly their p32 + pad48 planes;
 the 7B total excludes the embedding-only `token_embd` planes that #1116 no longer builds.
 Speculative decoding (0.5B draft, adaptive depth; campaign records

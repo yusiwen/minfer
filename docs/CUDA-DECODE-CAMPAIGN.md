@@ -210,9 +210,9 @@ The nt==1 MMVQ kernels map **one output row to one 256-thread block** and distri
 
 At id 1024 (Qwen3-0.6B's hidden width) a q4_K v2 block runs **16/256** active lanes, and q6_K/Q8_0
 run 32/256; at id 3584 (7B attention/FFN intermediate width) q4_K v2 runs 56/256. Q5_K has its own
-shape table since #1110 ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)): `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:249`)
+shape table since #1110 ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)): `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:259`)
 is `id % 256 != 0 || id <= 8192`, and both the `nt == 1` and `nt 2..=8` q5_K wrappers read it
-through `q5k_use_v2` (`src/cuda/methods/mmvq.rs:891`). Full
+through `q5k_use_v2` (`src/cuda/methods/mmvq.rs:982`). Full
 super-blocks up to `id = 8192` take the v1 sub-block kernel (`id/32` lanes — **112/256** at id 3584,
 32/256 at id 1024), partial tails take v1, and v2 is kept above 8192 for the 7B homogeneous-layer
 `ffn_down` (`od=3584, id=18944`, 296 pairs; v2 measured 1.9 % faster there). `od` does not enter
@@ -241,7 +241,7 @@ The 2026-12-22 probe (record 205) shows two things:
    `id/32` sub-units double the active lanes and make q5_K faster (39.33 → 42.64, 1.051× llama), while
    q4_K prefers v2 at large shapes (53.38 vs 50.20 on 7B Q4_K_M) because v2 reads each weight byte once.
    The selector must be per type and shape, not global — that is what #1110 landed for q5_K
-   ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)): `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:249`) picks v1 for partial
+   ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)): `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:259`) picks v1 for partial
    tails and `id <= 8192`, v2 above (7B `ffn_down` id 18944 stays v2), leaving q4_K/q6_K on the
    unchanged selection (`mmvq_v2`; q6_K's dense split-plane path still runs ahead of it).
    `MINFER_MMVQ_V1=1` still forces v1 where the shared `mmvq_v2` gate applies.
@@ -427,7 +427,8 @@ changed a GB10 wall (or a kernel time the wall follows); falsified levers follow
 | #1142 per-input positions/cells i32 conversion memo | LANDED (Q8_0 primary bar missed) | 84 → **4.00** conversions/token (exactly −80 launches/token): Q4_K_M 17,238 → **14,518** (507 → 427), Q8_0 16,286 → **13,566** (479 → 399), prefill 1,300 → 1,085; Q4_K_M tg128 **387.0 tok/s = 1.0233× baseline / 1.0201× llama** (bar ≥1.02 PASS, crosses parity); Q8_0 **296.8 = 1.0177× baseline / 0.9900× llama** (bar ≥1.02 MISS, separated); controls 1.0012×/1.0067× prefill, 0.5B 1.0227×, 7B 1.0041×, 14B 1.0027×; identity identical; bitwise logits + all 28 layers' KV | [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) |
 | #851 hd-64 f16/f32 four-cell decode attention + shared combine | LANDED | f16 attention 21.06–21.18 → **14.37–14.40 µs/layer** (partial 18.30 → 12.16, combine 2.78 → 2.21); 0.5B Q4_K_M depth-2048 decode **349.9 → 371.1 tok/s = 1.0606× baseline / 0.9609× llama** (baseline 0.9059×); empty-KV row 1.0053×; f32 KV 1.0805×; q8_0 KV 1.0040×; 12/12 bars; tolerance class (40-step max\|Δlogit\| 0.4898, argmax 40/40, greedy identical; verify/map-window bitwise); A2000 smoke +12.6 % at depth 2048 | [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md) |
 | #1110 q5_K decode v1/v2 shape table | LANDED | q5_K v1 for partial tails and full super-blocks `id <= 8192`, v2 above; 7B `id = 3584` shapes on v1, 7B `ffn_down` id 18944 stays v2; q4_K/q6_K unchanged; 7B Q5_K_M tg128 **43.8 tok/s = 1.0896× baseline / 1.0242× llama** (bars ≥1.05/≥1.00, crosses parity), Qwen3-0.6B Q5_K_M **337.5 = 1.1362×**, 14B Q5_K_M control **21.0 = 1.0345×**; nsys totals unchanged (7B 4,284 v1 + 476 v2; Qwen3 3,808 v1; 14B 5,712 v1 + 816 v2); accumulation-order tolerance class, 7B 128-token greedy identical; 10/10 bars | [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md) |
-| README decode ledger (2026-12-29) | MEASURED | 12 rows; Qwen3-4B/8B added: prefill **1.036–1.235×** llama, decode **1.095×/1.039×** (4B Q4_K_M/Q8_0) and **1.097×/0.981×** (8B), all range-separated; Qwen3-0.6B, 7B Q5_K_M and the other five rows current | [226](./cuda_optimization_steps/226-qwen3-4b-8b-rows.md), [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md), [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md), [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) |
+| Q4_K decode dense split-plane (D3b, #1151) | LANDED | Q4_K decode `[qs nbe*128][sc nbe*16]` sibling plane at a 32-byte row stride, one `LDG.E.ENL2.256` + one `uint4` header load per 64-element pair; bitwise; microbench 1,090.9 → **988.5 µs/token** (217.2 GB/s true), `k` 1.34×; formal GB10 primary Qwen3-0.6B Q4_K_M tg128 **382.54 → 397.64 = 1.0395×** (1.0675× llama; bar ≥1.02 PASS), 7/7 bars, identity identical, nsys 1,428 `v2_dpl` + 2,380 `r8_dpl`, zero skips; plane +214.7 MB (0.6B) / +3.12 GB (7B) / +6.41 GB (14B) / +29.6 MB (0.5B) after the shadowed-plane skip; GB10 tier gate keeps A2000 raw path (smoke 0.9983×, plane set identical); suites GB10 730/944, A2000 732/946 | [228](./cuda_optimization_steps/228-q4k-decode-dense-split-plane.md) |
+| README decode ledger (2026-12-29) | MEASURED | 12 rows; Qwen3-4B/8B added: prefill **1.036–1.235×** llama, decode **1.095×/1.039×** (4B Q4_K_M/Q8_0) and **1.097×/0.981×** (8B), all range-separated; Qwen3-0.6B, 7B Q5_K_M and the other rows current; the four Q4_K_M decode cells refreshed in record 228's window | [228](./cuda_optimization_steps/228-q4k-decode-dense-split-plane.md), [226](./cuda_optimization_steps/226-qwen3-4b-8b-rows.md), [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md), [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md), [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) |
 
 **Falsified or closed — do not spend the next session re-testing these without a new mechanism:**
 
@@ -516,7 +517,7 @@ Attribution and cross-checks:
   the `qh` attribution was inaccurate — the v2 pair kernel reads the qh plane once per pair chunk,
   128 B per super-block against v1's 256 B, so the measured v2 deficit at `id <= 8192` is the
   under-filled block, not qh traffic. The selector landed as #1110:
-  `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:249`) routes q5_K to v1 for partial tails and
+  `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:259`) routes q5_K to v1 for partial tails and
   `id <= 8192`, v2 above; 7B `ffn_down` id 18944 stays v2; q4_K/q6_K are unchanged;
   `MINFER_MMVQ_V1=1` still forces v1 where the shared `mmvq_v2` gate applies.)*
 
@@ -545,7 +546,7 @@ not measurements and must be re-registered in each ticket before implementation.
 | Qwen3 mixed-quant QK-norm+RoPE+store epilogue — **LANDED in [record 216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md)** | [#1109](https://github.com/yusiwen/minfer/issues/1109) | Qwen3 Q4_K_M's gap vs Qwen3 Q8_0; 14 mixed layers (not 28); corrected bar ≥60 fewer/token vs master / ≥100 vs no-fuse; bitwise-friendly | Qwen3 Q4_K_M ≥0.90× after #1107/#1108; launch count ≥60 fewer/token vs master; Q8_0/prefill/7B/14B ≥0.99 (formal: 0.9747× llama, 5/5 bars; −84/token vs master, −154 vs no-fuse) |
 | Qwen3 Q8_0 homogeneous `FusedQkvNorm` epilogue + concat `MmqCache` preserve — **LANDED (partial) in [record 217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md)** | [#1135](https://github.com/yusiwen/minfer/issues/1135) | Qwen3 Q8_0 decode 0.965× (record 216); its small-id Q8_0 kernels are at ~95 % of the DRAM ceiling; the concat epilogue cut Q8_0 563 → 479 and Q4_K_M 549 → 507 launches/token (bitwise), moving the rows to **0.972× / 0.990×**; primary Q8_0 bars missed (1.0198× baseline, 0.9719× llama), Q4_K_M gain bar 1.0121× passed | primary bar remains: Qwen3 Q8_0 ≥1.00× llama; remaining gap is fixed work — after #1142: attention-output quantize (28/token), split-collapse, epilogue geometry; controls unchanged; bitwise |
 | Per-input positions/cells i32 conversion memo — **LANDED (partial) in [record 218](./cuda_optimization_steps/218-positions-cells-i32-memo.md)** | [#1142](https://github.com/yusiwen/minfer/issues/1142) | `f32_bits_to_i32` was 84 launches/token (≈ 67–72 µs/token) on both Qwen3 rows; D3-7 once cut 14B 239.6 → 1.2 launches/step but shared one scratch, removed in `4c52802`; per-input scratch made a safe memo possible | 84 → ≤4 launches/token; 0.6B step ≥1.02× baseline; bitwise; windowed/prefill/capture/replay tests; docs drift #1141 — **MET at 4.00/token and −80 launches/token; Q4_K_M 1.0233× PASS; Q8_0 1.0177× MISS; controls/identity pass** |
-| Q4_K `od=1024` geometry — **MEASURED NEGATIVE in [record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md)**; layout follow-up [#1151](https://github.com/yusiwen/minfer/issues/1151) | [#1143](https://github.com/yusiwen/minfer/issues/1143) | Q4_K `od=1024` group (k/o/mixed down, 56 launches) runs 183–185 GB/s true (193–194 record-215 accounting) vs Q6_K ~235 GB/s; half-warp r8 has too few blocks at `od=1024` (64 < 48 SMs); all geometry directions measured and rejected (only k gains 1.23×, group still ~191 GB/s, e2e ≈ 1.005×) | Q4_K group ≥220 GB/s and/or total ≥220 GB/s, e2e ≥1.02 — **MISSED; no code landed, existing path kept**; dense split layout (32B qs, `LDG.256`) moved to #1151 |
+| Q4_K `od=1024` geometry — **MEASURED NEGATIVE in [record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md)**; layout follow-up [#1151](https://github.com/yusiwen/minfer/issues/1151) **LANDED in [record 228](./cuda_optimization_steps/228-q4k-decode-dense-split-plane.md)** | [#1143](https://github.com/yusiwen/minfer/issues/1143) | Q4_K `od=1024` group (k/o/mixed down, 56 launches) runs 183–185 GB/s true (193–194 record-215 accounting) vs Q6_K ~235 GB/s; half-warp r8 has too few blocks at `od=1024` (64 < 48 SMs); all geometry directions measured and rejected (only k gains 1.23×, group still ~191 GB/s, e2e ≈ 1.005×) | Q4_K group ≥220 GB/s and/or total ≥220 GB/s, e2e ≥1.02 — **MISSED; no code landed, existing path kept**; dense split layout (32B qs, `LDG.256`) moved to #1151 |
 | Q5_K decode v1/v2 shape table — **LANDED in [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)** | [#1110](https://github.com/yusiwen/minfer/issues/1110) | 7B Q5_K_M was the remaining 7B gap; the probe's global-V1 run measured +8.4 % at id 3584, and the formal node trace measured 1.045–1.167× per launch at 7B id=3584 shapes and 1.169–1.301× at Qwen3-0.6B ids 1024–3072; the 7B homogeneous-layer `ffn_down` shape `(od=3584, id=18944)` stays v2 (1.9 % probe win, unchanged in the formal window) | 7B Q5_K_M tg128 candidate/baseline ≥ 1.05 and candidate/llama ≥ 1.00; Qwen3-0.6B Q5_K_M tg128 candidate/baseline ≥ 1.05; controls candidate/baseline ≥ 0.99 (7B/14B/0.5B Q4_K_M, Qwen3 Q6_K/Q8_0, 7B Q5_K_M pp2048, 14B Q5_K_M); tolerance class (not bitwise) — **MET: 7B 43.8 = 1.0896× / 1.0242× llama; Qwen3 Q5_K_M 1.1362×; 14B control 1.0345×; 10/10 bars** |
 | Q5_0 decode MMVQ / small-id path — **LANDED in [record 214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md)** | [#1111](https://github.com/yusiwen/minfer/issues/1111) | 0.5B's q5_0 tensors had no MMVQ; raw 22-B + r8 geometry; 0.5B now 0.992× llama, Q5_0 stream ~202 GB/s | 0.5B Q4_K_M ≥0.95×; Q5_0 kernel bandwidth ≥180 GB/s; tolerance package (MET) |
 | hd-64 f16/f32 decode attention — **LANDED in [record 221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md)** | [#851](https://github.com/yusiwen/minfer/issues/851) | 0.5B f16 KV ran 16 idle lanes; four cells per warp + shared-weight combine: f16 attention 21.06–21.18 → 14.37–14.40 µs/layer; depth-2048 step 349.9 → 371.1 tok/s = **1.0606× baseline / 0.9609× llama**; empty-KV row flat 1.0053×; f32 KV 1.0805×; q8_0 KV 1.0040×; 12/12 bars; tolerance class (max\|Δlogit\| 0.4898, greedy identical); verify/map-window bitwise | f16 attention ≤14.6 µs/layer; 0.5B depth-2048 step ≥1.02 baseline and ≥0.93 llama; controls ≥0.99 — **MET** |
@@ -563,8 +564,9 @@ passed at 0.23 points short) and #1110 the q5_K v1/v2 shape table ([record 219](
 depth-2048 decode 1.095× baseline, q8_0/f16 ratio 0.976× → 1.067×, prefill unchanged), and #849 decided the q8_0
 policy ([record 223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md); opt-in stands, no auto arm). #1143's geometry microbench was measured negative
 ([record 220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md); no code landed, existing path kept) and its
-remaining layout lever is #1151. What remains is #1151 (Q4_K dense split layout) and the open Q8_0
-gap on #1135/#1142. Do not mix them in one PR: each
+#1151 landed the dense split layout in [record 228](./cuda_optimization_steps/228-q4k-decode-dense-split-plane.md)
+(bitwise, GB10 tier gate). What remains is the open Q8_0 gap on #1135/#1142 and #1170 (A2000 7B
+default prefill). Do not mix them in one PR: each
 needs its own per-gate/per-shape A/B and tolerance package, and a combined probe cannot attribute
 which lever met which bar.
 
@@ -587,8 +589,8 @@ new layout: both registered 7B bars hold (43.8 tok/s = 1.0896× baseline / 1.024
 [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md), #1135 partial in
 [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md), #1142 partial in
 [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md), #1110 in [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md), #1143 measured negative in
-[220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md), #851 in [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md), #848 in [222](./cuda_optimization_steps/222-hd128-packed-hybrid.md), #849 in [223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md), #1133 in [224](./cuda_optimization_steps/224-optional-plane-skip-visibility.md)): #1135 (Qwen3 Q8_0 remaining
-gap after record 217), #1142 (remaining Q8_0 gap after record 218), #1151 (Q4_K decode dense split layout, follow-up to #1143);
+[220](./cuda_optimization_steps/220-q4k-decode-geometry-negative.md), #851 in [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md), #848 in [222](./cuda_optimization_steps/222-hd128-packed-hybrid.md), #849 in [223](./cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md), #1133 in [224](./cuda_optimization_steps/224-optional-plane-skip-visibility.md)), #1151 in [228](./cuda_optimization_steps/228-q4k-decode-dense-split-plane.md): #1135 (Qwen3 Q8_0 remaining
+gap after record 217), #1142 (remaining Q8_0 gap after record 218);
 attention/KV: none open; cross-GPU #1170 (A2000 7B default prefill, from #1069; #1069/#1071 closed in record 227, #1070 closed);
 tokenizer-adjacent #1093/#1094/#1104 are not GPU decode. Historical closed tickets: #871 (prefill
 umbrella, closed), #977 (prefill rewrite, closed), #1022 (non-raw prefill, closed), #1031 (Q5_K W_dsc,
@@ -596,7 +598,7 @@ closed), #1036/#1038/#1039/#1040 (cross-GPU blockers, closed), #1100 (decode rem
 #1099/#1103 (README refresh docs, closed), #200 (Qwen3 `FusedQkvNorm`, closed), #1105 (Qwen3 decode
 umbrella, closed), #1111 (Q5_0 decode MMVQ, closed, record 214), #1107 (shape gates, closed,
 record 209), #1108 (shape table, closed, record 215), #1109 (mixed-QKV epilogue, closed, record 216).
-Landed: #1110 (Q5_K decode v1/v2 shape table; [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)).
+Landed: #1110 (Q5_K decode v1/v2 shape table; [record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)), #1151 (Q4_K decode dense split-plane; [record 228](./cuda_optimization_steps/228-q4k-decode-dense-split-plane.md)).
 
 **Decode evidence trail** (records; not every record touches decode):
 
