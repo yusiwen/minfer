@@ -488,6 +488,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     64,
                     0.125,
                     68,
+                    std::ptr::null_mut(),
                     st,
                 );
             }
@@ -540,6 +541,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     68,
                     dp4a,
                     wide,
+                    std::ptr::null_mut(),
                     st,
                 );
             });
@@ -602,6 +604,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                         272,
                         dp4a,
                         wide,
+                        std::ptr::null_mut(),
                         st,
                     );
                 }
@@ -633,6 +636,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     128,
                     0.125,
                     68,
+                    std::ptr::null_mut(),
                     st,
                 );
             }
@@ -654,6 +658,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     64,
                     0.125,
                     68,
+                    std::ptr::null_mut(),
                     st,
                 );
             }

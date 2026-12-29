@@ -1251,3 +1251,158 @@ fn pad40_tail_packed_q8_0_kv_stays_mode1_and_matches_unfused() {
         "packed KV tail: MatMul output bit-identity"
     );
 }
+
+/// #1185: the decode attention-output pad40 map is a strict direct/contiguous
+/// consumer window of CUDA decode-MMVQ MatMuls on `n_head*hd` with whole-warp
+/// `hd`; every other shape keeps the unfused chain.
+#[test]
+fn decode_attn_output_pad40_map_requires_strict_consumer_window() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let cfg = crate::config::get().clone();
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        GoodQ8,
+        GoodQ4K,
+        GoodQ50,
+        GoodQ5K,
+        GoodQ6K,
+        GoodQ40,
+        F32,
+        F16,
+        Cpu,
+        Interleaved,
+        ProducerOutput,
+        DimMismatch,
+        HdNotWarp,
+        Q5KTooSmall,
+        Q40TooSmall,
+    }
+    let build = |case: Case, tag: &str| -> (ComputeGraph, NodeId) {
+        let (nh, hd, od, wt): (usize, usize, usize, TensorType) = match case {
+            Case::GoodQ8 | Case::Cpu | Case::Interleaved | Case::ProducerOutput => {
+                (16, 128, 32, TensorType::Q8_0)
+            }
+            Case::GoodQ4K | Case::DimMismatch => (16, 128, 32, TensorType::Q4_K),
+            Case::GoodQ50 => (16, 128, 32, TensorType::Q5_0),
+            Case::GoodQ5K => (16, 128, 64, TensorType::Q5_K),
+            Case::GoodQ6K => (16, 128, 64, TensorType::Q6_K),
+            Case::GoodQ40 => (16, 128, 32, TensorType::Q4_0),
+            Case::F32 => (16, 128, 32, TensorType::F32),
+            Case::F16 => (16, 128, 32, TensorType::F16),
+            Case::HdNotWarp => (8, 48, 32, TensorType::Q8_0),
+            Case::Q5KTooSmall => (16, 128, 16, TensorType::Q5_K),
+            Case::Q40TooSmall => (4, 64, 32, TensorType::Q4_0),
+        };
+        let nkt = 2 * hd;
+        let dim = nh * hd;
+        let in_dim = if case == Case::DimMismatch {
+            dim / 2
+        } else {
+            dim
+        };
+        let w = norm_tensor(&format!("dec_attn_w_{tag}"), wt, in_dim, od);
+        let mut b = GraphBuilder::new();
+        let q = b.input("q", [dim, 1, 1, 1], DType::F32);
+        let k = b.input("k", [nkt, 1, 1, 1], DType::F32);
+        let v = b.input("v", [nkt, 1, 1, 1], DType::F32);
+        let pp = b.input("positions", [1, 1, 1, 1], DType::I32);
+        let store = b.kvcache_store(0, k, v, 8);
+        let load = b.kvcache_load(0, nkt, 8, 2);
+        let at = b.attn(
+            q,
+            load,
+            pp,
+            AttnMode::Gqa,
+            AttnMeta {
+                layer: 0,
+                n_head: nh,
+                n_head_kv: 2,
+                hd,
+                hd_kv: hd,
+                nkt,
+                scale: (hd as f32).sqrt().recip(),
+            },
+        );
+        let m = if case == Case::Interleaved {
+            let e = b.add(at, at);
+            b.matmul(e, &w, None)
+        } else {
+            b.matmul(at, &w, None)
+        };
+        b.output(m);
+        if case == Case::ProducerOutput {
+            b.output(at);
+        }
+        let mut g = b.build();
+        let mut ids = vec![store, load, at, m];
+        if case == Case::Interleaved {
+            // the Add node created above is an extra source-carrying node; the
+            // map walks graph.nodes, so marking it CUDA is not required for the
+            // consumer-window test.
+            ids.clear();
+            ids.extend([store, load, at, m]);
+        }
+        mark_cuda(&mut g, &ids);
+        if case == Case::Cpu {
+            g.nodes[m].backend = Some(crate::graph::Backend::CPU);
+        }
+        (g, at)
+    };
+
+    for (case, want) in [
+        (Case::GoodQ8, true),
+        (Case::GoodQ4K, true),
+        (Case::GoodQ50, true),
+        (Case::GoodQ5K, true),
+        (Case::GoodQ6K, true),
+        (Case::GoodQ40, true),
+        (Case::F32, false),
+        (Case::F16, false),
+        (Case::Cpu, false),
+        (Case::Interleaved, false),
+        (Case::ProducerOutput, false),
+        (Case::DimMismatch, false),
+        (Case::HdNotWarp, false),
+        (Case::Q5KTooSmall, false),
+        (Case::Q40TooSmall, false),
+    ] {
+        let (g, at) = build(case, &format!("{case:?}"));
+        crate::config::with_config(cfg.clone(), || cb.set_fused_a_map(&g));
+        assert_eq!(
+            cb.decode_attn_pad40_ok(at),
+            want,
+            "{case:?}: decode attention-output pad40 map"
+        );
+    }
+
+    // Runtime decode-MMVQ opt-outs close the map for their type.
+    // Q4_K has no opt-out flag in the dispatch arm (only the tier floor), so
+    // the K-quant opt-out is exercised on Q5_K; Q6_K shares it.
+    for (case, off) in [
+        (Case::GoodQ8, "q80"),
+        (Case::GoodQ5K, "kq"),
+        (Case::GoodQ6K, "kq"),
+        (Case::GoodQ50, "q50"),
+        (Case::GoodQ40, "q40"),
+    ] {
+        let (g, at) = build(case, &format!("{case:?}_off_{off}"));
+        let mut c = cfg.clone();
+        match off {
+            "q80" => c.no_q80_mmvq = true,
+            "kq" => c.no_kq_mmvq = true,
+            "q50" => c.no_q50_mmvq = true,
+            "q40" => c.no_q40_mmvq = true,
+            _ => unreachable!(),
+        }
+        crate::config::with_config(c, || cb.set_fused_a_map(&g));
+        assert!(
+            !cb.decode_attn_pad40_ok(at),
+            "{case:?}: opt-out {off} must close the decode attention-output map"
+        );
+    }
+}

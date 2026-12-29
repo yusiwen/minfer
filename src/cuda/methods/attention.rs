@@ -198,6 +198,7 @@ extern "C" {
         hd: i32,
         scale: f32,
         pstr: i32,
+        q8: *mut u8,
         stream: *mut std::ffi::c_void,
     );
     pub(crate) fn launch_gqa_attn_split_f32kv(
@@ -213,6 +214,7 @@ extern "C" {
         hd: i32,
         scale: f32,
         pstr: i32,
+        q8: *mut u8,
         stream: *mut std::ffi::c_void,
     );
     // C4 S2b: the packed decode path (nt == 1). One 1-warp split-K launch per
@@ -233,6 +235,7 @@ extern "C" {
         row_bytes: usize,
         dp4a: i32,
         wide: i32,
+        q8: *mut u8,
         stream: *mut std::ffi::c_void,
     );
     // doc 94: batched split attention for the verify shapes (1 < nt <= 16) —
@@ -1016,17 +1019,121 @@ impl CudaState {
         layout: i32,
         row_bytes: usize,
     ) {
+        self.gqa_attn_split_inner(
+            q,
+            k,
+            v,
+            o,
+            positions,
+            mode,
+            nh,
+            nk,
+            hd,
+            scale,
+            layout,
+            row_bytes,
+            std::ptr::null_mut(),
+        );
+    }
+
+    /// #1185: the decode attention-output pad40 fusion. Runs the same
+    /// split-partial + combine launches as [`Self::gqa_attn_split`], but the
+    /// combine epilogue also quantizes the `o` row into the pad40 plane in
+    /// `buf_q8_decode` and records it in the `MmqCache` for the following
+    /// `attn_output` MatMul, so that MatMul's standalone
+    /// `quantize_q8_0_pad40` launch disappears. The caller gates on the
+    /// consumer window (`decode_attn_pad40`) and `MINFER_NO_DECODE_A_FUSE`;
+    /// the plane is byte-identical to the standalone kernel, so outputs do
+    /// not move.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gqa_attn_split_quant(
+        &self,
+        q: *mut std::ffi::c_void,
+        k: *mut std::ffi::c_void,
+        v: *mut std::ffi::c_void,
+        o: *mut std::ffi::c_void,
+        positions: *mut std::ffi::c_void,
+        mode: i32,
+        nh: usize,
+        nk: usize,
+        hd: usize,
+        scale: f32,
+        layout: i32,
+        row_bytes: usize,
+    ) {
+        let dim = nh * hd;
+        let q8 = Self::get_or_grow(&self.buf_q8_decode, (dim / 32) * 40);
+        self.gqa_attn_split_inner(
+            q,
+            k,
+            v,
+            o,
+            positions,
+            mode,
+            nh,
+            nk,
+            hd,
+            scale,
+            layout,
+            row_bytes,
+            q8 as *mut u8,
+        );
+        self.record_mmq_cache_native(o as usize, 1, dim, q8 as usize);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gqa_attn_split_inner(
+        &self,
+        q: *mut std::ffi::c_void,
+        k: *mut std::ffi::c_void,
+        v: *mut std::ffi::c_void,
+        o: *mut std::ffi::c_void,
+        positions: *mut std::ffi::c_void,
+        mode: i32,
+        nh: usize,
+        nk: usize,
+        hd: usize,
+        scale: f32,
+        layout: i32,
+        row_bytes: usize,
+        q8: *mut u8,
+    ) {
         // #189's mutation seam: 1 unless `MINFER_S4_AB_MAP_REPS=2` doubles the
         // map arm's work (`s4_ab_map_reps`). The launch is idempotent, so the
         // second issue writes the same bytes and only the cost changes.
         for _ in 0..s4_ab_map_reps(mode) {
             self.gqa_attn_split_once(
-                q, k, v, o, positions, mode, nh, nk, hd, scale, layout, row_bytes,
+                q, k, v, o, positions, mode, nh, nk, hd, scale, layout, row_bytes, q8,
             );
         }
         // The observation half of gate contract rule 3 (see `gqa_attn_kv_prefill`).
         if mode == AttnWindow::Map.code() {
             crate::testfail::note_checked("cuda_attn_map_window");
+        }
+    }
+
+    /// #1185: does a decode (nt == 1) MatMul of this weight type/geometry take
+    /// a pad40-activation MMVQ arm? Mirrors the nt == 1 arms of
+    /// `matmul_f32_ptr_layout` (`src/cuda/methods/dispatch.rs`): those are the
+    /// only arms that consult `decode_quantize_native`, so only they can hit
+    /// the plane the fused attention output records. Anything else (f32/f16
+    /// kernels, disabled arms, shape floors) must keep the unfused chain.
+    pub fn decode_mmvq_pad40_ready(&self, ttype: TensorType, od: usize, id: usize) -> bool {
+        if id == 0 || id % 32 != 0 {
+            return false;
+        }
+        match ttype {
+            TensorType::Q8_0 => id >= Self::Q80_DECODE_MIN_ID && !Self::no_q80_mmvq(),
+            TensorType::Q4_K => id >= self.q4k_decode_min_id(),
+            TensorType::Q5_K => {
+                od.saturating_mul(id) >= Self::Q5K_DECODE_MIN_ODID && !Self::no_kq_mmvq()
+            }
+            TensorType::Q6_K => {
+                od.saturating_mul(id) >= Self::Q6K_DECODE_MIN_ODID && !Self::no_kq_mmvq()
+            }
+            TensorType::Q4_0 => id >= 2048 && !Self::no_q40_mmvq(),
+            TensorType::Q5_0 => id >= Self::Q50_DECODE_MIN_ID && !Self::no_q50_mmvq(),
+            _ => false,
         }
     }
 
@@ -1045,6 +1152,7 @@ impl CudaState {
         scale: f32,
         layout: i32,
         row_bytes: usize,
+        q8: *mut u8,
     ) {
         let pstr = ((4 + hd + 3) & !3) as i32;
         const ATTN_SPLITS: usize = 32; // mirrors #define ATTN_SPLITS in src/cuda/kernels/attention_decode.cu
@@ -1077,6 +1185,7 @@ impl CudaState {
                     row_bytes,
                     dp4a as i32,
                     wide as i32,
+                    q8,
                     stream,
                 );
                 // The observation half of gate contract rule 3: a gate that must
@@ -1099,6 +1208,7 @@ impl CudaState {
                     hd as i32,
                     scale,
                     pstr,
+                    q8,
                     stream,
                 );
             } else {
@@ -1115,6 +1225,7 @@ impl CudaState {
                     hd as i32,
                     scale,
                     pstr,
+                    q8,
                     stream,
                 );
             }

@@ -159,6 +159,13 @@ pub struct CudaBackend {
     /// they always run mode 1 (f32 output written) even under a global mode-2
     /// request. Computed per graph by `set_fused_a_map`.
     fused_a_pad40_skip: std::collections::HashSet<usize>,
+    /// #1185: decode (nt == 1) attention nodes whose output may fuse the pad40
+    /// plane into `gqa_attn_split_combine`. Every direct, immediately
+    /// following consumer must be a CUDA non-transposed decode-MMVQ MatMul
+    /// with `in_dim == n_head*hd` that reads the pad40 activation plane, `hd`
+    /// must be a whole number of warps, and the producer must not be a graph
+    /// output. Computed per graph by `set_fused_a_map`.
+    decode_attn_pad40: std::collections::HashSet<usize>,
     /// #1006: the strict skip-write subset of `fused_a_q80`. Every direct
     /// consumer must be a CUDA q8_0 MatMul with a registered q8 pad48 plane,
     /// and the consumer group must be the immediately following nodes so the
@@ -388,6 +395,50 @@ impl CudaBackend {
         }
         self.fused_a_pad40 = pad40_mode1;
         self.fused_a_pad40_skip = pad40_skip;
+        // #1185: decode attention-output pad40 fusion. The nt == 1 combine
+        // writes the pad40 plane beside its f32 `o` row and records it in the
+        // MmqCache; the following `attn_output` MatMul hits it instead of
+        // launching `quantize_q8_0_pad40`. Eligibility is the strict
+        // direct/contiguous consumer window: every consumer is a CUDA
+        // non-transposed MatMul on `n_head*hd` whose weight type/geometry
+        // takes a pad40 decode-MMVQ arm, `hd` is whole warps (`% 32 == 0`), and
+        // the attention node is not a graph output. Runtime `nt == 1` and
+        // `MINFER_NO_DECODE_A_FUSE=1` are checked at dispatch.
+        self.decode_attn_pad40 = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.op, crate::graph::ops::Op::Attn { .. }))
+            .filter(|n| !graph.outputs.contains(&n.id))
+            .filter(|n| {
+                let NodeMeta::Attn(m) = &n.meta else {
+                    return false;
+                };
+                if m.hd < 32 || m.hd > 1024 || m.hd % 32 != 0 {
+                    return false;
+                }
+                let dim = m.n_head * m.hd;
+                let Some(consumers) = graph.direct_matmul_consumer_window(n.id) else {
+                    return false;
+                };
+                consumers.iter().all(|&cid| {
+                    let cn = graph.node(cid);
+                    if cn.backend != Some(BackendTag::CUDA) {
+                        return false;
+                    }
+                    if !matches!(&cn.op, Op::MatMul { transpose_b: false }) {
+                        return false;
+                    }
+                    let NodeMeta::MatMul(cm) = &cn.meta else {
+                        return false;
+                    };
+                    cm.in_dim == dim
+                        && self
+                            .state
+                            .decode_mmvq_pad40_ready(cm.weight_ttype, cm.out_dim, dim)
+                })
+            })
+            .map(|n| n.id)
+            .collect();
         // #1006/#1121: skip-write subset, narrower than the mode-1 query above:
         // direct MatMul-only contiguous CUDA consumers whose q8_0 weights are
         // panel-ready (registered pad48 plane, or the raw-panel fallback when no
@@ -698,6 +749,13 @@ impl CudaBackend {
         self.fused_a_pad40_skip.contains(&node)
     }
 
+    /// #1185: whether the decode (nt == 1) attention output may fuse its pad40
+    /// plane into `gqa_attn_split_combine`.
+    #[inline]
+    pub(crate) fn decode_attn_pad40_ok(&self, node: usize) -> bool {
+        self.decode_attn_pad40.contains(&node)
+    }
+
     /// #1006: whether the strict skip-write window holds for `node` (see
     /// [`Self::fused_a_q80_panel`]). The runtime mode/window-reader gate is
     /// separate (`mmq_q80_swz_skip_f32_enabled`).
@@ -792,6 +850,7 @@ impl CudaBackend {
             graph_execs: Vec::new(),
             graph_runs: std::collections::HashMap::new(),
             fused_a_transposed: std::collections::HashSet::new(),
+            decode_attn_pad40: std::collections::HashSet::new(),
             fused_a_kquant_skip: std::collections::HashSet::new(),
             fused_a_q80: std::collections::HashSet::new(),
             fused_a_pad40: std::collections::HashSet::new(),
@@ -2731,20 +2790,44 @@ impl CudaBackend {
                 // device-side range split keeps CUDA Graph capture valid;
                 // the partials scratch is size-stable (nh/hd constants).
                 if nt == 1 {
-                    self.state.gqa_attn_split(
-                        self.ptr_of_ref(in_bufs[0])?,
-                        self.ptr_of(k_id)?,
-                        self.ptr_of(v_id)?,
-                        self.ptr_of_ref(out_buf)?,
-                        pos,
-                        mode.code(),
-                        meta.n_head,
-                        meta.n_head_kv,
-                        meta.hd,
-                        meta.scale,
-                        self.kv_layout(),
-                        self.kv_row_bytes(meta.nkt),
-                    );
+                    // #1185: when the attention output is only consumed by
+                    // pad40-plane decode MatMuls, the combine epilogue also
+                    // quantizes it and records the plane for the following
+                    // `attn_output` MatMul (the MmqCache clear at this node's
+                    // start has already run; the MatMul preserves the entry).
+                    if self.decode_attn_pad40_ok(node.id)
+                        && !crate::cuda::CudaState::no_decode_a_fuse()
+                    {
+                        self.state.gqa_attn_split_quant(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            self.ptr_of(k_id)?,
+                            self.ptr_of(v_id)?,
+                            self.ptr_of_ref(out_buf)?,
+                            pos,
+                            mode.code(),
+                            meta.n_head,
+                            meta.n_head_kv,
+                            meta.hd,
+                            meta.scale,
+                            self.kv_layout(),
+                            self.kv_row_bytes(meta.nkt),
+                        );
+                    } else {
+                        self.state.gqa_attn_split(
+                            self.ptr_of_ref(in_bufs[0])?,
+                            self.ptr_of(k_id)?,
+                            self.ptr_of(v_id)?,
+                            self.ptr_of_ref(out_buf)?,
+                            pos,
+                            mode.code(),
+                            meta.n_head,
+                            meta.n_head_kv,
+                            meta.hd,
+                            meta.scale,
+                            self.kv_layout(),
+                            self.kv_row_bytes(meta.nkt),
+                        );
+                    }
                     return Ok(());
                 }
                 // doc 94: verify shapes (1 < nt <= 16) route through the

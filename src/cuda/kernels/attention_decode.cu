@@ -748,9 +748,17 @@ __global__ void gqa_attn_split_partial(
 // output dim — identical values in identical order, so the output is
 // bitwise-equal to the per-thread form. Launch shape unchanged: grid (1, nh),
 // block hd.
+// #1185: the nt = 1 decode combine also owns the attention-output pad40
+// quantize when `q8` is non-null. blockDim == hd and hd % 32 == 0, so each
+// active warp is exactly one 32-element q8 block: lane j writes payload byte
+// dst[4 + j], lane 0 writes the f16 scale (dst + 0) and the i32 sum
+// (dst + 36). Exact max + exact integer sum + element-local rintf/clamp and
+// the standalone `quantize_q8_0_pad40` expressions, so the plane is
+// byte-identical by construction. `q8 == nullptr` is the unfused launch.
 __global__ void gqa_attn_split_combine(
     const float* __restrict__ partial,
     float* __restrict__ o,
+    uint8_t* __restrict__ q8,
     int nh, int hd, int pstr
 ) {
     __shared__ float s_mx[ATTN_SPLITS];
@@ -790,7 +798,28 @@ __global__ void gqa_attn_split_combine(
         acc += p[4 + i] * s_w[sp];
     }
     const float S = s_S;
-    o[h * hd + i] = (S > 0.0f) ? acc / S : 0.0f;
+    const float out = (S > 0.0f) ? acc / S : 0.0f;
+    o[h * hd + i] = out;
+    if (q8 == nullptr) return;
+    const int warp = i >> 5;
+    const int lane = i & 31;
+    const int b = h * (hd >> 5) + warp;
+    uint8_t* dst = q8 + (size_t)b * Q8PB;
+    float am = fabsf(out);
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1)
+        am = fmaxf(am, __shfl_xor_sync(0xFFFFFFFFu, am, off));
+    const float d = am / 127.0f;
+    const float di = (d != 0.0f) ? 1.0f / d : 0.0f;
+    int q = int(rintf(out * di));
+    q = max(-128, min(127, q));
+    if (lane == 0) *reinterpret_cast<__half*>(dst) = __float2half(d);
+    dst[4 + lane] = uint8_t(int8_t(q));
+    int s = q;
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1)
+        s += __shfl_xor_sync(0xFFFFFFFFu, s, off);
+    if (lane == 0) *reinterpret_cast<uint32_t*>(dst + 36) = uint32_t(s);
 }
 
 // ─── doc 94: batched split attention for the verify shapes (1 < nt <= 16) ────
@@ -1624,7 +1653,7 @@ void launch_gqa_attn_split_f16kv(
     const float* q, const void* k, const void* v, float* o,
     float* partial, const int* bound, int mode,
     int n_head, int n_head_kv, int hd,
-    float scale, int pstr, cudaStream_t stream
+    float scale, int pstr, uint8_t* q8, cudaStream_t stream
 ) {
     // D3-4 L1: hd == 128 (Qwen2.5/Qwen3 decode shapes) dual-kernel
     // self-gating dispatch on rpw = ceil(ceil(nkv/ATTN_SPLITS)/4):
@@ -1698,7 +1727,7 @@ void launch_gqa_attn_split_f16kv(
     }
     minfer_launch_prelude("launch:gqa_attn_split_f16kv__combine", "gqa_attn_split_combine");
     gqa_attn_split_combine<<<dim3(1, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__combine", hd), 0, stream>>>(
-        partial, o, n_head, hd, pstr
+        partial, o, q8, n_head, hd, pstr
     );
     minfer_launch_ok("launch:gqa_attn_split_f16kv__combine", "gqa_attn_split_combine");
 }
@@ -1707,7 +1736,7 @@ void launch_gqa_attn_split_f32kv(
     const float* q, const void* k, const void* v, float* o,
     float* partial, const int* bound, int mode,
     int n_head, int n_head_kv, int hd,
-    float scale, int pstr, cudaStream_t stream
+    float scale, int pstr, uint8_t* q8, cudaStream_t stream
 ) {
     if (mode == ATTN_WIN_MAP) {
         minfer_launch_prelude("launch:gqa_attn_split_f32kv__map", "gqa_attn_split_partial<KV_LAYOUT_F32,false,true>");
@@ -1730,7 +1759,7 @@ void launch_gqa_attn_split_f32kv(
     }
     minfer_launch_prelude("launch:gqa_attn_split_f32kv__combine", "gqa_attn_split_combine");
     gqa_attn_split_combine<<<dim3(1, n_head), minfer_launch_block("launch:gqa_attn_split_f32kv__combine", hd), 0, stream>>>(
-        partial, o, n_head, hd, pstr
+        partial, o, q8, n_head, hd, pstr
     );
     minfer_launch_ok("launch:gqa_attn_split_f32kv__combine", "gqa_attn_split_combine");
 }
@@ -1758,7 +1787,7 @@ void launch_gqa_attn_split_q8_0(
     const float* q, const void* k, const void* v, float* o,
     float* partial, const int* bound, int mode,
     int n_head, int n_head_kv, int hd,
-    float scale, int pstr, size_t row_bytes, int dp4a, int wide, cudaStream_t stream
+    float scale, int pstr, size_t row_bytes, int dp4a, int wide, uint8_t* q8, cudaStream_t stream
 ) {
     // #848: hd == 128 arms the rpw gate on the 1-warp launch and adds the
     // packed hybrid launch below; every other head dim keeps `rpw_gate = 0`.
@@ -1888,7 +1917,7 @@ void launch_gqa_attn_split_q8_0(
 
     minfer_launch_prelude("launch:gqa_attn_split_q8_0__combine", "gqa_attn_split_combine");
     gqa_attn_split_combine<<<dim3(1, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__combine", hd), 0, stream>>>(
-        partial, o, n_head, hd, pstr
+        partial, o, q8, n_head, hd, pstr
     );
     minfer_launch_ok("launch:gqa_attn_split_q8_0__combine", "gqa_attn_split_combine");
 }
