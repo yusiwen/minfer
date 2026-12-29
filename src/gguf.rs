@@ -237,8 +237,12 @@ impl GgmlType {
             GgmlType::BF16 => 2,
             GgmlType::TQ1_0 => 68,
             GgmlType::TQ2_0 => 100,
-            GgmlType::MXFP4 => 72,
-            GgmlType::NVFP4 => 80,
+            // #1115: llama.cpp `block_mxfp4` = 1 B E8M0 scale + 16 B packed E2M1 per
+            // QK_MXFP4 = 32 → 17 B per 32 (ggml-common.h; the initial port carried 72).
+            GgmlType::MXFP4 => 17,
+            // #1115: llama.cpp `block_nvfp4` = 4 B UE4M3 scales + 32 B packed E2M1 per
+            // QK_NVFP4 = 64 → 36 B per 64 (the initial port carried 80).
+            GgmlType::NVFP4 => 36,
             // deprecated types 4, 5 have type_size=0 but aren't enum variants
         }
     }
@@ -274,8 +278,9 @@ impl GgmlType {
             GgmlType::IQ2_S => 256,
             GgmlType::IQ4_XS => 32,
             GgmlType::IQ1_M => 256,
+            // #1115: QK_MXFP4 = 32, QK_NVFP4 = 64 (both were 32).
             GgmlType::MXFP4 => 32,
-            GgmlType::NVFP4 => 32,
+            GgmlType::NVFP4 => 64,
             // deprecated types 4, 5 have blck_size=0 but aren't enum variants
         }
     }

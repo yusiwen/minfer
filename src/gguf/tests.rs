@@ -1271,3 +1271,120 @@ fn a_bytes_refusal_names_the_virtual_path() {
         "the refusal names its source: {err}"
     );
 }
+
+/// #1115: MXFP4/NVFP4 carry llama.cpp's block layout, not the initial port's
+/// sizes; the supported set must not move with them.
+#[test]
+fn mxfp4_and_nvfp4_type_sizes_match_the_llama_cpp_block_layout() {
+    // llama.cpp ggml-common.h: `block_mxfp4` = 1 B E8M0 scale + 16 B packed E2M1
+    // (QK_MXFP4 = 32), `block_nvfp4` = 4 B UE4M3 scales + 32 B packed E2M1
+    // (QK_NVFP4 = 64). The initial port carried 72/32 and 80/32.
+    assert_eq!(
+        (GgmlType::MXFP4.type_size(), GgmlType::MXFP4.blck_size()),
+        (17, 32),
+        "MXFP4 must match llama.cpp block_mxfp4: 17 B per 32 elements"
+    );
+    assert_eq!(
+        (GgmlType::NVFP4.type_size(), GgmlType::NVFP4.blck_size()),
+        (36, 64),
+        "NVFP4 must match llama.cpp block_nvfp4: 36 B per 64 elements"
+    );
+    assert_eq!(GgmlType::MXFP4.type_name(), "mxfp4");
+    assert_eq!(GgmlType::NVFP4.type_name(), "nvfp4");
+
+    // docs/SUPPORT-MATRIX.md's supported set: every row keeps its llama.cpp layout.
+    let supported = [
+        (GgmlType::F32, 4, 1),
+        (GgmlType::F16, 2, 1),
+        (GgmlType::BF16, 2, 1),
+        (GgmlType::Q4_0, 18, 32),
+        (GgmlType::Q4_1, 20, 32),
+        (GgmlType::Q5_0, 22, 32),
+        (GgmlType::Q5_1, 24, 32),
+        (GgmlType::Q8_0, 34, 32),
+        (GgmlType::Q8_1, 36, 32),
+        (GgmlType::Q4_K, 144, 256),
+        (GgmlType::Q5_K, 176, 256),
+        (GgmlType::Q6_K, 210, 256),
+    ];
+    for (t, type_size, blck_size) in supported {
+        assert_eq!(
+            (t.type_size(), t.blck_size()),
+            (type_size, blck_size),
+            "supported type {} moved its block layout",
+            t.type_name()
+        );
+    }
+}
+
+/// Build a GGUF holding `tensors` (name, dims, ggml type id, data-section offset)
+/// followed by a `data_len`-byte data section aligned to the default alignment.
+fn synthetic_tensor_gguf(tensors: &[(&str, &[i64], i32, u64)], data_len: usize) -> Vec<u8> {
+    let mut b = gguf_header(GGUF_VERSION, tensors.len() as i64, 0);
+    for (name, dims, type_, offset) in tensors {
+        tensor_entry(&mut b, name, dims, *type_, *offset);
+    }
+    let start = ggml_pad(b.len(), GGUF_DEFAULT_ALIGNMENT);
+    b.resize(start, 0);
+    b.resize(start + data_len, 0);
+    b
+}
+
+/// #1115: a valid MXFP4/NVFP4 tensor now parses with its true byte span (the old
+/// 72/32 and 80/32 sizes demanded 576 B and 640 B for these shapes and would have
+/// refused the 512-byte data section). No execution path is claimed: the types stay
+/// Not Yet Supported; this test pins the index arithmetic.
+#[test]
+fn an_mxfp4_or_nvfp4_tensor_parses_with_its_true_byte_span() {
+    // MXFP4 [in=64, out=4]: 64/32 = 2 blocks per row × 17 B = 34 B/row; 4 rows = 136 B.
+    // NVFP4 [in=128, out=2]: 128/64 = 2 blocks per row × 36 B = 72 B/row; 2 rows = 144 B.
+    let b = synthetic_tensor_gguf(
+        &[
+            ("blk.0.ffn_down.weight", &[64, 4], GgmlType::MXFP4 as i32, 0),
+            (
+                "blk.0.ffn_gate.weight",
+                &[128, 2],
+                GgmlType::NVFP4 as i32,
+                256,
+            ),
+        ],
+        512,
+    );
+    let ctx = GgufContext::init_from_data(&b).expect("a valid MXFP4/NVFP4 index parses");
+    assert_eq!(ctx.info.len(), 2);
+
+    let mxfp4 = &ctx.info[0];
+    assert_eq!(mxfp4.type_, GgmlType::MXFP4);
+    assert_eq!(mxfp4.nbytes(), 136, "MXFP4 [64,4] is 136 bytes");
+    assert_eq!(mxfp4.nb[0], 17, "MXFP4 row stride is 17 B per 32 elements");
+    assert_eq!(mxfp4.nb[1], 34, "two 17 B blocks per 64-element row");
+
+    let nvfp4 = &ctx.info[1];
+    assert_eq!(nvfp4.type_, GgmlType::NVFP4);
+    assert_eq!(nvfp4.nbytes(), 144, "NVFP4 [128,2] is 144 bytes");
+    assert_eq!(nvfp4.nb[0], 36, "NVFP4 row stride is 36 B per 64 elements");
+    assert_eq!(nvfp4.nb[1], 72, "two 36 B blocks per 128-element row");
+}
+
+/// #1115: the same tensor with a truncated data section is still refused by name,
+/// now with the true span (0..136, not the old size's 0..576).
+#[test]
+fn a_truncated_mxfp4_tensor_is_refused_by_name() {
+    let b = synthetic_tensor_gguf(
+        &[("blk.0.ffn_down.weight", &[64, 4], GgmlType::MXFP4 as i32, 0)],
+        16,
+    );
+    let err = GgufContext::init_from_data(&b).expect_err("16 bytes cannot hold 136");
+    assert!(
+        err.contains("blk.0.ffn_down.weight"),
+        "the refusal names the tensor: {err}"
+    );
+    assert!(
+        err.contains("0..136"),
+        "the refusal names the true byte span: {err}"
+    );
+    assert!(
+        err.contains("only 16 bytes"),
+        "the refusal names the section size: {err}"
+    );
+}
