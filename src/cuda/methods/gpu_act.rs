@@ -49,6 +49,20 @@ extern "C" {
         n: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1189: decode residual-add + rms_norm_quant_pad40 fusion (h = a + b,
+    // y = rms(h) * w, pad40 q8 epilogue when `q8` is non-null).
+    pub(crate) fn launch_add_rms_norm_quant_pad40(
+        a: *const f32,
+        b: *const f32,
+        w: *const f32,
+        h: *mut f32,
+        y: *mut f32,
+        q8: *mut u8,
+        d: i32,
+        eps: f32,
+        n: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_swiglu_quant_pad40(
         buf: *mut f32,
         q8: *mut u8,
@@ -131,6 +145,52 @@ impl CudaState {
             );
         }
         self.record_mmq_cache_native(y as usize, n, d, q8 as usize);
+    }
+
+    /// #1189: decode fused residual add + rms_norm_quant_pad40. A single launch
+    /// writes `h = a + b`, `y = rms_norm(h) * w`, and (unless `quant` is false,
+    /// i.e. `MINFER_NO_DECODE_A_FUSE=1`) the pad40 q8_0 plane for the following
+    /// decode matmul group, recording it against `y`. All three outputs are
+    /// bit-identical to `add_f32` + [`Self::rms_norm_quant_on_gpu`]; with
+    /// `quant == false` the `h`/`y` bits are still the unfused pair's and no
+    /// plane is written or recorded. Callers gate on the decode shape
+    /// (n == 1, d % 32 == 0) and a fused residual boundary.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_rms_norm_quant_on_gpu(
+        &self,
+        a: *mut std::ffi::c_void,
+        b: *mut std::ffi::c_void,
+        w: *mut std::ffi::c_void,
+        h: *mut std::ffi::c_void,
+        y: *mut std::ffi::c_void,
+        d: usize,
+        n: usize,
+        eps: f32,
+        quant: bool,
+    ) {
+        let q8 = if quant {
+            Self::get_or_grow(&self.buf_q8_decode, n * (d / 32) * 40)
+        } else {
+            std::ptr::null_mut()
+        };
+        let stream = self.stream();
+        unsafe {
+            launch_add_rms_norm_quant_pad40(
+                a as *const f32,
+                b as *const f32,
+                w as *const f32,
+                h as *mut f32,
+                y as *mut f32,
+                q8 as *mut u8,
+                d as i32,
+                eps,
+                n as i32,
+                stream,
+            );
+        }
+        if quant {
+            self.record_mmq_cache_native(y as usize, n, d, q8 as usize);
+        }
     }
 
     /// D3-5 1a: decode fused swiglu + pad40 q8 epilogue — the in-place swiglu

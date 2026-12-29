@@ -589,3 +589,235 @@ fn cuda_decode_attn_output_pad40_fused_bitwise() {
         }
     }
 }
+
+/// #1189: the decode residual-add + rms_norm_quant_pad40 fusion
+/// (`add_rms_norm_quant_pad40`) must be bit-identical to the unfused pair
+/// (`add_f32` + `rms_norm_quant_pad40`) at every supported hidden size — the
+/// residual sum `h`, the normed rows `y`, and the pad40 q8_0 plane — through
+/// the MmqCache path (and the plane must be recorded against `y`), and its
+/// no-q8 form (`MINFER_NO_DECODE_A_FUSE` shape) must still write `h`/`y`
+/// bitwise and leave the cache empty so the following matmul re-quantizes.
+/// Also covers the independent-raster multi-row launcher path (n = 3).
+#[test]
+fn cuda_add_rms_norm_quant_pad40_fused_bitwise() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    let eps = 1e-5f32;
+    let od = 32usize;
+    let dims = [
+        64usize, 96, 896, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 5120,
+    ];
+
+    for &d in &dims {
+        let nb = d / 32;
+        // synthetic q8_0 weights (od x d): f16 scale + 32 signed bytes per block
+        let mut w = Vec::with_capacity(od * nb * 34);
+        for r in 0..od {
+            for b in 0..nb {
+                let sc = 0.01f32 + 0.001 * ((r + b) % 7) as f32;
+                w.extend_from_slice(&half::f16::from_f32(sc).to_le_bytes());
+                for j in 0..32usize {
+                    let q = ((r * 37 + b * 11 + j * 5) % 251) as i32 - 125;
+                    w.push(q as i8 as u8);
+                }
+            }
+        }
+        let name = format!("arnq_parity_w_{d}");
+        st.register_weight(&name, &w);
+        let wptr = st.get_weight_ptr(&name).expect("weight registered");
+
+        let a = gen_acts(d, 0x1189 ^ (d as u64));
+        let bv = gen_acts(d, 0x1189_0001 ^ (d as u64));
+        let wrow: Vec<f32> = (0..d).map(|i| 0.5 + 0.001 * (i % 17) as f32).collect();
+        let da = dev_alloc(d * 4);
+        let db = dev_alloc(d * 4);
+        let dw = dev_alloc(d * 4);
+        h2d_f32(da, &a);
+        h2d_f32(db, &bv);
+        h2d_f32(dw, &wrow);
+        let dh_a = dev_alloc(d * 4);
+        let dh_b = dev_alloc(d * 4);
+        let dy_a = dev_alloc(d * 4);
+        let dy_b = dev_alloc(d * 4);
+        let do_a = dev_alloc(od * 4);
+        let do_b = dev_alloc(od * 4);
+
+        // path A (unfused): add_f32 + rms_norm_quant_pad40, then the decode
+        // matmul hits the recorded plane.
+        st.clear_mmq_cache();
+        st.add_f32(da, db, dh_a, d);
+        st.rms_norm_quant_on_gpu(dh_a, dw, dy_a, d, 1, eps);
+        st.q8_0_decode_mmvq(wptr, dy_a, do_a, od, d, 1);
+        let q8_a = read_q8(st, nb * 40);
+
+        // path B (fused): one launch writes h, y and records the plane against y.
+        st.clear_mmq_cache();
+        st.add_rms_norm_quant_on_gpu(da, db, dw, dh_b, dy_b, d, 1, eps, true);
+        let recorded = st.mmq_cache.lock().unwrap().values().any(|c| {
+            c.active
+                && !c.transposed
+                && !c.dead_write
+                && c.key == (dy_b as usize, 1, d)
+                && c.q8 != 0
+        });
+        assert!(
+            recorded,
+            "d={d}: fused add+rms producer did not record the pad40 plane against its y pointer"
+        );
+        st.q8_0_decode_mmvq(wptr, dy_b, do_b, od, d, 1);
+        let q8_b = read_q8(st, nb * 40);
+
+        let h_a = d2h_f32(dh_a, d);
+        let h_b = d2h_f32(dh_b, d);
+        let y_a = d2h_f32(dy_a, d);
+        let y_b = d2h_f32(dy_b, d);
+        assert!(
+            bits_eq(&h_a, &h_b),
+            "d={d}: fused residual h not bit-identical"
+        );
+        assert!(bits_eq(&y_a, &y_b), "d={d}: fused rms y not bit-identical");
+        for blk in 0..nb {
+            let off = blk * 40;
+            assert_eq!(
+                &q8_a[off..off + 2],
+                &q8_b[off..off + 2],
+                "d={d} block {blk}: fused pad40 f16 scale differs"
+            );
+            assert_eq!(
+                &q8_a[off + 4..off + 40],
+                &q8_b[off + 4..off + 40],
+                "d={d} block {blk}: fused pad40 payload/sum differs"
+            );
+        }
+        let o_a = d2h_f32(do_a, od);
+        let o_b = d2h_f32(do_b, od);
+        assert!(
+            bits_eq(&o_a, &o_b),
+            "d={d}: q8_0 MMVQ output diverged (fused path)"
+        );
+
+        // path C: quant disabled (the MINFER_NO_DECODE_A_FUSE shape) — h/y
+        // bits still match, nothing is recorded, and the matmul's standalone
+        // quantize produces the same bytes and result.
+        st.clear_mmq_cache();
+        st.add_rms_norm_quant_on_gpu(da, db, dw, dh_b, dy_b, d, 1, eps, false);
+        let recorded_c = st.mmq_cache.lock().unwrap().values().any(|c| c.active);
+        assert!(
+            !recorded_c,
+            "d={d}: no-quant fused producer must not record a pad40 plane"
+        );
+        let h_c = d2h_f32(dh_b, d);
+        let y_c = d2h_f32(dy_b, d);
+        assert!(
+            bits_eq(&h_a, &h_c),
+            "d={d}: no-quant fused residual h not bit-identical"
+        );
+        assert!(
+            bits_eq(&y_a, &y_c),
+            "d={d}: no-quant fused rms y not bit-identical"
+        );
+        st.q8_0_decode_mmvq(wptr, dy_b, do_b, od, d, 1);
+        let q8_c = read_q8(st, nb * 40);
+        for blk in 0..nb {
+            let off = blk * 40;
+            assert_eq!(
+                &q8_a[off..off + 2],
+                &q8_c[off..off + 2],
+                "d={d} block {blk}: no-quant path standalone pad40 f16 scale differs"
+            );
+            assert_eq!(
+                &q8_a[off + 4..off + 40],
+                &q8_c[off + 4..off + 40],
+                "d={d} block {blk}: no-quant path standalone pad40 payload/sum differs"
+            );
+        }
+        let o_c = d2h_f32(do_b, od);
+        assert!(
+            bits_eq(&o_a, &o_c),
+            "d={d}: q8_0 MMVQ output diverged (no-quant fused path)"
+        );
+
+        for p in [da, db, dw, dh_a, dh_b, dy_a, dy_b, do_a, do_b] {
+            let err = unsafe { cudaFree(p) };
+            assert_eq!(err, 0, "cudaFree failed");
+        }
+    }
+
+    // Multi-row launcher path: h and y are independent rasters and the q8
+    // plane is row-strided, compared against add_f32 + rms_norm_f32 + standalone
+    // quantize_q8_0_pad40 (the #162 fixture drives n = 8).
+    let (d, n) = (1024usize, 3usize);
+    let nb = d / 32;
+    let a = gen_acts(n * d, 0x1189_0002);
+    let bv = gen_acts(n * d, 0x1189_0003);
+    let wrow: Vec<f32> = (0..d).map(|i| 0.5 + 0.001 * (i % 17) as f32).collect();
+    let da = dev_alloc(n * d * 4);
+    let db = dev_alloc(n * d * 4);
+    let dw = dev_alloc(d * 4);
+    h2d_f32(da, &a);
+    h2d_f32(db, &bv);
+    h2d_f32(dw, &wrow);
+    let dh_a = dev_alloc(n * d * 4);
+    let dh_b = dev_alloc(n * d * 4);
+    let dy_a = dev_alloc(n * d * 4);
+    let dy_b = dev_alloc(n * d * 4);
+    let dq_a = dev_alloc(n * nb * 40);
+    let dq_b = dev_alloc(n * nb * 40);
+    let stream = st.stream();
+    st.add_f32(da, db, dh_a, n * d);
+    st.rms_norm(dh_a, Some(dw), dy_a, d, n, eps);
+    unsafe {
+        launch_quantize_q8_0_pad40(
+            dy_a as *const f32,
+            dq_a as *mut u8,
+            d as i32,
+            n as i32,
+            stream,
+            0,
+        );
+        launch_add_rms_norm_quant_pad40(
+            da as *const f32,
+            db as *const f32,
+            dw as *const f32,
+            dh_b as *mut f32,
+            dy_b as *mut f32,
+            dq_b as *mut u8,
+            d as i32,
+            eps,
+            n as i32,
+            stream,
+        );
+    }
+    let err = unsafe { cudaStreamSynchronize(stream) };
+    assert_eq!(err, 0, "cudaStreamSynchronize failed");
+    assert!(
+        bits_eq(&d2h_f32(dh_a, n * d), &d2h_f32(dh_b, n * d)),
+        "n={n}, d={d}: multi-row fused residual h not bit-identical"
+    );
+    assert!(
+        bits_eq(&d2h_f32(dy_a, n * d), &d2h_f32(dy_b, n * d)),
+        "n={n}, d={d}: multi-row fused rms y not bit-identical"
+    );
+    let qa = d2h_u8(dq_a, n * nb * 40);
+    let qb = d2h_u8(dq_b, n * nb * 40);
+    for blk in 0..n * nb {
+        let off = blk * 40;
+        assert_eq!(
+            &qa[off..off + 2],
+            &qb[off..off + 2],
+            "n={n}, d={d}, block {blk}: multi-row fused pad40 f16 scale differs"
+        );
+        assert_eq!(
+            &qa[off + 4..off + 40],
+            &qb[off + 4..off + 40],
+            "n={n}, d={d}, block {blk}: multi-row fused pad40 payload/sum differs"
+        );
+    }
+    for p in [da, db, dw, dh_a, dh_b, dy_a, dy_b, dq_a, dq_b] {
+        let err = unsafe { cudaFree(p) };
+        assert_eq!(err, 0, "cudaFree failed");
+    }
+}

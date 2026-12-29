@@ -193,6 +193,20 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
     go!(&["launch:rms_norm_quant_pad40"], || unsafe {
         launch_rms_norm_quant_pad40(ctx.cf(0), ctx.cf(1), ctx.f(2), ctx.mu(3), 64, 1e-6, 8, st);
     });
+    go!(&["launch:add_rms_norm_quant_pad40"], || unsafe {
+        launch_add_rms_norm_quant_pad40(
+            ctx.cf(0),
+            ctx.cf(1),
+            ctx.cf(2),
+            ctx.f(3),
+            ctx.f(4),
+            ctx.mu(5),
+            64,
+            1e-6,
+            8,
+            st,
+        );
+    });
     go!(&["launch:add_bias_f32"], || unsafe {
         launch_add_bias_f32(ctx.f(0), ctx.cf(1), 64, 8, st);
     });

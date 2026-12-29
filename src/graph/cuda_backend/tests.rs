@@ -12,6 +12,7 @@ use crate::graph::DType;
 use crate::graph::ops::{AttnMeta, AttnMode, RoPEMeta};
 use crate::tensor::{Tensor, TensorType};
 
+mod add_rms;
 mod attention;
 mod attn_window;
 mod capture;

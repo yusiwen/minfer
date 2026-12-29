@@ -190,6 +190,117 @@ __global__ void __launch_bounds__(RNQ_MAX_THREADS) rms_norm_quant_pad40(
     }
 }
 
+// #1189: decode residual-add + rms_norm_quant_pad40 fusion. The decode loop
+// computes `h = a + b` and immediately RMS-normalizes `h`; as two launches that
+// is `add_f32` + `rms_norm_quant_pad40` with a full extra read+write of `h`.
+// One launch in three phases: (1) every thread writes `h = a + b` (same
+// element expression as `add_f32`, so `h` keeps its exact bits); (2) warp 0
+// reduces `h` exactly as `rms_norm_quant_pad40` does — same element->lane map,
+// serial accumulation order and `warp_reduce_sum` tree; (3) every thread
+// writes `y` and the pad40 q8_0 plane from `h`, verbatim from the shipped
+// epilogue. `q8 == nullptr` (MINFER_NO_DECODE_A_FUSE) skips only the plane;
+// `h` and `y` are still written. `h`/`y` are independent `[n][d]` rasters, so
+// the caller's single-row `y = base, h = base + d` window works for n == 1.
+__global__ void __launch_bounds__(RNQ_MAX_THREADS) add_rms_norm_quant_pad40(
+    const float* __restrict__ a,
+    const float* __restrict__ b,
+    const float* __restrict__ w,
+    float* __restrict__ h,
+    float* __restrict__ y,
+    uint8_t* __restrict__ q8,
+    int d, float eps, int n
+) {
+    int row = blockIdx.x;
+    if (row >= n) return;
+
+    int tid = threadIdx.x;
+    int d4 = d / 4;
+
+    // Phase 1: h = a + b.
+    const float4* a4 = reinterpret_cast<const float4*>(a + row * d);
+    const float4* b4 = reinterpret_cast<const float4*>(b + row * d);
+    float4* h4 = reinterpret_cast<float4*>(h + row * d);
+    for (int base = 0; base < d4; base += blockDim.x) {
+        int i = base + tid;
+        if (i < d4) {
+            float4 av = a4[i];
+            float4 bv = b4[i];
+            h4[i] = make_float4(av.x + bv.x, av.y + bv.y, av.z + bv.z, av.w + bv.w);
+        }
+    }
+    __syncthreads();
+
+    // Phase 2: reduction over h (warp 0, single load per iteration).
+    __shared__ float s_scale;
+    if (tid < WARP) {
+        float ss = 0.0f;
+        #pragma unroll 8
+        for (int i = tid; i < d4; i += WARP) {
+            float4 v = h4[i];
+            ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+        }
+        ss = warp_reduce_sum(ss);
+        float scale = rsqrtf(ss / (float)d + eps);
+        if (tid == 0) s_scale = scale;
+    }
+    __syncthreads();
+    float scale = s_scale;
+
+    // Phase 3: y and the pad40 q8_0 plane from h (shipped epilogue).
+    float4* y4 = reinterpret_cast<float4*>(y + row * d);
+    const float4* w4 = reinterpret_cast<const float4*>(w);
+    int nb = d / 32;
+    uint8_t* dst = q8 ? q8 + (size_t)row * nb * Q8PB : nullptr;
+    int g = tid & 7;  // lane within its 8-lane / 32-element block group
+
+    for (int base = 0; base < d4; base += blockDim.x) {
+        int i = base + tid;
+        bool act = i < d4;
+        unsigned mask = __ballot_sync(0xFFFFFFFFu, act);
+        if (!act) continue;
+
+        float4 wv = w4[i];
+        float4 xv = h4[i];
+        float4 yv;
+        yv.x = xv.x * scale * wv.x;
+        yv.y = xv.y * scale * wv.y;
+        yv.z = xv.z * scale * wv.z;
+        yv.w = xv.w * scale * wv.w;
+        y4[i] = yv;
+
+        if (!q8) continue;
+        int b = i >> 3;  // 32-element block index
+        float am = fmaxf(fmaxf(fabsf(yv.x), fabsf(yv.y)),
+                         fmaxf(fabsf(yv.z), fabsf(yv.w)));
+        #pragma unroll
+        for (int off = 4; off > 0; off >>= 1)
+            am = fmaxf(am, __shfl_xor_sync(mask, am, off));
+        float dq = am / 127.0f;
+        float di = (dq != 0.0f) ? 1.0f / dq : 0.0f;
+        uint8_t* out = dst + (size_t)b * Q8PB;
+        if (g == 0) *reinterpret_cast<__half*>(out) = __float2half(dq);
+
+        int q0 = int(rintf(yv.x * di));
+        q0 = max(-128, min(127, q0));
+        int q1 = int(rintf(yv.y * di));
+        q1 = max(-128, min(127, q1));
+        int q2 = int(rintf(yv.z * di));
+        q2 = max(-128, min(127, q2));
+        int q3 = int(rintf(yv.w * di));
+        q3 = max(-128, min(127, q3));
+        uint32_t p = (uint32_t)(uint8_t)(int8_t)q0
+                   | ((uint32_t)(uint8_t)(int8_t)q1 << 8)
+                   | ((uint32_t)(uint8_t)(int8_t)q2 << 16)
+                   | ((uint32_t)(uint8_t)(int8_t)q3 << 24);
+        *reinterpret_cast<uint32_t*>(out + 4 + 4 * g) = p;
+        int ssum = q0 + q1 + q2 + q3;
+        #pragma unroll
+        for (int off = 4; off > 0; off >>= 1)
+            ssum += __shfl_xor_sync(mask, ssum, off);
+        if (g == 0) *reinterpret_cast<uint32_t*>(out + 36) = uint32_t(ssum);
+    }
+}
+
 __global__ void add_bias_f32(
     float* __restrict__ y,
     const float* __restrict__ b,
@@ -437,6 +548,18 @@ void launch_rms_norm_quant_pad40(
     minfer_launch_prelude("launch:rms_norm_quant_pad40", "rms_norm_quant_pad40");
     rms_norm_quant_pad40<<<n, minfer_launch_block("launch:rms_norm_quant_pad40", block), 0, stream>>>(x, w, y, q8, d, eps, n);
     minfer_launch_ok("launch:rms_norm_quant_pad40", "rms_norm_quant_pad40");
+}
+
+// #1189: decode fused residual add + rms_norm_quant_pad40 (same geometry as
+// the rms producer; one launch replaces add_f32 + rms_norm_quant_pad40).
+void launch_add_rms_norm_quant_pad40(
+    const float* a, const float* b, const float* w, float* h, float* y,
+    uint8_t* q8, int d, float eps, int n, cudaStream_t stream
+) {
+    int block = rms_norm_quant_pad40_block(d);
+    minfer_launch_prelude("launch:add_rms_norm_quant_pad40", "add_rms_norm_quant_pad40");
+    add_rms_norm_quant_pad40<<<n, minfer_launch_block("launch:add_rms_norm_quant_pad40", block), 0, stream>>>(a, b, w, h, y, q8, d, eps, n);
+    minfer_launch_ok("launch:add_rms_norm_quant_pad40", "add_rms_norm_quant_pad40");
 }
 
 void launch_add_bias_f32(
