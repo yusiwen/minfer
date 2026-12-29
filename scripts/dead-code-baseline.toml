@@ -318,6 +318,12 @@ file = "src/models/weight_reg.rs"
 reason = "Maps a tensor name plus the tied-embedding fact to the Q5_K W_dsc consumer role, kept pure for the CPU tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1031)."
 
 [[cpu]]
+name = "q80_prefill_planes_admitted"
+kind = "fn"
+file = "src/models/weight_reg.rs"
+reason = "The device-aware Q8_0 prefill-plane admission contract, kept pure so the CPU job executes its tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1117)."
+
+[[cpu]]
 name = "select"
 kind = "fn"
 file = "src/device_tier.rs"
@@ -742,6 +748,12 @@ name = "q5k_matmul_consumer"
 kind = "fn"
 file = "src/models/weight_reg.rs"
 reason = "Maps a tensor name plus the tied-embedding fact to the Q5_K W_dsc consumer role, kept pure for the CPU tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1031)."
+
+[[macos]]
+name = "q80_prefill_planes_admitted"
+kind = "fn"
+file = "src/models/weight_reg.rs"
+reason = "The device-aware Q8_0 prefill-plane admission contract, kept pure so the CPU job executes its tests; the `cuda`-gated `register_cuda_weight` half is its production caller (#1117)."
 
 [[macos]]
 name = "select"
