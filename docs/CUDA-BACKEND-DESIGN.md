@@ -131,9 +131,10 @@ Every graph-referenced tensor is uploaded once at model load and referenced by n
   (`register_weight_q6k_padded`, enabling 16-byte `uint4` loads); Q8_0 optionally registers a p32
   split plane (`register_weight_q80_p32`); Q6_K/Q4_K optionally build pre-expanded / pre-decoded
   planes (`register_weight_q6k_exp`, `register_weight_q6k_dsc`, `register_weight_q4k_dsc`, and the
-  D4-4 `{name}__dpl` dense split plane). Plane maps are keyed by the weight's device pointer and
-  looked up inside `prefill_mmq`. The complete set of eight optional-plane classes — each with its
-  size formula, consumer, default gate and per-class record link — is tabulated in
+  D4-4 `{name}__dpl` / #1151 `{name}__q4dpl` dense split planes). Plane maps are keyed by the
+  weight's device pointer and looked up inside the consumer (`prefill_mmq` for the prefill planes,
+  the decode MMVQ wrappers for the dpl planes). The complete set of nine optional-plane classes —
+  each with its size formula, consumer, default gate and per-class record link — is tabulated in
   [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md).
 - **The q4_K `W_dsc` plane is admitted for q4_K and only q4_K** (`src/q4k_dsc.rs`,
   `q4k_dsc_plane_admitted` — issue [#165](https://github.com/yusiwen/minfer/issues/165)). The rule
@@ -197,8 +198,8 @@ The contract, in the four states an allocation can be in:
 
 `weights_bytes()` sums **the ledger** (retired allocations included), not the name
 map, so E4's weights term and `cudaMemGetInfo` describe the same memory. The
-companion planes (q6_K exp/dsc/dpl, q4_K/q5_K dsc, q8_0 p32/kmajor/pad48; see the
-eight-class table in [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md)) and
+companion planes (q6_K exp/dsc/dpl, q4_K dsc/dpl, q5_K dsc, q8_0 p32/kmajor/pad48; see the
+nine-class table in [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md)) and
 the lazily-built f16 prefill cache are ledger entries too — they are freed with the
 weight, not left for the process lifetime. `forget_released` drops a
 companion-plane map entry when either its key or its plane allocation is released,
@@ -223,7 +224,7 @@ capture/replay, `synchronize` — runs on a **stream owned by the `CudaBackend`
 instance**, not on a process-wide one. That is the #188 change:
 
 - `CudaState` stays the process-wide **context**: the device, the name-keyed weight
-  registry, the derived weight planes (`q6k_exp`/`q6k_dsc`/`q4k_dsc`/`w16_cache`) and
+  registry, the derived weight planes (`q6k_exp`/`q6k_dsc`/`q6k_dpl`/`q4k_dsc`/`q4k_dpl`/`w16_cache`) and
   the `device_memory`/`host_alloc` queries are genuinely context-scoped and shared.
 - `CudaState::create_stream()` returns a fresh `cudaStreamNonBlocking` stream.
   `CudaBackend::with_layout` creates one per instance (no stream, no backend) and
@@ -658,10 +659,22 @@ first fused layer a standalone quantize the unfused chain does not pay.
   1.07–1.17× faster per launch at the 7B `id = 3584` shapes and 1.16–1.34× at Qwen3-0.6B ids
   1024–3072; the 7B homogeneous-layer `ffn_down` shape `(od=3584, id=18944)` is the 1.9 % exception
   where v2 wins, so `id > 8192` keeps v2 ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md)). q4_K/q6_K are unchanged
-  (q6_K's dense split-plane path still runs ahead of `mmvq_v2` (`src/cuda/methods/mmvq.rs:880`)),
+  (q4_K's and q6_K's dense split-plane paths still run ahead of `mmvq_v2` in their decode wrappers),
   and `MINFER_MMVQ_V1=1` still forces v1 where that gate applies. v1 and v2 share the q8 activations
   and integer dp4a and differ only in lane mapping and float accumulation order (tolerance class,
   not bitwise).
+- **Q4_K decode dense split-plane (#1151)**: a registration-time sibling plane per row
+  `[qs: nbe*128 B][sc: nbe*16 B]` (32-byte-aligned row stride, `id % 256 == 0`, charged to the
+  optional-plane cap and skipped silently on a card that cannot hold it; record 228). A 64-element
+  pair's 32 qs bytes become one aligned 32-byte load (`LDG.E.ENL2.256` on sm_121) and its 16-byte
+  header one `uint4`; the per-pair math and the accumulation/reduction order are the raw v2 / r8
+  kernels' verbatim, so the decode output is **bitwise** (no new tolerance class — unlike the q5_K
+  v1/v2 pair above). The pure table `q4k_dpl_uses_r8` (`src/cuda/methods/dispatch.rs`) picks the
+  half-warp `q4_k_q8_mmvq_r8_dpl` for `id <= 1024` — including `k` at `od = 1024`, where the raw r8
+  gate is off — and the one-row `q4_k_q8_mmvq_v2_dpl` above. `MINFER_Q4K_DPL=0` drops the plane and
+  restores the raw path; a map miss (`id % 256 != 0`, budget skip, allocation failure) does the
+  same. The plane is MatMul-only (an embedding-only `token_embd.weight` gets none, #1116); A2000
+  skips it on its 12 GB budget, leaving its Q4_K floor 2048 and raw path unchanged.
 - **f16 weights (#141)**: `f16_f32_matmul_vec` when `id % 8 == 0`, else `f16_f32_matmul_scalar` — for
   every `nt`, because f16 is not an MMQ *format* (MMQ streams quantized bytes) and the f16-wmma path
   is the `MINFER_MMQ=0` fallback for the quantized types, not an f16-weight kernel. The weight bytes
@@ -700,13 +713,13 @@ first fused layer a standalone quantize the unfused chain does not pay.
 - **Bias** is applied by `add_bias_f32` after the GEMM; its last argument is the **row count** `nt`
   (the kernel maps one block row per token).
 
-**The MMQ gate family.** Eight flags decide whether the promoted MMQ path is taken, each **on unless
+**The MMQ gate family.** Nine flags decide whether the promoted MMQ path is taken, each **on unless
 set to `0`**: `MINFER_MMQ` (the path itself), `MINFER_MMQ_RAW` (the raw-byte tensor-core kernels),
 `MINFER_MMQ_RAW_NB` (their NB-transposed variant), `MINFER_MMQ_A_TRANSPOSE` (the transposed-A
 quantize prepass), `MINFER_MMQ_Q6K_NB` (the Q6_K NB kernel), `MINFER_MMQ_Q5K_NB` (the Q5_K
 raw-decode NB kernel, #1022 phase 1), `MINFER_MMQ_LEGACY_NB` (the Q4_0/Q4_1/Q5_0/Q5_1 raw-decode
-NB kernel and its mode-1/mode-2 producer map, #1022 phase 2) and `MINFER_Q6K_DPL` (the dual-plane
-Q6_K decode kernel).
+NB kernel and its mode-1/mode-2 producer map, #1022 phase 2), `MINFER_Q6K_DPL` (the dual-plane
+Q6_K decode kernel) and `MINFER_Q4K_DPL` (the dense split-plane Q4_K decode kernel, #1151).
 `MINFER_MMQ_Q5K_DSC` is an explicit opt-in (default off; #1031 kept the default memory-neutral):
 it registers the Q5_K `W_dsc` f32-pair plane (the Q4_K r59 mechanism) for Q5_K **MatMul** weights
 on an MMQ-capable device and selects the DSC=true Q5_K raw arm. Without it, or on a `token_embd`

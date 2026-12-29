@@ -115,6 +115,10 @@ pub(crate) fn q5k_dsc_plane_admitted(
 ///   embedding-only `token_embd.weight` when a separate `output.weight` exists
 ///   (`q5k_matmul_consumer`). Every Q8_0 optional plane is MatMul-only, so this
 ///   gates them (#1116).
+/// * `q4k_dpl_consumer` — whether an `nt == 1` decode matmul reads this weight;
+///   `false` for a Q4_K tensor whose decode matmul is served by a fused concat
+///   (`q4k_dpl_shadowed_names`, #1151). The prefill planes (`q4k_dsc`) still
+///   register — prefill never reads the concat.
 ///
 /// The quantized set mirrors the loader `matches!` it replaces; F16 and F32 are separate
 /// arms because neither is a block-quant payload and neither may reach the dsc plane.
@@ -126,6 +130,7 @@ pub(crate) fn cuda_weight_reg(
     id: usize,
     dsc_gates_on: bool,
     matmul_consumer: bool,
+    q4k_dpl_consumer: bool,
 ) -> CudaWeightReg {
     let quantized = matches!(
         ttype,
@@ -208,6 +213,97 @@ pub(crate) fn cuda_weight_reg(
     CudaWeightReg::None
 }
 
+/// #1151: the Q4_K weights whose `nt == 1` decode matmul is served by a fused
+/// concat weight (`blk.{i}.attn_qkv` / `blk.{i}.ffn_gu`) instead of the tensor
+/// itself. The separate tensor still registers its raw weight and its prefill
+/// planes (`q4k_dsc`, padded q6_K), but a q4_K decode dense split-plane for it
+/// would be a plane no decode matmul ever reads — the concat owns that decode
+/// matmul and gets its own plane through [`register_cuda_concat_weight`].
+///
+/// The conditions mirror the loaders' concat creation exactly: `fuse_qkv` /
+/// `fuse_ffn`, the layer on the device, all source tensors present with the
+/// same type and input dim (and, for the FFN, `gate.ne[1] <= 16384` — the
+/// build-side FFN fusion gate, Phase 8 review). Only Q4_K sources with a
+/// 256-multiple input dim are collected because only those would have a
+/// `q4k_dpl` plane at all; for them the loader's `concat_rows` length check
+/// holds (an exact GGUF payload).
+pub(crate) fn q4k_dpl_shadowed_names(
+    tensor_map: &std::collections::HashMap<String, (usize, &crate::gguf::GgufTensorInfo)>,
+    n_layer: usize,
+    plan: crate::graph::offload::OffloadPlan,
+    fuse_qkv: bool,
+    fuse_ffn: bool,
+) -> std::collections::HashSet<String> {
+    let mut shadowed = std::collections::HashSet::new();
+    // (id, od) of a Q4_K tensor that would have a q4k_dpl plane, else None.
+    let q4 = |name: &str| -> Option<(usize, usize)> {
+        let info = &tensor_map.get(name)?.1;
+        (TensorType::from_ggml_type(info.type_) == TensorType::Q4_K && info.ne[0] % 256 == 0)
+            .then_some((info.ne[0] as usize, info.ne[1] as usize))
+    };
+    for i in 0..n_layer {
+        if !plan.on_device(i) {
+            continue;
+        }
+        if fuse_qkv {
+            let (q, k, v) = (
+                q4(&format!("blk.{i}.attn_q.weight")),
+                q4(&format!("blk.{i}.attn_k.weight")),
+                q4(&format!("blk.{i}.attn_v.weight")),
+            );
+            if let (Some((id, _)), Some((k_id, _)), Some((v_id, _))) = (q, k, v) {
+                if id == k_id && id == v_id {
+                    for part in ["attn_q", "attn_k", "attn_v"] {
+                        shadowed.insert(format!("blk.{i}.{part}.weight"));
+                    }
+                }
+            }
+        }
+        if fuse_ffn {
+            let (g, u) = (
+                q4(&format!("blk.{i}.ffn_gate.weight")),
+                q4(&format!("blk.{i}.ffn_up.weight")),
+            );
+            if let (Some((g_id, g_od)), Some((u_id, _))) = (g, u) {
+                if g_id == u_id && g_od <= 16384 {
+                    for part in ["ffn_gate", "ffn_up"] {
+                        shadowed.insert(format!("blk.{i}.{part}.weight"));
+                    }
+                }
+            }
+        }
+    }
+    shadowed
+}
+
+/// #1151: register a **fused concat weight** (`blk.{i}.attn_qkv` / `blk.{i}.ffn_gu`) on CUDA.
+///
+/// The concat copies are built by the loaders outside [`register_cuda_weight`] (they are
+/// not GGUF tensors), and both loaders carried the same Q6_K-padded / plain-raw branch.
+/// This is that rule plus the Q4_K decode dense split-plane, in one place: the concat's
+/// rows are the byte-level concatenation of the source tensors' rows, which is exactly the
+/// raw layout the dense plane is built from, so a Q4_K concat (`attn_qkv`, `ffn_gu`) gets
+/// the same `q4k_dpl` sibling as a standalone Q4_K MatMul weight. `od` is the summed row
+/// count and `id` the shared input width (the caller derives both from the source shapes).
+#[cfg(feature = "cuda")]
+pub(crate) fn register_cuda_concat_weight(
+    cuda: &crate::cuda::CudaState,
+    name: &str,
+    ttype: TensorType,
+    data: &[u8],
+    od: usize,
+    id: usize,
+) {
+    if ttype == TensorType::Q6_K {
+        cuda.register_weight_q6k_padded(name, data, od, id);
+    } else {
+        cuda.register_weight(name, data);
+        if ttype == TensorType::Q4_K {
+            cuda.register_weight_q4k_dpl(name, data, od, id);
+        }
+    }
+}
+
 /// Carry out [`cuda_weight_reg`] against the process-wide CUDA registry — the one function
 /// both loaders call for every weight tensor whose block the E5 offload plan puts on the
 /// device.
@@ -225,6 +321,7 @@ pub(crate) fn register_cuda_weight(
     shape: &[i64; 4],
     rank: usize,
     matmul_consumer: bool,
+    q4k_dpl_consumer: bool,
 ) {
     // #171: the weight registrar is a failure-injection chokepoint
     // (`MINFER_TEST_CALL_FAIL=register_weight`) and an observable site. A `()`
@@ -257,6 +354,7 @@ pub(crate) fn register_cuda_weight(
         id,
         dsc_gates_on,
         matmul_consumer,
+        q4k_dpl_consumer,
     ) {
         CudaWeightReg::None => {}
         CudaWeightReg::Q6kPadded => {
@@ -285,6 +383,14 @@ pub(crate) fn register_cuda_weight(
             }
             if q4k_dsc {
                 cuda.register_weight_q4k_dsc(reg_name, data, od, id);
+            }
+            // #1151: the Q4_K decode dense split-plane. Its consumer is the
+            // `nt == 1` MMVQ family, so an embedding-only `token_embd.weight`
+            // registers none (the #1116 consumer-aware rule, like the Q8_0
+            // planes); tied embeddings and `output.weight` keep it. The method
+            // gates on `MINFER_Q4K_DPL`, `id % 256 == 0` and the plane budget.
+            if ttype == TensorType::Q4_K && matmul_consumer && q4k_dpl_consumer {
+                cuda.register_weight_q4k_dpl(reg_name, data, od, id);
             }
             // #1022 phase 1 + #1031: the same r59 W_dsc plane for raw Q5_K
             // MatMul weights, under the consumer-aware admission rule. A

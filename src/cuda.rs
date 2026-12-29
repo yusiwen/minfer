@@ -1099,6 +1099,12 @@ pub struct CudaState {
     q4k_dsc: Mutex<HashMap<usize, CudaPtr>>,
     /// r59: the q4_K W_dsc allocation-failure warning prints once per process.
     q4k_dsc_warned: std::sync::atomic::AtomicBool,
+    /// #1151: Q4_K decode dense split-plane (dpl) — per row `[qs: nbe*128 B]
+    /// [sc: nbe*16 B]` at a 32-B-aligned stride — keyed by the RAW weight's
+    /// device pointer (`register_weight_q4k_dpl`). A map miss keeps the raw
+    /// v1/v2/r8 decode kernels (`MINFER_Q4K_DPL=0`, `id % 256 != 0`, budget
+    /// skip, allocation failure).
+    q4k_dpl: Mutex<HashMap<usize, CudaPtr>>,
     /// r59 rider: max id/32 seen at K-quant registration — the pre-warm
     /// MmqCache scratch sizing hint (0 until a K-quant weight registers).
     max_nchunk: std::sync::atomic::AtomicUsize,

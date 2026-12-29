@@ -220,10 +220,13 @@ fn load_tensor(
     // #1031: whether the file has a separate `output.weight` (tied embeddings
     // make `token_embd.weight` a MatMul consumer too; see `weight_reg`).
     has_separate_output: bool,
+    // #1151: whether an `nt == 1` decode matmul reads this tensor; false for a
+    // Q4_K weight shadowed by a fused concat (`q4k_dpl_shadowed_names`).
+    q4k_dpl_consumer: bool,
     device_bytes: &std::cell::Cell<usize>,
 ) -> Tensor {
     let ttype = TensorType::from_ggml_type(ti.type_);
-    let _ = has_separate_output;
+    let _ = (has_separate_output, q4k_dpl_consumer);
     // Registry names are namespaced for non-primary models (see the model's `ns` field):
     // the tensor's logical name (set_name) and every GPU registration use the
     // prefixed form, so a second model cannot collide with the first one's
@@ -317,6 +320,7 @@ fn load_tensor(
                 &tensor.shape,
                 crate::gguf::ggml_n_dims(&ti.ne) as usize,
                 crate::models::weight_reg::q5k_matmul_consumer(&ti.name, has_separate_output),
+                q4k_dpl_consumer,
             );
             device_bytes.set(device_bytes.get() + tensor.data().len());
         }
@@ -506,6 +510,15 @@ pub fn load(
         );
         cuda.begin_optional_plane_plan(raw);
     }
+    // #1151: a Q4_K tensor whose nt==1 decode matmul is served by a fused concat
+    // gets no q4k_dpl plane (the concat owns it); see `q4k_dpl_shadowed_names`.
+    let q4k_dpl_shadowed = crate::models::weight_reg::q4k_dpl_shadowed_names(
+        &tensor_map,
+        hparams.n_layer as usize,
+        plan,
+        crate::config::get().fuse_qkv,
+        crate::config::get().fuse_ffn,
+    );
     let load_one = |n: &str| -> Option<Tensor> {
         tensor_map.get(n).map(|(pi, ti)| {
             let part = &model.parts[*pi];
@@ -516,6 +529,7 @@ pub fn load(
                 ns,
                 plan,
                 has_separate_output,
+                !q4k_dpl_shadowed.contains(&ti.name),
                 &device_bytes,
             )
         })
@@ -529,6 +543,7 @@ pub fn load(
             ns,
             plan,
             has_separate_output,
+            !q4k_dpl_shadowed.contains(&ti.name),
             &device_bytes,
         )
     };
@@ -621,16 +636,14 @@ pub fn load(
                     if fuse {
                         if let Some(data) = crate::cuda::concat_rows(&[wq, wk, wv]) {
                             let name = format!("{ns}blk.{i}.attn_qkv");
-                            if wq.ttype == crate::tensor::TensorType::Q6_K {
-                                cuda.register_weight_q6k_padded(
-                                    &name,
-                                    &data,
-                                    (wq.shape[1] + wk.shape[1] + wv.shape[1]) as usize,
-                                    wq.shape[0] as usize,
-                                );
-                            } else {
-                                cuda.register_weight(&name, &data);
-                            }
+                            crate::models::weight_reg::register_cuda_concat_weight(
+                                cuda,
+                                &name,
+                                wq.ttype,
+                                &data,
+                                (wq.shape[1] + wk.shape[1] + wv.shape[1]) as usize,
+                                wq.shape[0] as usize,
+                            );
                         }
                     }
                 }
@@ -688,16 +701,14 @@ pub fn load(
                     let fuse_ffn = nf <= 16384 && crate::config::get().fuse_ffn;
                     if fuse_ffn {
                         if let Some(data) = crate::cuda::concat_rows(&[fg, fu]) {
-                            if fg.ttype == crate::tensor::TensorType::Q6_K {
-                                cuda.register_weight_q6k_padded(
-                                    &format!("{ns}blk.{i}.ffn_gu"),
-                                    &data,
-                                    (fg.shape[1] + fu.shape[1]) as usize,
-                                    fg.shape[0] as usize,
-                                );
-                            } else {
-                                cuda.register_weight(&format!("{ns}blk.{i}.ffn_gu"), &data);
-                            }
+                            crate::models::weight_reg::register_cuda_concat_weight(
+                                cuda,
+                                &format!("{ns}blk.{i}.ffn_gu"),
+                                fg.ttype,
+                                &data,
+                                (fg.shape[1] + fu.shape[1]) as usize,
+                                fg.shape[0] as usize,
+                            );
                         }
                     }
                 }

@@ -225,6 +225,16 @@ impl CudaState {
         id % 256 == 0 && id <= Self::Q4K_R8_MAX_ID && od >= Self::Q4K_R8_MIN_OD
     }
 
+    /// #1151: dense split-plane decode kernel choice (pure). The r8-dpl
+    /// half-warp kernel needs `npair = id / 64 <= 16` so its half-warp
+    /// reduction reproduces the one-row warp tree bitwise, i.e. `id <= 1024`
+    /// (it also runs `k` at `od = 1024`, where the raw r8 gate is off); larger
+    /// ids use the one-row v2-dpl kernel. The plane exists only for
+    /// `id % 256 == 0` shapes (registration gate).
+    pub(crate) fn q4k_dpl_uses_r8(id: usize) -> bool {
+        id % 256 == 0 && id <= Self::Q4K_R8_MAX_ID
+    }
+
     /// #1108: block threads for the Q6_K `nt == 1` dense-split-plane kernel
     /// (shape table, pure). `npair = id/32`; the dpl plane exists only for
     /// `id % 256 == 0` shapes (registration gate). id <= 1024 is one warp
@@ -461,6 +471,13 @@ impl CudaState {
                 // `device_tier::decode_q4k_min_id`. nt 2–8 already ran
                 // multi-token MMVQ at any id % 32 == 0 and is untouched.
                 if nt == 1 && id >= self.q4k_decode_min_id() && id % 32 == 0 {
+                    // #1151: a dense split-plane hit inside
+                    // `q4_k_decode_mmvq`/`_r8` runs the dense kernels
+                    // (id <= 1024 -> r8-dpl, id > 1024 -> v2-dpl) before the
+                    // raw geometry below; that gate still serves a dense miss
+                    // (MINFER_Q4K_DPL=0 / budget skip / id not %256). A2000
+                    // skips the plane on its 12 GB budget, so its Q4_K floor
+                    // (2048) and raw path are unchanged.
                     // #1108: shape-table row-per-warp geometry at small id with
                     // enough rows to fill the SMs; MINFER_NO_SMALL_ID_MMVQ=1
                     // forces the one-row baseline for A/B controls.

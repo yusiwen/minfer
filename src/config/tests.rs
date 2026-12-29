@@ -95,6 +95,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
         "MINFER_MMQ_A_TRANSPOSE",
         "MINFER_MMQ_Q6K_NB",
         "MINFER_Q6K_DPL",
+        "MINFER_Q4K_DPL",
         "MINFER_MMQ_A_FUSE",
         "MINFER_MMQ_Q5K_NB",
         "MINFER_MMQ_Q5K_DSC",
@@ -127,6 +128,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
             && d.mmq_q6k_nb
             && d.mmq_q5k_nb
             && d.q6k_dpl
+            && d.q4k_dpl
             && d.q6k_prefetch
             && d.flash_attn
             && d.rms_256
@@ -149,6 +151,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
     std::env::set_var("MINFER_MMQ_Q5K_NB", "0");
     std::env::set_var("MINFER_MMQ_LEGACY_NB", "0");
     std::env::set_var("MINFER_Q6K_DPL", "0");
+    std::env::set_var("MINFER_Q4K_DPL", "0");
     std::env::set_var("MINFER_Q6K_PF", "0");
     std::env::set_var("MINFER_MMQ_A_FUSE", "1");
     std::env::set_var("MINFER_MMQ_RAW_KD", "12");
@@ -163,6 +166,7 @@ fn device_policy_knobs_parse_like_the_environment_they_replace() {
             && !c.mmq_q5k_nb
             && !c.mmq_legacy_nb
             && !c.q6k_dpl
+            && !c.q4k_dpl
             && !c.q6k_prefetch,
         "each on-unless-0 gate opts out on \"0\""
     );

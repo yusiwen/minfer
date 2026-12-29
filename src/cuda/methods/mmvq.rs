@@ -206,6 +206,26 @@ extern "C" {
         nt: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1151: dense split-plane (dpl) Q4_K decode kernels — bitwise-identical
+    // to the raw v2 / r8 forms (see the kernel comments).
+    pub(crate) fn launch_q4_k_q8_mmvq_v2_dpl(
+        weights: *const u8,
+        acts8: *const u8,
+        output: *mut f32,
+        od: i32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+    );
+    pub(crate) fn launch_q4_k_q8_mmvq_r8_dpl(
+        weights: *const u8,
+        acts8: *const u8,
+        output: *mut f32,
+        od: i32,
+        id: i32,
+        nt: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_q6_k_q8_mmvq_v2(
         weights: *const u8,
         acts8: *const u8,
@@ -509,12 +529,73 @@ impl CudaState {
         }
     }
 
+    /// #1151: Q4_K decode dense split-plane (dpl) fast path, shared by the
+    /// one-row and r8 wrappers so a single `nt == 1` call site reaches both
+    /// dense geometries. Returns `true` when the plane was found and a dense
+    /// kernel was launched; `false` leaves the raw path to the caller
+    /// (`MINFER_Q4K_DPL=0`, `id % 256 != 0`, budget skip, map miss).
+    ///
+    /// `id <= 1024` (`npair <= 16`) uses the half-warp r8-dpl geometry (the
+    /// raw r8 gate needs `od >= 2048`; at `id = 1024` the half-warp form wins
+    /// even at `od = 1024`, e.g. `k` 67.5 -> 50.4 us in the microbenchmark);
+    /// larger ids use the one-row v2-dpl. `MINFER_NO_SMALL_ID_MMVQ=1` forces
+    /// the one-row geometry here too (A/B switch, same as the raw path).
+    fn q4_k_decode_dpl(
+        &self,
+        wptr: *mut std::ffi::c_void,
+        q8: *const u8,
+        out: *mut std::ffi::c_void,
+        od: usize,
+        id: usize,
+        nt: usize,
+        stream: *mut std::ffi::c_void,
+    ) -> bool {
+        if !crate::config::get().q4k_dpl {
+            return false;
+        }
+        let dwp = self
+            .q4k_dpl
+            .lock()
+            .unwrap()
+            .get(&(wptr as usize))
+            .map(|cp| cp.0);
+        let Some(dwp) = dwp else { return false };
+        unsafe {
+            if Self::q4k_dpl_uses_r8(id) && !Self::no_small_id_mmvq() {
+                launch_q4_k_q8_mmvq_r8_dpl(
+                    dwp as *const u8,
+                    q8,
+                    out as *mut f32,
+                    od as i32,
+                    id as i32,
+                    nt as i32,
+                    stream,
+                );
+            } else {
+                launch_q4_k_q8_mmvq_v2_dpl(
+                    dwp as *const u8,
+                    q8,
+                    out as *mut f32,
+                    od as i32,
+                    id as i32,
+                    nt as i32,
+                    stream,
+                );
+            }
+        }
+        true
+    }
+
     /// 8e-reversal: decode (nt == 1) q4_K matmul via the llama.cpp MMVQ
     /// structure — quantize the activation row to padded 40B q8 blocks in
     /// `buf_q8_decode`, then run the dp4a one-row-per-block kernel. The
     /// caller gates on id % 32 == 0 (sub-block granularity) and the resolved
     /// #1107 device-tier floor (`CudaState::q4k_decode_min_id`: 256 on GB10,
     /// the 8e 2048 on A2000/other tiers).
+    ///
+    /// #1151: a dense split-plane hit runs the dense kernels instead (bitwise
+    /// — see `q4_k_decode_dpl`); a map miss keeps the raw v1/v2 path below
+    /// (`MINFER_Q4K_DPL=0`, `id % 256 != 0`, budget skip, allocation failure).
     pub fn q4_k_decode_mmvq(
         &self,
         wptr: *mut std::ffi::c_void,
@@ -531,6 +612,9 @@ impl CudaState {
         // restores the unconditional standalone launch).
         let q8 = self.decode_quantize_native(x as *const f32, id, nt);
         let stream = self.stream();
+        if self.q4_k_decode_dpl(wptr, q8, out, od, id, nt, stream) {
+            return;
+        }
         unsafe {
             if Self::mmvq_v2(id) {
                 launch_q4_k_q8_mmvq_v2(
@@ -560,6 +644,10 @@ impl CudaState {
     /// same q8 activation scratch, then the one-half-warp-per-row kernel
     /// (`q4_k_q8_mmvq_r8`). The caller gates on `CudaState::q4k_r8_eligible`;
     /// output is bitwise-equal to the one-row v2 launch at id <= 1024.
+    ///
+    /// #1151: a dense split-plane hit runs `q4_k_q8_mmvq_r8_dpl` (or the
+    /// one-row `v2_dpl` when `MINFER_NO_SMALL_ID_MMVQ=1`); a map miss keeps the
+    /// raw r8 kernel below.
     pub fn q4_k_decode_mmvq_r8(
         &self,
         wptr: *mut std::ffi::c_void,
@@ -571,6 +659,9 @@ impl CudaState {
     ) {
         let q8 = self.decode_quantize_native(x as *const f32, id, nt);
         let stream = self.stream();
+        if self.q4_k_decode_dpl(wptr, q8, out, od, id, nt, stream) {
+            return;
+        }
         unsafe {
             launch_q4_k_q8_mmvq_r8(
                 wptr as *const u8,

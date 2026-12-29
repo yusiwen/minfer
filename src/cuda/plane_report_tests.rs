@@ -148,3 +148,57 @@ fn the_optional_plane_report_tracks_admissions_and_skips() {
     assert!(admitted.skipped_families.is_empty());
     assert!(admitted.load.is_some());
 }
+
+/// #1151: the `q4k_dpl` family rides the same #1038/#1133 gate as every other
+/// optional plane: a zero-cap load records the skip under its own family name
+/// and builds no plane, while a zero-raw plan admits it and maps the dense
+/// plane from the raw weight's device pointer.
+#[test]
+fn the_q4k_dpl_plane_skips_and_admits_like_every_optional_plane() {
+    CudaState::init();
+    let Some(state) = CudaState::get() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _load_guard = CudaState::model_load_guard();
+    let _reset = LoadReset;
+
+    // 4 rows x 1 super-block: raw 4*144 B, dense plane 4 * 160 B
+    // (`dpl_row = (nbe*144 + 31) & !31`).
+    let (od, id) = (4usize, 256usize);
+    let raw = vec![0x11u8; od * (id / 256) * 144];
+    let need = od * ((id / 256 * 144 + 31) & !31);
+
+    drop(state.begin_model(0));
+    state.begin_optional_plane_plan(usize::MAX);
+    state.register_weight("q4dpl_skip", &raw);
+    state.register_weight_q4k_dpl("q4dpl_skip", &raw, od, id);
+    let report = super::optional_plane_report().expect("a load with skips reports");
+    let skip = report
+        .skipped_families
+        .iter()
+        .find(|s| s.family == "q4k_dpl")
+        .expect("the q4k_dpl skip carries its own family name");
+    assert_eq!(skip.first_tensor, "q4dpl_skip");
+    assert_eq!(skip.first_need_bytes, need);
+    let wp = state.get_weight_ptr("q4dpl_skip").expect("raw registered");
+    assert!(
+        !state.q4k_dpl.lock().unwrap().contains_key(&(wp as usize)),
+        "a skipped plane must not map the raw weight"
+    );
+
+    // A fresh load with a zero-raw plan admits the small request.
+    drop(state.begin_model(0));
+    state.begin_optional_plane_plan(0);
+    state.register_weight("q4dpl_admit", &raw);
+    state.register_weight_q4k_dpl("q4dpl_admit", &raw, od, id);
+    let admitted = super::optional_plane_report().expect("an admission reports");
+    assert_eq!(admitted.skipped, 0);
+    assert_eq!(admitted.admitted, 1);
+    assert_eq!(admitted.admitted_families, vec![("q4k_dpl", 1)]);
+    let wp = state.get_weight_ptr("q4dpl_admit").expect("raw registered");
+    assert!(
+        state.q4k_dpl.lock().unwrap().contains_key(&(wp as usize)),
+        "an admitted plane maps the raw weight's device pointer"
+    );
+}

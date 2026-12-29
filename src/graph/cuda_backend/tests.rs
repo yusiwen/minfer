@@ -30,6 +30,7 @@ mod pool;
 mod positions_memo;
 mod positions_memo_real;
 mod prefill;
+mod q4k_dpl;
 mod q5k_decode;
 mod rope;
 mod skip_f32;
