@@ -2573,7 +2573,7 @@ FAKE_PLANE_ADMITTED = "1"
             readme_cfg = load_config(readme_cfg_path)
             check("readme-config-requires-zero-plane-skips",
                   readme_cfg.get("run", {}).get("require_zero_plane_skips") is True
-                  and len(readme_cfg.get("cell", [])) == 16,
+                  and len(readme_cfg.get("cell", [])) == 24,
                   repr(readme_cfg.get("run")))
         except Exception as exc:
             check("readme-config-requires-zero-plane-skips", False, repr(exc))
