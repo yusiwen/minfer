@@ -190,7 +190,7 @@ same-window as always). Six of those decode cells (Qwen2.5-0.5B Q4_K_M, Qwen3-0.
 Qwen2.5-7B Q4_K_M/Q4_0/Q8_0 and Qwen2.5-14B Q4_K_M) are refreshed again, together with a
 Qwen3-0.6B Q8_0 `pp512` prefill control, in
 [record 235](docs/cuda_optimization_steps/235-fusedqkv-mmq-preserve.md)'s clean window
-(candidate `dd0f2ef3` + fixture `541e89a5` / binary `190a1373…`; base `c38e52f6` / binary
+(candidate `7472c526` + fixture `05cac3b8` / binary `190a1373…`; base `c38e52f6` / binary
 `b0a13373…`; same-window llama `ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips —
 73/253/396/3/394/628 planes admitted; all seven pre-registered non-regression floors pass — primary 0.9977×,
 controls 1.0005–1.0070×, `pp512` 1.0041×; the bar was the launch census:
