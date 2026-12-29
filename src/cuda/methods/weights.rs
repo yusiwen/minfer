@@ -780,17 +780,47 @@ impl CudaState {
     /// accumulation/reduction order are the raw v2 / r8 kernels', so the
     /// decode output is bitwise-identical (microbenchmark 112/112 memcmp-equal;
     /// `cuda_q4k_dpl_bitwise`). Optional like every other plane: charged to
-    /// `plane_budget_ok` before the host copy, so a card that cannot hold it
-    /// (A2000 keeps the raw path and its Q4_K floor) skips it silently; the raw
-    /// layout keeps serving prefill and any map miss (`MINFER_Q4K_DPL=0`,
-    /// `id % 256 != 0`, allocation failure). Requires `id % 256 == 0` (exact
-    /// nbe, like the q6_K dpl and W_exp planes).
+    /// `plane_budget_ok` before the host copy, and the raw layout keeps serving
+    /// prefill and any map miss (`MINFER_Q4K_DPL=0`, `id % 256 != 0`, allocation
+    /// failure). Requires `id % 256 == 0` (exact nbe, like the q6_K dpl and
+    /// W_exp planes).
     ///
     /// The payload gate is **exact equality**, never a lower bound: the type
     /// gate (`Q4_K` only) lives at the caller (`weight_reg`), and a *longer*
     /// payload (a q8_0 row is 34 B/32 values) would otherwise be misread as
     /// 144-byte q4_K super-blocks (the #165 rule, ADR-0035).
+    ///
+    /// **Tier gate**: the plane is built only on the measured tier
+    /// (`CudaState::q4k_dpl_available`, i.e. `device_tier::q4k_dpl_available` —
+    /// the GB10 row where the 32-byte qs load is one `LDG.E.ENL2.256`). On
+    /// A2000/Turing it returns before the budget query, so those cards keep
+    /// their existing optional-plane set, raw Q4_K decode path and Q4_K floor
+    /// (an unmeasured tier's ~3–6.4 GB plane would displace their prefill
+    /// planes for an unproven gain).
     pub fn register_weight_q4k_dpl(&self, name: &str, raw: &[u8], od: usize, id: usize) {
+        if !self.q4k_dpl_available {
+            return;
+        }
+        self.register_weight_q4k_dpl_plane(name, raw, od, id);
+    }
+
+    /// #1151 test hook: build the dense plane without the tier gate, so the
+    /// dense kernels stay bitwise-checked on tiers that do not enable the plane
+    /// by default (`cuda_q4k_dpl_bitwise`). Only `#[cfg(test)]`, like
+    /// `plane_budget_ok_for_test`.
+    #[cfg(test)]
+    pub(crate) fn register_weight_q4k_dpl_for_test(
+        &self,
+        name: &str,
+        raw: &[u8],
+        od: usize,
+        id: usize,
+    ) {
+        self.register_weight_q4k_dpl_plane(name, raw, od, id);
+    }
+
+    /// The plane builder itself (config + geometry + exact-payload + budget).
+    fn register_weight_q4k_dpl_plane(&self, name: &str, raw: &[u8], od: usize, id: usize) {
         if !crate::config::get().q4k_dpl || od == 0 || id == 0 || id % 256 != 0 {
             return;
         }

@@ -1036,6 +1036,12 @@ pub struct CudaState {
     /// measured GB10 row, the 8e 2048 floor on A2000/other tiers. Read by
     /// dispatch and the gate-edge tests through [`Self::q4k_decode_min_id`].
     decode_q4k_min_id: usize,
+    /// #1151: whether this device tier builds the Q4_K decode dense split-plane
+    /// (`device_tier::q4k_dpl_available`: the measured GB10 row only). Set once
+    /// at init; `register_weight_q4k_dpl` returns immediately when false, so
+    /// A2000/Turing keep their existing optional-plane budget, raw Q4_K decode
+    /// path and Q4_K floor.
+    q4k_dpl_available: bool,
     /// T2: SM count (queried at init, previously print-only) — feeds the
     /// auto-ksplit target parameterization.
     sm_count: i32,

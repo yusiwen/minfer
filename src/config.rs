@@ -112,7 +112,9 @@ pub struct EngineConfig {
     pub q6k_dpl: bool,
     /// #1151: `MINFER_Q4K_DPL`; on unless `0`. Builds the Q4_K decode dense
     /// split-plane (a 32-B-aligned sibling for the `nt == 1` MMVQ kernels; the
-    /// raw layout keeps serving prefill and any map miss).
+    /// raw layout keeps serving prefill and any map miss). The plane is only
+    /// built on the measured GB10 tier (`device_tier::q4k_dpl_available`); other
+    /// tiers keep the raw path regardless of this flag.
     pub q4k_dpl: bool,
     /// `MINFER_MMQ_A_FUSE` — 0 off, 1 fused, 2 fused + skip the f32 write
     /// (the default; any other value is 0).

@@ -163,6 +163,27 @@ fn the_q4k_dpl_plane_skips_and_admits_like_every_optional_plane() {
     let _load_guard = CudaState::model_load_guard();
     let _reset = LoadReset;
 
+    if !state.q4k_dpl_available {
+        // Tier gate (A2000/Turing): the default registration returns before the
+        // budget query, so the existing optional-plane families keep their
+        // budget and no tally event is recorded.
+        let (od, id) = (4usize, 256usize);
+        let raw = vec![0x11u8; od * (id / 256) * 144];
+        drop(state.begin_model(0));
+        state.register_weight("q4dpl_tier", &raw);
+        state.register_weight_q4k_dpl("q4dpl_tier", &raw, od, id);
+        let wp = state.get_weight_ptr("q4dpl_tier").expect("raw registered");
+        assert!(
+            !state.q4k_dpl.lock().unwrap().contains_key(&(wp as usize)),
+            "a tier without q4k_dpl must not build the plane"
+        );
+        assert!(
+            super::optional_plane_report().is_none(),
+            "the tier gate returns before the budget query, so no tally is recorded"
+        );
+        return;
+    }
+
     // 4 rows x 1 super-block: raw 4*144 B, dense plane 4 * 160 B
     // (`dpl_row = (nbe*144 + 31) & !31`).
     let (od, id) = (4usize, 256usize);

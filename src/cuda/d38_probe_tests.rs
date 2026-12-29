@@ -520,6 +520,20 @@ fn cuda_q4k_dpl_bitwise() {
         return;
     };
     let _guard = CudaState::model_load_guard();
+    if !st.q4k_dpl_available {
+        // Tier gate (A2000/Turing): the default registration must build no
+        // plane and record no optional-plane budget event; the dense kernels
+        // still get their bitwise check below through the test-only builder.
+        let raw = gen_q4_k(1024, 2048);
+        st.register_weight("d1151_gate", &raw);
+        st.register_weight_q4k_dpl("d1151_gate", &raw, 1024, 2048);
+        let wp = st.get_weight_ptr("d1151_gate").expect("raw registered");
+        assert!(
+            !st.q4k_dpl.lock().unwrap().contains_key(&(wp as usize)),
+            "a tier without q4k_dpl must not build the plane"
+        );
+        eprintln!("q4k_dpl: tier gate active — dense kernels checked via the test hook");
+    }
     for (od, id) in [
         (1024usize, 1024usize), // k   -> r8-dpl
         (1024, 2048),           // o   -> v2-dpl
@@ -541,17 +555,25 @@ fn cuda_q4k_dpl_bitwise() {
         }
         let raw = gen_q4_k(od, id);
         let (name_a, name_b) = (format!("d1151_a_{od}x{id}"), format!("d1151_b_{od}x{id}"));
-        // A = raw weight + dense plane (the default registration); B = raw
-        // weight only (`q4k_dpl: false`, the MINFER_Q4K_DPL=0 load).
+        // A = raw weight + dense plane (the default registration on GB10; the
+        // tier-gated test hook elsewhere); B = raw weight only (`q4k_dpl:
+        // false`, the MINFER_Q4K_DPL=0 load).
+        let register_plane = |name: &str| {
+            if st.q4k_dpl_available {
+                st.register_weight_q4k_dpl(name, &raw, od, id);
+            } else {
+                st.register_weight_q4k_dpl_for_test(name, &raw, od, id);
+            }
+        };
         st.register_weight(&name_a, &raw);
-        st.register_weight_q4k_dpl(&name_a, &raw, od, id);
+        register_plane(&name_a);
         st.register_weight(&name_b, &raw);
         crate::config::with_config(
             crate::config::EngineConfig {
                 q4k_dpl: false,
                 ..Default::default()
             },
-            || st.register_weight_q4k_dpl(&name_b, &raw, od, id),
+            || register_plane(&name_b),
         );
         let wa = st.get_weight_ptr(&name_a).expect("a registered");
         let wb = st.get_weight_ptr(&name_b).expect("b registered");

@@ -44,6 +44,16 @@ fn resolves_exact_rows() {
         256,
         "forced GB10"
     );
+
+    // #1151: the Q4_K decode dense split-plane is built on the measured GB10
+    // row only; A2000, sm_120, Orin, Turing and GENERIC keep the raw path.
+    assert!(q4k_dpl_available(select(1201).tier), "GB10 sm_121");
+    assert!(q4k_dpl_available(select_forced(1210).tier), "forced GB10");
+    assert!(!q4k_dpl_available(select(806).tier), "A2000 sm_86");
+    assert!(!q4k_dpl_available(select(1200).tier), "sm_120");
+    assert!(!q4k_dpl_available(select(807).tier), "Orin");
+    assert!(!q4k_dpl_available(select(705).tier), "Turing");
+    assert!(!q4k_dpl_available(select(601).tier), "GENERIC");
 }
 
 #[test]

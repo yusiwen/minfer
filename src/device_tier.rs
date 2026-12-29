@@ -310,5 +310,25 @@ pub fn decode_q4k_min_id(tier: &DeviceTier) -> usize {
     }
 }
 
+/// #1151 (record 228): whether a tier builds the Q4_K decode dense split-plane
+/// (dpl) by default.
+///
+/// The dense layout's payload is its 32-byte qs load: on the measured GB10 row
+/// (`DGX Spark GB10`, cap key 1210, sm_121) the aligned 32-byte qs chunk
+/// compiles to a single `LDG.E.ENL2.256`, which is what the microbenchmark's
+/// gain measures (1,090.9 -> 988.5 us/token, 196.8 -> 217.2 GB/s true;
+/// e2e projection ~1.04x). No other tier has measured the plane, and the A2000
+/// 7B smoke (2026-12-29) showed what an unmeasured tier pays for it: the
+/// ~3.1 GB sibling competes for the tight optional-plane cap and displaced 80
+/// `q4k_dsc` and 42 q6_K planes into skips while its only decode consumers
+/// there are o/down (the A2000 Q4_K floor is 2048). Those tiers therefore keep
+/// the raw decode path, their existing plane set and their `decode_q4k_min_id`
+/// floor; a future measurement on another tier extends this predicate the same
+/// way #1107 extended `decode_q4k_min_id` for GB10. `CudaState` resolves this
+/// once at init; `MINFER_Q4K_DPL=0` remains the GB10 opt-out.
+pub fn q4k_dpl_available(tier: &DeviceTier) -> bool {
+    tier.key.vendor == Vendor::Nvidia && tier.key.cap_key == 1210
+}
+
 #[cfg(test)]
 mod tests;

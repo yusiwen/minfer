@@ -475,9 +475,10 @@ impl CudaState {
                     // `q4_k_decode_mmvq`/`_r8` runs the dense kernels
                     // (id <= 1024 -> r8-dpl, id > 1024 -> v2-dpl) before the
                     // raw geometry below; that gate still serves a dense miss
-                    // (MINFER_Q4K_DPL=0 / budget skip / id not %256). A2000
-                    // skips the plane on its 12 GB budget, so its Q4_K floor
-                    // (2048) and raw path are unchanged.
+                    // (MINFER_Q4K_DPL=0 / budget skip / id not %256). A2000 and
+                    // other unmeasured tiers never build the plane
+                    // (`device_tier::q4k_dpl_available`), so their Q4_K floor
+                    // (2048), plane set and raw path are unchanged.
                     // #1108: shape-table row-per-warp geometry at small id with
                     // enough rows to fill the SMs; MINFER_NO_SMALL_ID_MMVQ=1
                     // forces the one-row baseline for A/B controls.

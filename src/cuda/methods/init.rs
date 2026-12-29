@@ -159,7 +159,7 @@ impl CudaState {
         // the forced-tier soak runs the whole suite under a foreign tier to
         // prove gates only ever choose among correct kernels.
         let cc_val = major * 100 + minor;
-        let (tier_mmq, decode_q4k_min_id) = match crate::config::get()
+        let (tier_mmq, decode_q4k_min_id, q4k_dpl_available) = match crate::config::get()
             .device_tier
             .as_deref()
             .and_then(|v| v.parse::<i32>().ok())
@@ -170,7 +170,11 @@ impl CudaState {
                     "CUDA: device tier FORCED {} ({:?}, mmq {}) — key {}",
                     s.tier.name, s.tier.provenance, s.mmq_available, key
                 );
-                (s.mmq_available, device_tier::decode_q4k_min_id(s.tier))
+                (
+                    s.mmq_available,
+                    device_tier::decode_q4k_min_id(s.tier),
+                    device_tier::q4k_dpl_available(s.tier),
+                )
             }
             None => {
                 let s = device_tier::select(cc_val);
@@ -178,7 +182,11 @@ impl CudaState {
                     "CUDA: device tier {} ({:?}, mmq {})",
                     s.tier.name, s.tier.provenance, s.mmq_available
                 );
-                (s.mmq_available, device_tier::decode_q4k_min_id(s.tier))
+                (
+                    s.mmq_available,
+                    device_tier::decode_q4k_min_id(s.tier),
+                    device_tier::q4k_dpl_available(s.tier),
+                )
             }
         };
         // T2 (plan §6.2): BT dynamic-smem feasibility — the tile config's
@@ -327,6 +335,7 @@ impl CudaState {
             cc: std::sync::atomic::AtomicI32::new(major * 100 + minor),
             tier_mmq,
             decode_q4k_min_id,
+            q4k_dpl_available,
             sm_count,
             mmq_kd,
             nb_bt_only: std::sync::atomic::AtomicBool::new(true),
