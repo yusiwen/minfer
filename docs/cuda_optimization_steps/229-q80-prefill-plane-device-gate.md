@@ -24,7 +24,9 @@
 >   8,192.6 MiB (−1,030.2 MiB). 0.6B: **253 → 56** `q80_p32`; kmajor arm **215 → 197**, 0 skipped.
 > **No kernel, layout, config default or throughput claim changed** — the only new runtime behaviour
 > is which planes are registered at load, so README / SVG and the tolerance note are unchanged.
-> **Commit**: fixture `be5a0dd5` (pre-registered census), code + tests `8742a39a`. **ADR**: none —
+> **Commit**: PR [#1175](https://github.com/yusiwen/minfer/pull/1175) merged as `e52c06f8` (rebase):
+> fixture `8d2ff607` (pre-registered census), code + tests `641eb60e`, rustfmt `14fbe679`, docs
+> `d09fb9e2`, dead-code baseline `e52c06f8`. **ADR**: none —
 > this is the existing device/consumer-aware optional-plane admission rule
 > ([ADR-0035](../adr/0035-the-q4k-dsc-plane-admission-is-two-gates.md),
 > [ADR-0038](../adr/0038-the-per-tensor-registration-dispatch-is-one-shared-rule.md),
@@ -86,7 +88,7 @@ prediction exactly: the first `q80_p32` skip is `blk.12.attn_output.weight` and 
   throughput window — five cells × baseline/candidate, 1 rep × 1 round, decode `minfer_n=1`, f16 KV,
   recording each load's `optional_planes` (admitted/skipped, families, first skipped tensor, load
   bytes). No bars, no identity hash, no nsys expects and no `require_zero_plane_skips`: a
-  constrained card legitimately skips planes under its cap. Committed as `be5a0dd5` before the
+  constrained card legitimately skips planes under its cap. Committed as `8d2ff607` before the
   candidate binary and the census; expectations posted on #1117.
 - **Docs**: `docs/MEMORY-POLICY-DESIGN.md` (consumer/type-aware paragraph, the three Q8_0 rows, the
   post-table note), `docs/CUDA-BACKEND-DESIGN.md` (registration list: p32 on every tier, the
@@ -101,7 +103,7 @@ prediction exactly: the first `q80_p32` skip is `blk.12.attn_output.weight` and 
 
 ## 3. Plane census — three cards, before/after
 
-Baseline binary = master `04eb0b4c`; candidate = this branch's `8742a39a`. One `minfer bench -o json`
+Baseline binary = master `04eb0b4c`; candidate = this branch's `641eb60e`. One `minfer bench -o json`
 load per arm; the table reports the load's `optional_planes` snapshot. No throughput bar is claimed:
 the cells ran a single 1-token decode as a load smoke check, and the 1-token timings in the cell
 logs are not compared.
