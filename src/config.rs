@@ -110,6 +110,10 @@ pub struct EngineConfig {
     pub mmq_q80_pad48: bool,
     /// `MINFER_Q6K_DPL`; on unless `0`.
     pub q6k_dpl: bool,
+    /// #1151: `MINFER_Q4K_DPL`; on unless `0`. Builds the Q4_K decode dense
+    /// split-plane (a 32-B-aligned sibling for the `nt == 1` MMVQ kernels; the
+    /// raw layout keeps serving prefill and any map miss).
+    pub q4k_dpl: bool,
     /// `MINFER_MMQ_A_FUSE` — 0 off, 1 fused, 2 fused + skip the f32 write
     /// (the default; any other value is 0).
     pub mmq_a_fuse: u8,
@@ -268,6 +272,7 @@ impl Default for EngineConfig {
             mmq_q80_kmajor: false,
             mmq_q80_pad48: true,
             q6k_dpl: true,
+            q4k_dpl: true,
             mmq_a_fuse: 2,
             mmq_ksplit_target: None,
             mmq_raw_kd: 8,
@@ -374,6 +379,7 @@ impl EngineConfig {
             mmq_q80_kmajor: std::env::var("MINFER_MMQ_Q80_KMAJOR").map_or(true, |v| v != "0"),
             mmq_q80_pad48: std::env::var("MINFER_MMQ_Q80_PAD48").map_or(true, |v| v != "0"),
             q6k_dpl: std::env::var("MINFER_Q6K_DPL").map_or(true, |v| v != "0"),
+            q4k_dpl: std::env::var("MINFER_Q4K_DPL").map_or(true, |v| v != "0"),
             mmq_a_fuse: match std::env::var("MINFER_MMQ_A_FUSE").as_deref() {
                 Err(std::env::VarError::NotPresent) => 2,
                 Ok("1") => 1,

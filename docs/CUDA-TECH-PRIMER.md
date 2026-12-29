@@ -184,11 +184,17 @@ architecture generations.
 A warp's 32 threads should touch **contiguous memory** so the hardware folds
 their accesses into the minimum number of 128-byte transactions
 (**coalescing**). minfer's kernels load weights as `uint4` (16-byte vector
-loads, the widest LDG) along unit-aligned rows; the dpl repack (D4-4) exists
-precisely to make this true end-to-end — the stock Q6_K row layout wasted 14
-of every 224 bytes on padding (84% useful), and the dense split-plane repack
-(`[ql][qh][sc][d]` planes, 210 B content, 16 B-aligned stride) turned padding
-bytes into bandwidth: −17.1% content traffic on ffn_down, +5.5% 14B tg128.
+loads, the widest LDG) along unit-aligned rows; the dpl repack exists
+precisely to make this true end-to-end. For q6_K (D4-4) the stock row layout
+wasted 14 of every 224 bytes on padding (84% useful), and the dense
+split-plane repack (`[ql][qh][sc][d]` planes, 210 B content, 16 B-aligned
+stride) turned padding bytes into bandwidth: −17.1% content traffic on
+ffn_down, +5.5% 14B tg128. For q4_K (#1151, record 228) the dense split plane
+(`[qs: nbe*128 B][sc: nbe*16 B]` per row, 32-B-aligned stride) turns each
+64-element pair's 32 qs bytes into one aligned 32-byte load
+(`LDG.E.ENL2.256` on sm_121) plus one `uint4` header load: the Qwen3-0.6B
+Q4_K_M 112-launch microbenchmark moved 1,090.9 → 988.5 µs/token (196.8 →
+217.2 GB/s content, −9.4%; `k` 1.34×), bitwise.
 
 ### 5.3 Cache-control intrinsics (and their negative results)
 
@@ -238,7 +244,7 @@ weight traffic.
 | `q*_f32_matmul` (q4_0, q4_1, q5_0, q5_1, q4_k, q5_k, q6_k) | CUDA cores, per-thread dot over dequantized weights | pre-Phase-7 / fallback paths, GPU reads f32 activations | — |
 | `gemm_f16_nt_kernel_t` (+ `gemm_qb_nt`) | **Tensor cores via `nvcuda::wmma`** (f16 in, f32 accumulate) | prefill GEMM on the f16 weight cache (8m) — 30.7→1204 tok/s (39×) | 02, 05 |
 | `mmq_nt_kernel`, `mmq_raw_nt/wide/nb/bt(_q6k)` | integer dp4a/imad over **int8-quantized activations** × quantized weights | prefill MMQ (R1 parity-first, opt-in → default), the r5–r59 line — 8.1× arc. **"BT"** names the raw-byte BT-style kernel variant of this family (introduced r38 as the q6_K BT-style kernel; `mmq_raw_nb_bt_kernel`) — the form whose batched (nt>1) executions the D series measured; "BT-MMQ 2.7× at nt=4" (doc 80's gate anchor) refers to this family running the multi-token batch | 08, 13–31, 33–40, 67, 76 |
-| `q*_q8_mmvq`, `v2`, `v2_pf`, `_dpl` | **dp4a** (4-way int8 dot) per weight row | decode matrix-vector (one token): q4_K/q5_K/q6_K; v2 = D3b bitwise re-tile, pf = D4-2 padded-form dispatch, dpl = D4-4 dense split-plane | 06, 67, 74, 76 |
+| `q*_q8_mmvq`, `v2`, `v2_pf`, `_dpl` | **dp4a** (4-way int8 dot) per weight row | decode matrix-vector (one token): q4_K/q5_K/q6_K; v2 = D3b bitwise re-tile, pf = D4-2 padded-form dispatch, dpl = D4-4 (q6_K) / #1151 (q4_K) dense split-plane | 06, 67, 74, 76, 228 |
 | `dequant_*_f16` | per-block dequant to f16 | feeds the f16 GEMM path | 05 |
 | `embed_rows_*`, `gather_rows_f32` | row-gather | embedding lookup on GPU | — |
 
@@ -379,7 +385,8 @@ Every lever is env-gated so the same binary runs both sides of an A/B
 | `MINFER_NO_PINNED_READBACK=1` | revert to plain cudaMemcpy readback |
 | `MINFER_NO_FUSE_QKV` / `MINFER_NO_FUSE_FFN` | revert the decode fusions |
 | `MINFER_MMQ_A_FUSE` | producer-fused activation quantize |
-| `MINFER_Q6K_DPL=0` | opt out of the dpl split-plane layout |
+| `MINFER_Q6K_DPL=0` | opt out of the q6_K dpl split-plane layout |
+| `MINFER_Q4K_DPL=0` | opt out of the q4_K dpl split-plane layout |
 | `MINFER_Q6K_PF=0` | revert v2_pf padded-form dispatch |
 | `MINFER_PDL` | (closed NO-GO, D4-4) programmatic dependent launch |
 | `MINFER_NO_MPS=1` | Metal: force CPU (macOS paths) |

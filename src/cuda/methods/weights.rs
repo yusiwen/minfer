@@ -400,6 +400,11 @@ impl CudaState {
             .lock()
             .unwrap()
             .retain(|k, v| !ptrs.contains(k) && !ptrs.contains(&(v.0 as usize)));
+        // #1151: the Q4_K decode dense split-plane follows the raw weight.
+        self.q4k_dpl
+            .lock()
+            .unwrap()
+            .retain(|k, v| !ptrs.contains(k) && !ptrs.contains(&(v.0 as usize)));
         self.q80_p32
             .lock()
             .unwrap()
@@ -763,6 +768,69 @@ impl CudaState {
                  (alloc/upload failed) - mmq_raw_nb_bt keeps the in-kernel \
                  scalar dsc decode"
             );
+        }
+    }
+
+    /// #1151: build + upload the Q4_K decode **dense split-plane (dpl)** and
+    /// map it from the raw weight's device pointer. Per row
+    /// `[qs: nbe*128 B][sc: nbe*16 B]` at a 32-byte-aligned stride: the 32-byte
+    /// qs chunk of a 64-element pair becomes one aligned 32-byte load
+    /// (`LDG.E.ENL2.256` on sm_121 in `q4_k_q8_mmvq_*_dpl`) and its 16-byte
+    /// header (d, dmin, 12 scale bytes) one `uint4`. Per-pair values and the
+    /// accumulation/reduction order are the raw v2 / r8 kernels', so the
+    /// decode output is bitwise-identical (microbenchmark 112/112 memcmp-equal;
+    /// `cuda_q4k_dpl_bitwise`). Optional like every other plane: charged to
+    /// `plane_budget_ok` before the host copy, so a card that cannot hold it
+    /// (A2000 keeps the raw path and its Q4_K floor) skips it silently; the raw
+    /// layout keeps serving prefill and any map miss (`MINFER_Q4K_DPL=0`,
+    /// `id % 256 != 0`, allocation failure). Requires `id % 256 == 0` (exact
+    /// nbe, like the q6_K dpl and W_exp planes).
+    ///
+    /// The payload gate is **exact equality**, never a lower bound: the type
+    /// gate (`Q4_K` only) lives at the caller (`weight_reg`), and a *longer*
+    /// payload (a q8_0 row is 34 B/32 values) would otherwise be misread as
+    /// 144-byte q4_K super-blocks (the #165 rule, ADR-0035).
+    pub fn register_weight_q4k_dpl(&self, name: &str, raw: &[u8], od: usize, id: usize) {
+        if !crate::config::get().q4k_dpl || od == 0 || id == 0 || id % 256 != 0 {
+            return;
+        }
+        let nbe = id / 256;
+        let raw_row = nbe * 144;
+        if raw.len() != od * raw_row {
+            return;
+        }
+        // Row stride rounded to 32 B: every qs chunk (kbx*128 + c*32) is then
+        // 32-byte aligned for the kernel's 256-bit load; sc begins at nbe*128
+        // (a multiple of 128), so each header is 16-byte aligned.
+        let dpl_row = (nbe * 144 + 31) & !31usize;
+        if !self.plane_budget_ok("q4k_dpl", name, od * dpl_row) {
+            return;
+        }
+        let mut dpl = vec![0u8; od * dpl_row];
+        for r in 0..od {
+            let src = &raw[r * raw_row..(r + 1) * raw_row];
+            let dst = &mut dpl[r * dpl_row..(r + 1) * dpl_row];
+            let (qs, sc) = dst.split_at_mut(nbe * 128);
+            for ib in 0..nbe {
+                let blk = &src[ib * 144..(ib + 1) * 144];
+                qs[ib * 128..(ib + 1) * 128].copy_from_slice(&blk[16..]);
+                sc[ib * 16..(ib + 1) * 16].copy_from_slice(&blk[..16]);
+            }
+        }
+        // Geometry-encoded sibling name: a same-name different-shape
+        // re-registration can never collide with (and silently reuse) a stale
+        // plane of the same byte size but a different od/id layout.
+        let dpl_name = format!("{name}__q4dpl{od}x{id}");
+        self.register_weight(&dpl_name, &dpl);
+        if let (Some(wp), Some(dp)) =
+            (self.get_weight_ptr(name), self.get_weight_ptr(&dpl_name))
+        {
+            if !wp.is_null() && !dp.is_null() {
+                self.q4k_dpl
+                    .lock()
+                    .unwrap()
+                    .insert(wp as usize, CudaPtr(dp));
+            }
         }
     }
 

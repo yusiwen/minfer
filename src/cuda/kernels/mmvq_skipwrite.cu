@@ -496,6 +496,157 @@ __global__ void __launch_bounds__(256) q4_k_q8_mmvq_r8(
     if (lane == 0 && valid) output[(size_t)t * od + row] = acc;
 }
 
+// ─── #1151: Q4_K decode dense split-plane (dpl) MMVQ ────────────────────────
+// The sibling plane is built at registration (`q4k_dpl` map, keyed by the raw
+// weight's device pointer): per row `[qs: nbe*128 B][sc: nbe*16 B]` at a
+// 32-byte-aligned row stride. A 64-element pair's 32 qs bytes become one
+// 32-byte aligned load (`LDG.E.ENL2.256` on sm_121) and its 16-byte header
+// (d, dmin, 12 scale bytes) one `uint4`; the per-pair math and the
+// accumulation/reduction order are the raw v2 / r8 kernels' verbatim, so the
+// output is bitwise-identical (microbenchmark: 112/112 token outputs
+// memcmp-equal; `cuda_q4k_dpl_bitwise`). Registration requires
+// `id % 256 == 0`; dispatch routes `id <= 1024` (npair <= 16, where the
+// half-warp reduction reproduces the one-row warp tree) to r8-dpl and
+// `id > 1024` to v2-dpl.
+struct alignas(32) q4k_dpl_u32x8 {
+    uint32_t x[8];
+};
+
+// Header bytes 4..15 of a Q4_K block are the 12 scale/min bytes; `y`, `z`,
+// `w` are bytes 4..7, 8..11, 12..15 of the plane's 16-byte `uint4`.
+static __device__ __forceinline__ uint8_t q4k_dpl_hdr_byte(
+    uint32_t y, uint32_t z, uint32_t w, int i
+) {
+    return i < 4 ? (uint8_t)(y >> (8 * i))
+         : i < 8 ? (uint8_t)(z >> (8 * (i - 4)))
+                 : (uint8_t)(w >> (8 * (i - 8)));
+}
+
+static __device__ __forceinline__ void get_scale_min_k4_dpl(
+    int j, uint32_t y, uint32_t z, uint32_t w, uint8_t* d, uint8_t* m
+) {
+    if (j < 4) {
+        *d = q4k_dpl_hdr_byte(y, z, w, j) & 63;
+        *m = q4k_dpl_hdr_byte(y, z, w, j + 4) & 63;
+    } else {
+        *d = (q4k_dpl_hdr_byte(y, z, w, j + 4) & 0xF)
+           | ((q4k_dpl_hdr_byte(y, z, w, j - 4) >> 6) << 4);
+        *m = (q4k_dpl_hdr_byte(y, z, w, j + 4) >> 4)
+           | ((q4k_dpl_hdr_byte(y, z, w, j) >> 6) << 4);
+    }
+}
+
+__global__ void __launch_bounds__(256) q4_k_q8_mmvq_v2_dpl(
+    const uint8_t* __restrict__ weights,
+    const uint8_t* __restrict__ acts8,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int row = blockIdx.x;
+    const int t = blockIdx.y;
+    const int nbe = id >> 8;
+    const int row_stride = (nbe * Q4KB + 31) & ~31;
+    const int npair = id >> 6;
+    const int nsub = id >> 5;
+    const uint8_t* x8row = acts8 + (size_t)t * nsub * Q8PB;
+    const uint8_t* qs_row = weights + (size_t)row * row_stride;
+    const uint8_t* sc_row = qs_row + (size_t)nbe * 128;
+
+    float acc = 0.0f;
+    for (int u = threadIdx.x; u < npair; u += 256) {
+        const int kbx = u >> 2, c = u & 3;
+        const q4k_dpl_u32x8 q = *reinterpret_cast<const q4k_dpl_u32x8*>(
+            qs_row + (size_t)kbx * 128 + c * 32);
+        const uint4 h = *reinterpret_cast<const uint4*>(sc_row + (size_t)kbx * 16);
+        const float d = h2f((uint16_t)(h.x & 0xFFFFu));
+        const float dm = h2f((uint16_t)(h.x >> 16));
+        const int s0 = 2 * c, s1 = 2 * c + 1;
+        uint8_t s8a, m8a, s8b, m8b;
+        get_scale_min_k4_dpl(s0, h.y, h.z, h.w, &s8a, &m8a);
+        get_scale_min_k4_dpl(s1, h.y, h.z, h.w, &s8b, &m8b);
+        const uint32_t ws[8] = {q.x[0], q.x[1], q.x[2], q.x[3],
+                                q.x[4], q.x[5], q.x[6], q.x[7]};
+        const uint8_t* x8a = x8row + (size_t)(kbx * 8 + s0) * Q8PB;
+        const uint8_t* x8b = x8row + (size_t)(kbx * 8 + s1) * Q8PB;
+        const float d8a = h2f(*reinterpret_cast<const uint16_t*>(x8a));
+        const float d8b = h2f(*reinterpret_cast<const uint16_t*>(x8b));
+        const uint32_t* xa = reinterpret_cast<const uint32_t*>(x8a + 4);
+        const uint32_t* xb = reinterpret_cast<const uint32_t*>(x8b + 4);
+        int dota = 0, sxa = 0, dotb = 0, sxb = 0;
+        #pragma unroll
+        for (int v = 0; v < 8; v++) {
+            const uint32_t wv = ws[v];
+            const int xa_v = (int)xa[v], xb_v = (int)xb[v];
+            dota = __dp4a((int)(wv & 0x0F0F0F0F), xa_v, dota);
+            sxa  = __dp4a(0x01010101, xa_v, sxa);
+            dotb = __dp4a((int)((wv >> 4) & 0x0F0F0F0F), xb_v, dotb);
+            sxb  = __dp4a(0x01010101, xb_v, sxb);
+        }
+        acc += d8a * ((float)s8a * d * (float)dota - (float)m8a * dm * (float)sxa)
+             + d8b * ((float)s8b * d * (float)dotb - (float)m8b * dm * (float)sxb);
+    }
+
+    mmvq_block_reduce(acc, output, od, t);
+}
+
+__global__ void __launch_bounds__(256) q4_k_q8_mmvq_r8_dpl(
+    const uint8_t* __restrict__ weights,
+    const uint8_t* __restrict__ acts8,
+    float* __restrict__ output,
+    int od, int id, int nt
+) {
+    const int raw_row = (int)blockIdx.x * 16 + (int)(threadIdx.x >> 4);
+    const bool valid = raw_row < od;
+    const int row = valid ? raw_row : od - 1;
+    const int lane = (int)(threadIdx.x & 15);
+    const int t = (int)blockIdx.y;
+    const int nbe = id >> 8;
+    const int row_stride = (nbe * Q4KB + 31) & ~31;
+    const int npair = id >> 6;
+    const int nsub = id >> 5;
+    const uint8_t* x8row = acts8 + (size_t)t * nsub * Q8PB;
+    const uint8_t* qs_row = weights + (size_t)row * row_stride;
+    const uint8_t* sc_row = qs_row + (size_t)nbe * 128;
+
+    float acc = 0.0f;
+    for (int u = lane; u < npair; u += 16) {
+        const int kbx = u >> 2, c = u & 3;
+        const q4k_dpl_u32x8 q = *reinterpret_cast<const q4k_dpl_u32x8*>(
+            qs_row + (size_t)kbx * 128 + c * 32);
+        const uint4 h = *reinterpret_cast<const uint4*>(sc_row + (size_t)kbx * 16);
+        const float d = h2f((uint16_t)(h.x & 0xFFFFu));
+        const float dm = h2f((uint16_t)(h.x >> 16));
+        const int s0 = 2 * c, s1 = 2 * c + 1;
+        uint8_t s8a, m8a, s8b, m8b;
+        get_scale_min_k4_dpl(s0, h.y, h.z, h.w, &s8a, &m8a);
+        get_scale_min_k4_dpl(s1, h.y, h.z, h.w, &s8b, &m8b);
+        const uint32_t ws[8] = {q.x[0], q.x[1], q.x[2], q.x[3],
+                                q.x[4], q.x[5], q.x[6], q.x[7]};
+        const uint8_t* x8a = x8row + (size_t)(kbx * 8 + s0) * Q8PB;
+        const uint8_t* x8b = x8row + (size_t)(kbx * 8 + s1) * Q8PB;
+        const float d8a = h2f(*reinterpret_cast<const uint16_t*>(x8a));
+        const float d8b = h2f(*reinterpret_cast<const uint16_t*>(x8b));
+        const uint32_t* xa = reinterpret_cast<const uint32_t*>(x8a + 4);
+        const uint32_t* xb = reinterpret_cast<const uint32_t*>(x8b + 4);
+        int dota = 0, sxa = 0, dotb = 0, sxb = 0;
+        #pragma unroll
+        for (int v = 0; v < 8; v++) {
+            const uint32_t wv = ws[v];
+            const int xa_v = (int)xa[v], xb_v = (int)xb[v];
+            dota = __dp4a((int)(wv & 0x0F0F0F0F), xa_v, dota);
+            sxa  = __dp4a(0x01010101, xa_v, sxa);
+            dotb = __dp4a((int)((wv >> 4) & 0x0F0F0F0F), xb_v, dotb);
+            sxb  = __dp4a(0x01010101, xb_v, sxb);
+        }
+        acc += d8a * ((float)s8a * d * (float)dota - (float)m8a * dm * (float)sxa)
+             + d8b * ((float)s8b * d * (float)dotb - (float)m8b * dm * (float)sxb);
+    }
+    const unsigned mask = 0xFFFFu << (((int)threadIdx.x & 16) ? 16 : 0);
+    #pragma unroll
+    for (int off = 8; off > 0; off >>= 1) acc += __shfl_xor_sync(mask, acc, off);
+    if (lane == 0 && valid) output[(size_t)t * od + row] = acc;
+}
+
 __global__ void __launch_bounds__(256) q5_k_q8_mmvq_v2(
     const uint8_t* __restrict__ weights,
     const uint8_t* __restrict__ acts8,
@@ -669,6 +820,28 @@ extern "C" void launch_q4_k_q8_mmvq_r8(
     minfer_launch_prelude("launch:q4_k_q8_mmvq_r8", "q4_k_q8_mmvq_r8");
     q4_k_q8_mmvq_r8<<<grid, minfer_launch_block("launch:q4_k_q8_mmvq_r8", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
     minfer_launch_ok("launch:q4_k_q8_mmvq_r8", "q4_k_q8_mmvq_r8");
+}
+
+// #1151: dense split-plane launchers — one-row v2-dpl for `id > 1024` and the
+// half-warp r8-dpl for `id <= 1024` (see the kernel comments above).
+void launch_q4_k_q8_mmvq_v2_dpl(
+    const uint8_t* weights, const uint8_t* acts8, float* output,
+    int od, int id, int nt, cudaStream_t stream
+) {
+    dim3 grid(od, nt);
+    minfer_launch_prelude("launch:q4_k_q8_mmvq_v2_dpl", "q4_k_q8_mmvq_v2_dpl");
+    q4_k_q8_mmvq_v2_dpl<<<grid, minfer_launch_block("launch:q4_k_q8_mmvq_v2_dpl", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
+    minfer_launch_ok("launch:q4_k_q8_mmvq_v2_dpl", "q4_k_q8_mmvq_v2_dpl");
+}
+
+void launch_q4_k_q8_mmvq_r8_dpl(
+    const uint8_t* weights, const uint8_t* acts8, float* output,
+    int od, int id, int nt, cudaStream_t stream
+) {
+    dim3 grid((od + 15) / 16, nt);
+    minfer_launch_prelude("launch:q4_k_q8_mmvq_r8_dpl", "q4_k_q8_mmvq_r8_dpl");
+    q4_k_q8_mmvq_r8_dpl<<<grid, minfer_launch_block("launch:q4_k_q8_mmvq_r8_dpl", 256), 0, stream>>>(weights, acts8, output, od, id, nt);
+    minfer_launch_ok("launch:q4_k_q8_mmvq_r8_dpl", "q4_k_q8_mmvq_r8_dpl");
 }
 
 void launch_q6_k_q8_mmvq_v2(

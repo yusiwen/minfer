@@ -1275,6 +1275,8 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
         ("launch:q4_k_q8_mmvq", 0),
         ("launch:q4_k_q8_mmvq_v2", 0),
         ("launch:q4_k_q8_mmvq_r8", 0),
+        ("launch:q4_k_q8_mmvq_v2_dpl", 0),
+        ("launch:q4_k_q8_mmvq_r8_dpl", 0),
         ("launch:q4_k_q8_mmvq_multi", 0),
         ("launch:q4_k_q8_mmvq_v2_multi", 0),
         ("launch:q5_k_q8_mmvq", 0),
@@ -1302,6 +1304,8 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                 "launch:q4_k_q8_mmvq" => launch_q4_k_q8_mmvq(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_v2" => launch_q4_k_q8_mmvq_v2(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_r8" => launch_q4_k_q8_mmvq_r8(w, a, o, 8, 64, 2, st),
+                "launch:q4_k_q8_mmvq_v2_dpl" => launch_q4_k_q8_mmvq_v2_dpl(w, a, o, 8, 64, 2, st),
+                "launch:q4_k_q8_mmvq_r8_dpl" => launch_q4_k_q8_mmvq_r8_dpl(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_multi" => launch_q4_k_q8_mmvq_multi(w, a, o, 8, 64, 2, st),
                 "launch:q4_k_q8_mmvq_v2_multi" => {
                     launch_q4_k_q8_mmvq_v2_multi(w, a, o, 8, 64, 2, st)

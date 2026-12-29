@@ -341,6 +341,7 @@ impl CudaState {
             q6k_dsc_warned: std::sync::atomic::AtomicBool::new(false),
             q4k_dsc: Mutex::new(HashMap::new()),
             q4k_dsc_warned: std::sync::atomic::AtomicBool::new(false),
+            q4k_dpl: Mutex::new(HashMap::new()),
             max_nchunk: std::sync::atomic::AtomicUsize::new(0),
             buf_q8_prefill: StreamScratch::new(),
             buf_qa8_t: StreamScratch::new(),

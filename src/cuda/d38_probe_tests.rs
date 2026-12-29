@@ -507,6 +507,83 @@ fn cuda_q6k_dpl_bitwise() {
     }
 }
 
+// #1151: the Q4_K decode dense split-plane (dpl) path must be bitwise
+// identical to the raw path. Registers the same raw q4_K bytes twice (dpl
+// built vs MINFER_Q4K_DPL=0) and compares decode outputs bit-exact across the
+// six Qwen3-0.6B Q4_K_M shapes: the four id=1024 shapes take the half-warp
+// r8-dpl kernel (`k` included — the dpl geometry ignores the raw r8 `od >=
+// 2048` gate), `o`/`down` take the one-row v2-dpl kernel.
+#[test]
+fn cuda_q4k_dpl_bitwise() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    for (od, id) in [
+        (1024usize, 1024usize), // k   -> r8-dpl
+        (1024, 2048),           // o   -> v2-dpl
+        (1024, 3072),           // down -> v2-dpl
+        (2048, 1024),           // q   -> r8-dpl
+        (4096, 1024),           // qkv -> r8-dpl
+        (6144, 1024),           // gate+up -> r8-dpl
+    ] {
+        // The decode MMVQ gate is device-tier aware (#1107): GB10 enters at
+        // id >= 256, A2000 at id >= 2048, so the id=1024 shapes below are a
+        // no-op on a tier that never dispatches the Q4_K decode MMVQ family
+        // for them (the raw path would serve both arms identically).
+        if id < st.q4k_decode_min_id() {
+            eprintln!(
+                "q4k_dpl: skipping od {od} id {id}: below this device's Q4_K decode floor {}",
+                st.q4k_decode_min_id()
+            );
+            continue;
+        }
+        let raw = gen_q4_k(od, id);
+        let (name_a, name_b) = (format!("d1151_a_{od}x{id}"), format!("d1151_b_{od}x{id}"));
+        // A = raw weight + dense plane (the default registration); B = raw
+        // weight only (`q4k_dpl: false`, the MINFER_Q4K_DPL=0 load).
+        st.register_weight(&name_a, &raw);
+        st.register_weight_q4k_dpl(&name_a, &raw, od, id);
+        st.register_weight(&name_b, &raw);
+        crate::config::with_config(
+            crate::config::EngineConfig {
+                q4k_dpl: false,
+                ..Default::default()
+            },
+            || st.register_weight_q4k_dpl(&name_b, &raw, od, id),
+        );
+        let wa = st.get_weight_ptr(&name_a).expect("a registered");
+        let wb = st.get_weight_ptr(&name_b).expect("b registered");
+        // Guard against a silently missing plane: without it both arms would
+        // take the raw path and the comparison would pass vacuously.
+        assert!(
+            st.q4k_dpl.lock().unwrap().contains_key(&(wa as usize)),
+            "default registration must build the q4k_dpl plane (od {od} id {id})"
+        );
+        assert!(
+            !st.q4k_dpl.lock().unwrap().contains_key(&(wb as usize)),
+            "q4k_dpl: false must not build the plane (od {od} id {id})"
+        );
+        let x: Vec<f32> = (0..id).map(|i| ((i % 13) as f32 - 6.0) * 0.125).collect();
+        let dx = dev_alloc(id * 4);
+        h2d_f32(dx, &x);
+        let oa = dev_alloc(od * 4);
+        let ob = dev_alloc(od * 4);
+        st.matmul_f32_ptr_layout(wa, TensorType::Q4_K, dx, oa, od, id, 1, false)
+            .unwrap();
+        st.matmul_f32_ptr_layout(wb, TensorType::Q4_K, dx, ob, od, id, 1, false)
+            .unwrap();
+        let ra = d2h_f32(oa, od);
+        let rb = d2h_f32(ob, od);
+        assert!(
+            bits_eq(&ra, &rb),
+            "q4k_dpl-vs-raw decode outputs must be bit-identical (od {od} id {id})"
+        );
+        eprintln!("q4k_dpl: od {od} id {id} bitwise OK");
+    }
+}
+
 // raw GGUF-layout q6_K bytes: random ql/qh nibbles, small int8 scales,
 // d = 1.0 (finite outputs so the bit-exact compare is meaningful).
 fn gen_q6_k_raw(od: usize, id: usize) -> Vec<u8> {

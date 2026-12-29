@@ -103,7 +103,7 @@ d=2 (L1) → verify = batched nt=3 decode step (shape) → which tile-regime (L4
 | f32-accumulate mma | r15 experiment: accumulate tensor-core results in fp32 registers instead of int32. | STEPS 15 |
 | `__expf` scale path | q6_K dsc rebuild uses `__expf`; parity-guarded (`W_exp` debug, r44/r54 gates). | STEPS 44, 54 |
 | W16 cache | CUDA-side cache of weights converted to f16 for some paths (`MINFER_NO_W16CACHE` to disable). | STEPS 34+ |
-| split-k (dpl) | "dpl" = split-plane B layout used by the final q6_K BT kernel (doc 76). | STEPS 76 |
+| split-k (dpl) | "dpl" = dense split-plane layout: q6_K decode MMVQ (doc 76, 210 B/row) and q4_K decode MMVQ (#1151, record 228, `[qs][sc]` per row). | STEPS 76, 228 |
 | MMVQ `uint4` sub-pairs | Vectorized 16-byte loads split per-thread sub-pairs in the MMVQ weight-streaming rework. | STEPS 12+ |
 | `QI8_1` | llama.cpp MMQ tiling constant: int8-activation tile width per 32-k chunk (= QK8_1/(4·QR8_1) = 8). | MMQ |
 
