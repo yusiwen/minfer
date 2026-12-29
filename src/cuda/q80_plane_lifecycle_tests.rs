@@ -407,5 +407,9 @@ fn q80_prefill_planes_are_mmq_device_gated_at_registration() {
             ..Default::default()
         },
     );
-    assert_eq!(got, (false, false, false), "both switches together build nothing");
+    assert_eq!(
+        got,
+        (false, false, false),
+        "both switches together build nothing"
+    );
 }
