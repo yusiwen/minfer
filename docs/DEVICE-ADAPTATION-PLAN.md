@@ -162,7 +162,7 @@ that llama.cpp cannot express.
 | 89 | Ada (RTX 4090/4080/4070) | 8 (their overrides touch only unsupported q2_k/q3_k) | yes | Adopted | llama.cpp mmvq.cu:323 (tuned on RTX 4090) |
 | 86 | Ampere (RTX 3090/3080/3070/3060) | 8 | yes | Adopted | llama.cpp generic — no Ampere batch specialization exists |
 | 870 | Jetson Orin (Nano/NX/AGX, owner has an Orin Nano) | default 8; **q4_K/q5_K/q6_K → 1** | yes | Adopted | llama.cpp mmvq.cu:356 (tuned for Jetson Orin, key 870, common.cuh:55); field TODO §9.2 |
-| 75 | Turing (RTX 2080/2060) | 8 | **no** | Adopted / provisional | batch: generic; mmq: divergence ruling #4 (§9, field TODO §9.1) |
+| 75 | Turing (RTX 2080/2060) | 8 | **no** | **Measured** | batch: generic (no Turing specialization in llama.cpp); mmq: ruling #4 final; control + decomposition in record [227](./cuda_optimization_steps/227-a2000-turing-closure.md) §6–§9 |
 | −1 | GENERIC (unknown, incl. Pascal GTX 10-series) | 8 | cc ≥ 800 | Generic | fallback convention; Pascal resolves here with batch 8 + no MMQ, so no dedicated row is needed |
 
 Scope notes from the source audit: llama.cpp's NVIDIA batch specializations in
@@ -263,17 +263,21 @@ agree exactly on dgxspark; the only true data disagreement is #4.
 
 ## 9. Divergence rulings
 
-- **#4 sm_75 MMQ**: keep minfer's conservative `cc ≥ 800` for now — the
-  ruling is **provisional**. The RTX 2080 Ti field data is now in (record
-  [186](./cuda_optimization_steps/186-cross-gpu-matrix.md), §9.1): f16 fallback
-  prefill is **0.0295–0.0947×** vs llama and tg128 is **0.4304×**, so the gap is
-  large; the memory-accounting follow-up (record
-  [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)) unblocks the 7B
-  default cells (**Q4_K_M 0.2269×, Q5_K_M 0.2374×, Q4_0 0.2184×, Q8_0 0.1913×** at pp512; the
-  earlier fallback-only numbers were 0.180–0.206×), so the prefill gap remains large. The remedy
-  decision (§9.1 Phase B) and the provenance promotion are still open. The 75 tier row encodes
-  `mmq_available = false` with a comment
-  citing this ruling.
+- **#4 sm_75 MMQ**: keep minfer's conservative `cc ≥ 800` — the ruling is **final**
+  as of the 2026-12-29 closure (record
+  [227](./cuda_optimization_steps/227-a2000-turing-closure.md) §6–§9). The RTX 2080 Ti field
+  history: f16 fallback prefill **0.0295–0.0947×** (record
+  [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)), 7B default **Q4_K_M 0.2269×, Q5_K_M
+  0.2374×, Q4_0 0.2184×, Q8_0 0.1913×** (record
+  [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)), and the current-master
+  control **0.0958×/0.0483×/0.0295×** (0.6B pp512/1024/2048), **0.1918–0.2387×** (7B pp512),
+  **tg128 0.8888×** (record 227). The decomposition shows the prefill gap is dominated by the
+  non-FA attention fallback (`gqa_attn_f32_f16kv`: 96.1 % of the 0.6B pp2048 kernel time), not by
+  the f16 GEMM, so neither (a) a Turing int8/MMA prefill port nor (b) a cuBLAS fallback could reach
+  the pre-registered prefill targets as scoped; **decision (c): accept the f16 fallback** —
+  Turing is correctness-supported, performance-not-committed. The 75 tier row is now provenance
+  **Measured** (batch 8 generic; `mmq_available = false` confirmed by the tier log and by nsys).
+  A future Turing performance campaign, if ever committed, must start from attention prefill.
 - #3/#5/#6/#7/#8: keep current values — each has minfer measurements behind it
   or is a competitive advantage with no llama.cpp counterpart.
 
@@ -332,6 +336,21 @@ record 186's 649.1. Phase B's remedy choice (Turing MMA vs cuBLAS fallback) and 
 provenance flip are left to the owner once the correctness blockers are resolved. `nsys`
 confirmed no q8_0 panel, no #1002 fusion and no FA prefill on `sm_75`; fallback is
 `gemm_f16_nt_kernel_t<128,32,false>` with separate norm/SwiGLU/attention kernels.
+
+**Closure (2026-12-29, record [227](./cuda_optimization_steps/227-a2000-turing-closure.md)):** the
+current-master control (minfer `1a30479` vs llama `ca3d5a3e1`, 5 alternating rounds × 3 reps, f16 KV,
+`n_ctx 4096`) reads **0.6B Q8_0 pp512/1024/2048 = 0.0958× / 0.0483× / 0.0295×**, **tg128 = 0.8888×**
+(310.21 vs 349.04 tok/s; the 0.4304× figure was record 186 before the decode campaign),
+**7B Q8_0 0.1918×, Q4_K_M 0.2283×, Q5_K_M 0.2387×, Q4_0 0.2205×** — all ranges separated. The
+decomposition changes the remedy picture: **the non-FA attention fallback
+(`gqa_attn_f32_f16kv`) is 96.1 % of the 0.6B pp2048 kernel time and 43.6–46.4 % of the 7B pp512
+kernel time** (per layer 1.28 G instructions / 6.0 G L1 sectors vs llama `flash_attn_ext_f16`'s
+6.1 M / 2.6 M), while the f16 GEMM + dequant is 2.2–2.4× llama on 7B (f16 weights plus a separate
+dequant/convert pass: about 3× llama's L2 sectors). **Phase B outcome: (c) accept the f16
+fallback** — Turing is correctness-supported, performance-not-committed; the 75 row's provenance is
+promoted to **Measured**. Decode is 0.8888× (kernel-level 2.98 vs 2.71 ms/token, MMVQ-bound:
+2.20 vs 1.67 ms/token); the "separate decode ticket" the issue floated is not needed. #1071 is
+closed with this decision; no default, gate or `mmq_available` change.
 
 ### 9.2 Field-measurement TODO — Jetson Orin Nano (sm_87)
 
