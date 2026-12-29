@@ -16,7 +16,8 @@
 > truncated one is refused by name instead of being mis-sized. Suites: GB10 CPU unit
 > **743 / 0 / 49** (+3; integration 46 / 0 / 6; 791 / 0 / 55 in all); GB10 CUDA **735 / 0 / 23**
 > engine lib (**949 / 0 / 64** all targets); A2000 (nuc11) **737 / 0 / 24** (**951 / 0 / 65**).
-> **Commit**: code + tests `d4bf44c6`; docs commit follows. **ADR**: none — the GGUF type table
+> **Commit**: PR [#1180](https://github.com/yusiwen/minfer/pull/1180) merged as `18623751` (rebase):
+> code + tests `ad20b0b4`, docs `18623751`. **ADR**: none — the GGUF type table
 > already mirrors `ggml-common.h` as a metadata contract; these two rows were wrong, and no
 > supported type, runtime path, format or default changes. **Date**: 2026-12-29. **Box**:
 > `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver 580.196.11) and `nuc11btmi7` (x86_64, RTX
@@ -74,7 +75,7 @@ MXFP4 and 2.2× on NVFP4, and blocked later FP4 work.
   `scripts/test-baselines.toml` updated for the three new unit tests; the walkthrough's `src/gguf.rs`
   anchors shifted by the +5 lines (14 anchors in chapter 02 re-pointed and the shorthand
   `gguf.rs:1730 -> 1735` in chapter 01, 15 in all; both chapters' verification pins moved to the
-  code commit `d4bf44c6`). The MXFP4/NVFP4 names and the "Not Yet Supported" row in `SUPPORT-MATRIX.md` are
+  code commit `ad20b0b4`). The MXFP4/NVFP4 names and the "Not Yet Supported" row in `SUPPORT-MATRIX.md` are
   unchanged.
 
 ## 3. Verification
