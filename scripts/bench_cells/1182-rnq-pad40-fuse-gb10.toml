@@ -1,0 +1,336 @@
+# #1182 — DGX Spark GB10: decode rms_norm_quant_pad40 one-pass fusion and
+# hidden-dim block width (Qwen3-0.6B Q8_0 primary; controls at hidden
+# 896/3584/4096/5120).
+#
+# Baseline = master 1aabcfd6; candidate = the #1182 branch; llama.cpp =
+# llama-bench at the pinned build below. f16 KV on every minfer arm, n_ctx
+# 4096, decode tg128 from an empty KV context, 3 reps x 5 strict alternating
+# rounds. Pre-registered bars (issue #1182, posted before any candidate run):
+#   - primary Qwen3-0.6B Q8_0: candidate/baseline >= 1.005 (expected ~ +1 %),
+#     and >= 0.995 floor.
+#   - controls (Qwen2.5-0.5B Q8_0, Qwen2.5-7B Q8_0, Qwen3-8B Q8_0,
+#     Qwen2.5-14B Q4_K_M): candidate/baseline >= 0.995.
+#   - identity: baseline == candidate == MINFER_NO_DECODE_A_FUSE=1 greedy
+#     continuations on the 0.6B and 0.5B prompts (the change is bitwise).
+#   - nsys decode census: rms_norm_quant_pad40 stays 57 launches/token
+#     (34 forwards x 57 = 1938 instances for tg16 at warmup 0; total 13566),
+#     with the family's kernel time dropping below 130 us/token.
+#
+# Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1182-rnq-pad40-fuse-gb10.toml \
+#     --out ~/.cache/minfer/1182/bench-gb10 --gpu GPU-<GB10-UUID> \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=~/.cache/minfer/1182/bin/minfer-base \
+#     --binary minfer_candidate=~/.cache/minfer/1182/bin/minfer-cand \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0 --nsys /usr/local/bin/nsys
+
+[run]
+name = "gb10-1182-rnq-pad40-fuse"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+llama = "llama-bench"
+
+
+# --- models ---
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+# F6 llama-quantize reference from the f16 source (hidden 896); not an official
+# HF release. Same file/provenance as the f6 q5_1 row in 1087-gb10.toml.
+[models."qwen2.5-0.5b-q8_0-f6"]
+path = "~/.cache/minfer/f6-src/ref/qwen2.5-0.5b-q8_0.gguf"
+sha256 = "e76763cdd750956b008c35fbee4a9253256b5c931969a51296d30d6e1169ca1c"
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+[models."qwen3-8b-q8_0"]
+path = "Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf"
+sha256 = "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
+
+[models."qwen2.5-14b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00001-of-00003.gguf", sha256 = "a09ea5e7b1eafb1b30b241726c3cc3c905c96f14ad41e246ffa5f44e53904f68" },
+  { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00002-of-00003.gguf", sha256 = "76381062629fd77990317093fbcd7ac3e5883520ecc55bfd21ceb7114ae2cd4b" },
+  { file = "Qwen2.5-14B-Instruct-GGUF/qwen2.5-14b-instruct-q4_k_m-00003-of-00003.gguf", sha256 = "56d56b6972c706341bd3fac4c9b64a9c91d18f0ede448213344d35ce57ed9ade" },
+]
+
+
+# --- primary: Qwen3-0.6B Q8_0 decode (57 rms_norm_quant_pad40 launches/token) ---
+
+[[cell]]
+name = "gb10-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 1.005, issue = "#1182" },
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1182" },
+]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- controls: one per other hidden dim (896 / 3584 / 4096 / 5120) ---
+
+[[cell]]
+name = "gb10-05b-q80-tg128"
+model = "qwen2.5-0.5b-q8_0-f6"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1182" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-7b-q80-tg128"
+model = "qwen2.5-7b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1182" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-8b-q80-tg128"
+model = "qwen3-8b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1182" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell]]
+name = "gb10-14b-q4km-tg128"
+model = "qwen2.5-14b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1182" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- greedy identity: baseline == candidate == unfused (#1182 is bitwise) ---
+
+[[identity]]
+name = "gb10-06b-q80-134x20-identity-1182"
+model = "qwen3-0.6b-q8_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_NO_DECODE_A_FUSE = "1"
+
+[[identity]]
+name = "gb10-05b-q80-155x20-identity-1182"
+model = "qwen2.5-0.5b-q8_0-f6"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_NO_DECODE_A_FUSE = "1"
+
+
+# --- nsys decode census: 57 launches/token unchanged, kernel time down ---
+# tg16 with MINFER_BENCH_WARMUP_MS=0 runs 34 decode forwards (2 * (16 + 1));
+# baseline census (`~/.cache/minfer/q80-census/`): 399 launches/forward,
+# rms_norm_quant_pad40 57/forward (1938), q8_0_q8_mmvq 57 (1938),
+# q8_0_p32_q8_mmvq 56 (1904), quantize_q8_0_pad40 28 (952), total 13566.
+# The candidate must keep every count and cut the rms family below 130 us/token
+# (baseline 149.24 us/token = 5.074 ms over 34 forwards).
+
+[[nsys]]
+name = "gb10-1182-06b-q80-baseline"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_baseline"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { rms_norm_quant_pad40 = "^rms_norm_quant_pad40\\b", q8_0_q8_mmvq = "^q8_0_q8_mmvq\\b", q8_0_p32_q8_mmvq = "^q8_0_p32_q8_mmvq\\b" }
+expect = { rms_norm_quant_pad40 = 1938, q8_0_q8_mmvq = 1938, q8_0_p32_q8_mmvq = 1904, quantize_q8_0_pad40 = 952, total_kernel_launches = 13566 }
+
+[[nsys]]
+name = "gb10-1182-06b-q80-candidate"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_candidate"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { rms_norm_quant_pad40 = "^rms_norm_quant_pad40\\b", q8_0_q8_mmvq = "^q8_0_q8_mmvq\\b", q8_0_p32_q8_mmvq = "^q8_0_p32_q8_mmvq\\b" }
+expect = { rms_norm_quant_pad40 = 1938, q8_0_q8_mmvq = 1938, q8_0_p32_q8_mmvq = 1904, quantize_q8_0_pad40 = 952, total_kernel_launches = 13566 }
