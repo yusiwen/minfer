@@ -22,7 +22,9 @@
 > identical).
 > **Commit**: fixture `04de742` (pre-registered GB10 A/B), code `c757796` + `66f7191` (shadowed
 > plane skip) + `3d84398` (rustfmt) + `f2cea1e` (GB10 tier gate), A2000 fixture `a0d946e` +
-> `c8fc975` (7B identity prompt count); docs commit follows. **Date**: 2026-12-29. **Box**:
+> `c8fc975` (7B identity prompt count); docs commit follows. **ADR**:
+> [0086](../adr/0086-the-q4k-decode-dense-split-plane-is-built-on-the-measured-gb10-tier-only.md)
+> (the plane is built on the measured GB10 tier only; shadowed tensors build none). **Date**: 2026-12-29. **Box**:
 > `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver 580.196.11) and `nuc11btmi7` (x86_64, RTX
 > A2000 12 GB sm_86, CUDA 12.8.93, driver 595.112.13) for the tier-gate smoke. **llama.cpp**:
 > `ca3d5a3e1`. **Issue**: [#1151](https://github.com/yusiwen/minfer/issues/1151) (follow-up to
@@ -309,10 +311,13 @@ and footer lines fit). The campaign ledger gains the D3b row and the README-deco
 
 - **Scope**: one new optional plane (`q4k_dpl`, GB10 tier), two dense kernels + launchers, a
   dispatch table, a config flag, the concat registration helper + shadowed-plane skip, the device-
-  tier predicate, 5 tests + 1 modified, one launch-site fixture regen (201), two benchmark fixtures
+  tier predicate, ADR-0086, 5 tests + 1 modified, one launch-site fixture regen (201), two benchmark fixtures
   (GB10 formal + A2000 smoke), docs (nine families/flags, MEMORY-POLICY row, env table, primer,
   glossary, README + SVG, campaign ledger, SUMMARY/index), record 228. No default kernel change on
   any non-GB10 tier and no change to prefill, attention, KV or Metal/CPU paths.
+- **Decision**: [ADR-0086](../adr/0086-the-q4k-decode-dense-split-plane-is-built-on-the-measured-gb10-tier-only.md)
+  records the tier gate + shadowed-plane admission and the alternatives (budget-order admission,
+  sub-cap, opt-in, keeping shadowed planes, tolerance class).
 - **Follow-ups**: the `od=1024` group's residual (200.4 vs the 220 GB/s target; ceiling ~211 true at
   56 launches) stays tracked on #1151 — the next lever would be launch-count/geometry, not layout;
   a future measurement on another tier (e.g. Blackwell consumer sm_120, where the same 256-bit

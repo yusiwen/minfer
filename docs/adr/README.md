@@ -205,6 +205,7 @@ decision — see the numbering rule above. Within one date, the order is by numb
 | [0083](./0083-a-live-share-pins-its-donor-s-run-and-a-store-may-not-write-a-lent-prefix.md) | 2026-11-16 | A live share pins its donor's run, and a store may not write a lent prefix | Accepted |
 | [0084](./0084-a-backend-declares-whether-it-can-store-a-packed-cell-from-the-fused-epilogue.md) | 2026-11-22 | A backend declares whether it can store a packed cell from the fused epilogue | Proposed |
 | [0085](./0085-the-q5k-dsc-plane-is-matmul-only-and-stays-opt-in.md) | 2026-12-19 | The Q5_K dsc plane is admitted only for a MatMul consumer, and stays opt-in | Accepted |
+| [0086](./0086-the-q4k-decode-dense-split-plane-is-built-on-the-measured-gb10-tier-only.md) | 2026-12-29 | The Q4_K decode dense split-plane is built on the measured GB10 tier only | Accepted |
 
 ## The template
 
