@@ -3,10 +3,10 @@
 > **Stage**: model path resolved ([01](01-cli-args-model-resolution.md)) →
 > **GGUF load: parse header + metadata, mmap the data blob** →
 > model dispatch + weight registration ([03](03-model-dispatch-weights.md)).
-> **Code**: `src/gguf.rs` — `load_gguf_model` (line 1767), `GgufContext::init_from_data`
-> (line 965), `MmapFile` (line 1441), `ggml_pad` (line 326); call site
+> **Code**: `src/gguf.rs` — `load_gguf_model` (line 1772), `GgufContext::init_from_data`
+> (line 970), `MmapFile` (line 1446), `ggml_pad` (line 331); call site
 > `crates/minfer-cli/src/main.rs` line 1213. Block layouts: `src/block.rs`.
-> Lines verified at `e09e232` (2026-12-18).
+> Lines verified at `d4bf44c686343d8b9b74724a6cbea979073a0871` (2026-12-18).
 
 ## 1. Background — where this stage sits
 
@@ -135,7 +135,7 @@ exactly that offset. Three things go wrong if padding is ignored or miscomputed:
    Each tensor carries its own offset, and the parse does **not** require the
    data to be contiguous or in index order: writers pad between tensors and may
    order the blob differently (unsloth's UD quants do). What the parser proves
-   is that every tensor's range fits (`src/gguf.rs:995-1003`); requiring
+   is that every tensor's range fits (`src/gguf.rs:1000-1008`); requiring
    `offset == accumulated` rejected legal files ([#575](https://github.com/yusiwen/minfer/issues/575)).
 2. **Slow or faulting vector loads.** The CPU kernels read quantized blocks as
    16/32-byte SIMD chunks; a base pointer off by 3 bytes splits every chunk
@@ -207,7 +207,7 @@ decodes it). That two-level structure is the whole trick of K-quants: fine
 scales capture local variance, the super-scale keeps them honest.
 
 The byte-size formula follows directly from the table: **blocks per tensor ×
-bytes per block**. `ggml_nbytes` (`src/gguf.rs:730-760`) implements it via
+bytes per block**. `ggml_nbytes` (`src/gguf.rs:735-765`) implements it via
 the strides (next section); in its simplest one-dimensional reading it is
 `n_elements / blck_size × type_size`. Real numbers for the 0.5B model's largest
 tensor, `token_embd.weight` (shape `[896, 151936]` = 136,134,656 elements, on
@@ -418,7 +418,7 @@ pub struct GgufModel {
 }
 ```
 
-A `GgufKv` (`src/gguf.rs:335`) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
+A `GgufKv` (`src/gguf.rs:340`) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
 data_string: Vec<String> }` — scalars live in `data` as little-endian raw
 bytes, strings in `data_string`, so typed getters decode on demand.
 
@@ -472,7 +472,7 @@ GgmlType::Q6_K => 210,
 GgmlType::Q8_K => 290,
 ```
 
-The sibling method `blck_size()` (`src/gguf.rs:248-282`) returns values-per-block (32
+The sibling method `blck_size()` (`src/gguf.rs:252-287`) returns values-per-block (32
 for the first family, 256 for the K family, 1 for F32/F16). `type_size` and
 `blck_size` together are the complete sizing algebra — everything in §2.3/§2.4
 derives from them. (The full enum spans all 42 ggml type discriminants, lines
@@ -486,11 +486,11 @@ because the *cursor* has no alignment guarantee (strings of odd length precede
 most scalars). GGUF is little-endian; x86-64 and aarch64 are little-endian
 hosts, so the byte copy *is* the decode, and the version field's own check
 (below) is the early tripwire for byte-swapped files. Strings are `u64`
-length + bytes (`read_string`, `src/gguf.rs:852-890`): the length is checked against
+length + bytes (`read_string`, `src/gguf.rs:857-895`): the length is checked against
 the 1 GiB cap *and* the remaining file size before any allocation, so a
 corrupt header cannot make the parser malloc itself to death.
 
-**(d) Header + version guards** (`read_header`, `src/gguf.rs:1008-1055`). After the
+**(d) Header + version guards** (`read_header`, `src/gguf.rs:1013-1060`). After the
 4-byte magic comparison — which prints the four offending characters it found —
 the version is screened. Every failure is a `ParseResult` value, not an `ok`
 flag:
@@ -521,7 +521,7 @@ u32 version 3 (`0x00000003` little-endian) would read back as `0x03000000`,
 whose low 16 bits are zero — an "impossible" version number, reported with the
 endianness hint instead of a mystery failure downstream.
 
-**(e) The KV loop's type dispatch** (`read_kv_pairs`, `src/gguf.rs:1096-1122`). Each
+**(e) The KV loop's type dispatch** (`read_kv_pairs`, `src/gguf.rs:1101-1127`). Each
 pair is key-string → type tag → (if array) element type + count → value, and
 every read propagates its error:
 
@@ -547,7 +547,7 @@ type_` block that follows reads each, arrays element-wise. Duplicate keys are
 rejected as the pair is read, in the same loop — llama.cpp relies on unique
 keys and so does every consumer.
 
-**(f) Per-tensor type checks and stride computation** (`src/gguf.rs:1327-1358`).
+**(f) Per-tensor type checks and stride computation** (`src/gguf.rs:1332-1363`).
 This is where §2.3 and §2.4 become code, per tensor:
 
 ```rust
@@ -745,9 +745,9 @@ mmap slice; the "one tensor index" is built lazily by doc 03's loader from the
 parts (`tensor_map` over all `part.ctx.info`, loader.rs lines 331–337). The
 parse's job is to make that trivial, not to do it.
 
-**(j) Split filename parsing** (`split_file_info`, `src/gguf.rs:1709-1728`) — `split_file_info`
+**(j) Split filename parsing** (`split_file_info`, `src/gguf.rs:1714-1733`) — `split_file_info`
 recognizes the `name-0000X-of-0000Y.gguf` pattern (exactly 5 digits, 1 ≤ X ≤
-Y) and `resolve_splits` (`src/gguf.rs:1730-1750`) rebuilds the full ordered path list
+Y) and `resolve_splits` (`src/gguf.rs:1735-1755`) rebuilds the full ordered path list
 from part 00001, rejecting non-first parts:
 
 ```rust
@@ -945,7 +945,7 @@ hex-editor session into a one-line diagnosis. The cost is a few branches per
 metadata element; metadata is 1.39% of the file.
 
 **Parse-then-borrow, not parse-and-copy.** `GgufContext` deliberately does
-*not* hold tensor data (the `gguf.cpp`-parity comment says so, `src/gguf.rs:630`:
+*not* hold tensor data (the `gguf.cpp`-parity comment says so, `src/gguf.rs:635`:
 "data … handled by the caller"). The parse produces *coordinates*; the mmap is
 the *territory*. That separation is what lets the same `GgufModel` serve the
 CPU path (range → `TensorData` over a `PartBytes`), the Metal path (`newBufferWithBytesNoCopy`
@@ -971,7 +971,7 @@ redundancy is an assertion.
 - **Every tensor's range must fit — adjacency is not required.** Each tensor
   carries its own offset; the parser computes the data-section size from the
   furthest end and refuses any range past the part (`data_section_size`,
-  `src/gguf.rs:933-952`). A file with gaps, or with padding at a different
+  `src/gguf.rs:938-957`). A file with gaps, or with padding at a different
   width, is legal as long as every range fits ([#575](https://github.com/yusiwen/minfer/issues/575)); requiring the offsets
   to form a running sum rejected legal files.
 - **The mapping must outlive every range.** The `PartBytes` handles in `GgufPart`
@@ -983,7 +983,7 @@ redundancy is an assertion.
   (`src/gguf/tests.rs` asserts the mapping's flag and the fd). The Metal
   registration is model-scoped too (ADR-0077): the model + its `GraphCache` release
   the zero-copy buffers and then the mapping; MPS itself remains process-scoped.
-- **`ne[0]` must be a multiple of the block size** (`src/gguf.rs:1330`). This is why a
+- **`ne[0]` must be a multiple of the block size** (`src/gguf.rs:1335`). This is why a
   model whose vocabulary isn't divisible by 32 cannot be exported as Q8_0
   without padding — `docs/QWEN3-SUPPORT-PLAN.md` records Qwen3's vocab
   151,936 passing exactly this check ("151936 (÷32 ✓ for Q8_0 blocks)").
@@ -997,7 +997,7 @@ redundancy is an assertion.
   cache, load time). The invariant: the parser reads bytes [0, data_start) and
   nothing beyond.
 - **Part 0 is the entry, always.** Loading `…-00002-of-00002.gguf` fails by
-  design (`resolve_splits` rejects non-first parts, `src/gguf.rs:1733-1735`; `split.no`
+  design (`resolve_splits` rejects non-first parts, `src/gguf.rs:1738-1740`; `split.no`
   re-checked per part, `1881-1885`), and the filename pattern must agree with
   `split.count` (`1869-1872`). Doc 01's resolver can hand over any
   part of a split from a cache listing — this stage is where the wrong one is
