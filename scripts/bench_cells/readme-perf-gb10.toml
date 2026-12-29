@@ -11,6 +11,9 @@
 #     llama-bench's f16 default is recorded per log), n_ctx 4096, default env,
 #     3 reps, 5 strict alternating rounds, median;
 #   - no pass/fail bars: the cells are reported, not gated;
+#   - 2026-12-29 extension (record 226): Qwen3-4B/8B rows added — 12 models /
+#     24 cells; the four new models are Qwen3-4B/8B Q4_K_M and Q8_0 under the
+#     same protocol (f16 KV, 3 reps × 5 alternating rounds, n_ctx 4096);
 #   - optional planes: the window must report ZERO skipped optional planes
 #     (`require_zero_plane_skips = true` below; `--allow-plane-skips` overrides
 #     it for a deliberate low-memory experiment). Evict the model files from
@@ -102,6 +105,28 @@ sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
 [models."qwen3-0.6b-q4_k_m"]
 path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_k_m.gguf"
 sha256 = "b172ec24bfbc98eb63b89afc4935071eb46b23a9c83238080f9054beb33cfa0f"
+
+
+# Qwen3-4B/8B rows (record 226): the medium Qwen3 sizes — 36 blocks, hd 128
+# decoupled, GQA 32/8, hidden 2560 (4B) / 4096 (8B). The Q4_K_M files are
+# mixed (18 mixed-qkv + 18 concat layers); the Q8_0 files are homogeneous
+# (36 concat layers). Downloaded and hashed 2026-12-29.
+
+[models."qwen3-4b-q4_k_m"]
+path = "Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf"
+sha256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+
+[models."qwen3-4b-q8_0"]
+path = "Qwen3-4B-GGUF/Qwen3-4B-Q8_0.gguf"
+sha256 = "8c2f07f26af9747e41988551106f149b03eb9b5cb6df636027b6bf6278473300"
+
+[models."qwen3-8b-q4_k_m"]
+path = "Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
+sha256 = "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+
+[models."qwen3-8b-q8_0"]
+path = "Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf"
+sha256 = "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
 
 
 # --- prefill: pp2048 (minfer -n 0; llama-bench -p 2048 -n 0) ---
@@ -462,6 +487,200 @@ MINFER_CACHE_TYPE = "f16"
 [[cell]]
 name = "gb10-06b-q4km-tg128"
 model = "qwen3-0.6b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- Qwen3-4B / 8B rows (record 226): pp2048 prefill and tg128 decode ---
+
+[[cell]]
+name = "gb10-4b-q4km-pp2048"
+model = "qwen3-4b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-4b-q4km-tg128"
+model = "qwen3-4b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-4b-q80-pp2048"
+model = "qwen3-4b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-4b-q80-tg128"
+model = "qwen3-4b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-8b-q4km-pp2048"
+model = "qwen3-8b-q4_k_m"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-8b-q4km-tg128"
+model = "qwen3-8b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-8b-q80-pp2048"
+model = "qwen3-8b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+[[cell]]
+name = "gb10-8b-q80-tg128"
+model = "qwen3-8b-q8_0"
 mode = "decode"
 pp = 0
 minfer_n = 128
