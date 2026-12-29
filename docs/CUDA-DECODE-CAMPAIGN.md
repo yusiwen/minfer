@@ -33,12 +33,16 @@
 > [#1070](https://github.com/yusiwen/minfer/issues/1070), [#1071](https://github.com/yusiwen/minfer/issues/1071).
 >
 > **Measurement stamp**: the current README decode rows are record
-> [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) for the two Qwen3-0.6B rows
-> (2026-12-28, `dgxspark`, GB10 sm_121, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `7ba63973…`,
-> #1142 positions/cells i32 memo after #1135 concat epilogue/#1108/#1109) and record
-> [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) for the other six rows (2026-12-27,
-> binary `1bd1216c…`, the combined #1108 shape table + #1109 mixed-quant QKV epilogue window; #1108
-> baseline [record 215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md)). The previous README decode
+> [226](./cuda_optimization_steps/226-qwen3-4b-8b-rows.md) for the four Qwen3-4B/8B rows
+> (2026-12-29, `dgxspark`, GB10 sm_121, CUDA 13.0, llama.cpp `ca3d5a3e1`, minfer binary `d23dc2cc…`,
+> master `386551a`; 18 mixed + 18 concat layers on Q4_K_M, 36 concat on Q8_0; zero plane skips),
+> record [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) for the two Qwen3-0.6B rows
+> (2026-12-28, binary `7ba63973…`, #1142 positions/cells i32 memo after #1135/#1108/#1109), record
+> [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md) for the Qwen2.5-7B Q5_K_M row
+> (2026-12-28, binary `2dea89ed…`, #1110 q5_K decode v1/v2 shape table) and record
+> [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) for the other five non-Qwen3 rows
+> (2026-12-27, binary `1bd1216c…`, the combined #1108 shape table + #1109 mixed-quant QKV epilogue
+> window; #1108 baseline [record 215](./cuda_optimization_steps/215-small-id-mmvq-shape-table.md)). The previous README decode
 > rows are record [217](./cuda_optimization_steps/217-qwen3-concat-fused-epilogue.md) (2026-12-28,
 > binary `a66d02e4…`, #1135 concat epilogue), record
 > [214](./cuda_optimization_steps/214-q5-0-decode-mmvq.md) (2026-12-27, binary
@@ -55,7 +59,7 @@
 
 ## 1. Where the gap is
 
-Use the README Performance table (records 218 and 216) as the current ledger: GB10, default CUDA path, f16 KV,
+Use the README Performance table (records 226, 219, 218 and 216) as the current ledger: GB10, default CUDA path, f16 KV,
 `n_ctx=4096`, `pp2048` prefill and `tg128` decode, 3 reps × 5 strict alternating rounds, same-window
 llama.cpp `ca3d5a3e1`. The table below is the **record-204 pre-gate snapshot** used for the gap
 analysis; the record-214 and record-209 updates follow it. Decode only:
@@ -421,6 +425,7 @@ changed a GB10 wall (or a kernel time the wall follows); falsified levers follow
 | #1142 per-input positions/cells i32 conversion memo | LANDED (Q8_0 primary bar missed) | 84 → **4.00** conversions/token (exactly −80 launches/token): Q4_K_M 17,238 → **14,518** (507 → 427), Q8_0 16,286 → **13,566** (479 → 399), prefill 1,300 → 1,085; Q4_K_M tg128 **387.0 tok/s = 1.0233× baseline / 1.0201× llama** (bar ≥1.02 PASS, crosses parity); Q8_0 **296.8 = 1.0177× baseline / 0.9900× llama** (bar ≥1.02 MISS, separated); controls 1.0012×/1.0067× prefill, 0.5B 1.0227×, 7B 1.0041×, 14B 1.0027×; identity identical; bitwise logits + all 28 layers' KV | [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md) |
 | #851 hd-64 f16/f32 four-cell decode attention + shared combine | LANDED | f16 attention 21.06–21.18 → **14.37–14.40 µs/layer** (partial 18.30 → 12.16, combine 2.78 → 2.21); 0.5B Q4_K_M depth-2048 decode **349.9 → 371.1 tok/s = 1.0606× baseline / 0.9609× llama** (baseline 0.9059×); empty-KV row 1.0053×; f32 KV 1.0805×; q8_0 KV 1.0040×; 12/12 bars; tolerance class (40-step max\|Δlogit\| 0.4898, argmax 40/40, greedy identical; verify/map-window bitwise); A2000 smoke +12.6 % at depth 2048 | [221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md) |
 | #1110 q5_K decode v1/v2 shape table | LANDED | q5_K v1 for partial tails and full super-blocks `id <= 8192`, v2 above; 7B `id = 3584` shapes on v1, 7B `ffn_down` id 18944 stays v2; q4_K/q6_K unchanged; 7B Q5_K_M tg128 **43.8 tok/s = 1.0896× baseline / 1.0242× llama** (bars ≥1.05/≥1.00, crosses parity), Qwen3-0.6B Q5_K_M **337.5 = 1.1362×**, 14B Q5_K_M control **21.0 = 1.0345×**; nsys totals unchanged (7B 4,284 v1 + 476 v2; Qwen3 3,808 v1; 14B 5,712 v1 + 816 v2); accumulation-order tolerance class, 7B 128-token greedy identical; 10/10 bars | [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md) |
+| README decode ledger (2026-12-29) | MEASURED | 12 rows; Qwen3-4B/8B added: prefill **1.036–1.235×** llama, decode **1.095×/1.039×** (4B Q4_K_M/Q8_0) and **1.097×/0.981×** (8B), all range-separated; Qwen3-0.6B, 7B Q5_K_M and the other five rows current | [226](./cuda_optimization_steps/226-qwen3-4b-8b-rows.md), [219](./cuda_optimization_steps/219-q5k-decode-shape-table.md), [218](./cuda_optimization_steps/218-positions-cells-i32-memo.md), [216](./cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) |
 
 **Falsified or closed — do not spend the next session re-testing these without a new mechanism:**
 
