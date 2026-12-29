@@ -595,7 +595,8 @@ Two layers of checks are deliberately *not* in `supports_op`:
 `execute_node_inner` opens with one stream-lock acquisition and a cache rule:
 
 > The MMQ A-quantize memo is valid only across **consecutive** `MatMul`/`FusedFFN` nodes, the
-> `FusedQkvNorm` arms whose internal matmul is the unfused chain's `MatMul`, and no-op `Op::View`
+> `FusedQkvNorm` arms whose internal matmul is the unfused chain's `MatMul`, `Op::FusedQKV`, and
+> no-op `Op::View`
 > nodes; every other node kind clears it (`clear_mmq_cache`). `FusedFFN` is in the preserve set
 > because its input is the FFN-norm output whose pre-quantized plane the fused producer just
 > recorded.
@@ -621,6 +622,15 @@ keeps the plane (the mixed arm and the f32/f16 concat arm; not Metal or packed q
 `cells` is I32, hence CPU-assigned, and a lazily created `Input` node between the pre-norm and the
 fused node would be a CPU/CUDA split boundary whose `retire` clears the `MmqCache` — costing the
 first fused layer a standalone quantize the unfused chain does not pay.
+Since [#1190](https://github.com/yusiwen/minfer/issues/1190) `Op::FusedQKV` — Qwen2's homogeneous
+concat decode spine — is in the preserve set: its internal concat matmul is the unfused chain's
+single QKV `MatMul` and must hit the plane the preceding pre-norm recorded at `in_bufs[0]`; its
+epilogue (`attn_bias_rope_store` / `attn_bias_rope_store_q8_0`) reads the q|k|v concat output and
+the positions/cells inputs, never the activation plane, so the preserve holds for f32/f16 and
+packed q8_0 KV alike (the next `Attn`/`KvcacheLoad` node clears the cache as before). The Qwen2
+builder creates `cells` lazily, so layer 0 of a homogeneous-first model still has that CPU split
+between its pre-norm and `FusedQKV` and keeps one standalone quantize/token; the precreate fix is
+[#1193](https://github.com/yusiwen/minfer/issues/1193) (the Qwen3 builder already does it, #1135).
 
 | Op | CUDA path | Picking conditions |
 |---|---|---|

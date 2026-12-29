@@ -3,7 +3,7 @@
 > **Stage**: decode loop running (docs 09–13) → **this stage: the same graph, executed on the Apple GPU instead of the CPU kernels of docs 10/11** → the CUDA backend (doc 15).
 > **Code**: `src/graph/metal_backend.rs` (`MetalBackend`, the `Backend` trait implementation — `supports_op` at :673, `execute_node` at :957, `synchronize` at :2377), `src/metal/` (`MpsState` device layer, `MpsCommandBuffer`, `submit` at `src/metal/encode.rs:148`), `src/metal/kernels/` (the Metal Shading Language kernels).
 > **Sizes**: measured at `7985053` (2026-12-04): `metal_backend.rs` 2,419 lines; `src/metal/` 7,534; the kernels 8,574.
-> Lines verified at `71e3986f2034aa54d1c7cb6d897d3a0204b0073f` (2026-12-30).
+> Lines verified at `dd0f2ef3336d8ce89637a5914be2df00027378a7` (2026-12-30).
 
 ## 1. Background — where this stage sits
 

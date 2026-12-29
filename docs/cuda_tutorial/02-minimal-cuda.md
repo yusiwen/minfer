@@ -342,7 +342,7 @@ segfaults; all D2H (device-to-host) traffic goes through `cudaMemcpy`
 same-stream ordering is the correctness contract for async fills (`docs/GPU_SAFETY.md:232`, `:238`). Rule 1's Rust shape is on
 the elementwise dispatch arm: the backend checks the kernel's preconditions
 *before* launching and returns a formatted `Err` naming the node
-(`src/graph/cuda_backend.rs:1726`, the `Op::Add` arm) — `Op::Add` rejects input-size
+(`src/graph/cuda_backend.rs:1736`, the `Op::Add` arm) — `Op::Add` rejects input-size
 mismatches with `Err(format!("cuda: {}: add input size mismatch", node.name))`
 before calling `add_f32`). That is the boundary between the two error worlds:
 *host-visible* checks are ordinary Rust `Result`s raised before launch;
@@ -636,7 +636,7 @@ a split run as plain launches (warmup — llama.cpp's protocol), the 3rd opens
 the capture window, `synchronize()` closes it (instantiate + launch once +
 cache, `close_capture_or_sync` (`src/graph/cuda_backend.rs:1269`)), and every later execution is a
 single `graph_launch_exec` (`src/graph/cuda_backend.rs:1186`). The
-backend's `CudaBackend::synchronize` (`src/graph/cuda_backend.rs:3674`) is the
+backend's `CudaBackend::synchronize` (`src/graph/cuda_backend.rs:3684`) is the
 split-boundary drain point from §2.2: bind its own stream, clear the
 per-execution memos, then `close_capture_or_sync`. Replay is gated by
 `MINFER_NO_CUDA_GRAPH=1` (falls back to per-kernel launches — §5 makes the
@@ -749,7 +749,7 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
  scheduler.rs  : execute_node(node, backend)          (pure Rust, safe) (illustrative)
      │
      ▼
- `Op::Silu` (cuda_backend.rs:1754)   Op::Silu arm               (guards → Err or launch)
+ `Op::Silu` (cuda_backend.rs:1764)   Op::Silu arm               (guards → Err or launch)
      │   in_bufs[0].id != out_buf.id?  → copy_d2d (D2D stage)
      ▼
  `silu_f32` (src/cuda/methods/elementwise.rs:147)         CudaState::silu_f32        (thin unsafe wrapper)
@@ -770,7 +770,7 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
 The scheduler calls `execute_node` on whichever backend was assigned at build
 time (assignment is decided *before* execution — the
 never-silently-fallback rule from `docs/GPU_SAFETY.md`). The CUDA backend's
-`Op::Silu` arm (`src/graph/cuda_backend.rs:1754`, the arm in `execute_node_inner`) is seven lines:
+`Op::Silu` arm (`src/graph/cuda_backend.rs:1764`, the arm in `execute_node_inner`) is seven lines:
 
 ```rust
 // `Op::Silu` (src/graph/cuda_backend.rs:)
@@ -791,7 +791,7 @@ under the alias rule (sole consumer + same backend); when the liveness
 allocator did *not* alias the two buffers (they are distinct pool slots), the
 backend stages a device-to-device copy first so the in-place kernel can never
 write a buffer some other node still needs. `copy_d2d`
-`copy_d2d` (`src/graph/cuda_backend.rs:3091`) resolves both pool slots to device
+`copy_d2d` (`src/graph/cuda_backend.rs:3101`) resolves both pool slots to device
 pointers, refuses on a byte-size mismatch (`Err` — the §2.2 contract), and
 enqueues `cudaMemcpyDeviceToDevice` on the backend's bound stream. Two GPU operations
 (copy + kernel) for the price of one node, both asynchronous, both ordered by
