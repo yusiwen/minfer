@@ -174,10 +174,10 @@ copy back, reference loop and checks dwarf it.
 **The 2-D formula — minfer's real `add_bias_f32`.** A bias add works on
 token-major activations `[rows][d]`: row `t` is a token, column `i` a
 hidden-dimension index, and every row adds the *same* `b[i]`. minfer's kernel
-`add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:146`)) maps the 2-D shape directly onto the grid:
+`add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:193`)) maps the 2-D shape directly onto the grid:
 
 ```cuda
-// `add_bias_f32` (src/cuda/kernels/ops_elementwise.cu:146)
+// `add_bias_f32` (src/cuda/kernels/ops_elementwise.cu:193)
 __global__ void add_bias_f32(
     float* __restrict__ y,
     const float* __restrict__ b,
@@ -204,7 +204,7 @@ the same memory, which would forbid reordering loads and stores). The bias
 vector itself is 896 × 4 B = 3.5 KB, re-read by every token's block — small
 enough to stay hot in L2 cache across blocks.
 
-The launcher builds that 2-D grid `launch_add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:380`): 64
+The launcher builds that 2-D grid `launch_add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:442`): 64
 threads in x per block, `dim3 grid(n, (d + 63) / 64, 1)` — the same ceil-div
 over the column axis, 896 columns → 14 blocks in y. For one decode token
 (`n = 1`) the grid is 1 × 14 blocks of 64 threads — 896 threads for 896
@@ -239,10 +239,10 @@ elementwise ones are the plainest and are all structured like your toy
 | `add_bias_f32` | 2391-2399 | `y[t*d+i] += b[i]`, 2-D | attention/FFN output bias |
 | `f32_bits_to_i32` | 2489-2497 | bit-reinterpret f32 → int32 | graph I32-input convention |
 
-`add_f32` (`src/cuda/kernels/ops_elementwise.cu:158`) is your toy's skeleton exactly —
+`add_f32` (`src/cuda/kernels/ops_elementwise.cu:205`) is your toy's skeleton exactly —
 index formula, guard, `z[tid] = x[tid] + y[tid]` — with two idiom changes:
 the parameter is named `tid` (thread id) and every pointer is
-`const ... __restrict__`. `silu_f32` (`src/cuda/kernels/ops_elementwise.cu:184`) is the
+`const ... __restrict__`. `silu_f32` (`src/cuda/kernels/ops_elementwise.cu:231`) is the
 toy's kernel verbatim except it is *in-place* — one buffer, read and written
 through the same pointer — legal because each element is touched by exactly
 one thread. In-place-ness is a graph-level decision in minfer (the alias rule:
@@ -250,7 +250,7 @@ a node may alias its input only when it is the sole consumer and runs on the
 same backend — §3 shows the D2D (device-to-device) copy the backend stages
 when the allocator did *not* alias it). Both launch through their launchers'
 ceil-div grid of 256-thread blocks (
-`launch_add_f32` (`src/cuda/kernels/ops_elementwise.cu:390`), `launch_silu_f32` `:412-419`), and every
+`launch_add_f32` (`src/cuda/kernels/ops_elementwise.cu:452`), `launch_silu_f32` `:474-481`), and every
 launcher in the file ends with `, stream)`: the entry-point family is uniform
 so the Rust side can target any stream uniformly. Why that matters is §2.4.
 
@@ -757,9 +757,9 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
      ▼
  `launch_silu_f32` (src/cuda/methods/elementwise.rs:39)               extern "C" launch_silu_f32 (FFI declaration)
      ▼
- `launch_silu_f32` (ops_elementwise.cu:412) launch_silu_f32            (grid = ceil-div, <<<>>>)
+ `launch_silu_f32` (ops_elementwise.cu:474) launch_silu_f32            (grid = ceil-div, <<<>>>)
      ▼
- `silu_f32` (ops_elementwise.cu:184) __global__ silu_f32         (index → guard → math)
+ `silu_f32` (ops_elementwise.cu:231) __global__ silu_f32         (index → guard → math)
      ▼
  [ GPU: 19 blocks × 256 threads, enqueued on the stream, drains async ]
      …
@@ -851,10 +851,10 @@ are noise in the byte budget. Their cost is therefore not bandwidth but
 **latency**: launch overhead (microseconds per launch, host-side) plus the
 kernel's start-to-finish time. This is why the elementwise family is where
 fusion lives: decode never launches `silu_f32` standalone if it can help it —
-the fused-FFN path runs `swiglu_f32_off` (`src/cuda/kernels/ops_elementwise.cu:196`,
+the fused-FFN path runs `swiglu_f32_off` (`src/cuda/kernels/ops_elementwise.cu:243`,
 silu+mul in one pass over the concatenated gate|up buffer) and the prefill
 path fuses the q8 quantization epilogue into the same kernel
-(`swiglu_quant_pad40`, `src/cuda/kernels/ops_elementwise.cu:210` — its comment block is
+(`swiglu_quant_pad40`, `src/cuda/kernels/ops_elementwise.cu:257` — its comment block is
 worth reading for the "no early return — every thread reaches the barrier"
 discipline).
 
@@ -872,7 +872,7 @@ and bandwidth becomes the limit. The grid-size formula does not change; the
 regime does.
 
 **Launch overhead is the decode tax, and CUDA Graphs are the subtraction.**
-The D4-4 record in `docs/CUDA_OPTIMIZATION.md:205` ("§0 Master history table — the complete optimizat") measures what graph replay
+The D4-4 record in `docs/CUDA_OPTIMIZATION.md:213` ("§0 Master history table — the complete optimizat") measures what graph replay
 recovers at "~2 µs/launch" of graph gap; multiply by the ~100+ launches of a
 decode step (the same record's census) and you get hundreds of microseconds —
 a real fraction of a small-model decode step. That, not kernel bandwidth, is
