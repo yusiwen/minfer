@@ -60,7 +60,7 @@
 #     f32_bits_to_i32 136.
 #
 # PRE-REGISTRATION AMENDED 2026-12-28, before the formal candidate A/B (the
-# original pre-registration is commit 1795926): the cached Qwen2.5-14B Q5_K_M
+# original pre-registration is commit 77819d4): the cached Qwen2.5-14B Q5_K_M
 # file finished downloading, so it is added as a generalization control
 # (candidate/baseline >= 0.99) with its nsys v1/v2 split. The 14B Q5_K_M
 # recipe is mixed in a different way from 7B: 24 layers each have q5_K

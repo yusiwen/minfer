@@ -720,6 +720,25 @@ it is not history any more; a marker that covers nothing, or sits above no block
 cannot judge — no git, not a work tree, a shallow clone where an absent object may never have been
 fetched — exits 2 rather than passing.
 
+<!-- doc-hashes: history -->
+
+**Bench-fixture comments are read too ([#1155]).** `scripts/bench_cells/*.toml` are run recipes,
+not documents, so the markdown scope never saw them — yet their `#` comments make the same kind of
+claim: a fixture header cites the commit a window was pre-registered at or compared against. The
+checker therefore reads every `scripts/bench_cells/*.toml` comment as a second scope: a **bare**
+7-40 hex token (the fixtures do not backtick every hash), with two non-locators excluded by rule —
+a segment of a `GPU-<uuid>` device id, and a digest immediately followed by an ellipsis (`…` /
+`...`) on a `sha256` / `binary` line (a truncated artifact checksum). A fixture comment has no block
+marker, so an unresolvable locator there is either repaired to its **merged tree-twin** (the
+rebase's rewritten twin, same tree) or pinned in the shared ledger; a citation only a fixture makes
+keeps its ledger entry from going stale. #1155 was the reason: the #1148 and #851 pre-registrations
+had kept the pre-merge labels `1795926` and `cbb219f`, and the two #1074 fixtures name the
+pre-merge #1068 artifact `minfer-1068-45cf462`. The first two were repointed to `77819d4` and
+`02642f4`, the third is pinned as `pre-rewrite` (record [230](./cuda_optimization_steps/230-fixture-comment-hash-gate.md)).
+The other non-markdown ledgers keep their own gates (`scripts/status.toml` has `check_status.py`,
+`scripts/test-baselines.toml` has `check_baselines.py`); the bench-fixture comments are the one
+non-markdown class this gate owns.
+
 It proves existence, never correctness: a hash that resolves may still be the wrong commit for the
 sentence, exactly as `check_doc_counts.py` can prove a number's stamp but not its value.
 

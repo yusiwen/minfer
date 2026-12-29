@@ -40,6 +40,20 @@ Everything else fails, naming the file, line and hash. Both exemptions ratchet, 
 fails (it is not history any more), an unknown `kind` or an empty reason fails, and a marker
 that covers no unresolvable hash fails.
 
+**Bench-fixture comments are the same kind of locator ([#1155]).** `scripts/bench_cells/*.toml`
+are run recipes, not documents, and they live outside the markdown scope, but their `#` comments
+also cite the commits a window measured against (and before #1155 two kept pre-merge branch
+hashes that a rebase had rewritten). The gate reads them with a second, comment-only token rule:
+a bare 7-40 hex token (no backticks) inside a TOML comment is a citation, except
+
+  - a segment of a `GPU-<uuid>` identifier (a device id, not history);
+  - a digest immediately followed by an ellipsis (`…` or `...`) on a `sha256` / `binary` line —
+    a truncated artifact checksum, not a commit.
+
+A fixture comment has no history marker; an unresolvable locator there is either repaired to
+its merged tree-twin or pinned in the ledger. The ledger is shared, and a fixture citation
+counts toward "an entry something cites", so an entry only a fixture needs is not stale.
+
 A tree the gate cannot judge is a failure, not a pass: no git, not a work tree, or a
 `.git/shallow` clone — where an absent object may simply not have been fetched — exits 2.
 
@@ -54,6 +68,7 @@ offline apart from `git`, which answers which objects exist.
 [#443]: https://github.com/yusiwen/minfer/issues/443
 [#683]: https://github.com/yusiwen/minfer/issues/683
 [#684]: https://github.com/yusiwen/minfer/issues/684
+[#1155]: https://github.com/yusiwen/minfer/issues/1155
 [ADR-0027]: https://github.com/yusiwen/minfer/blob/master/docs/adr/0027-a-citation-is-dated-too.md
 """
 
@@ -78,6 +93,16 @@ LEDGER = "scripts/doc-hashes.toml"
 #: A backticked short hash. The bound is the corpus's own convention: 7 is the shortest
 #: abbreviation git will render, 40 is a full object name.
 TOKEN = re.compile(r"`([0-9a-f]{7,40})`")
+
+#: #1155: the bench fixtures whose `#` comments are read. They sit outside `docset`'s
+#: markdown scope; a bare token there is the locator (the fixtures do not backtick every hash).
+FIXTURE_DIR = Path("scripts") / "bench_cells"
+FIXTURE_TOKEN = re.compile(r"(?<![0-9a-fA-F])([0-9a-f]{7,40})(?![0-9a-fA-F])")
+#: A CUDA device UUID in a fixture command line (`--gpu GPU-…`): its hex segments are not
+#: commit locators.
+FIXTURE_UUID = re.compile(
+    r"GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 #: A fenced block is a sample of code or output, not a claim about the tree (the same reading
 #: `check_doc_counts.py` gives it).
@@ -281,7 +306,63 @@ def resolve(root: Path, hashes: list[str]) -> dict[str, tuple[str | None, str]]:
     return out
 
 
-def scan(root: Path, files: list[Path], entries: list[Exempt], report: Report) -> None:
+def fixture_files(root: Path) -> list[Path]:
+    """The bench fixtures whose `#` comments the gate reads (#1155)."""
+    base = root / FIXTURE_DIR
+    if not base.is_dir():
+        return []
+    return sorted(base.glob("*.toml"))
+
+
+def toml_comment(text: str) -> str | None:
+    """The `#` comment part of a TOML line, or None (double-quoted strings respected)."""
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "#":
+            return text[index:]
+    return None
+
+
+def fixture_citations(rel: str, text: str) -> list[Citation]:
+    """Bare commit-like tokens in a bench fixture's `#` comments (#1155).
+
+    The rules are the module docstring's: GPU UUIDs are device ids, and a digest immediately
+    followed by an ellipsis on a `sha256` / `binary` line is a truncated artifact checksum.
+    Every other 7-40 hex token is a history locator and must resolve or be ledgered.
+    """
+    found: list[Citation] = []
+    for index, line in enumerate(text.splitlines()):
+        comment = toml_comment(line)
+        if comment is None:
+            continue
+        cleaned = FIXTURE_UUID.sub(" ", comment)
+        digest_line = any(word in comment.casefold() for word in ("sha256", "binary"))
+        for token in FIXTURE_TOKEN.finditer(cleaned):
+            after = cleaned[token.end() : token.end() + 3]
+            if digest_line and (after.startswith("…") or after.startswith("...")):
+                continue
+            found.append(Citation(rel, index + 1, token.group(1), line.strip()))
+    return found
+
+
+def scan(
+    root: Path,
+    files: list[Path],
+    entries: list[Exempt],
+    report: Report,
+    fixtures: list[Path] = (),
+) -> None:
     """Read every document, decide every hash, and fill `report` (failures, classes, ratchets)."""
     by_hash = {entry.hash: entry for entry in entries}
     covered = {entry.hash: False for entry in entries}
@@ -349,6 +430,11 @@ def scan(root: Path, files: list[Path], entries: list[Exempt], report: Report) -
                 end += 1
             markers.setdefault(rel, []).append(Marker(rel, index + 1, start + 1, end + 1))
 
+    for path in fixtures:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        pending.extend(fixture_citations(rel, text))
+
     # The ledger's own hashes go into the same batch: "the entry resolves now" and "nothing
     # cites it" are different findings, and only a resolution can tell them apart.
     state = resolve(root, sorted({citation.hash for citation in pending} | set(by_hash)))
@@ -380,10 +466,16 @@ def scan(root: Path, files: list[Path], entries: list[Exempt], report: Report) -
             marker.covered += 1
             citation.state = "marker"
             continue
-        citation.why = (
-            f"{detail} and unexcused — pin it in {LEDGER}, or put "
-            "`<!-- doc-hashes: history -->` above the block"
-        )
+        if citation.doc.endswith(".toml"):
+            citation.why = (
+                f"{detail} and unexcused — repoint it to the merged tree-twin, or pin it "
+                f"in {LEDGER} (a fixture comment has no history marker)"
+            )
+        else:
+            citation.why = (
+                f"{detail} and unexcused — pin it in {LEDGER}, or put "
+                "`<!-- doc-hashes: history -->` above the block"
+            )
         citation.state = citation.why
         report.failures.append(citation)
 
@@ -393,7 +485,7 @@ def scan(root: Path, files: list[Path], entries: list[Exempt], report: Report) -
         why = (
             "its hash resolves to a commit now, so it is not history"
             if state.get(entry.hash, (None, ""))[0] == "commit"
-            else "no document cites it any more"
+            else "no document or bench fixture cites it any more"
         )
         report.stale_ledger.append((entry, why))
 
@@ -408,6 +500,7 @@ def check(
     ledger: Path,
     files: list[Path] | None = None,
     report_out: Report | None = None,
+    fixtures: list[Path] | None = None,
 ) -> int:
     """The whole check; returns the exit code (0 clean, 1 violations, 2 usage)."""
     try:
@@ -415,8 +508,12 @@ def check(
         require_usable(root)
         if files is None:
             files = docset.scanned(root)
+            if fixtures is None:
+                fixtures = fixture_files(root)
+        elif fixtures is None:
+            fixtures = []
         report = Report()
-        scan(root, files, entries, report)
+        scan(root, files, entries, report, fixtures)
     except (LedgerError, GitError) as error:
         print(f"check_doc_hashes: {error}", file=sys.stderr)
         return 2
@@ -498,14 +595,29 @@ def selftest() -> int:
         led = root / LEDGER
         led.parent.mkdir(parents=True, exist_ok=True)
 
-        def run(docs: dict[str, str], ledger: str = "") -> int:
+        def run(
+            docs: dict[str, str],
+            ledger: str = "",
+            fixtures: dict[str, str] | None = None,
+        ) -> int:
             for name, body in docs.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(body, encoding="utf-8")
+            fixture_paths: list[Path] = []
+            for name, body in (fixtures or {}).items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+                fixture_paths.append(path)
             led.write_text(ledger, encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()):
-                return check(root, led, files=[root / name for name in docs])
+                return check(
+                    root,
+                    led,
+                    files=[root / name for name in docs],
+                    fixtures=fixture_paths,
+                )
 
         entry = (
             '[[exempt]]\n\nhash = "deadbeef"\nkind = "foreign"\nsource = "llama.cpp"\n'
@@ -635,6 +747,116 @@ def selftest() -> int:
         )
         cases.append(
             (
+                "a fixture comment with a stale hash fails",
+                run(
+                    {},
+                    fixtures={
+                        "scripts/bench_cells/a.toml": "# pre-registration commit deadbeef\n"
+                    },
+                )
+                == 1,
+            )
+        )
+        cases.append(
+            (
+                "a fixture comment with a resolvable hash passes",
+                run(
+                    {},
+                    fixtures={"scripts/bench_cells/a.toml": f"# baseline {short}\n"},
+                )
+                == 0,
+            )
+        )
+        cases.append(
+            (
+                "a fixture's truncated sha256 digest is not a commit",
+                run(
+                    {},
+                    fixtures={
+                        "scripts/bench_cells/a.toml": (
+                            "# baseline binary (sha256 `ff81f03f…`); candidate\n"
+                            "# sha256 925946ab...; relative to models_root\n"
+                        )
+                    },
+                )
+                == 0,
+            )
+        )
+        cases.append(
+            (
+                "a fixture's GPU UUID is not a commit",
+                run(
+                    {},
+                    fixtures={
+                        "scripts/bench_cells/a.toml": (
+                            "#     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \\\n"
+                        )
+                    },
+                )
+                == 0,
+            )
+        )
+        cases.append(
+            (
+                "a ledger entry covers a fixture citation",
+                run(
+                    {},
+                    entry,
+                    fixtures={
+                        "scripts/bench_cells/a.toml": "# pre-registration commit deadbeef\n"
+                    },
+                )
+                == 0,
+            )
+        )
+        cases.append(
+            (
+                "a fixture with only config lines passes",
+                run(
+                    {},
+                    fixtures={"scripts/bench_cells/a.toml": '[run]\nname = "x"\n'},
+                )
+                == 0,
+            )
+        )
+        cases.append(
+            (
+                "a hash inside a TOML string is not a comment",
+                run(
+                    {},
+                    fixtures={
+                        "scripts/bench_cells/a.toml": 'name = "# deadbeef"\n'
+                    },
+                )
+                == 0,
+            )
+        )
+        cases.append(
+            (
+                "a trailing fixture comment is scanned",
+                run(
+                    {},
+                    fixtures={
+                        "scripts/bench_cells/a.toml": 'name = "x" # baseline deadbeef\n'
+                    },
+                )
+                == 1,
+            )
+        )
+        cases.append(
+            (
+                "an untruncated digest-looking token is still a locator",
+                run(
+                    {},
+                    fixtures={
+                        "scripts/bench_cells/a.toml": "# sha256 deadbeef\n"
+                    },
+                )
+                == 1,
+            )
+        )
+        cases.append(
+            (
                 "an unknown kind is a usage error",
                 run(
                     {"docs/a.md": "`deadbeef`\n"},
@@ -724,8 +946,13 @@ def main(argv: list[str]) -> int:
         print(f"check_doc_hashes: {error}", file=sys.stderr)
         return 1
 
+    fixtures = fixture_files(root)
+    print(
+        f"fixture scope: {len(fixtures)} bench fixture(s) under {FIXTURE_DIR.as_posix()} — "
+        "their `#` comments are scanned for bare commit hashes"
+    )
     report = Report()
-    code = check(root, ledger, report_out=report)
+    code = check(root, ledger, report_out=report, fixtures=fixtures)
     if code == 2:
         # A ledger that cannot be read, or a tree that cannot answer, is not a verdict:
         # printing a census of "0 seen" would read as a pass.

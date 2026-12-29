@@ -42,7 +42,7 @@
 #     over_the_same_rows` and `cuda_verify_attention_nt_invariance` stay bitwise;
 #   IDENTITY (bitwise) on unchanged models: Qwen3-0.6B Q4_K_M and Qwen2.5-7B
 #     Q4_K_M on the identity-134 prompt x 20 greedy tokens (7B tokenizes it to
-#     155 tokens; the first pre-registration commit cbb219f expected 134, fixed
+#     155 tokens; the first pre-registration commit 02642f4 expected 134, fixed
 #     in the amendment commit before closing the window; both arms' output
 #     hashes were identical).
 #
