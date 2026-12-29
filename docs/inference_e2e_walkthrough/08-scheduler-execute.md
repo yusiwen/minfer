@@ -10,7 +10,7 @@
 > (`retire_backend` :2468, `sync_backend` :2460, `copy_across` :2509,
 > `cross_input_ready` :2760); the three `execute_node` implementations in
 > `src/graph/cpu_backend.rs`, `src/graph/metal_backend.rs`,
-> `src/graph/cuda_backend.rs`. Lines verified at `dd0f2ef3336d8ce89637a5914be2df00027378a7` (2026-12-30).
+> `src/graph/cuda_backend.rs`. Lines verified at `7472c5265d0661dc1793e4f1b438be0ed8a65452` (2026-12-30).
 
 ## 1. Background — where this stage sits
 

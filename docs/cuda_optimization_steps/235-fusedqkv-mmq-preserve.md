@@ -26,7 +26,7 @@
 > q8_0 KV; dropping the node from the preserve set turns it red). One follow-up for the remaining
 > layer-0 miss ([#1193](https://github.com/yusiwen/minfer/issues/1193), Qwen2 `cells` precreate,
 > Metal-trigger path) and one for the 28 ffn-down quantizes on 7B
-> ([#1194](https://github.com/yusiwen/minfer/issues/1194)). **Commit**: code + tests `dd0f2ef3`, fixture `541e89a5`; docs commit follows. **ADR**: none —
+> ([#1194](https://github.com/yusiwen/minfer/issues/1194)). **Commit**: PR [#1195](https://github.com/yusiwen/minfer/pull/1195) merged as `ef1a2cdd` (rebase): code + tests `7472c526`, fixture `05cac3b8`, docs `84b2a082` + anchor fix `ef1a2cdd`. **ADR**: none —
 > the `MmqCache` and its preserve-set rule already exist; this corrects one node kind's membership.
 > **Date**: 2026-12-30. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) for the censuses, A/B,
 > nsys and suites; `nuc11btmi7` (x86_64, RTX A2000 12 GB sm_86, CUDA 12.8.93) for the A2000 suite.
