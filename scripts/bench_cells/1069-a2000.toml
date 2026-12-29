@@ -1,0 +1,207 @@
+# #1069 current-master A2000 control + decomposition — Qwen2.5-7B default
+# prefill on the 12 GB RTX A2000 (sm_86, CUDA 12.8, driver 595.112.13),
+# closing D8's A2000/Turing validation item.
+#
+# Context: record 187 measured the three 7B default cells at Q4_K_M 0.9187x,
+# Q5_K_M 0.8453x, Q4_0 0.8392x llama (pp512), with optional-plane skips on
+# the 12 GB card. This window re-measures the same three cells on current
+# master 1a30479 (after #1031/#1034/#1039, #1070, #1116, #1117 and the
+# #1107-#1142 decode work), same-session llama-bench ca3d5a3e1, plus:
+#   - a2000-7b-q4km-pp512-noplanes: the Q4_K_M cell with every optional plane
+#     family disabled on the minfer arm (MINFER_MMQ_Q4K_DSC=0,
+#     MINFER_Q6K_DPL=0, MINFER_MMQ_Q6K_NB=0, MINFER_MMQ_Q6K_EXP=0) — isolates
+#     "plane availability" from "kernel speed";
+#   - a2000-06b-q80-pp2048: the 0.6B Q8_0 control (records 186/187 ~1.11x).
+#
+# Protocol: 5 strict alternating rounds x 3 reps, f16 KV, n_ctx 4096, default
+# env; llama = llama-bench ca3d5a3e1 (binary sha256
+# 034cb5b07fbb412af645bfe5f63bd89c466674ef8c8b9c06722d9dda629ec932).
+#
+# Pre-registered 2026-12-29 on issue #1069 BEFORE this window:
+#   - any fix landed for #1069 must reach 7B Q4_K_M pp512 >= 1.00x llama and
+#     Q5_K_M / Q4_0 pp512 >= 0.95x llama, keep the 0.6B Q8_0 pp2048 control
+#     >= 0.99x llama, and not regress GB10 or 2080 Ti;
+#   - if the current-master control + nsys decomposition isolate no contained
+#     fix, the recorded outcome is an accept/redirect decision carrying the
+#     decomposition (record 227), not a kernel change.
+#   - no bars are attached to these cells: the control is reported, not gated
+#     (--strict-bars is not used for this window).
+#
+# Run from the repository root on nuc11:
+#   python3 scripts/bench_matrix.py preflight \
+#     --config scripts/bench_cells/1069-a2000.toml --out ~/d8-nuc11/bench-1069 \
+#     --gpu GPU-486e000f-774b-addd-049c-d4543516f352 \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_current=./target/release/minfer \
+#     --binary llama=/home/yusiwen/nuc11-1010/bin/llama-bench-ca3d5a3e1/llama-bench \
+#     --cuda-home /usr/local/cuda-12.8
+#   python3 scripts/bench_matrix.py run --config scripts/bench_cells/1069-a2000.toml \
+#     --out ~/d8-nuc11/bench-1069 [same flags] --nsys /usr/local/bin/nsys
+
+[run]
+name = "a2000-1069"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[[cell]]
+name = "a2000-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q4km-pp512-noplanes"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "minfer_noplanes"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_Q4K_DSC = "0"
+MINFER_Q6K_DPL = "0"
+MINFER_MMQ_Q6K_NB = "0"
+MINFER_MMQ_Q6K_EXP = "0"
+
+[[cell]]
+name = "a2000-7b-q5km-pp512"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q40-pp512"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "minfer"
+kind = "minfer"
+binary = "minfer_current"
+
+# --- nsys prefill decomposition (census only: no expected counts) ---
+
+[[nsys]]
+name = "a2000-nsys-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 512
+
+[[nsys]]
+name = "a2000-nsys-7b-q5km-pp512"
+model = "qwen2.5-7b-q5_k_m"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 512
+
+[[nsys]]
+name = "a2000-nsys-7b-q40-pp512"
+model = "qwen2.5-7b-q4_0"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 512
+
+[[nsys]]
+name = "a2000-nsys-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 2048
