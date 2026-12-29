@@ -7,8 +7,8 @@
 > phrase and wrapping preserved), scans only the chapter headers the checker scans, and its selftest
 > now runs in `check-docs`. Both escapes that had left master red until a manual follow-up are closed:
 > the lowercase ch05 pin after #1109 (PR #1139) and the wrapped ch09 pin after #1162 (PR #1164).
-> **Commit**: `315acf2`. **Date**: 2026-12-28. **Box**: no device run — Linux aarch64 host / CI; both
-> scripts are stdlib-only and offline.
+> **Commit**: tooling `74d120f`; selftest follow-up `1e3e31b`. **Date**: 2026-12-28. **Box**: no device
+> run — Linux aarch64 host / CI; both scripts are stdlib-only and offline.
 
 ## 1. Background — two scripts, two pin grammars
 
@@ -74,7 +74,12 @@ exist). It
 - `scripts/lint_workflows.sh` — exit 0 (the new CI step lints clean).
 - `python3 -W error -m py_compile scripts/check_doc_pins.py scripts/repoint_unreachable_pins.py` —
   clean (no escape warnings).
-- Doc gates on the final tree: links 2592 in 406 files, line anchors, pins 16/16, anchor drift 0 stale, hashes 1350 tokens / 1128 resolve / 0 unexcused, includes, counts 81, code copies, citations, baselines, support matrix, env vars 107, build_book, book links/coverage 385 chapters / 15 ledgered, figures 52 / 0 warnings, doc_impact, `git diff --check`.
+- **The selftest's tree-twin is a distinct commit** (`1e3e31b`): the first CI run of the new step
+  failed because the twin was created with `git commit-tree <tree> -m one` in the same second as the
+  branch commit, with the same tree, message and author/committer — git hashed them identically, so the
+  "unreachable branch" was the reachable HEAD and the selftest found nothing to rewrite. The twin now
+  carries a different message and the selftest asserts `merged != branch_commit`; the rerun passed.
+- Doc gates on the final tree: links 2592 in 406 files, line anchors, pins 16/16, anchor drift 0 stale, hashes 1352 tokens / 1130 resolve / 0 unexcused, includes, counts 81, code copies, citations, baselines, support matrix, env vars 107, build_book, book links/coverage 385 chapters / 15 ledgered, figures 52 / 0 warnings, doc_impact, `git diff --check`.
 - **No device work**: neither script touches the engine; the CUDA suite and baselines are unchanged,
   and this record changes no test count.
 
@@ -87,5 +92,8 @@ exist). It
    a five-pin scratch-repo selftest in `check-docs` exercises every accepted pin form on ordinary PRs.
 3. **Rewrite the token, not the sentence.** Replacing the hash by offset preserves the chapter's own
    capitalization and wrapping — the bot has no business normalizing prose it did not author.
+4. **A synthetic commit pair must be provably distinct.** Same-second `commit-tree` with the same
+   tree, message and identity reproduces the branch hash; make the twin differ in content and assert
+   it, or the "unreachable" fixture silently becomes reachable (CI caught this in the new selftest).
 
 ← [224 · #1133: optional-plane skip visibility](./224-optional-plane-skip-visibility.md) · [Index](./index.md)
