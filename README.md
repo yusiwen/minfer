@@ -173,7 +173,7 @@ Qwen2.5-7B Q8_0, Qwen3-8B Q8_0 and Qwen2.5-14B Q4_K_M were refreshed in
 all 6 bar checks pass) and are refreshed again, together with the Qwen2.5-0.5B Q4_K_M,
 Qwen3-0.6B Q4_K_M and Qwen2.5-7B Q4_K_M decode cells, in
 [record 233](docs/cuda_optimization_steps/233-attn-output-pad40-fusion.md)'s clean window
-(candidate `801479bd` + fixture `0c835249` / binary `ca5298b4…`; base `b8598752` / binary
+(candidate `5e64e16c` + fixture `52cfa938` / binary `ca5298b4…`; base `b8598752` / binary
 `8f3221f6…`; same-window llama `ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips —
 253/73/367/396/506/628 planes admitted; seven of the eight pre-registered bars pass — the 7B Q8_0
 control missed its ≥0.995 bar at 0.9859× on an outlier baseline arm and passed a fresh clean-window
