@@ -13,7 +13,7 @@
 > **5.89 / 15.91 / 11.52 / 30.65 GiB** (4B Q4_K_M / 4B Q8_0 / 8B Q4_K_M / 8B Q8_0; 327 / 506 / 328 /
 > 506 optional planes admitted, 0 skipped). README Performance, the 12-row SVG and the tolerance note
 > updated; fixture 8 → 12 models and 16 → 24 cells; `bench_matrix.py --selftest` 92 PASS / 0 FAIL.
-> **Commit**: fixture `b9d8dce`; no engine change — minfer is master `386551a` (binary
+> **Commit**: fixture `cf50fa2`; no engine change — minfer is master `386551a` (binary
 > `d23dc2cc…`); this record, README and SVG follow in the docs commit. **llama.cpp**: `ca3d5a3e1`
 > (binary `ecbf4d5b…`). **Date**: 2026-12-29. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0,
 > driver 580.196.11, Rust 1.100.1). **Issue**: [#1167](https://github.com/yusiwen/minfer/issues/1167).
@@ -99,7 +99,7 @@ as the small Qwen3 files, and every tensor that asks for a plane gets one:
 
 ## 3. Fixture and window protocol
 
-- `scripts/bench_cells/readme-perf-gb10.toml` (`b9d8dce`): four models (paths + sha256 above) and
+- `scripts/bench_cells/readme-perf-gb10.toml` (`cf50fa2`): four models (paths + sha256 above) and
   eight cells — `gb10-4b-q4km-pp2048`, `gb10-4b-q4km-tg128`, `gb10-4b-q80-pp2048`,
   `gb10-4b-q80-tg128`, `gb10-8b-q4km-pp2048`, `gb10-8b-q4km-tg128`, `gb10-8b-q80-pp2048`,
   `gb10-8b-q80-tg128` — under the unchanged protocol: f16 KV (`MINFER_CACHE_TYPE=f16`), `n_ctx 4096`,
