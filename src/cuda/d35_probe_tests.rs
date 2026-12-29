@@ -40,6 +40,21 @@ fn d2h_f32(src: *mut std::ffi::c_void, n: usize) -> Vec<f32> {
     out
 }
 
+/// D2H readback of a raw byte buffer (multi-row q8 planes).
+fn d2h_u8(src: *mut std::ffi::c_void, n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n];
+    let err = unsafe {
+        cudaMemcpy(
+            out.as_mut_ptr() as *mut std::ffi::c_void,
+            src as *const std::ffi::c_void,
+            n,
+            CUDA_MEMCPY_DEVICE_TO_HOST,
+        )
+    };
+    assert_eq!(err, 0);
+    out
+}
+
 /// D2H readback of this stream's decode q8 scratch (private-field probe).
 /// #188 made the scratch per stream, so the slot is read through the
 /// accessor rather than a process-wide `(ptr, size)` mutex.
@@ -259,4 +274,157 @@ fn cuda_decode_a_quant_fuse_bitwise() {
     let oa_a = d2h_f32(da_a, odf);
     let oa_b = d2h_f32(da_b, odf);
     assert!(bits_eq(&oa_a, &oa_b), "MMVQ output diverged (swiglu path)");
+}
+
+/// #1182: the one-pass fused `rms_norm_quant_pad40` epilogue must stay
+/// bit-identical to the unfused chain (`rms_norm_f32` + standalone
+/// `quantize_q8_0_pad40`) at every supported hidden size — the small 8-lane
+/// shapes (d 64/96), the one-pass widths (896..4096) and the two-pass 5120 —
+/// through the decode MmqCache path, and for n > 1 rows through the raw
+/// launchers. Compares y f32 bits, pad40 q8 bytes and the following q8_0
+/// MMVQ output bits.
+#[test]
+fn cuda_rms_norm_quant_pad40_fused_bitwise_across_hidden_dims() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    let eps = 1e-5f32;
+    let od = 32usize;
+    let dims = [
+        64usize, 96, 896, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 5120,
+    ];
+
+    for &d in &dims {
+        let nb = d / 32;
+        // synthetic q8_0 weights (od x d): f16 scale + 32 signed bytes per block
+        let mut w = Vec::with_capacity(od * nb * 34);
+        for r in 0..od {
+            for b in 0..nb {
+                let sc = 0.01f32 + 0.001 * ((r + b) % 7) as f32;
+                w.extend_from_slice(&half::f16::from_f32(sc).to_le_bytes());
+                for j in 0..32usize {
+                    let q = ((r * 37 + b * 11 + j * 5) % 251) as i32 - 125;
+                    w.push(q as i8 as u8);
+                }
+            }
+        }
+        let name = format!("rnq_parity_w_{d}");
+        st.register_weight(&name, &w);
+        let wptr = st.get_weight_ptr(&name).expect("weight registered");
+
+        let x = gen_acts(d, 0x1182 ^ (d as u64));
+        let wrow: Vec<f32> = (0..d).map(|i| 0.5 + 0.001 * (i % 17) as f32).collect();
+        let dx = dev_alloc(d * 4);
+        h2d_f32(dx, &x);
+        let dw = dev_alloc(d * 4);
+        h2d_f32(dw, &wrow);
+        let dy_a = dev_alloc(d * 4);
+        let dy_b = dev_alloc(d * 4);
+        let do_a = dev_alloc(od * 4);
+        let do_b = dev_alloc(od * 4);
+
+        // path A (unfused): rms_norm_f32, then the decode matmul's standalone
+        // quantize_q8_0_pad40 — cache cleared so it actually launches
+        st.clear_mmq_cache();
+        st.rms_norm(dx, Some(dw), dy_a, d, 1, eps);
+        st.q8_0_decode_mmvq(wptr, dy_a, do_a, od, d, 1);
+        let q8_a = read_q8(st, nb * 40);
+
+        // path B (fused): the one-pass producer records the plane; the matmul
+        // group hits the cache
+        st.clear_mmq_cache();
+        st.rms_norm_quant_on_gpu(dx, dw, dy_b, d, 1, eps);
+        st.q8_0_decode_mmvq(wptr, dy_b, do_b, od, d, 1);
+        let q8_b = read_q8(st, nb * 40);
+
+        assert_eq!(
+            q8_a, q8_b,
+            "d={d}: fused pad40 q8 bytes differ from standalone"
+        );
+        let y_a = d2h_f32(dy_a, d);
+        let y_b = d2h_f32(dy_b, d);
+        assert!(
+            bits_eq(&y_a, &y_b),
+            "d={d}: fused rms f32 output not bit-identical"
+        );
+        let o_a = d2h_f32(do_a, od);
+        let o_b = d2h_f32(do_b, od);
+        assert!(bits_eq(&o_a, &o_b), "d={d}: q8_0 MMVQ output diverged");
+
+        for p in [dx, dw, dy_a, dy_b, do_a, do_b] {
+            let err = unsafe { cudaFree(p) };
+            assert_eq!(err, 0, "cudaFree failed");
+        }
+    }
+
+    // n > 1: the launch grid is n rows and each row's q8 plane is row-strided
+    // (the #162 fixture launches n = 8); compared directly against
+    // rms_norm_f32 + standalone quantize_q8_0_pad40.
+    let (d, n) = (1024usize, 3usize);
+    let nb = d / 32;
+    let x = gen_acts(n * d, 0x1182_0001);
+    let wrow: Vec<f32> = (0..d).map(|i| 0.5 + 0.001 * (i % 17) as f32).collect();
+    let dx = dev_alloc(n * d * 4);
+    h2d_f32(dx, &x);
+    let dw = dev_alloc(d * 4);
+    h2d_f32(dw, &wrow);
+    let dy_a = dev_alloc(n * d * 4);
+    let dy_b = dev_alloc(n * d * 4);
+    let q8_a = dev_alloc(n * nb * 40);
+    let q8_b = dev_alloc(n * nb * 40);
+    let stream = st.stream();
+    st.rms_norm(dx, Some(dw), dy_a, d, n, eps);
+    unsafe {
+        launch_quantize_q8_0_pad40(
+            dy_a as *const f32,
+            q8_a as *mut u8,
+            d as i32,
+            n as i32,
+            stream,
+            0,
+        );
+        launch_rms_norm_quant_pad40(
+            dx as *const f32,
+            dw as *const f32,
+            dy_b as *mut f32,
+            q8_b as *mut u8,
+            d as i32,
+            eps,
+            n as i32,
+            stream,
+        );
+    }
+    let err = unsafe { cudaStreamSynchronize(stream) };
+    assert_eq!(err, 0, "cudaStreamSynchronize failed");
+    // A pad40 block is 40 B: f16 scale at [0,2), payload at [4,36), i32 sum at
+    // [36,40); bytes [2,4) are unread padding (the two kernels do not write
+    // them, and a fresh cudaMalloc block may hold anything there), so compare
+    // the used bytes block by block.
+    let qa = d2h_u8(q8_a, n * nb * 40);
+    let qb = d2h_u8(q8_b, n * nb * 40);
+    for b in 0..n * nb {
+        let off = b * 40;
+        assert_eq!(
+            &qa[off..off + 2],
+            &qb[off..off + 2],
+            "n={n}, d={d}, block {b}: multi-row fused pad40 f16 scale differs"
+        );
+        assert_eq!(
+            &qa[off + 4..off + 40],
+            &qb[off + 4..off + 40],
+            "n={n}, d={d}, block {b}: multi-row fused pad40 payload/sum differs"
+        );
+    }
+    let y_a = d2h_f32(dy_a, n * d);
+    let y_b = d2h_f32(dy_b, n * d);
+    assert!(
+        bits_eq(&y_a, &y_b),
+        "n={n}, d={d}: multi-row fused rms f32 output not bit-identical"
+    );
+    for p in [dx, dw, dy_a, dy_b, q8_a, q8_b] {
+        let err = unsafe { cudaFree(p) };
+        assert_eq!(err, 0, "cudaFree failed");
+    }
 }

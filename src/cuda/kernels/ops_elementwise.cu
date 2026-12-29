@@ -78,11 +78,28 @@ __global__ void rms_norm_f32(
 
 
 // D3-5 1a: decode fused rms_norm + pad40 q8 epilogue. The rms body is
-// rms_norm_f32 verbatim (bit-identical f32 y); the epilogue re-reads the row
-// this block just wrote (L1-hot after __syncthreads) and runs the standalone
-// per-block quantize body verbatim. Same launch geometry as rms_norm_f32
-// (grid n, WARP threads).
-__global__ void __launch_bounds__(128) rms_norm_quant_pad40(
+// rms_norm_f32 verbatim (bit-identical f32 y); the pad40 epilogue quantizes
+// the same 32-element blocks from the y values in registers.
+//
+// #1182: one pass — no second __syncthreads and no re-read of y. Eight
+// consecutive lanes hold one 32-element block (four y values = one float4
+// each): the block amax is an exact max over those 8 lanes (fmaxf + three
+// shfl_xor steps), the 4 payload bytes go to out + 4 + 4*g, and the 32-value
+// int sum is exact under the 8-lane integer shfl_xor tree. The host launcher
+// sizes the block to the hidden dim (`rms_norm_quant_pad40_block`): one pass
+// up to d = 4096, balanced passes beyond it. The reduction is bitwise-
+// preserved: lanes 0..31 keep the exact 32-thread form's element->lane
+// mapping, serial per-lane accumulation order and warp_reduce_sum tree; the
+// unroll only deepens load pipelining. scale reaches the whole block through
+// shared memory. y keeps the shipped expression `xv * scale * wv` per
+// element, the block amax is an exact max over the same 32 y values (order-
+// free), every q is the same element-local int(rintf(y * di)) clamped to
+// [-128, 127], and the int32 sum is exact under any association — so neither
+// y bits nor q8 bytes can move. The ballot mask names exactly the active
+// lanes (whole 8-lane groups exist because d % 32 == 0 => d4 % 8 == 0), and
+// whole-warp widths keep the group map `i & 7 == tid & 7` across passes.
+#define RNQ_MAX_THREADS 1024
+__global__ void __launch_bounds__(RNQ_MAX_THREADS) rms_norm_quant_pad40(
     const float* __restrict__ x,
     const float* __restrict__ w,
     float* __restrict__ y,
@@ -95,13 +112,11 @@ __global__ void __launch_bounds__(128) rms_norm_quant_pad40(
     int tid = threadIdx.x;
     int d4 = d / 4;
 
-    // D3-7 2c: wide-block geometry (launch picks 32 or 128 threads). The
-    // reduction is bitwise-preserved: lanes 0..31 keep the exact 32-thread
-    // form's element->lane mapping, serial per-lane accumulation order and
-    // warp_reduce_sum tree; the unroll only deepens load pipelining. scale
-    // reaches the whole block through shared memory. The write and quantize
-    // loops are per-element / per-32-block independent, so their wider
-    // thread mapping cannot change any output bit.
+    // D3-7 2c: wide-block geometry. The reduction is bitwise-preserved:
+    // lanes 0..31 keep the exact 32-thread form's element->lane mapping,
+    // serial per-lane accumulation order and warp_reduce_sum tree; the unroll
+    // only deepens load pipelining. scale reaches the whole block through
+    // shared memory.
     __shared__ float s_scale;
     float scale;
     if (tid < WARP) {
@@ -124,23 +139,55 @@ __global__ void __launch_bounds__(128) rms_norm_quant_pad40(
     float4* y4 = reinterpret_cast<float4*>(y + row * d);
     const float4* w4 = reinterpret_cast<const float4*>(w);
     const float4* x4w = reinterpret_cast<const float4*>(x + row * d);
-    for (int i = tid; i < d4; i += blockDim.x) {
+    int nb = d / 32;
+    uint8_t* dst = q8 + (size_t)row * nb * Q8PB;
+    int g = tid & 7;  // lane within its 8-lane / 32-element block group
+
+    for (int base = 0; base < d4; base += blockDim.x) {
+        int i = base + tid;
+        bool act = i < d4;
+        unsigned mask = __ballot_sync(0xFFFFFFFFu, act);
+        if (!act) continue;
+
         float4 wv = w4[i];
         float4 xv = x4w[i];
-        y4[i].x = xv.x * scale * wv.x;
-        y4[i].y = xv.y * scale * wv.y;
-        y4[i].z = xv.z * scale * wv.z;
-        y4[i].w = xv.w * scale * wv.w;
-    }
+        float4 yv;
+        yv.x = xv.x * scale * wv.x;
+        yv.y = xv.y * scale * wv.y;
+        yv.z = xv.z * scale * wv.z;
+        yv.w = xv.w * scale * wv.w;
+        y4[i] = yv;
 
-    // epilogue: whole block arrives (all threads share `row`), then each
-    // thread quantizes blocks tid, tid+blockDim.x, ... of its own row.
-    __syncthreads();
-    int nb = d / 32;
-    const float* src = y + (size_t)row * d;
-    uint8_t* dst = q8 + (size_t)row * nb * Q8PB;
-    for (int b = tid; b < nb; b += blockDim.x)
-        quantize_pad40_block(src + (size_t)b * 32, dst + (size_t)b * Q8PB);
+        int b = i >> 3;  // 32-element block index
+        float am = fmaxf(fmaxf(fabsf(yv.x), fabsf(yv.y)),
+                         fmaxf(fabsf(yv.z), fabsf(yv.w)));
+        #pragma unroll
+        for (int off = 4; off > 0; off >>= 1)
+            am = fmaxf(am, __shfl_xor_sync(mask, am, off));
+        float dq = am / 127.0f;
+        float di = (dq != 0.0f) ? 1.0f / dq : 0.0f;
+        uint8_t* out = dst + (size_t)b * Q8PB;
+        if (g == 0) *reinterpret_cast<__half*>(out) = __float2half(dq);
+
+        int q0 = int(rintf(yv.x * di));
+        q0 = max(-128, min(127, q0));
+        int q1 = int(rintf(yv.y * di));
+        q1 = max(-128, min(127, q1));
+        int q2 = int(rintf(yv.z * di));
+        q2 = max(-128, min(127, q2));
+        int q3 = int(rintf(yv.w * di));
+        q3 = max(-128, min(127, q3));
+        uint32_t p = (uint32_t)(uint8_t)(int8_t)q0
+                   | ((uint32_t)(uint8_t)(int8_t)q1 << 8)
+                   | ((uint32_t)(uint8_t)(int8_t)q2 << 16)
+                   | ((uint32_t)(uint8_t)(int8_t)q3 << 24);
+        *reinterpret_cast<uint32_t*>(out + 4 + 4 * g) = p;
+        int ssum = q0 + q1 + q2 + q3;
+        #pragma unroll
+        for (int off = 4; off > 0; off >>= 1)
+            ssum += __shfl_xor_sync(mask, ssum, off);
+        if (g == 0) *reinterpret_cast<uint32_t*>(out + 36) = uint32_t(ssum);
+    }
 }
 
 __global__ void add_bias_f32(
@@ -363,17 +410,32 @@ void launch_rms_norm_f32(
 }
 
 
+// #1182: block width for rms_norm_quant_pad40 — one pass over the row while
+// d4 <= RNQ_MAX_THREADS, balanced passes above it, rounded to whole warps
+// (a multiple of 32 also keeps the 8-lane quant groups aligned: d4 is a
+// multiple of 8 for every d % 32 == 0). The 256 floor avoids 1-warp launches
+// on small shapes (d 64/96). 896..4096 -> 256..1024; 5120 -> 640 (2 passes).
+static int rms_norm_quant_pad40_block(int d) {
+    int d4 = d / 4;
+    int passes = (d4 + RNQ_MAX_THREADS - 1) / RNQ_MAX_THREADS;
+    int per = (d4 + passes - 1) / passes;
+    int width = ((per + 31) / 32) * 32;
+    if (width < 256) width = 256;
+    if (width > RNQ_MAX_THREADS) width = RNQ_MAX_THREADS;
+    return width;
+}
+
 // D3-5 1a: decode fused rms_norm + pad40 q8 epilogue (n==1 decode producers).
 void launch_rms_norm_quant_pad40(
     const float* x, const float* w, float* y, uint8_t* q8,
     int d, float eps, int n, cudaStream_t stream
 ) {
-    // D3-7 2c: 128-thread wide block (was WARP). The body is
-    // blockDim.x-relative and bitwise-identical at either geometry; 128
-    // threads cut the per-row write/quantize latency chains 4x (census:
-    // 9.4 -> target ~4 us at hidden 5120, 94.6 launches/decode-step).
+    // #1182: one fused pass at the width the hidden dim calls for (the
+    // 128-thread two-phase body was 149.24 us/token on Qwen3-0.6B Q8_0, 4.6 %
+    // of the decode kernel time).
+    int block = rms_norm_quant_pad40_block(d);
     minfer_launch_prelude("launch:rms_norm_quant_pad40", "rms_norm_quant_pad40");
-    rms_norm_quant_pad40<<<n, minfer_launch_block("launch:rms_norm_quant_pad40", 128), 0, stream>>>(x, w, y, q8, d, eps, n);
+    rms_norm_quant_pad40<<<n, minfer_launch_block("launch:rms_norm_quant_pad40", block), 0, stream>>>(x, w, y, q8, d, eps, n);
     minfer_launch_ok("launch:rms_norm_quant_pad40", "rms_norm_quant_pad40");
 }
 
