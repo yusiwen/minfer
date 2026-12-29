@@ -679,7 +679,7 @@ first fused layer a standalone quantize the unfused chain does not pay.
   one `LDG.E.ENL2.256` there); A2000 and other unmeasured tiers return at the tier gate before the
   budget query, so their existing plane set, Q4_K floor 2048 and raw path are unchanged (the A2000
   7B smoke showed the budget-order alternative: 69 partial admissions displaced 80 `q4k_dsc` and
-  42 q6_K planes into skips for an unproven gain).
+  42 q6_K planes into skips for an unproven gain; [ADR-0086](adr/0086-the-q4k-decode-dense-split-plane-is-built-on-the-measured-gb10-tier-only.md)).
 - **f16 weights (#141)**: `f16_f32_matmul_vec` when `id % 8 == 0`, else `f16_f32_matmul_scalar` — for
   every `nt`, because f16 is not an MMQ *format* (MMQ streams quantized bytes) and the f16-wmma path
   is the `MINFER_MMQ=0` fallback for the quantized types, not an f16-weight kernel. The weight bytes
@@ -1386,4 +1386,5 @@ This page is the *current contract*; the decisions behind it are frozen in the A
 - [ADR-0036](adr/0036-bf16-gets-its-own-device-kernels.md) — bf16 weights get their own device kernels, not a dtype flag on the f16 ones
 - [ADR-0038](adr/0038-the-per-tensor-registration-dispatch-is-one-shared-rule.md) — The per-tensor registration dispatch is one shared rule, not a copy per loader
 - [ADR-0085](adr/0085-the-q5k-dsc-plane-is-matmul-only-and-stays-opt-in.md) — The Q5_K dsc plane is admitted only for a MatMul consumer, and stays opt-in
+- [ADR-0086](adr/0086-the-q4k-decode-dense-split-plane-is-built-on-the-measured-gb10-tier-only.md) — The Q4_K decode dense split-plane is built on the measured GB10 tier only
 - [ADR-0078](adr/0078-a-cuda-weight-is-released-with-its-model-and-a-capture-holds-a-lease.md) — A CUDA weight is released with its model, and a live captured graph holds a lease

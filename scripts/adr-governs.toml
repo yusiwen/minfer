@@ -238,6 +238,16 @@ what = "the Q5_K W_dsc plane is admitted only for a MatMul consumer on an MMQ-ca
 path = "src/models/weight_reg.rs"
 
 [[governs]]
+adr = "0086"
+what = "the Q4_K decode dense split-plane is built on the measured GB10 tier only (device_tier::q4k_dpl_available)"
+path = "src/device_tier.rs"
+
+[[governs]]
+adr = "0086"
+what = "a Q4_K tensor whose nt==1 decode matmul is served by a fused attn_qkv/ffn_gu concat registers no q4k_dpl plane"
+symbol = "q4k_dpl_shadowed_names"
+
+[[governs]]
 adr = "0042"
 what = "the tokenizer applies the model's declared NFC normalizer, on generated tables with no new dependency"
 path = "src/tokenizer/nfc.rs"
