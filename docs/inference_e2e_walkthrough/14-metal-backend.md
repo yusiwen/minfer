@@ -3,7 +3,7 @@
 > **Stage**: decode loop running (docs 09–13) → **this stage: the same graph, executed on the Apple GPU instead of the CPU kernels of docs 10/11** → the CUDA backend (doc 15).
 > **Code**: `src/graph/metal_backend.rs` (`MetalBackend`, the `Backend` trait implementation — `supports_op` at :673, `execute_node` at :957, `synchronize` at :2377), `src/metal/` (`MpsState` device layer, `MpsCommandBuffer`, `submit` at `src/metal/encode.rs:148`), `src/metal/kernels/` (the Metal Shading Language kernels).
 > **Sizes**: measured at `7985053` (2026-12-04): `metal_backend.rs` 2,419 lines; `src/metal/` 7,534; the kernels 8,574.
-> Lines verified at `23ab0222b68de28a971129a6ee16dd8dc58d521e` (2026-12-29).
+> Lines verified at `21daf993186a8dc2106e41d1a1e158d04019d58a` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
@@ -174,7 +174,7 @@ The command buffer is created lazily on the first op of a split:
     }
 ```
 
-Two things to notice. The `dtype` checks are almost tautological — the graph's node outputs are `DType::F32` everywhere — but the *weight* type is not part of this signature; it lives in `NodeMeta::MatMul.weight_ttype` and is checked at dispatch time against the shader families that exist (§3.2.4). And the `false` arms are informative negatives (`Scale`/`Softmax`/`BatchMatMul`, none of which a builder emits) while `QkvBiasRopeStore` used to be one and is now a typed yes — the support table and the builder's emission rules are kept in lockstep by these comments, and doc 15's backend claims the same op. `supports_fused` similarly gates the fusion pass (doc 06): only `SwiGLU` is claimed (its kernel exists, and the fusion pass has no other rule), so a `Mul(Silu(x), y)` chain gets rewritten while everything else is left alone.
+Two things to notice. The `dtype` checks are almost tautological — the graph's node outputs are `DType::F32` everywhere — but the *weight* type is not part of this signature; it lives in `NodeMeta::MatMul.weight_ttype` and is checked at dispatch time against the shader families that exist (§3.2.4). And the `false` arms are informative negatives (`Scale`/`Softmax`/`BatchMatMul`, none of which a builder emits) while `QkvBiasRopeStore` used to be one and is now a typed yes — the support table and the builder's emission rules are kept in lockstep by these comments, and doc 15's backend claims the same op. `supports_fused` similarly gates the fusion pass (doc 06): Metal claims only `SwiGLU` (its kernel exists), so a `Mul(Silu(x), y)` chain gets rewritten while everything else is left alone. The pass's other rule (#1189, the CUDA-only decode residual `Add -> RmsNorm` rewrite in `graph/add_rms.rs`) never fires on a Metal graph: it requires every non-input node assigned CUDA and the backend to claim `FusedOp::AddRmsNorm`, which Metal does not.
 
 #### 3.2.3 The buffer pool: recycle vs fresh
 

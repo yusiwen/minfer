@@ -42,7 +42,7 @@ this page assumes it and states what was built instead.
 | Goal | Landed outcome | Evidence |
 |---|---|---|
 | Multi-backend dispatch decided before execution | Per-node assignment at build time via `GraphAllocator::supports` and each backend's `supports_op`/`supports_fused`; the scheduler partitions the assigned graph into splits | §3.4, §3.5 |
-| Fusion as a first-class IR citizen | `FusionPass` rewrites `Mul(Silu(x), y)` → `SwiGLU`; decode additionally *builds* `FusedQKV`, `QkvBiasRopeStore`, `FusedFFN`, `FusedQkvNorm` as single nodes | §5 |
+| Fusion as a first-class IR citizen | `FusionPass` rewrites `Mul(Silu(x), y)` → `SwiGLU` and (#1189, CUDA decode only) `Add → RmsNorm` → the two-input `Op::RmsNorm`; decode additionally *builds* `FusedQKV`, `QkvBiasRopeStore`, `FusedFFN`, `FusedQkvNorm` as single nodes | §5 |
 | Graph reuse with no rebuild | `GraphCache` compares `GraphParams` only; a decode step reuses graph + allocator + KV regions and refreshes input buffers | §6 |
 | Extensible architectures | `ModelDef::build_graph` per architecture; Qwen2 and Qwen3 each own a `graph.rs`; the imperative `forward.rs` was deleted | §10, §13 |
 | No silent fallback | `execute_node` returns `Result<(), String>`; kernel-invariant violations abort with the actual values, matching `docs/GPU_SAFETY.md` | §3.5, §7.4 |
@@ -98,7 +98,7 @@ These are the rules the rest of the document elaborates. Breaking one is a bug, 
  scheduler.assign_backends(&graph, &alloc)      capability-driven, per node
         │
         ▼
- FusionPass::run(&graph, backends, backend_of)  SwiGLU rewrite (see §5)
+ FusionPass::run(&graph, backends, backend_of)  SwiGLU + CUDA decode Add→RmsNorm rewrite (see §5)
         │
         ▼
  alloc.alloc_graph(&graph)                      liveness + persistent KV regions
@@ -151,7 +151,8 @@ The original plan stated three policies; all three are landed, with two nuances.
    unnecessary because assignment is decided at build time.
 3. **Fusion is capability-driven, not forced.** `FusionPass` consults `supports_fused` per node, and
    the decode fusions are gated in `CParams` so they can be A/B-tested.
-   *Nuance:* only the SwiGLU rewrite is actually accepted by a backend today; see §5.2.
+   *Nuance:* two rules are accepted by a backend today — the SwiGLU rewrite (CPU/Metal/CUDA) and the
+   #1189 decode residual-add rewrite (CUDA only); see §5.2.
 
 ### 2.4 Execution order and the correctness contract
 
@@ -689,7 +690,7 @@ minfer fuses in two distinct ways, and the distinction matters when reading the 
 | Mechanism | When | Examples | Gated by |
 |---|---|---|---|
 | **Build-time fused node** | The builder knows the pattern statically at graph construction | `FusedQKV`, `QkvBiasRopeStore`, `FusedFFN`, `FusedQkvNorm` | `CParams.fuse_qkv` / `fuse_ffn` (+ weight availability, quant class, `nf` cap) |
-| **`FusionPass` rewrite** | A peephole pass over the built graph, per node's assigned backend | `SwiGLU` (the only rule) | backend `supports_fused` |
+| **`FusionPass` rewrite** | A peephole pass over the built graph, per node's assigned backend | `SwiGLU` (CPU/Metal/CUDA); `Add → RmsNorm` two-input (#1189, CUDA decode only) | backend `supports_fused` |
 
 Build-time fusion is preferred where the pattern spans weight registration (concat weights) or where
 the fused node needs extra metadata (layer index, biases, rope parameters). The peephole pass covers
@@ -707,16 +708,33 @@ impl FusionPass {
 
 - **SwiGLU**: `Mul(Silu(x), y)` → `SwiGLU(x, y)`; recognized with `Silu` on either side. Gate: the
   mul node's backend reports `supports_fused(FusedOp::SwiGLU)` — true for CPU, Metal and CUDA.
+- **Add + RMSNorm (#1189, CUDA decode only)**: rewrite a decode residual boundary in place. The
+  `Op::Add` slot becomes the fused two-input `Op::RmsNorm` (`[2*d, 1, 1, 1]`: `y` at offset 0,
+  `h` at offset `d`), keeping the norm's weight metadata and `eps`; the `Op::RmsNorm` slot becomes
+  the residual window — an `Op::View` at offset `d` (or a zero-offset `y` view when the residual
+  has no other reader, the output norm); `y` readers are rewired to the fused node, residual
+  readers to the window. Gate: the CUDA backend reports `supports_fused(FusedOp::AddRmsNorm)`,
+  every non-input node is assigned CUDA (full-GPU), every layer-tagged node has one token row (so
+  the G3-tail prefill graph is excluded), the norm's consumers are only the matmul-group nodes
+  (`MatMul`/`FusedFFN`/`FusedQKV`/`FusedQkvNorm`), and the add's other consumers are candidate adds
+  (the residual chain). Anything else leaves the graph unfused. Node ids, count and order are
+  unchanged (both slots are reused, so no dead nodes are produced), and the CUDA backend preserves
+  the `MmqCache` across the no-op `Op::View` — a zero-offset view keeps the producer's pointer and
+  hits the recorded pad40 plane; a non-zero offset misses and quantizes from its own address. The
+  rule lives in `graph/add_rms.rs`; the model builders are untouched, which keeps a CUDA-only
+  change out of the Metal-path trigger list (`src/models/*/graph.rs`, #678). See record 234.
 - **FusedBiasRope (removed)**: the plan's `RoPE(Add(x, b), pos)` → `FusedBiasRope(x, b, pos)` rule
   was implemented but **no backend ever advertised `FusedOp::BiasRope`**, so the rewrite was
   unreachable and `Op::FusedBiasRope` could never be constructed. Rule, op and capability tag were
-  removed; `FusedOp` now has a single variant (`SwiGLU`). The bias+rope work is covered by the
-  build-time fused nodes instead (Metal/CUDA `attn_bias_rope_store`, which also does the KV store —
-  a strictly stronger fusion).
+  removed; `FusedOp` has the `SwiGLU` variant and, since #1189, `AddRmsNorm`. The bias+rope work is
+  covered by the build-time fused nodes instead (Metal/CUDA `attn_bias_rope_store`, which also
+  does the KV store — a strictly stronger fusion).
 
-The pass rewrites `op` and re-points `src`; orphaned producers (the old `Silu`) become dead nodes
-and are skipped by the scheduler and the allocator. It returns the rewrite count, which the tests
-use.
+The SwiGLU rule rewrites `op` and re-points `src`; orphaned producers (the old `Silu`) become dead
+nodes and are skipped by the scheduler and the allocator. The #1189 rule rewrites both slots in
+place (the add becomes the fused norm, the old norm becomes a view), so it creates no dead nodes
+and leaves node ids, count and order unchanged. The pass returns the rewrite count, which the
+tests use.
 
 One CPU nuance: `CpuBackend::supports_fused` accepts `SwiGLU`, and its `Op::SwiGLU` execution is a
 single pass (`vec_ops::vec_swiglu_f32`, `dst[i] = silu(gate[i]) * up[i]`). It is bit-identical to
@@ -903,7 +921,7 @@ registered in `MpsState` as zero-copy `newBufferWithBytesNoCopy` slices over the
 
 `supports_op` accepts `Input` at any dtype and F32 for the element-wise, norm, matmul, rope,
 attention, KV, `GetRows` and decode-fused ops; `View`/`Reshape`/`Permute` are accepted.
-`supports_fused` is `matches!(fused, FusedOp::SwiGLU)` — the only fusion rule that exists (§5.2).
+`supports_fused` is `matches!(fused, FusedOp::SwiGLU)` — Metal leaves the CUDA-only #1189 `AddRmsNorm` rule unclaimed (§5.2).
 
 | Graph op | MpsState method / kernel |
 |---|---|
@@ -1081,7 +1099,7 @@ this backend itself owns an open capture window.
 `Input`, `Add`, `Mul`, `Silu`, `SwiGLU`, `RmsNorm`, `QkNorm`, `MatMul`, `Attn`, `KvcacheStore`,
 `KvcacheLoad`, `View`, `Reshape`, `Permute`, `GetRows`, `FusedQKV`, `QkvBiasRopeStore`,
 `FusedQkvNorm`, `FusedFFN`. `RoPE` is supported for `RopeStyle::NonInterleaved` only.
-`supports_fused` accepts only `FusedOp::SwiGLU`.
+`supports_fused` accepts `FusedOp::SwiGLU` and `FusedOp::AddRmsNorm` (§5.2).
 
 Weight-quant eligibility is a **model-level all-or-nothing gate**, not a per-op one:
 `Qwen2Graph::weights_on_cuda` / `Qwen3Graph::weights_on_cuda` requires every matmul weight to be one
@@ -1367,7 +1385,9 @@ These were deviations from the original plan that are now deliberate design:
 7. **Fusion flags are part of the reuse identity.** `CParams` carries `gpu`, `fuse_qkv`, `fuse_ffn`;
    toggling any of them forces a rebuild, which is what makes the env A/Bs valid.
 8. **Fused decode nodes are built, not pattern-matched.** The builder knows the layer, the biases and
-   the concat weights; the peephole pass only handles the backend-generic SwiGLU rewrite.
+   the concat weights; the peephole pass handles the backend-generic SwiGLU rewrite and the #1189
+   CUDA-only decode residual-add rewrite (which reuses both nodes in place and keeps the
+   `MmqCache` plane live across its no-op `Op::View`).
 
 ### 15.2 Risks and status
 
@@ -1559,7 +1579,7 @@ Post-baseline additions (working-tree changes made while writing this document, 
     pair (same formula and per-element order); pinned by `vec_ops::tests::swiglu_matches_silu_then_mul`.
 38. **Dormant `FusedBiasRope` removed**: `Op::FusedBiasRope`, `FusionPass::fuse_bias_rope`, the
     `FusedOp::BiasRope` tag and the never-probed `FusedOp::BatchMatMul`/`FusedOp::QKVBiasRopeStore`
-    tags are gone; `FusedOp` now has a single variant. Metal's `supports_fused` no longer advertises
+    tags are gone; `FusedOp` had a single variant then (two since #1189's `AddRmsNorm`). Metal's `supports_fused` no longer advertises
     a tag whose op it cannot execute (§5.2/§5.4).
 39. **Shared preview gate**: `graph::json::preview_fuse_flags(nt, metal_on, cuda_on)` is the single
     source for the `--dump-graph*` / `MINFER_TRACE` preview's fusion flags (item 36).

@@ -9,7 +9,7 @@
 > `cpu_backend.rs` / `metal_backend.rs` / `cuda_backend.rs` (`supports_op`, `supports_fused`) ·
 > `src/graph/fusion.rs::run` (line 30) · call site `src/models/qwen2/graph.rs::forward_cached`
 > (line 469, mirrored in `qwen3/graph.rs`) · `src/graph/params.rs` (`CParams`).
-> Lines verified at `23ab0222b68de28a971129a6ee16dd8dc58d521e` (2026-12-29).
+> Lines verified at `21daf993186a8dc2106e41d1a1e158d04019d58a` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
@@ -180,8 +180,9 @@ layer**, and one dispatch. Now put real numbers on it (Qwen2.5-0.5B: hidden 896,
 That decode asymmetry is why minfer has *two* fusion mechanisms, and keeping them apart is the
 clearest way to understand this stage:
 
-- **The FusionPass** (this doc) folds *general* patterns — the SwiGLU pair — on **any** graph,
-  prefill or decode, CPU or GPU. It is small, safe, and always runs.
+- **The FusionPass** (this doc) folds *general* patterns — the SwiGLU pair on **any** graph,
+  prefill or decode, CPU or GPU, and (#1189) a CUDA-only decode residual boundary: `Add -> RmsNorm`
+  becomes the two-input `Op::RmsNorm` in place. It is small, safe, and always runs.
 - **The builder's decode fusions** (doc 05 introduced them; this doc explains the division of
   labor) go much further but only for `nt == 1` on GPU: `Op::FusedQKV` replaces 3 matmul + 3
   bias + 2 rope + 2 KV-store dispatches with 2 dispatches (**10 → 2**, measured ~+11% decode
@@ -213,7 +214,8 @@ The matcher's exact logic (`fusion.rs:`, read in full in §3.2):
 
 The plan's second pattern, `RoPE(Add(x, b), pos)` → `Op::FusedBiasRope(base, bias, pos)`, is
 **gone**. It was implemented and gated on `supports_fused(FusedOp::BiasRope)`, but no backend ever
-claimed that capability (CPU, Metal and CUDA each list only `SwiGLU`), so the rewrite was dormant
+claimed that capability (CPU and Metal list only `SwiGLU`; CUDA lists `SwiGLU` and, since #1189,
+`AddRmsNorm`), so the rewrite was dormant
 by construction and no `Op::FusedBiasRope` node could exist. Rather than keep an unreachable arm,
 the rule, the op and the capability tag were removed. The bias+rope work it described is covered by
 the builder-built decode nodes: Metal/CUDA `attn_bias_rope_store` folds 3 biases + 2 ropes + 2 KV
@@ -237,7 +239,18 @@ The pass never decides alone. Every rewrite is gated by the *target backend's ow
 |---|---|---|
 | CPU | `SwiGLU` | silu+mul folds on CPU too — one node, executed as one single-pass vector kernel (§3.4) |
 | Metal | `SwiGLU` | silu+mul folds (the kernel is `swiglu_f32`) |
-| CUDA | `SwiGLU` | silu+mul folds |
+| CUDA | `SwiGLU`, `AddRmsNorm` | silu+mul folds; a decode residual `Add -> RmsNorm` boundary is rewritten in place into the two-input `Op::RmsNorm` (#1189) |
+
+The #1189 rule (`graph/add_rms.rs`) is the pass's only non-SwiGLU rewrite. It reuses **both**
+node slots: the `Add` becomes the fused two-input `Op::RmsNorm` (`[2*d, 1, 1, 1]`: `y` at offset
+0, `h` at `d`), the `RmsNorm` becomes the residual window (`Op::View` at `d`, or a zero-offset `y`
+view for the output norm), `y` readers are rewired to the fused node and residual readers to the
+window — node ids, count and order stay unchanged. It fires only when the backend claims
+`FusedOp::AddRmsNorm`, **every** non-input node is assigned CUDA, every layer-tagged activation
+node has one token row (excluding the G3-tail prefill graph), the norm's readers are the matmul
+group and the add's other readers are candidate adds. The CUDA backend preserves the `MmqCache`
+across the no-op `Op::View` so the in-place window does not cost a standalone quantize; see
+`docs/COMPUTE-GRAPH-DESIGN.md` §5.2 and record 234.
 
 Why does the *decoder-side* `FusedQKV`/`FusedFFN` not appear in this table, even though they are
 fused ops? Because they are not produced by this pass at all. The division of labor:
@@ -247,7 +260,7 @@ fused ops? Because they are not produced by this pass at all. The division of la
   nodes *directly* (`models/qwen2/graph.rs:` and `236-262`). When they are off it emits
   the decomposed chain — **and the FFN branch deliberately builds `silu` + `mul` rather than a
   `swiglu` node**, with the in-code comment "built as silu+mul so the fusion pass folds it"
-  (`src/models/qwen2/graph.rs:292`). One builder, two shapes, one downstream pass.
+  (`src/models/qwen2/graph.rs:336`). One builder, two shapes, one downstream pass.
 - **The FusionPass** decides *local rewrites* on whatever graph it is handed — model-built or
   test-built — using only pattern + capability.
 
@@ -307,7 +320,10 @@ bit-identity assertion "failed" for a reason that had nothing to do with the fus
 The resolution is a rule, not a workaround: **the real forward path always runs FusionPass** —
 the only difference between the A and B sides is which nodes the *builder* emitted, never
 whether the pass ran. An unfused graph that skipped the pass would not be "more primitive"; it
-would be *wrong as a reference*.
+would be *wrong as a reference*. For the #1189 residual-add rule (a pass rewrite with no builder
+flag and no env toggle) the unfused reference is the previous binary, whose graph has the same
+`Add -> RmsNorm` pair the pass rewrites; the kernel-level parity gate plus the greedy identity
+(`bench_matrix.py` identity arms) pin the equivalence.
 
 ## 3. Implementation
 
@@ -315,7 +331,7 @@ would be *wrong as a reference*.
 
 **In:** the freshly built `ComputeGraph` (doc 05) — every node carries `op` (with full payloads),
 `src` (input node ids), `out_shape`/`out_dtype`, and `backend: Option<Backend>` where `None`
-means "undecided" (`Backend` is a re-export of the registry handle — `src/graph/mod.rs:108`). Plus
+means "undecided" (`Backend` is a re-export of the registry handle — `src/graph/mod.rs:110`). Plus
 the **registry** (`src/graph/registry.rs`): which backends this build contains, their names,
 capability records and priority order — and, per allocator, which of them are *enabled* (Metal on
 macOS when available and all weights registered; CUDA when the feature is on and a device exists).

@@ -243,7 +243,7 @@ per-call submit floor: [`METAL_OPTIMIZATIONS.md`](METAL_OPTIMIZATIONS.md) §0.9.
 |---|---|
 | `name()` | `"metal"` |
 | `supports_op(op, dtype)` | §4.3 |
-| `supports_fused(fused)` | `matches!(fused, FusedOp::SwiGLU)` — the only variant in the enum |
+| `supports_fused(fused)` | `matches!(fused, FusedOp::SwiGLU)` — the only variant Metal claims (CUDA also claims `AddRmsNorm`, #1189) |
 | `alloc_buffer` / `free_buffer` / `alloc_fresh` | §4.1 |
 | `execute_node(node, in_bufs, out_buf, kv_pair)` | opens the split's command buffer once, then dispatches; guards return `Err` |
 | `read_host(id)` / `write_host(id, data)` | direct `&[f32]` views over shared memory (no staging, no copy) |

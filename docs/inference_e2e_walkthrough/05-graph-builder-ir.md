@@ -11,7 +11,7 @@
 > `src/graph/builder.rs` (`GraphBuilder` :16, `build` :714),
 > `src/models/qwen2/graph.rs` (`Qwen2Graph::build` :37, `forward_cached`
 > :469), `src/graph/params.rs` (`GraphParams` :88), `src/graph/cache.rs`
-> (`try_reuse` :80) — Lines verified at `184ff34722b02474f4ae0121ffc4da87cebf86d9` (2026-12-28).
+> (`try_reuse` :80) — Lines verified at `21daf993186a8dc2106e41d1a1e158d04019d58a` (2026-12-30).
 
 ## 1. Background — where this stage sits
 

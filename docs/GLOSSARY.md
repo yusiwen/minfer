@@ -245,7 +245,7 @@ d=2 (L1) → verify = batched nt=3 decode step (shape) → which tile-regime (L4
 | NodeId / DType | Node handle and tensor data-type enum carried by every CNode. | GRAPH |
 | `GetRows` | Row-selection op: embedding lookup, and the n_out tail-row optimization (G3). | GRAPH |
 | `BatchMatMul` | Batched matmul op (shared activation quantization, Q4_0); composable with fusion. | GRAPH |
-| FusedOp / `supports_fused` | Fusion capability tag (currently only `SwiGLU`) checked by the fusion pass against each backend. | GRAPH |
+| FusedOp / `supports_fused` | Fusion capability tag (`SwiGLU` everywhere; CUDA also `AddRmsNorm` since #1189) checked by the fusion pass against each backend. | GRAPH |
 | `n_out` tail-row optimization | After the final `wo`, run FFN/norm/lm_head only on the tail n_out rows (llama `inp_out_ids` style); `GraphParams.n_out` joins the reuse decision. | GRAPH |
 | DOT / JSON export | `graph/dot.rs` and `graph/json.rs` render the graph for viz. | GRAPH |
 

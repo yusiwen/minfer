@@ -372,7 +372,7 @@ gain class, same ceiling.
 
 Here is the section to bookmark: every MatMul-shaped node reaches the same
 match arm, and the arm hands everything to one function. The
-`Op::MatMul` arm (`src/graph/cuda_backend.rs:2552`), abridged to the calls that matter:
+`Op::MatMul` arm (`src/graph/cuda_backend.rs:2628`), abridged to the calls that matter:
 
 ```rust
 Op::MatMul { transpose_b } => {
@@ -612,7 +612,7 @@ It is also the *escape* path today (the int8 MMQ of §3.6 is the default),
 but it is the right one to read first — smaller, and every idea transfers.
 
 **How to get there.** `MINFER_MMQ=0` routes prefill to
-`prefill_gemm_f16` (`src/cuda/methods.rs:315`), which obtains the weight as f16 (from the persistent
+`prefill_gemm_f16` (`src/cuda/methods.rs:328`), which obtains the weight as f16 (from the persistent
 per-weight f16 cache — `w16_get`, `src/cuda/methods/prefill_f16.rs:119`, dequantized once by
 chapter 03's `dequant_q*_f16` — or by dequantizing into scratch on this
 call), converts the f32 activations once (`launch_convert_f16`), and

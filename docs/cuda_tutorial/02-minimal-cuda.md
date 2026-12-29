@@ -174,10 +174,10 @@ copy back, reference loop and checks dwarf it.
 **The 2-D formula — minfer's real `add_bias_f32`.** A bias add works on
 token-major activations `[rows][d]`: row `t` is a token, column `i` a
 hidden-dimension index, and every row adds the *same* `b[i]`. minfer's kernel
-`add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:193`)) maps the 2-D shape directly onto the grid:
+`add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:304`)) maps the 2-D shape directly onto the grid:
 
 ```cuda
-// `add_bias_f32` (src/cuda/kernels/ops_elementwise.cu:193)
+// `add_bias_f32` (src/cuda/kernels/ops_elementwise.cu:304)
 __global__ void add_bias_f32(
     float* __restrict__ y,
     const float* __restrict__ b,
@@ -204,7 +204,7 @@ the same memory, which would forbid reordering loads and stores). The bias
 vector itself is 896 × 4 B = 3.5 KB, re-read by every token's block — small
 enough to stay hot in L2 cache across blocks.
 
-The launcher builds that 2-D grid `launch_add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:442`): 64
+The launcher builds that 2-D grid `launch_add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:565`): 64
 threads in x per block, `dim3 grid(n, (d + 63) / 64, 1)` — the same ceil-div
 over the column axis, 896 columns → 14 blocks in y. For one decode token
 (`n = 1`) the grid is 1 × 14 blocks of 64 threads — 896 threads for 896
@@ -239,10 +239,10 @@ elementwise ones are the plainest and are all structured like your toy
 | `add_bias_f32` | 2391-2399 | `y[t*d+i] += b[i]`, 2-D | attention/FFN output bias |
 | `f32_bits_to_i32` | 2489-2497 | bit-reinterpret f32 → int32 | graph I32-input convention |
 
-`add_f32` (`src/cuda/kernels/ops_elementwise.cu:205`) is your toy's skeleton exactly —
+`add_f32` (`src/cuda/kernels/ops_elementwise.cu:316`) is your toy's skeleton exactly —
 index formula, guard, `z[tid] = x[tid] + y[tid]` — with two idiom changes:
 the parameter is named `tid` (thread id) and every pointer is
-`const ... __restrict__`. `silu_f32` (`src/cuda/kernels/ops_elementwise.cu:231`) is the
+`const ... __restrict__`. `silu_f32` (`src/cuda/kernels/ops_elementwise.cu:342`) is the
 toy's kernel verbatim except it is *in-place* — one buffer, read and written
 through the same pointer — legal because each element is touched by exactly
 one thread. In-place-ness is a graph-level decision in minfer (the alias rule:
@@ -250,7 +250,7 @@ a node may alias its input only when it is the sole consumer and runs on the
 same backend — §3 shows the D2D (device-to-device) copy the backend stages
 when the allocator did *not* alias it). Both launch through their launchers'
 ceil-div grid of 256-thread blocks (
-`launch_add_f32` (`src/cuda/kernels/ops_elementwise.cu:452`), `launch_silu_f32` `:474-481`), and every
+`launch_add_f32` (`src/cuda/kernels/ops_elementwise.cu:575`), `launch_silu_f32` `:597-604`), and every
 launcher in the file ends with `, stream)`: the entry-point family is uniform
 so the Rust side can target any stream uniformly. Why that matters is §2.4.
 
@@ -342,7 +342,7 @@ segfaults; all D2H (device-to-host) traffic goes through `cudaMemcpy`
 same-stream ordering is the correctness contract for async fills (`docs/GPU_SAFETY.md:232`, `:238`). Rule 1's Rust shape is on
 the elementwise dispatch arm: the backend checks the kernel's preconditions
 *before* launching and returns a formatted `Err` naming the node
-(`src/graph/cuda_backend.rs:1701`, the `Op::Add` arm) — `Op::Add` rejects input-size
+(`src/graph/cuda_backend.rs:1726`, the `Op::Add` arm) — `Op::Add` rejects input-size
 mismatches with `Err(format!("cuda: {}: add input size mismatch", node.name))`
 before calling `add_f32`). That is the boundary between the two error worlds:
 *host-visible* checks are ordinary Rust `Result`s raised before launch;
@@ -447,7 +447,7 @@ live captured CUDA Graph may still reference the old pointer
 is legitimate, because the alternative (freeing memory a captured graph still
 points at) is a use-after-free the GPU hits mid-replay. Scratch buffers, in
 contrast, are pooled: the backend frees every pool buffer in its `Drop`
-(`src/graph/cuda_backend.rs:1546`, `impl Drop for CudaBackend`), and `CudaState` offers the raw pair
+(`src/graph/cuda_backend.rs:1559`, `impl Drop for CudaBackend`), and `CudaState` offers the raw pair
 `cuda_malloc`/`cuda_free` (`src/cuda/methods/buffers.rs:22`) for pool use.
 
 **One complete ownership path, walked.** The simplest non-toy path in the
@@ -496,7 +496,7 @@ file: *register a weight → use it → (never) free it*.
    owns them until exit; the OS reclaims the context). For pool scratch:
    `CudaBackend::drop` frees every pool buffer with `cudaFree` (a
    context-wide call); the pre-#188 stream lock is gone, and the Drop now
-   first binds this backend's own stream with `self.bind()` (`src/graph/cuda_backend.rs:1553`) for the teardown's host-side transfers. For the
+   first binds this backend's own stream with `self.bind()` (`src/graph/cuda_backend.rs:1566`) for the teardown's host-side transfers. For the
    grow-on-demand scratch slots there is a middle pattern, `get_or_grow`
    (`src/cuda/methods.rs`): if the slot's allocation is too small, *free
    the old buffer then allocate the new one*, only under the slot's own
@@ -618,7 +618,7 @@ every SM cannot physically run side by side — streams give the GPU
 
 **minfer's actual stream usage.** The surprise: for all that machinery, each
 engine's backend runs **one** non-blocking stream, created when the backend is
-built (`with_layout`, `src/graph/cuda_backend.rs:814`); `stream()` (`src/cuda/methods/stream.rs:18`)
+built (`with_layout`, `src/graph/cuda_backend.rs:827`); `stream()` (`src/cuda/methods/stream.rs:18`)
 answers that bound stream, falling back to the context stream (`try_new`, `src/cuda/methods/init.rs:55`) only for an unbound caller. Why one stream, when
 streams exist for overlap? First, the workload is a dependency chain — a
 decode step is a strict sequence (norm → matmul → rope → attention → … →
@@ -628,15 +628,15 @@ step, each a few µs of host time — so minfer's answer was not streams but
 **CUDA Graph capture/replay**: record the whole step's launches once, then
 replay the graph as a single launch. Capture is *per-stream* (only work
 enqueued on the capturing stream is recorded) and opens in thread-local mode,
-so each backend captures into its own stream; `stream_guard` (`src/graph/cuda_backend.rs:1239`) is
+so each backend captures into its own stream; `stream_guard` (`src/graph/cuda_backend.rs:1252`) is
 now a `None`-returning shim — [#188](https://github.com/yusiwen/minfer/issues/188) took the stream-work
 serialization away, and a caller must not rely on mutual exclusion there. The state machine lives in
-`graph_replay_step` (`src/graph/cuda_backend.rs:1136`): executions 1–2 of
+`graph_replay_step` (`src/graph/cuda_backend.rs:1149`): executions 1–2 of
 a split run as plain launches (warmup — llama.cpp's protocol), the 3rd opens
 the capture window, `synchronize()` closes it (instantiate + launch once +
-cache, `close_capture_or_sync` (`src/graph/cuda_backend.rs:1256`)), and every later execution is a
-single `graph_launch_exec` (`src/graph/cuda_backend.rs:1173`). The
-backend's `CudaBackend::synchronize` (`src/graph/cuda_backend.rs:3595`) is the
+cache, `close_capture_or_sync` (`src/graph/cuda_backend.rs:1269`)), and every later execution is a
+single `graph_launch_exec` (`src/graph/cuda_backend.rs:1186`). The
+backend's `CudaBackend::synchronize` (`src/graph/cuda_backend.rs:3674`) is the
 split-boundary drain point from §2.2: bind its own stream, clear the
 per-execution memos, then `close_capture_or_sync`. Replay is gated by
 `MINFER_NO_CUDA_GRAPH=1` (falls back to per-kernel launches — §5 makes the
@@ -749,7 +749,7 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
  scheduler.rs  : execute_node(node, backend)          (pure Rust, safe) (illustrative)
      │
      ▼
- `Op::Silu` (cuda_backend.rs:1729)   Op::Silu arm               (guards → Err or launch)
+ `Op::Silu` (cuda_backend.rs:1754)   Op::Silu arm               (guards → Err or launch)
      │   in_bufs[0].id != out_buf.id?  → copy_d2d (D2D stage)
      ▼
  `silu_f32` (src/cuda/methods/elementwise.rs:147)         CudaState::silu_f32        (thin unsafe wrapper)
@@ -757,9 +757,9 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
      ▼
  `launch_silu_f32` (src/cuda/methods/elementwise.rs:39)               extern "C" launch_silu_f32 (FFI declaration)
      ▼
- `launch_silu_f32` (ops_elementwise.cu:474) launch_silu_f32            (grid = ceil-div, <<<>>>)
+ `launch_silu_f32` (ops_elementwise.cu:597) launch_silu_f32            (grid = ceil-div, <<<>>>)
      ▼
- `silu_f32` (ops_elementwise.cu:231) __global__ silu_f32         (index → guard → math)
+ `silu_f32` (ops_elementwise.cu:342) __global__ silu_f32         (index → guard → math)
      ▼
  [ GPU: 19 blocks × 256 threads, enqueued on the stream, drains async ]
      …
@@ -770,7 +770,7 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
 The scheduler calls `execute_node` on whichever backend was assigned at build
 time (assignment is decided *before* execution — the
 never-silently-fallback rule from `docs/GPU_SAFETY.md`). The CUDA backend's
-`Op::Silu` arm (`src/graph/cuda_backend.rs:1729`, the arm in `execute_node_inner`) is seven lines:
+`Op::Silu` arm (`src/graph/cuda_backend.rs:1754`, the arm in `execute_node_inner`) is seven lines:
 
 ```rust
 // `Op::Silu` (src/graph/cuda_backend.rs:)
@@ -791,7 +791,7 @@ under the alias rule (sole consumer + same backend); when the liveness
 allocator did *not* alias the two buffers (they are distinct pool slots), the
 backend stages a device-to-device copy first so the in-place kernel can never
 write a buffer some other node still needs. `copy_d2d`
-`copy_d2d` (`src/graph/cuda_backend.rs:3015`) resolves both pool slots to device
+`copy_d2d` (`src/graph/cuda_backend.rs:3091`) resolves both pool slots to device
 pointers, refuses on a byte-size mismatch (`Err` — the §2.2 contract), and
 enqueues `cudaMemcpyDeviceToDevice` on the backend's bound stream. Two GPU operations
 (copy + kernel) for the price of one node, both asynchronous, both ordered by
@@ -851,10 +851,10 @@ are noise in the byte budget. Their cost is therefore not bandwidth but
 **latency**: launch overhead (microseconds per launch, host-side) plus the
 kernel's start-to-finish time. This is why the elementwise family is where
 fusion lives: decode never launches `silu_f32` standalone if it can help it —
-the fused-FFN path runs `swiglu_f32_off` (`src/cuda/kernels/ops_elementwise.cu:243`,
+the fused-FFN path runs `swiglu_f32_off` (`src/cuda/kernels/ops_elementwise.cu:354`,
 silu+mul in one pass over the concatenated gate|up buffer) and the prefill
 path fuses the q8 quantization epilogue into the same kernel
-(`swiglu_quant_pad40`, `src/cuda/kernels/ops_elementwise.cu:257` — its comment block is
+(`swiglu_quant_pad40`, `src/cuda/kernels/ops_elementwise.cu:368` — its comment block is
 worth reading for the "no early return — every thread reaches the barrier"
 discipline).
 
@@ -872,7 +872,7 @@ and bandwidth becomes the limit. The grid-size formula does not change; the
 regime does.
 
 **Launch overhead is the decode tax, and CUDA Graphs are the subtraction.**
-The D4-4 record in `docs/CUDA_OPTIMIZATION.md:214` ("§0 Master history table — the complete optimizat") measures what graph replay
+The D4-4 record in `docs/CUDA_OPTIMIZATION.md:215` ("§0 Master history table — the complete optimizat") measures what graph replay
 recovers at "~2 µs/launch" of graph gap; multiply by the ~100+ launches of a
 decode step (the same record's census) and you get hundreds of microseconds —
 a real fraction of a small-model decode step. That, not kernel bandwidth, is
