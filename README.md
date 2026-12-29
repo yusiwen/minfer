@@ -182,7 +182,7 @@ differ from the prior windows', so the ratios are same-window as always). The se
 (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B Q8_0/Q4_K_M, Qwen2.5-7B Q4_K_M/Q8_0, Qwen3-8B Q8_0 and
 Qwen2.5-14B Q4_K_M) are refreshed again, together with a Qwen3-0.6B Q8_0 `pp512` prefill control, in
 [record 234](docs/cuda_optimization_steps/234-decode-residual-add-rms-fusion.md)'s clean window
-(candidate `21daf993` + fixture `79d88452` / binary `b0a13373…`; base `65880449` / binary
+(candidate `71e3986f` + fixture `3c9f075a` / binary `b0a13373…`; base `65880449` / binary
 `ca5298b4…`; same-window llama `ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips —
 73/253/367/394/396/506/628 planes admitted; all eight pre-registered bars pass — primary 1.0094×,
 controls 0.9990–1.0256×, `pp512` 1.0026×; the 7B Q8_0 row's numbers are now from this window; the
