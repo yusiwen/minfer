@@ -258,3 +258,154 @@ fn q80_plane_maps_drop_on_a_skipped_reload() {
         );
     }
 }
+
+/// #1117: the Q8_0 **prefill** planes (`q80_pad48`, or `q80_kmajor` when pad48 is
+/// off) are device-gated on the MMQ prefill path at registration; the decode
+/// `q80_p32` plane keeps its #1116 type/consumer rule on every tier.
+///
+/// Drives the real `register_cuda_weight` path with small synthetic Q8_0
+/// payloads, so the check is the actual sibling registrations (`{name}\x01p32`,
+/// `{name}\x01pad48`, `{name}\x01kmaj`), not a pure predicate stand-in. The
+/// expectation is written against this device's tier: on an MMQ tier the
+/// device flag flips the pair, on a non-MMQ tier (Turing/sm_75) no arm builds
+/// either prefill plane.
+#[test]
+fn q80_prefill_planes_are_mmq_device_gated_at_registration() {
+    use crate::config::EngineConfig;
+    CudaState::init();
+    let Some(state) = CudaState::get() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _load_guard = CudaState::model_load_guard();
+    let _reset = PlanePlanReset;
+    let (od, id) = (8usize, 2048usize);
+    let raw = raw_q80(od, id);
+    let shape = [id as i64, od as i64, 1, 1];
+
+    // The device's resolved MMQ flag (tier flag x MINFER_MMQ; `EngineConfig::
+    // default` has mmq true). Turing/sm_75 resolves false here.
+    let tier_mmq = crate::config::with_config(
+        EngineConfig {
+            mmq: true,
+            ..Default::default()
+        },
+        || state.mmq_active(),
+    );
+
+    let register_arm = |name: &str, cfg: EngineConfig| -> (bool, bool, bool) {
+        drop(state.begin_model(0));
+        state.begin_optional_plane_plan(0);
+        let full = format!("q1117_{name}");
+        crate::config::with_config(cfg, || {
+            crate::models::weight_reg::register_cuda_weight(
+                state,
+                &full,
+                crate::tensor::TensorType::Q8_0,
+                &raw,
+                &shape,
+                2,
+                true,
+                true,
+            );
+        });
+        assert!(
+            state.get_weight_ptr(&full).is_some(),
+            "{name}: the raw q8_0 weight must register"
+        );
+        (
+            state.get_weight_ptr(&format!("{full}\u{1}p32")).is_some(),
+            state.get_weight_ptr(&format!("{full}\u{1}pad48")).is_some(),
+            state.get_weight_ptr(&format!("{full}\u{1}kmaj")).is_some(),
+        )
+    };
+
+    // 1. Default config: p32 always; pad48 only on an MMQ tier.
+    let got = register_arm(
+        "default",
+        EngineConfig {
+            mmq: true,
+            mmq_q80_pad48: true,
+            mmq_q80_kmajor: false,
+            ..Default::default()
+        },
+    );
+    assert!(got.0, "q80_p32 is the decode plane and is not device-gated");
+    assert_eq!(
+        got.1, tier_mmq,
+        "q80_pad48 must follow the device's MMQ prefill flag (tier_mmq={tier_mmq})"
+    );
+    assert!(!got.2, "pad48 wins over kmajor under the default config");
+
+    // 2. MINFER_MMQ=0: the decode p32 plane stays, both prefill planes drop.
+    let got = register_arm(
+        "mmq_off",
+        EngineConfig {
+            mmq: false,
+            mmq_q80_pad48: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        got,
+        (true, false, false),
+        "MINFER_MMQ=0 keeps q80_p32 and builds no prefill plane"
+    );
+
+    // 3. MINFER_MMQ=0 + pad48 off + kmajor on: the kmajor arm is gated too.
+    let got = register_arm(
+        "mmq_off_kmajor",
+        EngineConfig {
+            mmq: false,
+            mmq_q80_pad48: false,
+            mmq_q80_kmajor: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        got,
+        (true, false, false),
+        "MINFER_MMQ=0 + MINFER_MMQ_Q80_PAD48=0 must not fall through to q80_kmajor"
+    );
+
+    // 4. Positive control: on an MMQ tier the same config builds q80_kmajor.
+    let got = register_arm(
+        "mmq_on_kmajor",
+        EngineConfig {
+            mmq: true,
+            mmq_q80_pad48: false,
+            mmq_q80_kmajor: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        got,
+        (true, false, tier_mmq),
+        "the MMQ tier still builds the kmajor plane selected by MINFER_MMQ_Q80_PAD48=0"
+    );
+
+    // 5. MINFER_NO_Q80_P32=1 is independent of the device gate: it drops only
+    //    p32, leaving the prefill plane to the MMQ flag.
+    let got = register_arm(
+        "no_p32_mmq_on",
+        EngineConfig {
+            mmq: true,
+            no_q80_p32: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        got,
+        (false, tier_mmq, false),
+        "MINFER_NO_Q80_P32=1 drops p32 only; pad48 follows the MMQ flag"
+    );
+    let got = register_arm(
+        "no_p32_mmq_off",
+        EngineConfig {
+            mmq: false,
+            no_q80_p32: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(got, (false, false, false), "both switches together build nothing");
+}

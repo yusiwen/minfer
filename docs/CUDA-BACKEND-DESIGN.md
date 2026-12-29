@@ -129,7 +129,9 @@ Every graph-referenced tensor is uploaded once at model load and referenced by n
 - `get_weight_ptr(name)` is the only lookup the executor uses.
 - Quant-specific registrations: Q6_K uses a 224-byte-padded repack
   (`register_weight_q6k_padded`, enabling 16-byte `uint4` loads); Q8_0 optionally registers a p32
-  split plane (`register_weight_q80_p32`); Q6_K/Q4_K optionally build pre-expanded / pre-decoded
+  split plane (`register_weight_q80_p32`, the decode plane — built on every tier) plus, only where
+  the MMQ prefill path is active (`cuda.mmq_active()`, #1117), the `q80_pad48` / `q80_kmajor`
+  prefill planes; Q6_K/Q4_K optionally build pre-expanded / pre-decoded
   planes (`register_weight_q6k_exp`, `register_weight_q6k_dsc`, `register_weight_q4k_dsc`, and the
   D4-4 `{name}__dpl` / #1151 `{name}__q4dpl` dense split planes; the Q4_K one is built only on
   the measured GB10 tier, `device_tier::q4k_dpl_available`). Plane maps are keyed by the

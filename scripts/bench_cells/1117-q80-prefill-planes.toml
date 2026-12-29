@@ -14,7 +14,7 @@
 # Pre-registered expectations (issue #1117, posted before the candidate census):
 #   default env on an MMQ tier (GB10, A2000): baseline and candidate identical —
 #   Qwen3-0.6B Q8_0 = 253 planes (q80_p32 56 + q80_pad48 197), Qwen2.5-7B Q8_0 =
-#   506 planes (253 + 253), 0 skipped on GB10;
+#   394 planes (197 + 197: 28 layers x 7 MatMuls + output.weight), 0 skipped on GB10;
 #   MINFER_MMQ=0: baseline admits q80_pad48 + q80_p32; candidate admits the
 #   q80_p32 family with **0 q80_pad48 and 0 q80_kmajor**;
 #   MINFER_MMQ=0 + MINFER_MMQ_Q80_PAD48=0: baseline admits q80_kmajor; candidate
