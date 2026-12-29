@@ -652,10 +652,10 @@ first fused layer a standalone quantize the unfused chain does not pay.
   `f32_f32_matmul_vec`/`_scalar`.
 - **Q5_K decode kernel shape table (#1110)**: after the shape gate, q5_K picks between the v1
   32-element sub-block kernel (`id/32` active lanes) and the v2 64-element pair kernel (`id/64`
-  lanes) with the pure predicate `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:249`):
+  lanes) with the pure predicate `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:259`):
   `id % 256 != 0 || id <= Q5K_V1_MAX_ID`, where `Q5K_V1_MAX_ID` (`src/cuda/methods/dispatch.rs:208`)
   is 8192. Both the `nt == 1` and `nt 2..8` q5_K wrappers call
-  `q5k_use_v2` (`src/cuda/methods/mmvq.rs:891`), which is `mmvq_v2(id) && !q5k_decode_uses_v1(id)`,
+  `q5k_use_v2` (`src/cuda/methods/mmvq.rs:982`), which is `mmvq_v2(id) && !q5k_decode_uses_v1(id)`,
   so single-token and multi-token keep the same kernel per shape. Measured on GB10, v1 is
   1.07–1.17× faster per launch at the 7B `id = 3584` shapes and 1.16–1.34× at Qwen3-0.6B ids
   1024–3072; the 7B homogeneous-layer `ffn_down` shape `(od=3584, id=18944)` is the 1.9 % exception

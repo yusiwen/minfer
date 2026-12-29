@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `dd3e0c32ae912de8fe3a88555ddd94b4a5aa7c99` (2026-12-28).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `f2cea1e3de5fb8124b62c4a1d11c6725dd9b8994` (2026-12-29).
 
 ## 1. Background — where this stage sits
 
@@ -149,7 +149,7 @@ is why `matmul_f32_ptr_layout` — the single dispatch every CUDA matmul flows
 through — opens with a token-count gate:
 
 ```rust
-// src/cuda/methods/dispatch.rs:307 (dispatch gate; abridged comment)
+// src/cuda/methods/dispatch.rs:317 (dispatch gate; abridged comment)
 let small_m_gemm = crate::config::get().small_m_gemm && nt >= 2;
 if (nt >= 9 || small_m_gemm)
     && id % 32 == 0
@@ -190,14 +190,14 @@ path?" is not taste — it is which resource is scarce in each phase:
 | Decode | `nt == 1` | VRAM bandwidth | per-type MMVQ (dp4a, one row per block) + f32-activation kernels | maximize bytes/s; integer dots are free alongside the stream |
 
 Within the decode arm, one type has a second, q5_K-only shape table (#1110):
-`q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:249`) is `id % 256 != 0 || id <= 8192`, and
+`q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:259`) is `id % 256 != 0 || id <= 8192`, and
 both the `nt == 1` and `nt 2–8` q5_K wrappers read it through
-`q5k_use_v2` (`src/cuda/methods/mmvq.rs:891`). Full super-blocks at `id <= 8192` and partial tails
+`q5k_use_v2` (`src/cuda/methods/mmvq.rs:982`). Full super-blocks at `id <= 8192` and partial tails
 take the v1 32-element sub-block kernel (`id/32` active lanes); `id > 8192` keeps the v2 64-element
 pair kernel (`id/64` lanes). On GB10 v1 measured 1.07–1.17× faster per launch at the 7B `id = 3584`
 shapes and 1.16–1.34× at Qwen3-0.6B ids 1024–3072, while the 7B homogeneous-layer `ffn_down` shape
 `(od=3584, id=18944)` is the 1.9 % exception that stays on v2. q4_K/q6_K keep the shared
-`mmvq_v2` (`src/cuda/methods/mmvq.rs:880`) selection unchanged (q6_K's dense split-plane path
+`mmvq_v2` (`src/cuda/methods/mmvq.rs:971`) selection unchanged (q6_K's dense split-plane path
 still runs ahead of that gate), `MINFER_MMVQ_V1=1` still forces v1 where the gate applies, and v1/v2 are an
 accumulation-order tolerance class (same q8 activations and integer dp4a), not bitwise-equal
 ([record 219](../cuda_optimization_steps/219-q5k-decode-shape-table.md)).

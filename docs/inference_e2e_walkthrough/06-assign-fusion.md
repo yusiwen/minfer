@@ -9,7 +9,7 @@
 > `cpu_backend.rs` / `metal_backend.rs` / `cuda_backend.rs` (`supports_op`, `supports_fused`) ·
 > `src/graph/fusion.rs::run` (line 30) · call site `src/models/qwen2/graph.rs::forward_cached`
 > (line 469, mirrored in `qwen3/graph.rs`) · `src/graph/params.rs` (`CParams`).
-> Lines verified at `184ff34722b02474f4ae0121ffc4da87cebf86d9` (2026-12-28).
+> Lines verified at `f2cea1e3de5fb8124b62c4a1d11c6725dd9b8994` (2026-12-29).
 
 ## 1. Background — where this stage sits
 
@@ -271,7 +271,7 @@ ops its assigned backend claimed.
 ### 2.5 The env toggles: fusion as a first-class A/B experiment
 
 Both builder fusions are controlled by environment variables that the **application** resolves
-once at startup (`EngineConfig::from_env`, `src/config.rs:334-347`); the builder reads
+once at startup (`EngineConfig::from_env`, `src/config.rs:341-354`); the builder reads
 `config::get()` and never calls `std::env` itself:
 
 ```
