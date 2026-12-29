@@ -31,7 +31,7 @@
 > `add_rms_norm_quant_pad40` **0 → 1,904**, total launches **12,614 → 10,710**; the add family's
 > 44.77 µs/token leaves the token while the new family adds 118.62. One new launch site
 > (`add_rms_norm_quant_pad40`, **201 → 202**), no new `MINFER_*` knob, no ADR. Seven README decode
-> rows and the SVG are refreshed. **Commit**: code + tests `21daf993`, fixture `79d88452`; docs commit follows. **ADR**: none — `Op::RmsNorm` keeps its
+> rows and the SVG are refreshed. **Commit**: PR [#1191](https://github.com/yusiwen/minfer/pull/1191) merged as `29d910d5` (rebase): code + tests `71e3986f`, fixture `3c9f075a`, docs `29d910d5`. **ADR**: none — `Op::RmsNorm` keeps its
 > id and the two-input form is a CUDA-decode-only extension of an existing op, with the unfused
 > graph on every other backend, step and offload shape; no format, weight, KV or default change.
 > **Date**: 2026-12-30. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) for the microbench,
