@@ -392,10 +392,10 @@ counted the difference.
   `Op::FusedFFN` (gate|up concat matmul + in-place swiglu) are declared in
   `Op::FusedQKV` (`src/graph/ops.rs:158`), `Op::FusedFFN` (`:177`), executed in `execute_node_inner` (`src/graph/cuda_backend.rs:1544`; the `Op::FusedFFN` arm `:1966`, the `Op::FusedQKV` arm `:2096`),
   and gated at build time in `fuse_qkv` (`src/models/qwen2/graph.rs:`). The decode
-  A-quantize fusion (`swiglu_quant_pad40`, `rms_norm_quant_pad40`,
-  `swiglu_quant_pad40` (`src/cuda/kernels/ops_elementwise.cu:210`), `rms_norm_quant_pad40` (`:85`) writes the quantized activation plane
-  beside the f32 output so the following matmul skips a standalone quantize
-  launch.
+  A-quantize fusion (`swiglu_quant_pad40`, `rms_norm_quant_pad40` — one pass since
+  #1182) writes the quantized activation plane beside the f32 output so the following
+  matmul skips a standalone quantize launch; both kernels live in
+  `src/cuda/kernels/ops_elementwise.cu` (`swiglu_quant_pad40` at `:257`).
 - **Step records**: [73-d3-8-fusedqkv-port.md](../cuda_optimization_steps/73-d3-8-fusedqkv-port.md)
   (D3-8: −310 launches/decode-step, +1.63% @14B — and note the fusion is
   **bit-identical** because each piece is verbatim the unfused math),

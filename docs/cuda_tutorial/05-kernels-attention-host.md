@@ -437,7 +437,7 @@ if (u < qpairs) {
 }
 ```
 
-This is verbatim `rope_f32` (`ops_elementwise.cu:258`) with the bias add
+This is verbatim `rope_f32` (`ops_elementwise.cu:305`) with the bias add
 folded into the loads — same NEOX pairing `(j, j + hd/2)`, same frequency
 expression, same `cosf/sinf`. "Verbatim" is a hard requirement: the fused
 kernel had to be *bit-identical* to the seven-kernel chain it replaced (the
