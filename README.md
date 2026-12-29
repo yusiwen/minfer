@@ -168,7 +168,7 @@ admitted on Qwen3-0.6B/7B/14B/0.5B, all 7 bars pass; the 14B Q4_K_M decode cell 
 in record 232's window). The decode cells of Qwen3-0.6B Q8_0,
 Qwen2.5-7B Q8_0, Qwen3-8B Q8_0 and Qwen2.5-14B Q4_K_M are refreshed in
 [record 232](docs/cuda_optimization_steps/232-rms-norm-quant-pad40-one-pass.md)'s clean window
-(candidate `3bf6ad9e` / binary `8f3221f6…`; base `1aabcfd6` / binary `c50c4477…`; same-window llama
+(candidate `9bb38d5f` / binary `8f3221f6…`; base `1aabcfd6` / binary `c50c4477…`; same-window llama
 `ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips — 253/394/506/628 planes admitted;
 all 6 bar checks pass; the same-window llama medians for these rows are lower than the prior
 windows', so the ratios are same-window as always). `Weights+planes`
