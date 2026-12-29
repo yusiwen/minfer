@@ -245,7 +245,7 @@ clocks. The family-level bar passes in both passes.
 - **CPU**: no CPU source changed and both new tests are `cuda`-gated, so the CPU unit rows are
   unchanged (GB10 743/0/49, x86_64 745 by CI derivation, macOS 780 derived).
 - **Formatting / docs**: `rustfmt` 1.97.1 clean; `check_anchor_drift.py origin/master` 0 stale
-  (67 anchors repointed across 9 docs); `check_doc_pins.py` 16/16; links, hashes (+ selftest), line
+  (69 anchors repointed across 10 docs); `check_doc_pins.py` 16/16; links, hashes (+ selftest), line
   anchors, counts, includes, copies, citations, status, baselines, support matrix, env vars, ADR,
   dead-code, source layout, `build_book` + book links/coverage, `check_figures --strict` (52
   figures, 0 errors), `git diff --check`, `scripts/classify_changes.py --selftest` — green.
@@ -282,7 +282,7 @@ clocks. The family-level bar passes in both passes.
 - **Scope**: `src/cuda/kernels/attention_decode.cu` (combine epilogue + launchers),
   `src/cuda/methods/attention.rs`, `src/graph/cuda_backend.rs`, `src/cuda/issue162_tests/sites.rs`,
   two new CUDA tests, `scripts/bench_cells/1185-attn-q8-gb10.toml`, docs (record, README + SVG,
-  SUMMARY/index, TEST-BASELINES + toml, 67 repointed anchors across 9 docs, walkthrough 08/15 pins,
+  SUMMARY/index, TEST-BASELINES + toml, 69 repointed anchors across 10 docs, walkthrough 08/15 pins,
   CUDA_OPTIMIZATION, CUDA-DECODE-CAMPAIGN). No change to the split/partial chain, the combine
   reduction order, the `MmqCache` or any caller. The #1157 branch (`fix/1157-c4-pre-divergence`) was renumbered to record 234.
 
