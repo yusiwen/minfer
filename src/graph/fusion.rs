@@ -6,12 +6,15 @@
 //! minfer's Metal `swiglu_f32` maps 1:1 to `Op::SwiGLU`). Fusions are applied
 //! per node's assigned backend.
 //!
-//! Scope: the SwiGLU rewrite is the only rule. The plan's `RoPE(Add(x, b))` →
-//! `FusedBiasRope` rule was removed once it became clear no backend would claim
-//! the capability (the bias+rope work is covered by the build-time fused nodes:
-//! Metal/CUDA `attn_bias_rope_store`). `BatchMatMul` remains deferred — the
-//! single-output IR cannot express a multi-output node (see
-//! docs/COMPUTE-GRAPH-DESIGN.md §5.4).
+//! Scope: two rules. The SwiGLU rewrite (`Mul(Silu, Y)` → `Op::SwiGLU`), and
+//! since #1189 the CUDA-only decode residual-add + RMSNorm rewrite (`Add ->
+//! RmsNorm` → the two-input `Op::RmsNorm`, see [`super::add_rms`]), which is
+//! gated on the same capability query plus structural decode/full-GPU checks.
+//! The plan's `RoPE(Add(x, b))` → `FusedBiasRope` rule was removed once it
+//! became clear no backend would claim the capability (the bias+rope work is
+//! covered by the build-time fused nodes: Metal/CUDA `attn_bias_rope_store`).
+//! `BatchMatMul` remains deferred — the single-output IR cannot express a
+//! multi-output node (see docs/COMPUTE-GRAPH-DESIGN.md §5.4).
 
 use super::backend::Backend;
 use super::ops::{FusedOp, Op};
@@ -35,6 +38,7 @@ impl FusionPass {
     ) -> usize {
         let mut n = 0;
         n += self.fuse_swiglu(graph, backends, backend_of);
+        n += super::add_rms::fuse_add_rms(graph, backends, backend_of);
         n
     }
 

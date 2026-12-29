@@ -23,6 +23,8 @@ pub fn backend_takes(b: &dyn backend::Backend, op: &ops::Op, dtype: DType) -> bo
     ) || b.supports_attn_span();
     span_ok && b.supports_op(op, dtype)
 }
+/// #1189: CUDA-only decode residual-add + RMSNorm fusion rule (run by `FusionPass`).
+mod add_rms;
 /// Size classes, the allocation plan and memory accounting (E4).
 pub mod allocplan;
 pub mod builder;

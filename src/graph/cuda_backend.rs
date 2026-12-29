@@ -303,6 +303,14 @@ impl CudaBackend {
         self.fused_a_transposed = graph
             .nodes
             .iter()
+            // #1189: only the two-input form is the decode residual-add fused
+            // producer (it executes on its own arm above); it is not a prefill
+            // producer and has a residual-window consumer, so it must never
+            // enter the prefill fused-A maps. SwiGLU is two-input by nature.
+            .filter(|n| match n.op {
+                crate::graph::ops::Op::RmsNorm { .. } => n.src.len() == 1,
+                _ => true,
+            })
             .filter(|n| {
                 matches!(
                     n.op,
@@ -340,6 +348,11 @@ impl CudaBackend {
         self.fused_a_q80 = graph
             .nodes
             .iter()
+            .filter(|n| match n.op {
+                // #1189: see `fused_a_transposed` (SwiGLU is two-input).
+                crate::graph::ops::Op::RmsNorm { .. } => n.src.len() == 1,
+                _ => true,
+            })
             .filter(|n| {
                 matches!(
                     n.op,
@@ -1637,7 +1650,19 @@ impl CudaBackend {
             },
             _ => false,
         };
-        if !matches!(&node.op, Op::MatMul { .. } | Op::FusedFFN) && !qkv_norm_keeps_mmq_cache {
+        // #1189: `Op::View` is a no-op alias (D1): it writes nothing, so a
+        // recorded plane stays valid across it. The memo is keyed by the source
+        // pointer, so a zero-offset view keeps that pointer and its y consumers
+        // hit the plane a fused decode producer recorded, while a non-zero
+        // offset (the residual window) changes the pointer and a window
+        // consumer misses and quantizes from its own address. This is what lets
+        // the in-place residual-add rewrite place its window view in the
+        // producer -> matmul window without paying a standalone quantize.
+        let view_preserves_mmq_cache = matches!(&node.op, Op::View { .. });
+        if !matches!(&node.op, Op::MatMul { .. } | Op::FusedFFN)
+            && !qkv_norm_keeps_mmq_cache
+            && !view_preserves_mmq_cache
+        {
             self.state.clear_mmq_cache();
         }
         match &node.op {
@@ -1860,6 +1885,57 @@ impl CudaBackend {
             }
 
             Op::RmsNorm { eps } => {
+                // #1189: the two-input form is the decode fused residual add +
+                // RMSNorm (the `graph::add_rms` fusion rule): out = [2*d, 1, 1, 1]
+                // with y (the normed rows) at offset 0 and h = a + b at offset
+                // d. One kernel writes h, y and (unless MINFER_NO_DECODE_A_FUSE
+                // disables it) the pad40 q8_0 plane, recorded against y so the
+                // following decode matmul group hits it. Single-input RmsNorm
+                // keeps the paths below unchanged.
+                if in_bufs.len() == 2 {
+                    let nt = node.out_shape[1];
+                    let out_shape = node.out_shape;
+                    if nt != 1 || out_shape[0] % 2 != 0 || out_shape[2] != 1 || out_shape[3] != 1 {
+                        return Err(format!(
+                            "cuda: {}: two-input rms_norm is decode-only [2*d,1,1,1], got {out_shape:?}",
+                            node.name
+                        ));
+                    }
+                    let d = out_shape[0] / 2;
+                    if d == 0
+                        || d % 32 != 0
+                        || in_bufs[0].len < d
+                        || in_bufs[1].len < d
+                        || out_buf.len < 2 * d
+                    {
+                        return Err(format!(
+                            "cuda: {}: add_rms_norm needs a/b of >= {d} and out of >= {} f32 (d % 32 == 0), got in [{}, {}] out {}",
+                            node.name,
+                            2 * d,
+                            in_bufs[0].len,
+                            in_bufs[1].len,
+                            out_buf.len
+                        ));
+                    }
+                    let wptr = self.norm_weight(node, d)?;
+                    let base = self.ptr_of_ref(out_buf)? as *mut f32;
+                    // y at offset 0; h at offset d (n == 1, so row 0).
+                    let y_ptr = base;
+                    let h_ptr = unsafe { base.add(d) };
+                    let quant = !crate::cuda::CudaState::no_decode_a_fuse();
+                    self.state.add_rms_norm_quant_on_gpu(
+                        self.ptr_of_ref(in_bufs[0])?,
+                        self.ptr_of_ref(in_bufs[1])?,
+                        wptr,
+                        h_ptr as *mut std::ffi::c_void,
+                        y_ptr as *mut std::ffi::c_void,
+                        d,
+                        1,
+                        *eps,
+                        quant,
+                    );
+                    return Ok(());
+                }
                 let d = node.out_shape[0];
                 // #169: the weight must be f32 of exactly `d` elements.
                 let wptr = self.norm_weight(node, d)?;
@@ -3210,7 +3286,10 @@ pub fn supports_op(op: &Op, dtype: DType) -> bool {
 
 /// F4: the fusion-pass capability, as a free function (see [`supports_op`]).
 pub fn supports_fused(fused: &FusedOp) -> bool {
-    matches!(fused, FusedOp::SwiGLU)
+    // #1189: `AddRmsNorm` is the CUDA decode residual-add + RMSNorm rule
+    // (`graph::add_rms`); it runs `add_rms_norm_quant_pad40` through the
+    // two-input `Op::RmsNorm` arm.
+    matches!(fused, FusedOp::SwiGLU | FusedOp::AddRmsNorm)
 }
 
 /// E1b: the attention kernels gained a windowed instantiation that reads the

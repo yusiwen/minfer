@@ -31,13 +31,17 @@ pub enum AttnMode {
 /// Fused-op capability tag: drives the fusion pass (Phase 4) — a fusion is only
 /// applied when the target backend reports `supports_fused(FusedOp)`.
 ///
-/// `SwiGLU` is the only fusion produced. The plan also sketched `BiasRope`
-/// (removed: no backend ever claimed the capability — bias+rope is covered by
-/// the build-time fused decode nodes) and `BatchMatMul` (deferred together with
-/// its `Op` variant: the single-output IR cannot express it).
+/// `SwiGLU` and (#1189) `AddRmsNorm` are the fusions produced. The plan also
+/// sketched `BiasRope` (removed: no backend ever claimed the capability —
+/// bias+rope is covered by the build-time fused decode nodes) and `BatchMatMul`
+/// (deferred together with its `Op` variant: the single-output IR cannot
+/// express it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FusedOp {
     SwiGLU, // silu(gate) * up
+    /// #1189: one two-input `Op::RmsNorm` (`[2*d, 1, 1, 1]`: y at offset 0, h
+    /// at offset d) in place of a decode residual `Add -> RmsNorm` pair.
+    AddRmsNorm,
 }
 
 /// Operator type. Implements full `PartialEq` (payloads included) so debug

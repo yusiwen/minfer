@@ -308,6 +308,19 @@ impl CudaState {
         c.q8 = q8;
     }
 
+    /// Test-only (#1189): whether any stream's decode cache holds an active
+    /// native pad40 plane keyed at `(src, nt, id)`.
+    ///
+    /// Driven by `graph::cuda_backend::tests::add_rms`'s
+    /// `fused_add_rms_graph_matches_unfused_and_view_preserves_plane`;
+    /// `#[cfg(test)]` keeps it out of production builds.
+    #[cfg(test)]
+    pub(crate) fn mmq_cache_has_plane_for_test(&self, src: usize, nt: usize, id: usize) -> bool {
+        self.mmq_cache.lock().unwrap().values().any(|c| {
+            c.active && !c.transposed && !c.dead_write && !c.pad36 && c.key == (src, nt, id)
+        })
+    }
+
     /// 8m: prefill GEMM — dequant the weight to f16 scratch once, convert
     /// activations to f16, then one tensor-core GEMM (see the dispatch-gate
     /// comment in `matmul_f32_ptr_layout`). Caller guarantees nt >= 16 and
