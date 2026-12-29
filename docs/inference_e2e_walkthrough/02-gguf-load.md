@@ -6,7 +6,7 @@
 > **Code**: `src/gguf.rs` — `load_gguf_model` (line 1772), `GgufContext::init_from_data`
 > (line 970), `MmapFile` (line 1446), `ggml_pad` (line 331); call site
 > `crates/minfer-cli/src/main.rs` line 1213. Block layouts: `src/block.rs`.
-> Lines verified at `d4bf44c686343d8b9b74724a6cbea979073a0871` (2026-12-18).
+> Lines verified at `ad20b0b4ec6ce25a0b7b39665540cbdc3ba876c7` (2026-12-18).
 
 ## 1. Background — where this stage sits
 
