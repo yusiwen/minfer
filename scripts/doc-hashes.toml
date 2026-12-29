@@ -1,4 +1,5 @@
-# Hashes a document cites that cannot resolve here, and why each one stays (#684).
+# Hashes a document or bench-fixture comment cites that cannot resolve here, and why each one
+# stays (#684, #1155).
 #
 # `scripts/check_doc_hashes.py` reads this ledger beside it (ADR-0023). `docs/GATE-CONTRACT.md`
 # §"Citations" states the rule: a backticked hash is a locator, and a document that keeps a hash
@@ -20,12 +21,18 @@
 #
 # The checker enforces four things about this file, so an exemption cannot outlive its reason:
 #   1. an unresolvable hash that no marker covers and that is not pinned here fails;
-#   2. an entry that **no document cites any more** fails (the ledger may not rot);
+#   2. an entry that **no document or bench fixture cites any more** fails (the ledger may not rot);
 #   3. an entry whose hash **resolves now** fails — it is not history any more;
 #   4. `kind` must be `foreign` or `pre-rewrite`, and `source`/`reason` must be non-empty.
 #
 # The marker ratchets the same way: one that covers no unresolvable hash fails, so deleting the
 # last pre-rewrite label from a record must also delete its marker.
+#
+# #1155 adds the bench fixtures to the scope: `scripts/bench_cells/*.toml` are run recipes, not
+# documents, but their `#` comments cite measured commits too. A bare 7-40 hex token in a TOML
+# comment is a locator (GPU UUIDs and ellipsis-truncated `sha256`/`binary` digests excepted); a
+# fixture comment has no history marker, so its unresolvable locators are either repointed to the
+# merged tree-twin (the two stale pre-registration labels #1155 repaired) or pinned here.
 #
 # Population when this landed (2026-10-31, `master` `24626ad`, measured in a fresh clone): 129
 # unresolvable occurrences in 58 distinct hashes — 28 occurrences behind the four block markers in
@@ -38,6 +45,11 @@
 # resolves 14 citations in 10 hashes below that a fresh clone cannot. Those are the amended-away
 # twins the CUDA records already describe as unresolvable, and the checker now reads them the
 # same way everywhere.
+#
+# #1155 extended the gate to bench-fixture comments; that scope found four unexcused tokens in
+# three fixtures: two pre-registration labels were repointed to their merged twins (1110-gb10
+# 1795926 -> 77819d4, 851-gb10 cbb219f -> 02642f4), and the one pre-rewrite artifact label below
+# (45cf462, the nuc11 #1068 binary directory named by the two #1074 fixtures) is pinned here.
 
 [[exempt]]
 
@@ -308,3 +320,12 @@ hash = "184f65360"
 kind = "foreign"
 source = "llama.cpp"
 reason = "the llama.cpp build (b11829) whose converter and loader #724 read the llama3 rope table out of, and the reference the two 2026-11-05 long-context measurements were produced against (ADR-0074, the 8192-token fixture's provenance)"
+
+# #1155: the bench fixtures are read by the same gate; this is the one pre-merge label they keep.
+
+[[exempt]]
+
+hash = "45cf462"
+kind = "pre-rewrite"
+source = "minfer (pre-rewrite #1068 label)"
+reason = "the nuc11 #1068 binary artifact label `minfer-1068-45cf462` cited in the two #1074 bench fixtures; 45cf462 is the pre-merge #1068 branch commit whose tree is the merged f4bfc5d (rebase), kept because the archived artifact directory carries this name and the command records the artifact that ran"
