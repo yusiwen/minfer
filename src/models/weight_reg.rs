@@ -115,10 +115,6 @@ pub(crate) fn q5k_dsc_plane_admitted(
 ///   embedding-only `token_embd.weight` when a separate `output.weight` exists
 ///   (`q5k_matmul_consumer`). Every Q8_0 optional plane is MatMul-only, so this
 ///   gates them (#1116).
-/// * `q4k_dpl_consumer` — whether an `nt == 1` decode matmul reads this weight;
-///   `false` for a Q4_K tensor whose decode matmul is served by a fused concat
-///   (`q4k_dpl_shadowed_names`, #1151). The prefill planes (`q4k_dsc`) still
-///   register — prefill never reads the concat.
 ///
 /// The quantized set mirrors the loader `matches!` it replaces; F16 and F32 are separate
 /// arms because neither is a block-quant payload and neither may reach the dsc plane.
@@ -130,7 +126,6 @@ pub(crate) fn cuda_weight_reg(
     id: usize,
     dsc_gates_on: bool,
     matmul_consumer: bool,
-    q4k_dpl_consumer: bool,
 ) -> CudaWeightReg {
     let quantized = matches!(
         ttype,
@@ -354,7 +349,6 @@ pub(crate) fn register_cuda_weight(
         id,
         dsc_gates_on,
         matmul_consumer,
-        q4k_dpl_consumer,
     ) {
         CudaWeightReg::None => {}
         CudaWeightReg::Q6kPadded => {
