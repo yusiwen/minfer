@@ -17,6 +17,7 @@ mod attention;
 mod attn_window;
 mod capture;
 mod elementwise;
+mod fused_qkv;
 mod kq_tail;
 mod kquant_skip;
 mod kv;

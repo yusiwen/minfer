@@ -1643,6 +1643,14 @@ impl CudaBackend {
         // MatMul node, so its f32/f16 KV path preserves the same plane. The
         // packed q8_0 KV concat arm keeps the pre-#1135 clear (its launch stream
         // is otherwise unchanged), and Metal has its own backend.
+        // #1190: `Op::FusedQKV` — Qwen2's homogeneous concat decode spine — joins
+        // the set for the same reason the `FusedQkvNorm` arms did: its internal
+        // concat matmul is the unfused chain's single QKV MatMul node and must
+        // hit the plane the preceding pre-norm recorded at `in_bufs[0]`. Its
+        // epilogue (`attn_bias_rope_store` / `attn_bias_rope_store_q8_0`) reads
+        // the q|k|v concat output and the positions/cells inputs, never the
+        // activation plane, so the preserve holds for f32/f16 and packed q8_0 KV
+        // alike; the next Attn/KvcacheLoad node still clears the cache.
         let qkv_norm_keeps_mmq_cache = match (&node.op, &node.meta) {
             (Op::FusedQkvNorm { .. }, NodeMeta::FusedQkvNorm(m)) => match &m.weights {
                 FusedQkvNormWeights::Mixed { .. } => true,
@@ -1658,9 +1666,11 @@ impl CudaBackend {
         // consumer misses and quantizes from its own address. This is what lets
         // the in-place residual-add rewrite place its window view in the
         // producer -> matmul window without paying a standalone quantize.
+        let fused_qkv_keeps_mmq_cache = matches!(&node.op, Op::FusedQKV { .. });
         let view_preserves_mmq_cache = matches!(&node.op, Op::View { .. });
         if !matches!(&node.op, Op::MatMul { .. } | Op::FusedFFN)
             && !qkv_norm_keeps_mmq_cache
+            && !fused_qkv_keeps_mmq_cache
             && !view_preserves_mmq_cache
         {
             self.state.clear_mmq_cache();
