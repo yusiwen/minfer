@@ -27,7 +27,8 @@
 > site (201), no new `MINFER_*` knob, no ADR. The four README decode rows the window covers are
 > refreshed; the four refreshed rows' same-window llama medians are lower than their prior
 > windows' (the ratio is same-window as always — §6).
-> **Commit**: code + tests + fixture `3bf6ad9e`; docs commit follows. **ADR**: none — a kernel body
+> **Commit**: PR [#1183](https://github.com/yusiwen/minfer/pull/1183) merged as `ac15f87a` (rebase):
+> code + tests + fixture `9bb38d5f`, docs `ac15f87a`. **ADR**: none — a kernel body
 > and its launch geometry; no format, op, contract or default change (the fused producer and its
 > `MINFER_NO_DECODE_A_FUSE` opt-out already existed from D3-5 1a). **Date**: 2026-12-29.
 > **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) for the microbench, A/B, nsys and suites;
@@ -112,7 +113,7 @@ loop has low parallelism at small `nb` and loses to the wider 8-lane mapping at 
 
 Protocol: GB10 (CUDA 13.0), f16 KV, `n_ctx = 4096`, `tg128` from an empty KV context, 3 reps × 5
 strict alternating rounds, medians; baseline = master `1aabcfd6` (binary `c50c4477…`), candidate =
-this branch (`3bf6ad9e`, binary `8f3221f6…`), llama.cpp `ca3d5a3e1` (binary `ba18aeb9…`). One
+this branch (merged `9bb38d5f`, binary `8f3221f6…`), llama.cpp `ca3d5a3e1` (binary `ba18aeb9…`). One
 exploratory window (`~/.cache/minfer/1182/bench-gb10/`) ran first while the host still held ~97 GB
 of page cache: the 0.6B and 0.5B cells had zero plane skips and gave 1.0150× / 1.0133×, but the
 7B/8B/14B controls loaded under the default optional-plane cap and skipped 251–595 planes per arm
