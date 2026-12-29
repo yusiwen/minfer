@@ -278,12 +278,7 @@ fn q80_planes_require_a_matmul_consumer() {
 #[test]
 fn q4k_dpl_skips_tensors_shadowed_by_a_fused_concat() {
     use crate::gguf::GgmlType;
-    fn ti(
-        name: &str,
-        ty: GgmlType,
-        ne0: i64,
-        ne1: i64,
-    ) -> crate::gguf::GgufTensorInfo {
+    fn ti(name: &str, ty: GgmlType, ne0: i64, ne1: i64) -> crate::gguf::GgufTensorInfo {
         crate::gguf::GgufTensorInfo {
             name: name.to_string(),
             ne: [ne0, ne1, 1, 1],

@@ -822,9 +822,7 @@ impl CudaState {
         // plane of the same byte size but a different od/id layout.
         let dpl_name = format!("{name}__q4dpl{od}x{id}");
         self.register_weight(&dpl_name, &dpl);
-        if let (Some(wp), Some(dp)) =
-            (self.get_weight_ptr(name), self.get_weight_ptr(&dpl_name))
-        {
+        if let (Some(wp), Some(dp)) = (self.get_weight_ptr(name), self.get_weight_ptr(&dpl_name)) {
             if !wp.is_null() && !dp.is_null() {
                 self.q4k_dpl
                     .lock()
