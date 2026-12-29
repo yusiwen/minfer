@@ -21,7 +21,8 @@
 #   construction; kernel-level memcmp is in the microbenchmark);
 #   kernel-level GB/s reported in true-decimal and record-215 accounting;
 #   no regression on the r8 groups or 7B/14B/0.5B; A2000 keeps the raw path
-#   (plane budget gate) with its Q4_K floor 2048.
+#   (the plane is built only on the measured GB10 tier,
+#   `device_tier::q4k_dpl_available`) with its Q4_K floor 2048.
 #
 # Launch math (per decode token, Qwen3-0.6B Q4_K_M):
 #   baseline : 56 `q4_k_q8_mmvq_v2` (k 14, o 28, down 14) + 56

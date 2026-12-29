@@ -608,7 +608,7 @@ single-sourced in `CudaState::mmq_gate_on`.
 | `MINFER_MMQ_Q6K_EXP` | on | q6_K W_exp and W_dsc planes not built (−1.52 GB + −0.36 GB on 7B, ~−5% prefill) → EXP=false r41 path; also drops `q6k_dsc` | r54, r56 |
 | `MINFER_MMQ_Q4K_DSC` | on | q4_K W_dsc plane not built (−1.46 GB on 7B Q4_K_M) → in-kernel decode; q6_K W_dsc is independent and rides `MINFER_MMQ_Q6K_EXP`/`Q6K_NB` | r59 |
 | `MINFER_Q6K_DPL` | on | dense split-plane q6_K decode planes not built (−2.0 GB 14B / −0.9 GB 7B) → padded-224B MMVQ path (bitwise) | D4-4 |
-| `MINFER_Q4K_DPL` | on | dense split-plane q4_K decode planes not built → raw v1/v2/r8 MMVQ path (bitwise) | #1151 (D3b, record 228) |
+| `MINFER_Q4K_DPL` | on (GB10 tier only; other tiers gate it off) | dense split-plane q4_K decode planes not built → raw v1/v2/r8 MMVQ path (bitwise) | #1151 (D3b, record 228) |
 
 **Overrides / debug (opt-in "1"):** `MINFER_MMQ_RAW_KD` (default 8; any
 non-8 value disables mode-2 skip-write because the Q4_K NB consumer path

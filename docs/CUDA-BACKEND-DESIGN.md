@@ -131,7 +131,8 @@ Every graph-referenced tensor is uploaded once at model load and referenced by n
   (`register_weight_q6k_padded`, enabling 16-byte `uint4` loads); Q8_0 optionally registers a p32
   split plane (`register_weight_q80_p32`); Q6_K/Q4_K optionally build pre-expanded / pre-decoded
   planes (`register_weight_q6k_exp`, `register_weight_q6k_dsc`, `register_weight_q4k_dsc`, and the
-  D4-4 `{name}__dpl` / #1151 `{name}__q4dpl` dense split planes). Plane maps are keyed by the
+  D4-4 `{name}__dpl` / #1151 `{name}__q4dpl` dense split planes; the Q4_K one is built only on
+  the measured GB10 tier, `device_tier::q4k_dpl_available`). Plane maps are keyed by the
   weight's device pointer and looked up inside the consumer (`prefill_mmq` for the prefill planes,
   the decode MMVQ wrappers for the dpl planes). The complete set of nine optional-plane classes —
   each with its size formula, consumer, default gate and per-class record link — is tabulated in
@@ -673,8 +674,12 @@ first fused layer a standalone quantize the unfused chain does not pay.
   half-warp `q4_k_q8_mmvq_r8_dpl` for `id <= 1024` — including `k` at `od = 1024`, where the raw r8
   gate is off — and the one-row `q4_k_q8_mmvq_v2_dpl` above. `MINFER_Q4K_DPL=0` drops the plane and
   restores the raw path; a map miss (`id % 256 != 0`, budget skip, allocation failure) does the
-  same. The plane is MatMul-only (an embedding-only `token_embd.weight` gets none, #1116); A2000
-  skips it on its 12 GB budget, leaving its Q4_K floor 2048 and raw path unchanged.
+  same. The plane is MatMul-only (an embedding-only `token_embd.weight` gets none, #1116) and is
+  built only on the measured GB10 tier (`device_tier::q4k_dpl_available`: the 32-byte qs load is
+  one `LDG.E.ENL2.256` there); A2000 and other unmeasured tiers return at the tier gate before the
+  budget query, so their existing plane set, Q4_K floor 2048 and raw path are unchanged (the A2000
+  7B smoke showed the budget-order alternative: 69 partial admissions displaced 80 `q4k_dsc` and
+  42 q6_K planes into skips for an unproven gain).
 - **f16 weights (#141)**: `f16_f32_matmul_vec` when `id % 8 == 0`, else `f16_f32_matmul_scalar` — for
   every `nt`, because f16 is not an MMQ *format* (MMQ streams quantized bytes) and the f16-wmma path
   is the `MINFER_MMQ=0` fallback for the quantized types, not an f16-weight kernel. The weight bytes

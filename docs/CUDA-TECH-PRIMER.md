@@ -194,7 +194,9 @@ ffn_down, +5.5% 14B tg128. For q4_K (#1151, record 228) the dense split plane
 64-element pair's 32 qs bytes into one aligned 32-byte load
 (`LDG.E.ENL2.256` on sm_121) plus one `uint4` header load: the Qwen3-0.6B
 Q4_K_M 112-launch microbenchmark moved 1,090.9 → 988.5 µs/token (196.8 →
-217.2 GB/s content, −9.4%; `k` 1.34×), bitwise.
+217.2 GB/s content, −9.4%; `k` 1.34×), bitwise. It is built only on the
+measured GB10 tier (`device_tier::q4k_dpl_available`); A2000/Turing keep the
+raw path and their existing plane set.
 
 ### 5.3 Cache-control intrinsics (and their negative results)
 
@@ -386,7 +388,7 @@ Every lever is env-gated so the same binary runs both sides of an A/B
 | `MINFER_NO_FUSE_QKV` / `MINFER_NO_FUSE_FFN` | revert the decode fusions |
 | `MINFER_MMQ_A_FUSE` | producer-fused activation quantize |
 | `MINFER_Q6K_DPL=0` | opt out of the q6_K dpl split-plane layout |
-| `MINFER_Q4K_DPL=0` | opt out of the q4_K dpl split-plane layout |
+| `MINFER_Q4K_DPL=0` | opt out of the q4_K dpl split-plane layout (built on the measured GB10 tier only) |
 | `MINFER_Q6K_PF=0` | revert v2_pf padded-form dispatch |
 | `MINFER_PDL` | (closed NO-GO, D4-4) programmatic dependent launch |
 | `MINFER_NO_MPS=1` | Metal: force CPU (macOS paths) |

@@ -1,19 +1,21 @@
 # #1151 — RTX A2000 12 GB smoke for the Q4_K decode dense split-plane (dpl).
 #
 # Baseline = master `0b6b53c` binary; candidate = this branch. The 7B Q4_K_M
-# q4k_dpl sibling is ~3.12 GB, which does not fit the A2000's optional-plane
-# cap (free at load start minus raw weights minus free/4), so the expected
-# A2000 outcome is a **budget skip**: `optional_planes` reports the `q4k_dpl`
-# family under `skipped_families`, the plane is never built, and the candidate
-# must keep the raw Q4_K decode path with its Q4_K floor 2048 and the same
-# greedy output as the baseline. Plane skips are the expected result here, not
-# a failure: the fixture records them in `rounds.jsonl`/`summary.json` and does
-# NOT set `require_zero_plane_skips`.
+# q4k_dpl sibling is ~3.12 GB and the A2000's optional-plane cap is ~4.19 GB,
+# already all but filled by the prefill/q6_K planes (baseline: 249 admitted,
+# 7 skipped). The plane is therefore **tier-gated off** on A2000
+# (`device_tier::q4k_dpl_available`: measured GB10 row only), before the budget
+# query: the candidate must show the SAME optional-plane report as the
+# baseline (`q4k_dpl` absent from both admitted and skipped families), keep the
+# raw Q4_K decode path with its Q4_K floor 2048, and produce the same greedy
+# output. (A budget-order admission was measured first and rejected: 69
+# partial `q4k_dpl` admissions displaced 80 `q4k_dsc` and 42 q6_K planes into
+# skips for an unproven gain — record 228.)
 #
 # Pre-registered smoke bar (issue #1151): 7B Q4_K_M tg128 candidate/baseline
-# >= 0.99 (no regression from the skipped plane), greedy identity 134 tokens x
-# 20 tokens identical baseline vs candidate, and the load's optional-plane
-# report names `q4k_dpl` among the skipped families.
+# >= 0.99 (no regression; the plane is absent), greedy identity 134 tokens x
+# 20 tokens identical baseline vs candidate, and the candidate's optional-plane
+# report equals the baseline's with no `q4k_dpl` family.
 #
 # Run from the repository root on nuc11 (A2000, CUDA 12.8):
 #   python3 scripts/bench_matrix.py run --config scripts/bench_cells/1151-a2000.toml \
