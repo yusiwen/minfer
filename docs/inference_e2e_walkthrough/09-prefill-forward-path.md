@@ -14,7 +14,7 @@
 > `forward_batch` (:493), `src/graph/params.rs` (`GraphParams` :88),
 > `src/trace.rs::begin_phase` (:71); the CLI's half is the call and the
 > presentation, `crates/minfer-cli/src/main.rs` (call at :1673). Lines verified
-> at `21daf993186a8dc2106e41d1a1e158d04019d58a` (2026-12-30).
+> at `71e3986f2034aa54d1c7cb6d897d3a0204b0073f` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
