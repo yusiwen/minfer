@@ -9,7 +9,7 @@
 > `cpu_backend.rs` / `metal_backend.rs` / `cuda_backend.rs` (`supports_op`, `supports_fused`) ·
 > `src/graph/fusion.rs::run` (line 30) · call site `src/models/qwen2/graph.rs::forward_cached`
 > (line 469, mirrored in `qwen3/graph.rs`) · `src/graph/params.rs` (`CParams`).
-> Lines verified at `f2cea1e3de5fb8124b62c4a1d11c6725dd9b8994` (2026-12-29).
+> Lines verified at `23ab0222b68de28a971129a6ee16dd8dc58d521e` (2026-12-29).
 
 ## 1. Background — where this stage sits
 

@@ -20,9 +20,10 @@
 > rejected it, so A2000/Turing return at the tier gate and keep their plane set, Q4_K floor 2048
 > and raw path (final smoke: identical 249 admitted / 7 skipped, **0.9983×** baseline, identity
 > identical).
-> **Commit**: fixture `04de742` (pre-registered GB10 A/B), code `c757796` + `66f7191` (shadowed
-> plane skip) + `3d84398` (rustfmt) + `f2cea1e` (GB10 tier gate), A2000 fixture `a0d946e` +
-> `c8fc975` (7B identity prompt count); docs commit follows. **ADR**:
+> **Commit**: merge `cfeca4a8` (PR [`#1173`](https://github.com/yusiwen/minfer/pull/1173)):
+> fixture `6633f24c` (pre-registered GB10 A/B), code `80cb5f97` + `0d7be88b` (shadowed plane skip) +
+> `ed04cf03` (rustfmt) + `23ab0222` (GB10 tier gate), A2000 fixture `a062e56f` + `d43951e7` (7B
+> identity prompt count), docs `1c806138` + `cfeca4a8`. **ADR**:
 > [0086](../adr/0086-the-q4k-decode-dense-split-plane-is-built-on-the-measured-gb10-tier-only.md)
 > (the plane is built on the measured GB10 tier only; shadowed tensors build none). **Date**: 2026-12-29. **Box**:
 > `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver 580.196.11) and `nuc11btmi7` (x86_64, RTX
@@ -105,7 +106,7 @@ raw r8 gate is off), `id > 1024` → v2-dpl.
 **Decision rule** (posted on the issue before the candidate binary): if the formal e2e primary bar
 (≥ 1.02) is missed, the plane does not land and a negative record is written; both kernel GB/s
 accountings are reported; the `od=1024` residual stays tracked. The pre-registered fixture
-`scripts/bench_cells/1151-gb10.toml` (`04de742`) and the bars/microbench comment were posted on
+`scripts/bench_cells/1151-gb10.toml` (`6633f24c`) and the bars/microbench comment were posted on
 [#1151](https://github.com/yusiwen/minfer/issues/1151) ([microbench](https://github.com/yusiwen/minfer/issues/1151#issuecomment-8173670411),
 [pre-registration](https://github.com/yusiwen/minfer/issues/1151#issuecomment-8173694262)) before the
 candidate binary existed.
@@ -145,7 +146,7 @@ candidate binary existed.
 - **Config**: `MINFER_Q4K_DPL` (on unless `0`; GB10 tier only in practice), `scripts/env-vars.toml`
   home `docs/CUDA-BACKEND-DESIGN.md`; docs updated: nine MMQ gate flags / nine optional-plane
   classes, MEMORY-POLICY table row, CUDA_OPTIMIZATION env table, CUDA-TECH-PRIMER, GLOSSARY.
-- **Tests** (4 new CUDA-gated + 1 platform-neutral + 1 modified):
+- **Tests** (3 new CUDA-gated + 1 platform-neutral; the extended `device_tier` and `config` tests too):
   `cuda::d38_probe_tests::cuda_q4k_dpl_bitwise` (six Qwen3-0.6B shapes, dense vs raw, with the tier
   gate asserted on non-GB10 and the test-only builder keeping the kernels bitwise-checked there);
   `cuda::plane_report_tests::the_q4k_dpl_plane_skips_and_admits_like_every_optional_plane` (budget
@@ -157,14 +158,14 @@ candidate binary existed.
 
 ## 4. Formal GB10 A/B and nsys
 
-Fixture: `scripts/bench_cells/1151-gb10.toml` (`04de742`; identity prompt-count fix `c8fc975`),
+Fixture: `scripts/bench_cells/1151-gb10.toml` (`6633f24c`; identity prompt-count fix `d43951e7`),
 7 cells + 2 identity cases + 2 nsys cases, 3 reps × 5 strict alternating rounds, f16 KV,
 `n_ctx=4096`, default env, page cache evicted before the window. Output
 `~/.cache/minfer/1151/bench`. Baseline = master `0b6b53c` binary (`763fd66a…`); candidate =
-`f2cea1e` binary (`6f91e25a…`); llama.cpp `ca3d5a3e1` (`ba18aeb9…`, seen in every run JSON).
+`23ab0222` binary (`6f91e25a…`); llama.cpp `ca3d5a3e1` (`ba18aeb9…`, seen in every run JSON).
 `--strict-bars`: **7/7 bars pass**; command/provenance/identity/nsys failures 0;
 `plane_skip_rounds` 0 (`strict_planes` true, `grep -c "optional weight plane .* skipped" logs/*.log`
-= 0 across all 105 cell logs).
+= 0 across all 90 cell logs).
 
 | cell | baseline | candidate | llama | candidate/baseline | candidate/llama | bar |
 |---|---:|---:|---:|---:|---:|---|
@@ -225,7 +226,7 @@ gate/up tensors the fused concats replace are not built (without the skip, 14B w
 ## 6. A2000 — the tier gate, and why the budget-order attempt was rejected
 
 The D3b brief expected A2000 to "budget-skip" the plane and keep its raw path and Q4_K floor 2048.
-The first A2000 7B Q4_K_M smoke (`a0d946e`, before the tier gate) measured what the shared
+The first A2000 7B Q4_K_M smoke (`a062e56f`, before the tier gate) measured what the shared
 optional-plane cap actually does: the plane is admitted tensor-by-tensor in registration order, so
 on A2000 (cap 4.19 GB, already filled by the prefill/q6_K planes) the candidate admitted **69**
 `q4k_dpl` planes and skipped **71**, displacing **80 `q4k_dsc` + 42 q6_K planes** into skips
@@ -245,7 +246,7 @@ tiers; `cuda_q4k_dpl_bitwise` asserts the tier gate there and `plane_report_test
 tally event is recorded. A future measurement on another tier extends the predicate, exactly as
 #1107 extended the GB10 floor.
 
-**Final A2000 smoke** (`scripts/bench_cells/1151-a2000.toml`, `a0d946e` + `c8fc975`, 7B Q4_K_M
+**Final A2000 smoke** (`scripts/bench_cells/1151-a2000.toml`, `a062e56f` + `d43951e7`, 7B Q4_K_M
 tg128, 3 alternating rounds, f16 KV, CUDA 12.8.93): baseline **41.95** tok/s (42.16, 41.95, 41.81),
 candidate **41.88** (41.88, 41.93, 41.52), **0.9983×** (bar ≥ 0.99 PASS, not separated); both arms
 report the identical optional-plane set (**249 admitted / 7 skipped**: q4k_dsc 167, q6k_dpl 27,
@@ -260,7 +261,7 @@ engine lib (**946 / 0 / 65** all targets).
 - **Fixture/selftest**: `python3 scripts/bench_matrix.py --selftest` — **92 PASS / 0 FAIL**; the
   GB10 config parses as 7 cells / 2 identity / 2 nsys with `require_zero_plane_skips = true`; the
   A2000 smoke as 1 cell / 1 identity with plane skips allowed (recorded).
-- **Window**: exit 0 after the identity prompt-count fix (`c8fc975`; the first pass flagged
+- **Window**: exit 0 after the identity prompt-count fix (`d43951e7`; the first pass flagged
   155 != 134 on the 7B identity arms while the outputs were already identical — the fixture error,
   not an engine one); `checks` all zero (`command_failures` 0, `provenance_failures` 0,
   `identity_failures` 0, `nsys_expected_failures` 0, `bar_misses` 0, `plane_skip_rounds` 0,
@@ -287,7 +288,7 @@ engine lib (**946 / 0 / 65** all targets).
 
 ## 8. README refresh, tolerance note and ledger
 
-README Performance's four Q4_K_M rows are refreshed from this window (candidate `f2cea1e` / binary
+README Performance's four Q4_K_M rows are refreshed from this window (candidate `23ab0222` / binary
 `6f91e25a…`; same-window llama `ca3d5a3e1` / `ba18aeb9…`; base `0b6b53c` / `763fd66a…`), with the
 prefill columns unchanged from their earlier windows (record 216 for 0.5B/7B/14B; record 218 for
 Qwen3-0.6B):
@@ -311,7 +312,7 @@ and footer lines fit). The campaign ledger gains the D3b row and the README-deco
 
 - **Scope**: one new optional plane (`q4k_dpl`, GB10 tier), two dense kernels + launchers, a
   dispatch table, a config flag, the concat registration helper + shadowed-plane skip, the device-
-  tier predicate, ADR-0086, 5 tests + 1 modified, one launch-site fixture regen (201), two benchmark fixtures
+  tier predicate, ADR-0086, 4 new tests (3 CUDA-gated + 1 platform-neutral) + 2 extended (device_tier, config), one launch-site fixture regen (201), two benchmark fixtures
   (GB10 formal + A2000 smoke), docs (nine families/flags, MEMORY-POLICY row, env table, primer,
   glossary, README + SVG, campaign ledger, SUMMARY/index), record 228. No default kernel change on
   any non-GB10 tier and no change to prefill, attention, KV or Metal/CPU paths.
