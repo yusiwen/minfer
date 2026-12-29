@@ -18,11 +18,12 @@
 > `minfer-1068-45cf462` in the #1074 commands, whose branch commit is the merged `f4bfc5d`
 > (`pre-rewrite`, tree-identical) — kept as an artifact name and pinned in the ledger. The gate now
 > reads **88 fixture citations in 35 of the 44 fixtures** (29 distinct tokens); with the docs it
-> reports **1,571 hash tokens seen (1,483 markdown + 88 fixture), 1,252 resolve, 319 unresolvable
+> reports **1,573 hash tokens seen (1,485 markdown + 88 fixture), 1,253 resolve, 320 unresolvable
 > (all excused), 0 unexcused, 0 stale ledger entries, 0 stale markers**; the selftest gained
 > **nine** fixture cases and passes.
-> **Commit**: `scripts/check_doc_hashes.py`, the two fixture comments, `scripts/doc-hashes.toml`,
-> `docs/GATE-CONTRACT.md`, record 230, SUMMARY/index (branch `fix/1155-fixture-comment-hashes`).
+> **Commit**: PR [#1177](https://github.com/yusiwen/minfer/pull/1177) merged as `fdafd1c7` (rebase):
+> `scripts/check_doc_hashes.py`, the two fixture comments, `scripts/doc-hashes.toml`,
+> `docs/GATE-CONTRACT.md`, record 230, SUMMARY/index.
 > **ADR**: none — a checker's scope and its token classification; no runtime, file-format, op,
 > default or gate-contract change beyond the citation rule's own wording (as in #1165).
 > **Date**: 2026-12-29. **Box**: `dgxspark` (aarch64, GB10 sm_121; CPU-only check, no device used).
@@ -125,12 +126,12 @@ After the repairs, the ledger entry and record 230 itself:
 ```
 markdown scope: 412 scanned + 4 excluded = 416 file(s), which is exactly git's 416 tracked `*.md`
 fixture scope: 44 bench fixture(s) under scripts/bench_cells — their `#` comments are scanned for bare commit hashes
-check_doc_hashes: 1571 hash token(s) seen, 1252 resolve, 319 unresolvable, 0 unexcused, 0 stale ledger entry/entries, 0 stale marker(s)
+check_doc_hashes: 1573 hash token(s) seen, 1253 resolve, 320 unresolvable, 0 unexcused, 0 stale ledger entry/entries, 0 stale marker(s)
 ```
 
 Against `master`'s markdown scope (1,422 tokens, 1,184 resolve, 238 unresolvable) the fixture scope
 adds 88 citations: 47 resolve (reachable commits) and 41 unresolvable (39 occurrences of the foreign
-`ca3d5a3e1`, already ledgered, and 2 of the pinned `45cf462`). The docs' own tokens rose to 1,483
+`ca3d5a3e1`, already ledgered, and 2 of the pinned `45cf462`). The docs' own tokens rose to 1,485
 with record 230, the GATE-CONTRACT paragraph and the SUMMARY/index rows. The foreign llama.cpp build is exempt through the **existing** ledger entry,
 which is why the two scopes share one file; the `45cf462` entry is cited only by fixtures and
 counts as live, so the "an entry nothing cites is stale" ratchet stays quiet.
@@ -159,7 +160,7 @@ counts as live, so the "an entry nothing cites is stale" ratchet stays quiet.
 
 ## 5. Verification
 
-- **`python3 scripts/check_doc_hashes.py`** — clean: `1,571 tokens, 1,252 resolve, 319
+- **`python3 scripts/check_doc_hashes.py`** — clean: `1,573 tokens, 1,253 resolve, 320
   unresolvable, 0 unexcused, 0 stale ledger entry/entries, 0 stale marker(s)`; scope lines as above
   (416 tracked markdown, 44 fixtures; 35 fixtures carry at least one hash citation).
 - **`python3 scripts/check_doc_hashes.py --selftest`** — every case passes (30 case sites before,
