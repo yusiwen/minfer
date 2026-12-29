@@ -508,7 +508,7 @@ not:
 | Replay requires stable buffer addresses across steps | `GraphCache` keeps the allocator (and pool pointers) alive across decode steps | Borrowed |
 | int8 tensor-core quantized GEMM (MMQ) | The r-series MMQ line: pad40 transposed A planes, fused quantize producers, raw-byte NB-BT kernels | Borrowed in spirit, own kernels |
 | Flash-attention tiling | decode split-KV attention, batched verify attention, FA-style tiled prefill attention | Borrowed in spirit, own kernels |
-| Fusion pass patterns (`ggml_cuda_try_fuse`) | minfer's `FusionPass` + build-time fused nodes; CUDA implements `SwiGLU`, `FusedQKV`, `QkvBiasRopeStore`, `FusedFFN` | Diverged (graph-level fusion) |
+| Fusion pass patterns (`ggml_cuda_try_fuse`) | minfer's `FusionPass` + build-time fused nodes; CUDA implements `SwiGLU`, `AddRmsNorm` (#1189), `FusedQKV`, `QkvBiasRopeStore`, `FusedFFN` | Diverged (graph-level fusion) |
 | Multi-GPU split, NCCL, VMM pool, cuBLAS paths, `graph_optimize` reordering | — | Deliberately skipped |
 | Abort-on-capture-failure | logs, disables graphs for the session, continues with direct launches | Diverged (chosen) |
 
@@ -555,7 +555,7 @@ Pool rules worth restating because they carry correctness weight:
 |---|---|
 | `name()` | `"cuda"` |
 | `supports_op(op, dtype)` | §4.3 table |
-| `supports_fused(fused)` | `matches!(fused, FusedOp::SwiGLU)` — the only variant in the enum |
+| `supports_fused(fused)` | `matches!(fused, FusedOp::SwiGLU | FusedOp::AddRmsNorm)` — #1189's CUDA-only decode residual-add rule is the second variant (`COMPUTE-GRAPH-DESIGN.md` §5.2) |
 | `alloc_buffer` / `free_buffer` / `alloc_fresh` | §4.1 rules |
 | `execute_node(node, in_bufs, out_buf, kv_pair)` | wraps `execute_node_inner`; on `Err` with an open capture window it calls `abort_capture` first (§4.8) |
 | `read_host(id)` | **`None`** — a staged D2H cannot return a borrowed `&[f32]` from `&self`; the allocator's `copy_to_cpu` arm calls `copy_to_host` instead |
@@ -594,10 +594,11 @@ Two layers of checks are deliberately *not* in `supports_op`:
 
 `execute_node_inner` opens with one stream-lock acquisition and a cache rule:
 
-> The MMQ A-quantize memo is valid only across **consecutive** `MatMul`/`FusedFFN` nodes and the
-> `FusedQkvNorm` arms whose internal matmul is the unfused chain's `MatMul`; every other node kind
-> clears it (`clear_mmq_cache`). `FusedFFN` is in the preserve set because its input is the
-> FFN-norm output whose pre-quantized plane the fused producer just recorded.
+> The MMQ A-quantize memo is valid only across **consecutive** `MatMul`/`FusedFFN` nodes, the
+> `FusedQkvNorm` arms whose internal matmul is the unfused chain's `MatMul`, and no-op `Op::View`
+> nodes; every other node kind clears it (`clear_mmq_cache`). `FusedFFN` is in the preserve set
+> because its input is the FFN-norm output whose pre-quantized plane the fused producer just
+> recorded.
 
 Since [#1109](https://github.com/yusiwen/minfer/issues/1109) the **mixed-quant** `FusedQkvNorm`
 node joins the preserve set too: its three internal matmuls are the unfused chain's three `MatMul`
@@ -607,6 +608,14 @@ f32/f16 KV: its single internal matmul is the unfused chain's one `MatMul`, and 
 preserved it skips the standalone quantize the pre-#1135 concat arm paid. The packed q8_0 KV
 concat arm keeps its clear-then-quantize behaviour (and its two-`rms_norm` +
 `attn_rope_store_q8_0` chain); Metal implements its own concat arm.
+Since [#1189](https://github.com/yusiwen/minfer/issues/1189) `Op::View` is in the preserve set:
+a view is a no-op alias (D1), so it writes nothing and a recorded plane stays valid across it. The
+memo is keyed by the source pointer, so a zero-offset view keeps that pointer and its `y` consumers
+hit the plane a fused decode producer recorded, while a non-zero offset (the residual window of
+the two-input `Op::RmsNorm`) changes the pointer and a consumer of the window misses and quantizes
+from its own address. That is what lets the decode residual-add fusion rewrite `Add -> RmsNorm` in
+place (`graph/add_rms.rs`: the add slot becomes the two-input norm with output `[2*d, 1, 1, 1]`,
+the norm slot the residual window or a zero-offset `y` view) without paying a standalone quantize.
 The Qwen3 builder declares the shared `cells` input before every fused layer's pre-norm that
 keeps the plane (the mixed arm and the f32/f16 concat arm; not Metal or packed q8_0):
 `cells` is I32, hence CPU-assigned, and a lazily created `Input` node between the pre-norm and the

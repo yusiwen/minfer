@@ -107,7 +107,7 @@ layer:
 | `metal_backend.rs` | Metal execution (per-op MPS kernels; `cfg(target_os = "macos")`) |
 | `cuda_backend.rs` | CUDA execution (feature-gated): int8 MMQ prefill + MMVQ decode (default-on), split-KV attention, CUDA Graph capture/replay |
 | `scheduler.rs` | assign → split → execute (+ cross-backend copies at split boundaries) |
-| `fusion.rs` | Pattern-matching fusion (SwiGLU), gated by backend `supports_fused` |
+| `fusion.rs` | Pattern-matching fusion (`SwiGLU`; since #1189 the CUDA-only decode `Add → RmsNorm` rewrite), gated by backend `supports_fused` |
 | `cache.rs` | `GraphCache` — params-only deterministic graph reuse |
 | `params.rs` | `GraphParams`/`CParams`/`GraphType` — the reuse identity |
 | `dot.rs` | Graphviz DOT export (`--dump-graph`) |
@@ -173,7 +173,8 @@ assign_backends → fuse → alloc_graph → execute
 1. **assign_backends** — capability-driven: each node gets the highest-priority
    backend whose `supports_op` returns true (priority Metal → CUDA → CPU).
    Weight registration decides GPU feasibility.
-2. **fuse** — pattern matching (`Mul(Silu(X),Y) → SwiGLU`) gated per backend by
+2. **fuse** — pattern matching (`Mul(Silu(X),Y) → SwiGLU`, plus since #1189 the CUDA-only
+   decode `Add → RmsNorm` in-place rewrite) gated per backend by
    `supports_fused` (no double-fusion with hand-written kernels). The plan's
    second rule (`RoPE(Add(X,B)) → FusedBiasRope`) was **removed**: no backend
    ever claimed the capability, and the bias+rope work ships as the builder's
@@ -474,7 +475,7 @@ fused SwiGLU kernel, and the last layer computed only the tail `n_out` rows
 optimization **was subsequently carried into the graph path** as the G3 work:
 the builder inserts `GetRows(wo, tail_ids)` (and the same for the residual)
 before the last layer's FFN, so the last FFN, the final norm and `lm_head` all
-run on `n_out` rows only (`models/qwen2/graph.rs:76`, `:257-260`;
+run on `n_out` rows only (`models/qwen2/graph.rs:77`, `:287-290`;
 `GraphParams.n_out` is part of the reuse identity).
 
 ## A.3 Old backend layering & fallback
