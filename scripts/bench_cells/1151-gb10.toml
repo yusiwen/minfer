@@ -333,7 +333,8 @@ name = "gb10-7b-q4km-134x20"
 model = "qwen2.5-7b-q4_k_m"
 prompt = "tests/fixtures/bench/identity-134.txt"
 prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
-expected_prompt_tokens = 134
+# Qwen2.5's ChatML template adds its default system prompt: 134 -> 155 tokens.
+expected_prompt_tokens = 155
 tokens = 20
 n_ctx = 4096
 seed = 42
