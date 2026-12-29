@@ -428,3 +428,164 @@ fn cuda_rms_norm_quant_pad40_fused_bitwise_across_hidden_dims() {
         assert_eq!(err, 0, "cudaFree failed");
     }
 }
+
+/// #1185: the decode attention-output pad40 fusion — `gqa_attn_split_combine`
+/// writing the pad40 plane from its register values beside the f32 `o` row —
+/// must be bit-identical to the unfused chain (`gqa_attn_split` + the
+/// following o_proj MatMul's standalone `quantize_q8_0_pad40`) across the
+/// supported head/shape space and all three KV layouts, through the MmqCache
+/// hit path. Compares `o` bits, pad40 q8 bytes and the q8_0 MMVQ output bits.
+#[test]
+fn cuda_decode_attn_output_pad40_fused_bitwise() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    let nkv = 5usize;
+    let od = 32usize;
+    let shapes = [
+        (16usize, 128usize, KV_LAYOUT_F16),
+        (14, 64, KV_LAYOUT_F16),
+        (28, 128, KV_LAYOUT_F16),
+        (32, 128, KV_LAYOUT_F16),
+        (40, 128, KV_LAYOUT_F16),
+        (16, 128, KV_LAYOUT_F32),
+        (16, 128, KV_LAYOUT_Q8_0),
+    ];
+    for (si, &(nh, hd, layout)) in shapes.iter().enumerate() {
+        let nk = 2usize.min(nh);
+        let nkt = nk * hd;
+        let dim = nh * hd;
+        let nb = dim / 32;
+        let scale = (hd as f32).sqrt().recip();
+        // synthetic q8_0 o_proj weight (od x dim): f16 scale + 32 signed bytes
+        let mut w = Vec::with_capacity(od * nb * 34);
+        for r in 0..od {
+            for b in 0..nb {
+                let sc = 0.01f32 + 0.001 * ((r + b) % 7) as f32;
+                w.extend_from_slice(&half::f16::from_f32(sc).to_le_bytes());
+                for j in 0..32usize {
+                    let q = ((r * 37 + b * 11 + j * 5) % 251) as i32 - 125;
+                    w.push(q as i8 as u8);
+                }
+            }
+        }
+        let wname = format!("attn_q8_parity_w_{si}");
+        st.register_weight(&wname, &w);
+        let wptr = st.get_weight_ptr(&wname).expect("weight registered");
+
+        let row_bytes = match layout {
+            KV_LAYOUT_F16 => nkt * 2,
+            KV_LAYOUT_F32 => nkt * 4,
+            KV_LAYOUT_Q8_0 => nkt / 32 * 34,
+            _ => unreachable!(),
+        };
+        let dq = dev_alloc(dim * 4);
+        h2d_f32(dq, &gen_acts(dim, 0x1185 ^ (si as u64)));
+        let dk = dev_alloc(row_bytes * nkv);
+        let dv = dev_alloc(row_bytes * nkv);
+        let copy_h2d = |dst: *mut std::ffi::c_void, bytes: &[u8]| {
+            let err = unsafe {
+                cudaMemcpy(
+                    dst,
+                    bytes.as_ptr() as *const std::ffi::c_void,
+                    bytes.len(),
+                    CUDA_MEMCPY_HOST_TO_DEVICE,
+                )
+            };
+            assert_eq!(err, 0, "cudaMemcpy H2D failed");
+        };
+        match layout {
+            KV_LAYOUT_F16 => {
+                let mk = |seed: f32, n: usize| -> Vec<u8> {
+                    let mut out = Vec::with_capacity(n * 2);
+                    for i in 0..n {
+                        let v = ((i as f32 * 0.37 + seed).sin()) * 1.5;
+                        out.extend_from_slice(&half::f16::from_f32(v).to_le_bytes());
+                    }
+                    out
+                };
+                copy_h2d(dk, &mk(0.1, nkv * nkt));
+                copy_h2d(dv, &mk(0.9, nkv * nkt));
+            }
+            KV_LAYOUT_F32 => {
+                let mk = |seed: f32, n: usize| -> Vec<u8> {
+                    let mut out = Vec::with_capacity(n * 4);
+                    for i in 0..n {
+                        let v = ((i as f32 * 0.37 + seed).sin()) * 1.5;
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                    out
+                };
+                copy_h2d(dk, &mk(0.1, nkv * nkt));
+                copy_h2d(dv, &mk(0.9, nkv * nkt));
+            }
+            KV_LAYOUT_Q8_0 => {
+                let mk = |seed: f32, n: usize| -> Vec<u8> {
+                    let mut out = Vec::with_capacity(n / 32 * 34);
+                    for b in 0..n / 32 {
+                        let d = 0.02f32 + 0.001 * ((b + 1) % 5) as f32;
+                        out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+                        for j in 0..32usize {
+                            let k = (b * 32 + j) as f32 * 0.37 + seed;
+                            let q = ((k.sin() * 90.0) as i32).clamp(-127, 127);
+                            out.push(q as i8 as u8);
+                        }
+                    }
+                    out
+                };
+                copy_h2d(dk, &mk(0.1, nkv * nkt));
+                copy_h2d(dv, &mk(0.9, nkv * nkt));
+            }
+            _ => unreachable!(),
+        }
+        let dpos = dev_alloc(4);
+        h2d_f32(dpos, &[f32::from_bits((nkv - 1) as u32)]);
+        let o_a = dev_alloc(dim * 4);
+        let o_b = dev_alloc(dim * 4);
+        let out_a = dev_alloc(od * 4);
+        let out_b = dev_alloc(od * 4);
+
+        // unfused: attention combine, then the MatMul's standalone quantize
+        st.clear_mmq_cache();
+        st.gqa_attn_split(
+            dq, dk, dv, o_a, dpos, 0, nh, nk, hd, scale, layout, row_bytes,
+        );
+        st.q8_0_decode_mmvq(wptr, o_a, out_a, od, dim, 1);
+        let err = unsafe { cudaStreamSynchronize(st.stream()) };
+        assert_eq!(err, 0, "cudaStreamSynchronize failed");
+        let q8_a = read_q8(st, nb * 40);
+
+        // fused: combine writes + records the plane; the MatMul hits it
+        st.clear_mmq_cache();
+        st.gqa_attn_split_quant(
+            dq, dk, dv, o_b, dpos, 0, nh, nk, hd, scale, layout, row_bytes,
+        );
+        st.q8_0_decode_mmvq(wptr, o_b, out_b, od, dim, 1);
+        let err = unsafe { cudaStreamSynchronize(st.stream()) };
+        assert_eq!(err, 0, "cudaStreamSynchronize failed");
+        let q8_b = read_q8(st, nb * 40);
+
+        assert_eq!(
+            q8_a, q8_b,
+            "nh={nh}, hd={hd}, layout={layout}: fused attention-output pad40 q8 bytes differ"
+        );
+        let ya = d2h_f32(o_a, dim);
+        let yb = d2h_f32(o_b, dim);
+        assert!(
+            bits_eq(&ya, &yb),
+            "nh={nh}, hd={hd}, layout={layout}: fused combine f32 output not bit-identical"
+        );
+        let oa = d2h_f32(out_a, od);
+        let ob = d2h_f32(out_b, od);
+        assert!(
+            bits_eq(&oa, &ob),
+            "nh={nh}, hd={hd}, layout={layout}: q8_0 MMVQ output diverged"
+        );
+        for ptr in [dq, dk, dv, dpos, o_a, o_b, out_a, out_b] {
+            let err = unsafe { cudaFree(ptr) };
+            assert_eq!(err, 0, "cudaFree failed");
+        }
+    }
+}
