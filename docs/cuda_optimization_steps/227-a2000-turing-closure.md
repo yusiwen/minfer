@@ -26,7 +26,7 @@
 > residual (0.8888×, kernel-level 2.98 vs 2.71 ms/token, MMVQ-bound) is documented; no separate
 > decode ticket is needed. Two pre-registered fixtures, record 227, the §9.1/tier-table update and
 > the issue decisions; **no engine change**.
-> **Commit**: fixture `26a12a8`; no engine change — minfer is master `1a30479` (binary
+> **Commit**: fixture `62a6a10`; no engine change — minfer is master `1a30479` (binary
 > `bae1366c…`); this record and the docs updates follow in the docs commit. **llama.cpp**: `ca3d5a3e1`
 > (binary `034cb5b0…`). **Date**: 2026-12-29. **Box**: `nuc11btmi7` (x86_64, 16 cores, 62 GiB; RTX
 > A2000 12 GB `sm_86` + RTX 2080 Ti 22 GB `sm_75`; driver 595.112.13, CUDA 12.8.93, Rust 1.97.1).
@@ -53,7 +53,7 @@ Both are validation/decision items: **no engine, kernel, default, gate or test c
 
 ## 2. Fixtures, pre-registration and host state
 
-Two new fixtures were committed **before** any measurement (`26a12a8`), and the bars/targets were
+Two new fixtures were committed **before** any measurement (`62a6a10`), and the bars/targets were
 posted on the issues before the windows:
 
 - `scripts/bench_cells/1069-a2000.toml` — A2000 `7B Q4_K_M/Q5_K_M/Q4_0 pp512` + `0.6B Q8_0 pp2048`
