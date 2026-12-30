@@ -114,6 +114,17 @@ pub struct CudaBackend {
     /// runs). The packed staging plane is sized from
     /// [`plane_rows`]`(region_rows, hint)`, not from the whole arena.
     plane_rows: std::collections::HashMap<usize, usize>,
+    /// #1200: the most recent `positions` bound the host announced
+    /// (`max(position) + 1` — the same value `note_plane_rows` records). Kept
+    /// beside the per-buffer `plane_rows` map because `graph_replay_step` needs
+    /// the current forward's bound *before* any node runs, and a captured graph
+    /// does not carry the positions buffer id. 0 = no positions fill yet.
+    positions_rows: usize,
+    /// #1200: the nkv regime constraint accumulated during an open capture
+    /// window over the graph's `nt == 1` split-attention nodes: bit 0 = an
+    /// incumbent-only launch was recorded, bit 1 = a hybrid-only launch was
+    /// recorded (see [`CapturedGraph::attn_regime`]). Reset when a window opens.
+    capture_attn_regime: u8,
     /// #862: the largest staging plane this backend has asked for, in bytes. A
     /// growth makes `CudaState`'s scratch free the old pointer and allocate a new
     /// one, so it bumps `pool_gen` exactly like `pos_scratch`'s growth does — a
@@ -272,12 +283,62 @@ struct CapturedGraph {
     range: (usize, usize),
     pool_gen: u64,
     kv_layout: i32,
+    /// #1200: the nkv regime constraint the recorded launches embody — bit 0
+    /// set when a captured `nt == 1` split-attention node launched the
+    /// incumbent only, bit 1 when it launched the hybrid only (`0` = every
+    /// constrained node was recorded with both siblings, or there was none).
+    /// The D3-4 L1 dispatch picks its live kernel from `positions[0]` on the
+    /// device, so a graph recorded under one regime replays the wrong sibling
+    /// once the positions bound crosses [`crate::cuda::H4W_MIN_NKV`];
+    /// `graph_replay_step` refuses a mismatch exactly like a changed `kv_layout`
+    /// (#153) and re-captures under the new regime.
+    attn_regime: u8,
     /// [#758] retention lease on the weight registry. The recorded kernels hold
     /// raw weight pointers, so while this exec can still be replayed a model drop
     /// must retain (not free) the weights it referenced; dropping the lease is
     /// what reaps them. Held only for its `Drop` — the exec's own field is `exec`.
     #[cfg_attr(not(test), allow(dead_code))] // held only for its Drop: ADR-0078
     lease: crate::cuda::CaptureLease,
+}
+
+/// #1200: the decode nkv regime implied by a `positions` bound (`max(position)
+/// + 1`, the #862 plane-row hint). 0 = unknown (dual self-gating launch), 1 =
+/// incumbent only (`rows < H4W_MIN_NKV`), 2 = hybrid only (`rows >=
+/// H4W_MIN_NKV`). At `nt == 1` causal decode the bound equals `nkv` exactly.
+pub(crate) fn attn_regime_for_rows(rows: usize) -> i32 {
+    if rows == 0 {
+        crate::cuda::ATTN_REGIME_DUAL
+    } else if rows >= crate::cuda::H4W_MIN_NKV {
+        crate::cuda::ATTN_REGIME_HYBRID
+    } else {
+        crate::cuda::ATTN_REGIME_INCUMBENT
+    }
+}
+
+/// #1200: the captured-graph constraint bit for one launch regime.
+pub(crate) fn attn_regime_constraint(regime: i32) -> u8 {
+    match regime {
+        crate::cuda::ATTN_REGIME_INCUMBENT => 1,
+        crate::cuda::ATTN_REGIME_HYBRID => 2,
+        _ => 0,
+    }
+}
+
+/// #1200: whether a captured graph's regime constraint still matches the
+/// current forward's `positions` bound. A capture with no constraint launched
+/// both siblings (or has no dual-dispatched node) and is valid for any nkv; an
+/// incumbent-only capture is valid while the bound keeps the incumbent live
+/// (`1 <= rows < H4W_MIN_NKV`); a hybrid-only capture is valid only while the
+/// bound keeps the hybrid live (`rows >= H4W_MIN_NKV`). Both bits set cannot
+/// come from one positions hint (every constrained node reads the same hint),
+/// so it is refused rather than guessed.
+pub(crate) fn attn_regime_captured_ok(captured: u8, current: i32) -> bool {
+    match captured {
+        0 => true,
+        1 => current == crate::cuda::ATTN_REGIME_INCUMBENT,
+        2 => current == crate::cuda::ATTN_REGIME_HYBRID,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -769,6 +830,30 @@ impl CudaBackend {
         self.decode_attn_pad40.contains(&node)
     }
 
+    /// #1200: the host-side nkv regime for one `nt == 1` decode split-attention
+    /// node.
+    ///
+    /// Only the causal f16 `hd == 128` path has the D3-4 L1 dual launch, and
+    /// only there does the announced positions bound equal `nkv`
+    /// (`positions[0] + 1`): an explicit window (`attn_span` / `kv_map`) is
+    /// driven by its own span/kv-map data, and the f32 and packed q8_0
+    /// launchers ignore the regime. A zero bound ("no positions fill yet")
+    /// therefore means "unknown" and keeps the dual self-gating launch.
+    ///
+    /// The bound is the scalar `positions_rows` that `fill_input_i32`
+    /// announces through `note_plane_rows` for every `positions` fill, not the
+    /// per-buffer map: a positions input is I32, so the allocator assigns it to
+    /// the CPU backend and the CUDA Attn node reads a **cross-backend staging
+    /// buffer** (`BufRef::id` is that staging copy, not the input's buffer).
+    /// The scalar is refreshed before every forward and is what the replay
+    /// check below reads too, so capture and replay agree by construction.
+    fn decode_attn_regime(&self, hd: usize, windowed: bool) -> i32 {
+        if windowed || hd != 128 || self.kv_layout() != crate::cuda::KV_LAYOUT_F16 {
+            return crate::cuda::ATTN_REGIME_DUAL;
+        }
+        attn_regime_for_rows(self.positions_rows)
+    }
+
     /// #1006: whether the strict skip-write window holds for `node` (see
     /// [`Self::fused_a_q80_panel`]). The runtime mode/window-reader gate is
     /// separate (`mmq_q80_swz_skip_f32_enabled`).
@@ -852,6 +937,8 @@ impl CudaBackend {
             free: Vec::new(),
             pool_gen: 0,
             plane_rows: std::collections::HashMap::new(),
+            positions_rows: 0,
+            capture_attn_regime: 0,
             kv_stage_bytes: 0,
             pos_scratch: std::collections::HashMap::new(),
             pos_memo: std::collections::HashMap::new(),
@@ -911,6 +998,9 @@ impl CudaBackend {
     /// forward from zero), which is what makes a plane sized from it complete.
     pub fn note_plane_rows(&mut self, buf_id: usize, rows: usize) {
         self.plane_rows.insert(buf_id, rows);
+        // #1200: the same announcement feeds the replay-time regime check; the
+        // call site (`fill_input_i32`) only announces `positions` inputs.
+        self.positions_rows = rows;
     }
 
     /// #862: the window bound recorded for `buf_id`, or 0 for "the host has not
@@ -959,6 +1049,13 @@ impl CudaBackend {
     #[cfg(test)]
     fn captured_layouts(&self) -> Vec<i32> {
         self.graph_execs.iter().map(|g| g.kv_layout).collect()
+    }
+
+    /// The `attn_regime` masks of the held execs, oldest first (#1200 capture
+    /// identity introspection).
+    #[cfg(test)]
+    fn captured_attn_regimes(&self) -> Vec<u8> {
+        self.graph_execs.iter().map(|g| g.attn_regime).collect()
     }
 
     /// #153: set the KV layout this backend's kernels address. The allocator calls it
@@ -1168,14 +1265,22 @@ impl CudaBackend {
             .iter()
             .position(|g| g.uid == uid && g.range == range)
         {
+            let attn_regime_ok = attn_regime_captured_ok(
+                self.graph_execs[pos].attn_regime,
+                attn_regime_for_rows(self.positions_rows),
+            );
             if self.graph_execs[pos].pool_gen != self.pool_gen
                 || self.graph_execs[pos].kv_layout != self.kv_layout
+                || !attn_regime_ok
             {
-                // pool churned since capture (pointers may differ), or the KV
+                // pool churned since capture (pointers may differ), the KV
                 // layout moved (the recorded kernels were instantiated for the old
                 // tag: `store_kv_f16` vs `store_kv_q8_0`, the layout-tagged
-                // attention) — replaying either would run the wrong kernel.
-                // Re-capture.
+                // attention), or the positions bound crossed `H4W_MIN_NKV` and
+                // the capture holds only the sibling that is now dead (#1200: the
+                // D3-4 L1 dispatch self-gates on device `positions[0]`, so
+                // replaying it would leave `partial` stale) — replaying any of
+                // these would run the wrong kernel. Re-capture.
                 let g = self.graph_execs.remove(pos);
                 self.graph_runs.remove(&key);
                 self.state.graph_destroy(g.exec);
@@ -1236,6 +1341,12 @@ impl CudaBackend {
                 // replayed graph then re-reads the input from its new contents.
                 self.exec_gen = self.exec_gen.wrapping_add(1);
                 self.pos_memo.clear();
+                // #1200: the regime of the launches this window records becomes
+                // part of the captured graph's identity (closed by
+                // `close_capture_or_sync`); a forward whose positions bound
+                // implies a different regime must re-capture, exactly like a
+                // changed `kv_layout`.
+                self.capture_attn_regime = 0;
                 self.capturing = Some(key);
             } else {
                 eprintln!("CUDA: stream capture unavailable; graphs disabled for this session");
@@ -1278,6 +1389,7 @@ impl CudaBackend {
                     range: key.1,
                     pool_gen: self.pool_gen,
                     kv_layout: self.kv_layout,
+                    attn_regime: self.capture_attn_regime,
                     // The exec's kernels resolve weight pointers at capture time;
                     // from here until this graph is dropped a model drop must keep
                     // those buffers (ADR-0078).
@@ -2900,6 +3012,15 @@ impl CudaBackend {
                 // device-side range split keeps CUDA Graph capture valid;
                 // the partials scratch is size-stable (nh/hd constants).
                 if nt == 1 {
+                    // #1200: the D3-4 L1 dual dispatch is only the causal f16
+                    // hd == 128 decode path; the host knows nkv from the #862
+                    // positions hint and launches only the live sibling.
+                    let attn_regime = self.decode_attn_regime(meta.hd, windowed);
+                    if self.capturing.is_some() {
+                        // The regime is baked into a captured graph; record the
+                        // constraint so a later positions bound can invalidate it.
+                        self.capture_attn_regime |= attn_regime_constraint(attn_regime);
+                    }
                     // #1185: when the attention output is only consumed by
                     // pad40-plane decode MatMuls, the combine epilogue also
                     // quantizes it and records the plane for the following
@@ -2921,6 +3042,7 @@ impl CudaBackend {
                             meta.scale,
                             self.kv_layout(),
                             self.kv_row_bytes(meta.nkt),
+                            attn_regime,
                         );
                     } else {
                         self.state.gqa_attn_split(
@@ -2936,6 +3058,7 @@ impl CudaBackend {
                             meta.scale,
                             self.kv_layout(),
                             self.kv_row_bytes(meta.nkt),
+                            attn_regime,
                         );
                     }
                     return Ok(());

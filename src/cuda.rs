@@ -1265,6 +1265,37 @@ pub const KV_LAYOUT_F32: i32 = 0;
 pub const KV_LAYOUT_F16: i32 = 1;
 pub const KV_LAYOUT_Q8_0: i32 = 2;
 
+/// #1200: the host-side nkv regime for the `hd == 128` f16-KV decode split
+/// attention (the D3-4 L1 dual-kernel dispatch in
+/// `src/cuda/kernels/attention_decode.cu`). Both partial kernels self-gate on
+/// `rpw = ceil(ceil(nkv / ATTN_SPLITS) / 4)`; the host knows `nkv` at decode from
+/// the #862 positions plane-row hint, so it launches only the live sibling:
+///
+/// - `ATTN_REGIME_DUAL` (0) — both partial kernels (the pre-#1200 behaviour;
+///   used when the hint is unknown, the window is explicit, the layout is not
+///   f16, or `hd != 128`);
+/// - `ATTN_REGIME_INCUMBENT` (1) — only the 32-thread 1-warp incumbent
+///   (`nkv < H4W_MIN_NKV`);
+/// - `ATTN_REGIME_HYBRID` (2) — only the 128-thread 4-warp hybrid
+///   (`nkv >= H4W_MIN_NKV`).
+///
+/// This is a launch decision, not a behaviour switch: the live kernel, its grid
+/// and its arithmetic are unchanged, so outputs stay bitwise identical.
+pub const ATTN_REGIME_DUAL: i32 = 0;
+pub const ATTN_REGIME_INCUMBENT: i32 = 1;
+pub const ATTN_REGIME_HYBRID: i32 = 2;
+
+/// Mirrors `ATTN_SPLITS` and `H4W_MIN_RPW` in
+/// `src/cuda/kernels/attention_decode.cu` (and the local const in
+/// `methods::attention`): the hybrid 4-warp split kernel is live iff
+/// `ceil(ceil(nkv / ATTN_SPLITS) / 4) >= H4W_MIN_RPW`, whose smallest `nkv` is
+/// `ATTN_SPLITS * (H4W_MIN_RPW - 1) * 4 + 1 = 1921`. The backend uses
+/// [`H4W_MIN_NKV`] to pick the regime and to decide when a captured graph's
+/// regime no longer matches the current positions bound.
+pub const ATTN_SPLITS: usize = 32;
+pub const H4W_MIN_RPW: usize = 16;
+pub const H4W_MIN_NKV: usize = ATTN_SPLITS * (H4W_MIN_RPW - 1) * 4 + 1;
+
 /// #186: the packed Q8_0 **decode** K dot's same-binary A/B control, and where the
 /// launcher's answer comes from. `MINFER_NO_DP4A_Q8_KV=1` selects the incumbent
 /// convert-based `kv4<KV_LAYOUT_Q8_0>` load; unset (or any other value) selects the
