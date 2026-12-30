@@ -1,0 +1,247 @@
+# #1170 — RTX A2000 12 GB (sm_86, CUDA 12.8, driver 595.112.13): the 7B
+# default-prefill raw-NB BT GEMM campaign.
+#
+# Baseline = current master 7401e798 (clean build in a nuc11 worktree); same-session
+# llama-bench ca3d5a3e1 (binary sha256 034cb5b07fbb412af645bfe5f63bd89c466674ef8c8b9c06722d9dda629ec932).
+# Record 227 (`1069-a2000.toml`) measured the three 7B default cells at Q4_K_M
+# 0.9252x, Q5_K_M 0.8890x, Q4_0 0.8943x llama (0.6B Q8_0 pp2048 control 1.1288x)
+# and put the gap in the raw-NB BT kernel (`mmq_raw_nb_bt_kernel`, 64x128 tile):
+# 1.19-1.48x llama's instructions and 1.3-1.6x its L2 sectors vs llama's
+# `mul_mat_q<12,128,0>` 128x128 tile, at higher occupancy (2 blocks/SM vs 1).
+#
+# Candidate levers measured in this window (env-selectable, no code change):
+#   - the existing wide 128x128 Q4_K kernel (`mmq_raw_wide_nt_kernel`, llama's
+#     accumulator depth), at KDR=8 and KDR=4, selected by
+#     `MINFER_MMQ_RAW_NB=0 MINFER_MMQ_RAW_WIDE=1 [MINFER_MMQ_RAW_KD=4]`; compared
+#     against the default raw-NB BT 64x128 arm;
+#   - the Q5_K and Q4_0 cells have no wide arm (the wide kernel is Q4_K / q8_0
+#     only), so they are re-measured as the current control only.
+#
+# Pre-registered bars (carried from #1069; registered on issue #1170 before the window):
+#   - 7B Q4_K_M pp512 >= 1.00x llama for a candidate arm (wide8 or wide4);
+#   - 7B Q5_K_M / Q4_0 pp512 >= 0.95x llama (not addressable by this window's levers);
+#   - 0.6B Q8_0 pp2048 control >= 0.99x llama;
+#   - identity: 7B Q4_K_M greedy 20 tokens identical across default / wide8 / wide4
+#     (the wide kernel keeps the Q4_K decode and int8 mma arithmetic; a divergence
+#     is a tolerance-class finding to record, not a pass);
+#   - decision rule: if neither candidate arm on 7B Q4_K_M separates above the
+#     default BT arm AND reaches 1.00x llama, record the dated accept/redirect
+#     decision with the measured residual (issue acceptance (b)); if one does,
+#     implement the tier-gated selection and run the full GB10 / A2000 / 2080 Ti
+#     non-regression window before landing.
+#
+# Protocol: 5 strict alternating rounds x 3 reps, f16 KV, n_ctx 4096, default env
+# plus the arm envs below. This window is a measurement / decision window: bars are
+# attached and reported, `--strict-bars` is not used.
+#
+# Run from the repository root on nuc11 (A2000, CUDA 12.8):
+#   python3 scripts/bench_matrix.py run --config scripts/bench_cells/1170-a2000.toml \
+#     --out ~/.cache/minfer/1170/bench-a2000 \
+#     --gpu GPU-486e000f-774b-addd-049c-d4543516f352 \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_current=<master build>/target/release/minfer \
+#     --binary llama=$HOME/nuc11-1010/bin/llama-bench-ca3d5a3e1/llama-bench \
+#     --cuda-home /usr/local/cuda-12.8 --nsys /usr/local/bin/nsys
+
+[run]
+name = "a2000-1170"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+
+[binaries]
+minfer_current = "./target/release/minfer"
+llama = "llama-bench"
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q4_k_m"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", sha256 = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" },
+  { file = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", sha256 = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a" },
+]
+
+[models."qwen2.5-7b-q5_k_m"]
+path = "Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-q5_k_m.gguf"
+sha256 = "c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732"
+
+[models."qwen2.5-7b-q4_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00001-of-00002.gguf", sha256 = "09cda9ec3aff8b5d3a760ddd16d26351e2dbf01f5c4ad4d05e18ac666708a6a2" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q4_0/qwen2.5-7b-instruct-q4_0-00002-of-00002.gguf", sha256 = "db92b5c30da42fbfa33af1c501f4be6fcba1c85348d879d794b475154c0fe564" },
+]
+
+[[cell]]
+name = "a2000-7b-q4km-pp512"
+model = "qwen2.5-7b-q4_k_m"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "wide8", base = "llama", min_ratio = 1.0, issue = "#1170" },
+  { arm = "wide4", base = "llama", min_ratio = 1.0, issue = "#1170" },
+]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "bt"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell.arm]]
+label = "wide8"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_RAW_NB = "0"
+MINFER_MMQ_RAW_WIDE = "1"
+MINFER_MMQ_RAW_KD = "8"
+
+[[cell.arm]]
+label = "wide4"
+kind = "minfer"
+binary = "minfer_current"
+[cell.arm.env]
+MINFER_MMQ_RAW_NB = "0"
+MINFER_MMQ_RAW_WIDE = "1"
+MINFER_MMQ_RAW_KD = "4"
+
+[[cell]]
+name = "a2000-7b-q5km-pp512"
+model = "qwen2.5-7b-q5_k_m"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "bt"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-7b-q40-pp512"
+model = "qwen2.5-7b-q4_0"
+mode = "prefill"
+pp = 512
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "bt"
+kind = "minfer"
+binary = "minfer_current"
+
+[[cell]]
+name = "a2000-06b-q80-pp2048"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 2048
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "bt", base = "llama", min_ratio = 0.99, issue = "#1170" }]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "bt"
+kind = "minfer"
+binary = "minfer_current"
+
+# --- greedy identity across the default and wide arms (7B Q4_K_M) ---
+
+[[identity]]
+name = "a2000-7b-q4km-134x20"
+model = "qwen2.5-7b-q4_k_m"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+# Qwen2.5's ChatML template adds its default system prompt: 134 -> 155 tokens.
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "bt"
+kind = "minfer"
+binary = "minfer_current"
+
+[[identity.arm]]
+label = "wide8"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_RAW_NB = "0"
+MINFER_MMQ_RAW_WIDE = "1"
+MINFER_MMQ_RAW_KD = "8"
+
+[[identity.arm]]
+label = "wide4"
+kind = "minfer"
+binary = "minfer_current"
+[identity.arm.env]
+MINFER_MMQ_RAW_NB = "0"
+MINFER_MMQ_RAW_WIDE = "1"
+MINFER_MMQ_RAW_KD = "4"
+
+# --- nsys prefill kernel-family census (which Q4_K kernel actually ran) ---
+
+[[nsys]]
+name = "a2000-nsys-7b-q4km-pp512-bt"
+model = "qwen2.5-7b-q4_k_m"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 512
+
+[[nsys]]
+name = "a2000-nsys-7b-q4km-pp512-wide8"
+model = "qwen2.5-7b-q4_k_m"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 512
+[nsys.env]
+MINFER_MMQ_RAW_NB = "0"
+MINFER_MMQ_RAW_WIDE = "1"
+MINFER_MMQ_RAW_KD = "8"
+
+[[nsys]]
+name = "a2000-nsys-7b-q4km-pp512-wide4"
+model = "qwen2.5-7b-q4_k_m"
+binary = "minfer_current"
+n_ctx = 4096
+pp = 512
+[nsys.env]
+MINFER_MMQ_RAW_NB = "0"
+MINFER_MMQ_RAW_WIDE = "1"
+MINFER_MMQ_RAW_KD = "4"
