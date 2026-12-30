@@ -20,8 +20,8 @@
 > decode rows and the 0.6B prefill control are ahead; the plan does not commit 7B prefill on Ampere)
 > and **redirect the kernel campaign** to [#1209](https://github.com/yusiwen/minfer/issues/1209) (an
 > Ampere 128-token raw-NB BT kernel that keeps the BT decode + mode-2 fusion window); #1170 closes as
-> accepted/redirected. **Commit**: fixture `a472cafd`; no engine change — minfer is master `7401e798`
-> (binary `8396ae9b…`); this record and the docs updates follow in the docs commit. **llama.cpp**:
+> accepted/redirected. **Commit**: PR [#1210](https://github.com/yusiwen/minfer/pull/1210) merged as `75e8e660` (rebase): fixture `1d6b8dd5`, docs `75e8e660`; no engine change — minfer is
+> master `7401e798` (binary `8396ae9b…`). **llama.cpp**:
 > `ca3d5a3e1` (binary `034cb5b0…`). **Date**: 2026-12-30. **Box**: `nuc11btmi7` (x86_64; RTX A2000
 > 12 GB `sm_86`; CUDA 12.8.93, driver 595.112.13, Rust 1.97.1). **Issues**:
 > [#1170](https://github.com/yusiwen/minfer/issues/1170), [#1069](https://github.com/yusiwen/minfer/issues/1069),
@@ -39,7 +39,7 @@ and redirected to #1170 with the bar carried over.
 
 The plan pre-registered on #1170 (2026-12-30, before any candidate run):
 
-- **Fixture**: `scripts/bench_cells/1170-a2000.toml`, committed at `a472cafd` — 4 cells, 3 nsys `pp512`
+- **Fixture**: `scripts/bench_cells/1170-a2000.toml`, committed at `1d6b8dd5` — 4 cells, 3 nsys `pp512`
   cases (to identify which Q4_K kernel ran per arm) and one greedy identity; 5 strict alternating
   rounds × 3 reps, f16 KV, `n_ctx` 4096, default env + arm envs.
 - **Candidate levers** (the existing kernels, no code change): the **wide 128×128 Q4_K kernel**
@@ -164,7 +164,7 @@ tickets tracked is closed by records 232–239 (closing comments posted).
 
 ## 6. Verification
 
-- **Fixture**: `scripts/bench_cells/1170-a2000.toml` committed `a472cafd` before the window;
+- **Fixture**: `scripts/bench_cells/1170-a2000.toml` committed `1d6b8dd5` before the window;
   `bench_matrix.py --selftest` passes; preflight on nuc11 passes (host, GPU UUID, idle, CUDA 12.8,
   binaries, 4 model hashes, 1 prompt).
 - **Window** (`~/1170/bench-a2000`, copied to `~/.cache/minfer/1170/bench-a2000/`): `run` rc=0;
