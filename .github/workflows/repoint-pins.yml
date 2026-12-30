@@ -30,6 +30,14 @@ jobs:
           # pins are rewritten to (a shallow checkout would make every old pin look unreachable).
           fetch-depth: 0
           persist-credentials: true
+      # #1197: a rebase-merge with `--delete-branch` removes the head branch server-side, so
+      # checkout's `+refs/heads/*` fetch does not carry the pre-merge commit a pin names and
+      # the tree-twin check cannot run. GitHub keeps every PR's head commit at
+      # `refs/pull/<n>/head` after the merge (and after the branch is deleted), so fetch
+      # those refs too; a pin whose commit is genuinely gone is still reported as
+      # `object not in clone` by the script.
+      - name: Fetch the PR head refs so a merged-away branch commit is present (#1197)
+        run: git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/pull/*'
       - name: Repoint unreachable pins
         run: python3 scripts/repoint_unreachable_pins.py --apply
       - name: Commit and push when the pins moved
