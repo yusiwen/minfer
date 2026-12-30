@@ -27,8 +27,8 @@
 > 1.0009× — all 8 pre-registered bars PASS; the 1,912-token crossing identity is identical through
 > the packed re-capture (`6e5c6cbd…`). New tests
 > `cuda_attn_split_regime_q8_0_matches_dual_and_picks_the_live_sibling` and
-> `cuda_attn_regime_recaptures_across_h4w_threshold_q8_0`; mutations M1–M2 red in the gates, M3 red in the census. **Commit**: code +
-> tests `eba036cf`, fixture `ae2cb014`; docs commit follows. **ADR**: none — the launch selection
+> `cuda_attn_regime_recaptures_across_h4w_threshold_q8_0`; mutations M1–M2 red in the gates, M3 red in the census. **Commit**: PR [#1207](https://github.com/yusiwen/minfer/pull/1207) merged as `418c70b5` (rebase): code + tests `cffaaf5c`, fixture `ce948f3d`, docs `80a4b00c` + anchor fix `418c70b5`.
+> **ADR**: none — the launch selection
 > is host-side, the live launch is the kernel the dual launch would have run, and no format,
 > op, default or capability changes. **Date**: 2026-12-30. **Box**: `dgxspark` (aarch64, GB10
 > sm_121, CUDA 13.0) for the censuses, A/B, nsys and suites; `nuc11btmi7` (x86_64, RTX A2000 12 GB
@@ -161,7 +161,7 @@ the packed re-capture path runs mid-generation.
     returning dual for a windowed node and `hd != 128`. It does **not** assert
     `incumbent-only == hybrid-only`: M1 showed the packed siblings can differ bitwise, so the first
     version's fixture-specific assertion was narrowed to the `live == dual` contract (the code
-    commit was amended to `eba036cf`; the suites below were re-run on the amended head, whose
+    commit was amended (merged as `cffaaf5c`); the suites below were re-run on the amended head, whose
     non-test source is unchanged).
   - `cuda_attn_regime_recaptures_across_h4w_threshold_q8_0` — the real `GraphAllocator` +
     `BackendScheduler` path (Q8_0 KV, `KvFormat::Q8_0` pair pre-filled with the host q8_0 packer),
