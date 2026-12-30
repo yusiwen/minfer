@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `590787c32ee1c876bf3fd8275356ba39126efe19` (2026-12-30).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `eba036cf6e6ecd357b6881b8c8042e893eb0f821` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
@@ -823,7 +823,7 @@ correctness fallbacks are not, and the code keeps the distinction visible.
 
 #### 3.2.7 Split-KV attention, the kernel
 
-The host side (`gqa_attn_split`, `src/cuda/methods/attention.rs:1012`) computes the partial-row
+The host side (`gqa_attn_split`, `src/cuda/methods/attention.rs:1014`) computes the partial-row
 stride `pstr = (4 + hd + 3) & !3` (running max, running sum, then the
 `hd`-wide output accumulator, rounded to a 16-byte boundary for the `float4`
 writes), grows the partials scratch *once* (a fixed `[32][nh][pstr]` slab —
@@ -927,9 +927,10 @@ Both kernels have static grids and self-gate on the device-side context length
 stay replay-safe. Since [#1200](../cuda_optimization_steps/237-attn-split-live-sibling.md)
 the host passes an nkv **regime** for the causal f16 hd-128 decode path — the
 scalar `positions` bound that `fill_input_i32` announces (the #862 channel)
-equals `nkv` there — so only the live sibling launches; an unknown bound, an
-explicit window and the packed q8_0 launcher keep the dual self-gating launch,
-and the regime is part of the captured-graph identity. Since
+equals `nkv` there — so only the live sibling launches, and since
+[#1201](../cuda_optimization_steps/239-packed-hybrid-regime.md) the packed q8_0
+launcher obeys the same regime; an unknown bound and an explicit window keep the
+dual self-gating launch, and the regime is part of the captured-graph identity. Since
 [#1202](../cuda_optimization_steps/238-plane-rows-hint-key.md) the same scalar
 sizes the causal packed prefill's staging plane, which previously stayed
 arena-sized because a per-buffer lookup was keyed by the positions node id
@@ -954,7 +955,7 @@ counter per key), and `capturing` (an open capture window, closed by
 `synchronize`):
 
 ```rust
-// src/graph/cuda_backend.rs:1249 (`graph_replay_step`) (abridged)
+// src/graph/cuda_backend.rs:1254 (`graph_replay_step`) (abridged)
 let key = (uid, range);
 if let Some(pos) = self.graph_execs
     .iter().position(|g| g.uid == uid && g.range == range)
@@ -1013,11 +1014,11 @@ Every line answers a "what could go wrong":
   pointers; the exec keyed to the old generation is destroyed and the next
   executions re-warm and re-capture. This is the pointer-stability promise
   of §2.5 enforced mechanically.
-- **Kernel-set identity** (`kv_layout` #153, `attn_regime` #1200): a capture
+- **Kernel-set identity** (`kv_layout` #153, `attn_regime` #1200/#1201): a capture
   records the kernels it launched. A moved KV layout, or a decode-attention
   regime that no longer matches the current `positions` bound, is refused the
   same way — the exec is destroyed and the next runs re-warm and re-capture.
-  For #1200, a capture made below `H4W_MIN_NKV = 1921` holds the incumbent
+  For #1200/#1201, a capture made below `H4W_MIN_NKV = 1921` holds the incumbent
   only, so crossing 1921 (in either direction) re-captures under the other
   sibling instead of replaying a launch whose device-side gate would leave the
   partials stale.
@@ -1033,11 +1034,11 @@ Every line answers a "what could go wrong":
   stream and capture runs in `cudaStreamCaptureModeThreadLocal`, so another
   backend's stream work (the CPU-side fills of a mixed split boundary, another
   model slot's launches) cannot be recorded into this graph. `stream_guard`
-  survives as a `None`-returning shim (`cuda_backend.rs:1366`) so the historical
+  survives as a `None`-returning shim (`cuda_backend.rs:1371`) so the historical
   call sites read as the no-ops they now are.
 
 Closing the window happens in `synchronize` → `close_capture_or_sync`
-(`cuda_backend.rs:1370`): end capture, **instantiate**, launch once so the
+(`cuda_backend.rs:1375`): end capture, **instantiate**, launch once so the
 step still produces output, and cache the exec. If instantiate/launch fails, the
 recorded launches never executed —
 this step's outputs are undefined, and the code says so out loud (graphs
@@ -1057,7 +1058,7 @@ The pool mirrors Metal's (doc 14): a `Vec<CudaBuf>` plus a byte-length-matched
 free list. Two details are CUDA-specific:
 
 ```rust
-// src/graph/cuda_backend.rs:3646 (`alloc_buffer`) (alloc_buffer)
+// src/graph/cuda_backend.rs:3652 (`alloc_buffer`) (alloc_buffer)
 fn alloc_buffer(&mut self, size: usize) -> usize {
     let _sg = self.stream_guard(); // cudaMalloc syncs the device
     let bytes = size * 4;

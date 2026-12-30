@@ -10,7 +10,7 @@
 > `src/metal/runtime.rs::register_weight` / `cuda/methods/weights.rs::register_weight`
 > (per-backend registries), `models/qwen2/graph.rs::weights_on_gpu` (the GPU
 > participation gate).
-> Lines verified at `590787c32ee1c876bf3fd8275356ba39126efe19` (2026-12-30).
+> Lines verified at `eba036cf6e6ecd357b6881b8c8042e893eb0f821` (2026-12-30).
 
 ---
 
