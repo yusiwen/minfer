@@ -294,7 +294,8 @@ struct CapturedGraph {
     /// device, so a graph recorded under one regime replays the wrong sibling
     /// once the positions bound crosses [`crate::cuda::H4W_MIN_NKV`];
     /// `graph_replay_step` refuses a mismatch exactly like a changed `kv_layout`
-    /// (#153) and re-captures under the new regime.
+    /// (#153) and re-captures under the new regime. The dual dispatch covers
+    /// f16 KV (#1200) and packed q8_0 KV (#1201).
     attn_regime: u8,
     /// [#758] retention lease on the weight registry. The recorded kernels hold
     /// raw weight pointers, so while this exec can still be replayed a model drop
@@ -836,12 +837,13 @@ impl CudaBackend {
     /// #1200: the host-side nkv regime for one `nt == 1` decode split-attention
     /// node.
     ///
-    /// Only the causal f16 `hd == 128` path has the D3-4 L1 dual launch, and
-    /// only there does the announced positions bound equal `nkv`
-    /// (`positions[0] + 1`): an explicit window (`attn_span` / `kv_map`) is
-    /// driven by its own span/kv-map data, and the f32 and packed q8_0
-    /// launchers ignore the regime. A zero bound ("no positions fill yet")
-    /// therefore means "unknown" and keeps the dual self-gating launch.
+    /// Only the causal `hd == 128` path has the D3-4 L1 dual launch (f16 KV
+    /// since #1200, packed q8_0 KV since #1201), and only there does the
+    /// announced positions bound equal `nkv` (`positions[0] + 1`): an explicit
+    /// window (`attn_span` / `kv_map`) is driven by its own span/kv-map data,
+    /// and the f32 launcher ignores the regime. A zero bound ("no positions
+    /// fill yet") therefore means "unknown" and keeps the dual self-gating
+    /// launch.
     ///
     /// The bound is the scalar `positions_rows` that `fill_input_i32`
     /// announces through `note_plane_rows` for every `positions` fill, not a
@@ -852,7 +854,10 @@ impl CudaBackend {
     /// replay check below reads too, so capture and replay agree by
     /// construction.
     fn decode_attn_regime(&self, hd: usize, windowed: bool) -> i32 {
-        if windowed || hd != 128 || self.kv_layout() != crate::cuda::KV_LAYOUT_F16 {
+        let layout = self.kv_layout();
+        let dual_dispatch =
+            layout == crate::cuda::KV_LAYOUT_F16 || layout == crate::cuda::KV_LAYOUT_Q8_0;
+        if windowed || hd != 128 || !dual_dispatch {
             return crate::cuda::ATTN_REGIME_DUAL;
         }
         attn_regime_for_rows(self.positions_rows)
@@ -3015,9 +3020,10 @@ impl CudaBackend {
                 // device-side range split keeps CUDA Graph capture valid;
                 // the partials scratch is size-stable (nh/hd constants).
                 if nt == 1 {
-                    // #1200: the D3-4 L1 dual dispatch is only the causal f16
-                    // hd == 128 decode path; the host knows nkv from the #862
-                    // positions hint and launches only the live sibling.
+                    // #1200/#1201: the D3-4 L1 dual dispatch covers the causal
+                    // hd == 128 decode path (f16 KV since #1200, packed q8_0 KV
+                    // since #1201); the host knows nkv from the #862 positions
+                    // hint and launches only the live sibling.
                     let attn_regime = self.decode_attn_regime(meta.hd, windowed);
                     if self.capturing.is_some() {
                         // The regime is baked into a captured graph; record the

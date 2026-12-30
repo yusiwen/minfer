@@ -1265,15 +1265,16 @@ pub const KV_LAYOUT_F32: i32 = 0;
 pub const KV_LAYOUT_F16: i32 = 1;
 pub const KV_LAYOUT_Q8_0: i32 = 2;
 
-/// #1200: the host-side nkv regime for the `hd == 128` f16-KV decode split
+/// #1200/#1201: the host-side nkv regime for the `hd == 128` decode split
 /// attention (the D3-4 L1 dual-kernel dispatch in
-/// `src/cuda/kernels/attention_decode.cu`). Both partial kernels self-gate on
+/// `src/cuda/kernels/attention_decode.cu`; f16 KV since #1200, packed q8_0 KV
+/// since #1201). Both partial kernels self-gate on
 /// `rpw = ceil(ceil(nkv / ATTN_SPLITS) / 4)`; the host knows `nkv` at decode from
 /// the #862 positions plane-row hint, so it launches only the live sibling:
 ///
 /// - `ATTN_REGIME_DUAL` (0) — both partial kernels (the pre-#1200 behaviour;
 ///   used when the hint is unknown, the window is explicit, the layout is not
-///   f16, or `hd != 128`);
+///   f16/packed q8_0, or `hd != 128`);
 /// - `ATTN_REGIME_INCUMBENT` (1) — only the 32-thread 1-warp incumbent
 ///   (`nkv < H4W_MIN_NKV`);
 /// - `ATTN_REGIME_HYBRID` (2) — only the 128-thread 4-warp hybrid

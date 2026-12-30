@@ -559,6 +559,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     dp4a,
                     wide,
                     std::ptr::null_mut(),
+                    0,
                     st,
                 );
             });
@@ -622,6 +623,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                         dp4a,
                         wide,
                         std::ptr::null_mut(),
+                        0,
                         st,
                     );
                 }

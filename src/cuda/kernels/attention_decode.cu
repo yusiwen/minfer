@@ -1810,76 +1810,96 @@ void launch_gqa_attn_split_f32kv(
 // the V side and only differs in arithmetic. `cuda::q8_kv_wide_enabled`
 // (`MINFER_NO_Q8_KV_WIDE=1` for the incumbent byte-load control) is resolved once
 // per process for the same captured-graph reason as `dp4a`.
+//
+// #1201: the packed launcher obeys the host nkv regime exactly like the f16 one
+// (#1200): at hd == 128, regime 1 launches only the 1-warp body and regime 2
+// only the packed hybrid, so the dead sibling's self-gating launch disappears;
+// 0 keeps the dual launch and every other head dim keeps the single 1-warp
+// launch. The live kernel is the same instantiation, so outputs stay bitwise.
 void launch_gqa_attn_split_q8_0(
     const float* q, const void* k, const void* v, float* o,
     float* partial, const int* bound, int mode,
     int n_head, int n_head_kv, int hd,
-    float scale, int pstr, size_t row_bytes, int dp4a, int wide, uint8_t* q8, cudaStream_t stream
+    float scale, int pstr, size_t row_bytes, int dp4a, int wide, uint8_t* q8,
+    int regime, cudaStream_t stream
 ) {
+    // #1201: `regime` mirrors the f16 launcher's #1200 argument. At hd == 128
+    // the host passes 1 (nkv < H4W_MIN_NKV, incumbent only) or 2 (nkv >=
+    // H4W_MIN_NKV, hybrid only) from the #862 positions bound; 0 keeps the
+    // dual self-gating launch for an unknown bound, explicit windows and the
+    // direct kernel drivers, and any other head dim ignores it.
+    const int r = (hd == 128 && (regime == 1 || regime == 2)) ? regime : 0;
+    const int want_incumbent = (r != 2);
+    const int want_hybrid = (r != 1);
     // #848: hd == 128 arms the rpw gate on the 1-warp launch and adds the
     // packed hybrid launch below; every other head dim keeps `rpw_gate = 0`.
-    const int gate = (hd == 128) ? H4W_MIN_RPW : 0;
-    if (mode == ATTN_WIN_MAP) {
-        if (dp4a && wide) {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__map_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map_wide", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__map_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true,true>");
-        } else if (dp4a) {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__map_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map_dp4a", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__map_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true>");
+    // Regime 1 already proved rpw < H4W_MIN_RPW on the host, so its 1-warp
+    // launch drops the self-gate; regime 0 keeps it.
+    const int gate = (hd == 128) ? ((r == 0) ? H4W_MIN_RPW : 0) : 0;
+    if (want_incumbent) {
+        if (mode == ATTN_WIN_MAP) {
+            if (dp4a && wide) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__map_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map_wide", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__map_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true,true>");
+            } else if (dp4a) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__map_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map_dp4a", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__map_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true,true>");
+            } else {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__map", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__map", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true>");
+            }
+        } else if (mode == ATTN_WIN_SPAN) {
+            if (dp4a && wide) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__span_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span_wide", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__span_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true,true>");
+            } else if (dp4a) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__span_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span_dp4a", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__span_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true>");
+            } else {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__span", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__span", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false>");
+            }
         } else {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__map", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__map", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__map", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,true>");
-        }
-    } else if (mode == ATTN_WIN_SPAN) {
-        if (dp4a && wide) {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__span_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span_wide", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__span_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true,true>");
-        } else if (dp4a) {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__span_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span_dp4a", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__span_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false,true>");
-        } else {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__span", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__span", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__span", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,false,false>");
-        }
-    } else {
-        if (dp4a && wide) {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal_wide", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__causal_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true,true>");
-        } else if (dp4a) {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal_dp4a", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__causal_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true>");
-        } else {
-            minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false>");
-            gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
-            minfer_launch_ok("launch:gqa_attn_split_q8_0__causal", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false>");
+            if (dp4a && wide) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false, true, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal_wide", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__causal_wide", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true,true>");
+            } else if (dp4a) {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal_dp4a", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__causal_dp4a", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false,true>");
+            } else {
+                minfer_launch_prelude("launch:gqa_attn_split_q8_0__causal", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false>");
+                gqa_attn_split_partial<KV_LAYOUT_Q8_0, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_q8_0__causal", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, row_bytes, gate);
+                minfer_launch_ok("launch:gqa_attn_split_q8_0__causal", "gqa_attn_split_partial<KV_LAYOUT_Q8_0,true,false>");
+            }
         }
     }
+
     // #848: at hd == 128 the packed cell gets the same 4-warp hybrid geometry
     // as the f16 arm. Both partial kernels launch with static grids and
     // self-gate on the device-side nkv (`rpw = ceil(ceil(nkv/32)/4) >= 16`);
@@ -1887,7 +1907,7 @@ void launch_gqa_attn_split_q8_0(
     // touching anything when the hybrid owns the nkv. The variant dispatch
     // mirrors the 1-warp one so `MINFER_NO_DP4A_Q8_KV` / `MINFER_NO_Q8_KV_WIDE`
     // keep one geometry. hd 64 and other head dims keep the single 1-warp launch.
-    if (hd == 128) {
+    if (hd == 128 && want_hybrid) {
         if (mode == ATTN_WIN_MAP) {
             if (dp4a && wide) {
                 minfer_launch_prelude("launch:gqa_attn_split_q8_0__hybrid_map_wide", "gqa_attn_split_partial_hybrid_q8_0<false,true,true,true>");
