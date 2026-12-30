@@ -210,7 +210,7 @@ differ from the prior windows', so the ratios are same-window as always). Eight 
 Qwen3-4B Q4_K_M, Qwen2.5-7B Q4_K_M/Q4_0/Q8_0 and Qwen2.5-14B Q4_K_M) are refreshed again, together
 with a Qwen3-0.6B Q8_0 depth-2048 decode cell, a `pp512` prefill control and a crossing greedy
 identity, in [record 237](docs/cuda_optimization_steps/237-attn-split-live-sibling.md)'s clean window
-(candidate `a4dea7d5` + fixture `adebb71b` / binary `ada111f2…`; base `5bc36811` / binary
+(candidate `b39c0fd8` + fixture `4d4b5142` / binary `ada111f2…`; base `5bc36811` / binary
 `9c11e394…`; same-window llama `ca3d5a3e1` / binary `ba18aeb9…`; zero optional-plane skips —
 367/253/253/471/396/3/394/628/73/253 planes admitted; all ten pre-registered bars pass — primary Qwen3-0.6B Q4_K_M
 1.0120×, Qwen3-0.6B Q8_0 1.0091×, depth-2048 1.0072×,

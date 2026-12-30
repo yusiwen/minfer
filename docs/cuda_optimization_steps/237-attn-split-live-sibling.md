@@ -30,7 +30,7 @@
 > `cuda_attn_regime_mapping_mirrors_the_hybrid_gate`,
 > `cuda_attn_split_regime_matches_dual_and_picks_the_live_sibling`,
 > `cuda_attn_regime_recaptures_across_h4w_threshold` and
-> `cuda_attn_regime_reaches_the_attn_node_through_the_allocator`; mutations M2–M6 red. **Commit**: code + tests `a4dea7d5`, fixture `adebb71b`; docs commit follows.
+> `cuda_attn_regime_reaches_the_attn_node_through_the_allocator`; mutations M2–M6 red. **Commit**: PR [#1203](https://github.com/yusiwen/minfer/pull/1203) merged as `9a37c6b2` (rebase): code + tests `b39c0fd8`, fixture `4d4b5142`, docs `9a37c6b2`.
 > **ADR**: none — the launch selection is host-side and preserves every kernel's arithmetic; no
 > format, op, default or capability change. **Date**: 2026-12-30. **Box**: `dgxspark` (aarch64,
 > GB10 sm_121, CUDA 13.0) for the censuses, A/B, nsys and suites; `nuc11btmi7` (x86_64, RTX A2000
