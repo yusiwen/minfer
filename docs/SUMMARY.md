@@ -9,6 +9,7 @@
 - [Usage](./USAGE.md)
 - [Using the engine as a library](./LIBRARY-USAGE.md)
 - [Support Matrix](./SUPPORT-MATRIX.md)
+- [Performance](./PERFORMANCE.md)
 
 # Architecture
 
