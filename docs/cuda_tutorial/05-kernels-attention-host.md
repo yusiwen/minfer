@@ -357,7 +357,7 @@ supported models use, and the same pair Metal's `prefill_flash_enabled` accepts.
 *instantiated* once per head dim, so the tile arithmetic (`hd/16` output fragments) and the smem
 budget are compile-time shapes rather than runtime arguments (#845; a third head dim would need a
 new instantiation, which is why the launcher refuses one);
-`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:397`) as the A/B escape hatch; and
+`MINFER_NO_FA_PREFILL=1` `no_fa_prefill` (`src/cuda/methods.rs:399`) as the A/B escape hatch; and
 `layout != KV_LAYOUT_F32` (the FA tile is `__half`, and the launcher is instantiated only for the f16
 and packed layouts, so a f32 cache keeps the general kernel). The launcher returns `−1` for a head
 dim it has no instantiation for and for a launch it could not issue, and the wrapper then falls
@@ -437,7 +437,7 @@ if (u < qpairs) {
 }
 ```
 
-This is verbatim `rope_f32` (`ops_elementwise.cu:416`) with the bias add
+This is verbatim `rope_f32` (`ops_elementwise.cu:442`) with the bias add
 folded into the loads — same NEOX pairing `(j, j + hd/2)`, same frequency
 expression, same `cosf/sinf`. "Verbatim" is a hard requirement: the fused
 kernel had to be *bit-identical* to the seven-kernel chain it replaced (the
@@ -509,7 +509,7 @@ concatenated matmul output (`q = base`, `k = base + nqt`, `v = base + 2·nkt`;
 the Rust arm does this pointer arithmetic at (`cuda_backend.rs:`, the `Op::FusedQKV` section bases), and
 the **mixed-quant class** (e.g. a model where `attn_v` is Q6_K and cannot join
 the concat) points them at three separate matmul outputs
-(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:2172`). One device kernel,
+(`Op::QkvBiasRopeStore`, arm at `cuda_backend.rs:2196`). One device kernel,
 two graph topologies, zero duplicated math.
 
 ### 3.3 KV in device memory — where the cache actually lives
@@ -632,7 +632,7 @@ is load-bearing for §3.5: a captured graph bakes in device *pointers*, so any
 pool churn invalidates every capture, and `pool_gen` detects that.
 
 **`execute_node`: the dispatch.** The trait method
-(`execute_node` (`cuda_backend.rs:3546`)) is a thin wrapper: it calls
+(`execute_node` (`cuda_backend.rs:3570`)) is a thin wrapper: it calls
 `execute_node_inner` and, if the node failed *while a capture window was
 open*, aborts the window first (`abort_capture` (`cuda_backend.rs:1600`) — a doomed window
 must never be closed into a cached graph). The real dispatch is one big match
@@ -694,7 +694,7 @@ fn alloc_buffer(&mut self, size: usize) -> usize {
 }
 ```
 
-(`alloc_buffer` (`cuda_backend.rs:3493`).) Three conventions to notice. *Exact-size
+(`alloc_buffer` (`cuda_backend.rs:3517`).) Three conventions to notice. *Exact-size
 reuse*: the free list matches byte length, so a recycled buffer is always big
 enough. *`pool_gen` on every path*: fresh alloc or reuse, both bump it, because
 both can change the node→pointer mapping a captured graph depends on. *No
@@ -702,9 +702,9 @@ panics on OOM*: `cuda_malloc` logs and returns null, and the null buffer fails
 cleanly as an `Err` from `ptr_of` at execute time — never a panic inside the
 allocator (`ptr_of` (`cuda_backend.rs:1330`); `stream_guard` is a shim, not a lock).
 `free_buffer` never calls `cudaFree` — it recycles
-(`free_buffer` (`cuda_backend.rs:3520`)), which is what lets the persistent KV regions
+(`free_buffer` (`cuda_backend.rs:3544`)), which is what lets the persistent KV regions
 and the per-step scratch share one arena; `alloc_fresh`
-(`alloc_fresh` (`cuda_backend.rs:3530`)) bypasses the free list when a buffer's *id* is
+(`alloc_fresh` (`cuda_backend.rs:3554`)) bypasses the free list when a buffer's *id* is
 still referenced elsewhere (cross-backend staging, walkthrough 07 §2.7). Drop
 (`cuda_backend.rs:1559`, the `Drop` impl) frees the pool, the positions scratch, and every
 captured exec. The ownership rule wrapping all of this is AGENTS rule 8:
@@ -723,10 +723,10 @@ fn read_host(&self, _id: usize) -> Option<&[f32]> {
     None
 }
 ```
-(`read_host` (`cuda_backend.rs:3640`).) Reading device memory back to the host is
+(`read_host` (`cuda_backend.rs:3664`).) Reading device memory back to the host is
 *always* an explicit, syncing `copy_to_host` (`cuda_backend.rs:1342`:
 `state.sync()` then a pinned-staging readback); `write_host`
-(`write_host` (`cuda_backend.rs:3647`)) is the input-fill path — a pinned-staged *async*
+(`write_host` (`cuda_backend.rs:3671`)) is the input-fill path — a pinned-staged *async*
 H2D copy, safe because same-stream ordering means later kernels see the data.
 The rule behind the asymmetry — **never host-copy a GPU-pending buffer** — is
 AGENTS rule 5 (`AGENTS.md:127` ("Compute Graph — core rules", rule 5)), written in the blood of Phase 3. In three

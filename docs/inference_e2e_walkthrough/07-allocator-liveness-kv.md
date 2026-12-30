@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `7472c5265d0661dc1793e4f1b438be0ed8a65452` (2026-12-30).
+> Lines verified at `7d31ed0c093671c81c42a4c189d4ec62abd80412` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
@@ -382,7 +382,7 @@ the decode kernels need *raw int32*, but converting on the host would need a
 sync (and would break CUDA Graph replay, doc 15). So a tiny device kernel
 `f32_bits_to_i32` reinterprets the bits *on the GPU*, "fully device-side, so
 the per-layer path needs no host sync (and stays CUDA-Graph-replayable)"
-`f32_bits_to_i32` (`ops_elementwise.cu:402`).
+`f32_bits_to_i32` (`ops_elementwise.cu:428`).
 
 Filling happens at a strict moment: after `alloc_graph`, *before* the
 scheduler runs `forward_batch` (`models/qwen2/graph.rs`): `cache.current()` → three

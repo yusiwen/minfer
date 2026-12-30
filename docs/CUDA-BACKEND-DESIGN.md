@@ -631,6 +631,15 @@ packed q8_0 KV alike (the next `Attn`/`KvcacheLoad` node clears the cache as bef
 builder creates `cells` lazily, so layer 0 of a homogeneous-first model still has that CPU split
 between its pre-norm and `FusedQKV` and keeps one standalone quantize/token; the precreate fix is
 [#1193](https://github.com/yusiwen/minfer/issues/1193) (the Qwen3 builder already does it, #1135).
+Since [#1194](https://github.com/yusiwen/minfer/issues/1194) the **unfused-FFN** `Op::SwiGLU`
+decode arm writes the pad40 plane too: the two-input producer (`swiglu_f32_quant_pad40`) writes
+`dst = silu(gate) * up` and its pad40 q8_0 plane in one launch and records the plane against `dst`,
+so the following `ffn_down` `MatMul` hits the `MmqCache` instead of launching a standalone
+quantize. `Op::SwiGLU` is **not** in the preserve set itself: the node's own cache clear runs
+before it executes — the window reset a graph needs before the new producer — and the recorded
+plane then survives across the following `MatMul` (which is in the set). The decode arm is
+`rows == 1 && dim % 32 == 0` and honours `MINFER_NO_DECODE_A_FUSE=1` (falling through to
+`swiglu_f32` with no plane recorded).
 
 | Op | CUDA path | Picking conditions |
 |---|---|---|
@@ -640,7 +649,7 @@ between its pre-norm and `FusedQKV` and keeps one standalone quantize/token; the
 | `GetRows` + no meta | `gather_rows_f32_on_gpu` | the G3 tail-row gather |
 | `Add` / `Mul` | `add_f32` / `mul_f32` | input element counts must match |
 | `Silu` | `copy_d2d` if not aliased, then `silu_f32` in place | in-place alias rule |
-| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) → `swiglu_f32` | `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant (Q4_K/Q5_K/Q6_K) transposed consumers the existing arm with mode 2 only inside `fused_a_kquant_skip`; plane OOM degrades mode 2 → 1 → unfused |
+| `SwiGLU` | producer-fused `swiglu_quant_swz` (q8_0 panel, mode 1) or `swiglu_quant_nw`/`swiglu_quant` (K-quant) for prefill → decode `swiglu_f32_quant_on_gpu` (`swiglu_f32_quant_pad40`, #1194) → `swiglu_f32` | prefill `rows >= 16 && dim % 256 == 0` plus the MMQ gate set and `MINFER_MMQ_A_FUSE` mode; all-q8_0 consumers take the `fused_a_q80` arm, K-quant (Q4_K/Q5_K/Q6_K) transposed consumers the existing arm with mode 2 only inside `fused_a_kquant_skip`; plane OOM degrades mode 2 → 1 → unfused; decode `rows == 1 && dim % 32 == 0 && !MINFER_NO_DECODE_A_FUSE` (fuses the pad40 plane the following decode MMVQ group hits) |
 | `RmsNorm` | prefill producer-fused `rms_norm_quant_swz` (q8_0 panel, mode 1) or `rms_norm_quant_nw`/`rms_norm_quant` (K-quant) → decode `rms_norm_quant_on_gpu` → `rms_norm` | prefill `n >= 16 && d % 256 == 0`; decode `n == 1 && d % 32 == 0 && !MINFER_NO_DECODE_A_FUSE`; all-q8_0 consumers use `fused_a_q80`, K-quant consumers take mode 2 only inside `fused_a_kquant_skip` |
 | `QkNorm` | `rms_norm` with `d = hd` over the flat `[nt*nh, hd]` view | `hd % 4 == 0`, nonzero, divides the element count |
 | `MatMul` | `matmul_f32_ptr_layout` + optional `add_bias_f32` | see the family table below |
@@ -676,7 +685,7 @@ between its pre-norm and `FusedQKV` and keeps one standalone quantize/token; the
   lanes) with the pure predicate `q5k_decode_uses_v1` (`src/cuda/methods/dispatch.rs:259`):
   `id % 256 != 0 || id <= Q5K_V1_MAX_ID`, where `Q5K_V1_MAX_ID` (`src/cuda/methods/dispatch.rs:208`)
   is 8192. Both the `nt == 1` and `nt 2..8` q5_K wrappers call
-  `q5k_use_v2` (`src/cuda/methods/mmvq.rs:982`), which is `mmvq_v2(id) && !q5k_decode_uses_v1(id)`,
+  `q5k_use_v2` (`src/cuda/methods/mmvq.rs:985`), which is `mmvq_v2(id) && !q5k_decode_uses_v1(id)`,
   so single-token and multi-token keep the same kernel per shape. Measured on GB10, v1 is
   1.07–1.17× faster per launch at the 7B `id = 3584` shapes and 1.16–1.34× at Qwen3-0.6B ids
   1024–3072; the 7B homogeneous-layer `ffn_down` shape `(od=3584, id=18944)` is the 1.9 % exception

@@ -932,7 +932,7 @@ attention, KV, `GetRows` and decode-fused ops; `View`/`Reshape`/`Permute` are ac
 | `MatMul` | `quant_matmul_f32_on_gpu_buf`; per-ttype `*_f32_matmul` (nt==1) / `*_multi` (nt>1) / GEMM (`nt >= 2 && (od >= 2048 || nt >= 9) && gemm_enabled()`); optional `add_bias_f32` |
 | `GetRows` | `embed_tokens_gpu` (per-quant kernels) or `get_rows_f32` for the G3 gather |
 | `RoPE` | `rope_f32` (copy_in first when not aliased) |
-| `SwiGLU` | `swiglu_f32` |
+| `SwiGLU` | `swiglu_f32`; decode (`rows == 1`, `dim % 32 == 0`) fused producer `swiglu_f32_quant_pad40` (#1194) |
 | `Attn` | G1 dispatch (below) |
 | `KvcacheStore` | two `store_kv` calls (K then V); f32 or f16 KV selected by the engine's per-instance `kv_format` (`MINFER_CACHE_TYPE` / auto policy) |
 | `KvcacheLoad` | no-op (view of the K region) |
@@ -1118,7 +1118,7 @@ inside `execute_node` and return `Err` — never a silent CPU fallback.
 | `GetRows` | embedding kernels per quant type, or `gather_rows_f32` for the G3 tail reduction |
 | `Add` / `Mul` / `Silu` / `View`-family | device kernels (identity D2D copy for views) |
 | `RmsNorm` / `QkNorm` | float4 rms_norm; the MMQ producer-fused variant when a following GEMM can consume a pre-quantized activation plane |
-| `SwiGLU` | `swiglu_f32`, or the producer-fused `swiglu_quant` when the consumer is an MMQ GEMM |
+| `SwiGLU` | `swiglu_f32`; or the producer-fused `swiglu_quant` (prefill MMQ GEMM) / `swiglu_f32_quant_pad40` (decode MMVQ, #1194) |
 | `MatMul` | prefill: int8 MMQ (`MINFER_MMQ`, default on) or f16 wmma GEMM; decode/small-batch: per-quant MMVQ (`*_decode_mmvq`, `_multi` for nt 2..8) or f32 kernels |
 | `Attn` | `gqa_attn_split` (decode split-KV), `gqa_attn_split_batched` (2..16 tokens, per-position bitwise-equal), `gqa_attn_f32`/`_f16kv` (prefill; FA tiled prefill for hd 128) |
 | `KvcacheStore` | `store_kv_f32` / `store_kv_f16`; the output buffer must be the K region |
