@@ -220,8 +220,9 @@ extern "C" {
     );
     // C4 S2b / #848: the packed decode path (nt == 1). The 1-warp split-K
     // launch per window mode plus, at hd == 128, the packed hybrid
-    // (`gqa_attn_split_partial_hybrid_q8_0`); it keeps the dual launch — #1200
-    // covers the f16 launcher only (#1201 tracks the packed one).
+    // (`gqa_attn_split_partial_hybrid_q8_0`); #1201 adds the host `regime`
+    // (#1200's f16 argument) so only the live sibling launches; 0 keeps the
+    // dual self-gating launch.
     pub(crate) fn launch_gqa_attn_split_q8_0(
         q: *const f32,
         k: *const std::ffi::c_void,
@@ -239,6 +240,7 @@ extern "C" {
         dp4a: i32,
         wide: i32,
         q8: *mut u8,
+        regime: i32,
         stream: *mut std::ffi::c_void,
     );
     // doc 94: batched split attention for the verify shapes (1 < nt <= 16) —
@@ -1004,10 +1006,10 @@ impl CudaState {
     }
 
     /// C4 S2b: the decode (nt == 1) split-K path, layout-tagged. A packed cache
-    /// takes `launch_gqa_attn_split_q8_0` (which keeps its dual launch); f32
-    /// keeps its pre-C4 launcher. `regime` (#1200) only chooses which half of
-    /// the hd == 128 f16 dual dispatch launches — see
-    /// [`crate::cuda::ATTN_REGIME_DUAL`]; the other layouts ignore it.
+    /// takes `launch_gqa_attn_split_q8_0`; f32 keeps its pre-C4 launcher.
+    /// `regime` (#1200 f16, #1201 packed q8_0) chooses which half of the
+    /// hd == 128 dual dispatch launches — see [`crate::cuda::ATTN_REGIME_DUAL`];
+    /// the f32 launcher ignores it.
     #[allow(clippy::too_many_arguments)]
     pub fn gqa_attn_split(
         &self,
@@ -1198,6 +1200,7 @@ impl CudaState {
                     dp4a as i32,
                     wide as i32,
                     q8,
+                    regime,
                     stream,
                 );
                 // The observation half of gate contract rule 3: a gate that must

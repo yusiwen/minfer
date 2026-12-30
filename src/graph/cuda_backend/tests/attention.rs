@@ -1864,3 +1864,332 @@ fn cuda_attn_regime_recaptures_across_h4w_threshold() {
         assert_eq!(observed[i], (1900 + i - 31, 1, vec![1], true), "step {i}");
     }
 }
+
+// ─── #1201: the host nkv regime on the packed q8_0 hd-128 decode path ───
+
+/// #1201: the packed-q8_0 hd = 128 decode path gets the same host regime as
+/// f16 (#1200). The **live** packed sibling — the kernel the regime launches —
+/// must be bitwise identical to the dual launch, because the dual launch's
+/// other sibling self-gates out at that nkv. The two siblings are different
+/// warp geometries (1-warp 4-row windows vs 4-warp 32-row stripes) and can
+/// differ bitwise from each other; the crossing gate below is the re-capture
+/// canary (a stale capture replayed past the threshold diverges). Also checks
+/// the node dispatch from the positions hint and the layout gates.
+#[test]
+fn cuda_attn_split_regime_q8_0_matches_dual_and_picks_the_live_sibling() {
+    let Some(mut cb) = pool() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    let _bound = cb.bind();
+    use crate::cuda::{
+        ATTN_REGIME_DUAL, ATTN_REGIME_HYBRID, ATTN_REGIME_INCUMBENT, H4W_MIN_NKV, KV_LAYOUT_Q8_0,
+    };
+    use crate::graph::cuda_backend::attn_regime_for_rows;
+    use crate::graph::kvformat::KvFormat;
+    let (nh, nk_h, hd, n_ctx) = (4usize, 2usize, 128usize, 4200usize);
+    let nkt = nk_h * hd;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let row_elems = KvFormat::Q8_0.row_elems(nkt);
+    let row_bytes = KvFormat::Q8_0.row_bytes(nkt);
+    cb.set_kv_q8_for_test();
+    let to_bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+    for pos0 in [2usize, 1919, 1920, 2047, 4095] {
+        let nkv = pos0 + 1;
+        let mut b = GraphBuilder::new();
+        b.set_kv_format(KvFormat::Q8_0);
+        let q = b.input("q", [nh * hd, 1, 1, 1], DType::F32);
+        let k = b.input("k", [nkt, 1, 1, 1], DType::F32);
+        let v = b.input("v", [nkt, 1, 1, 1], DType::F32);
+        let pp = b.input("positions", [1, 1, 1, 1], DType::I32);
+        let store = b.kvcache_store(0, k, v, n_ctx);
+        let load = b.kvcache_load(0, nkt, n_ctx, nk_h);
+        let at = b.attn(
+            q,
+            load,
+            pp,
+            AttnMode::Gqa,
+            AttnMeta {
+                layer: 0,
+                n_head: nh,
+                n_head_kv: nk_h,
+                hd,
+                hd_kv: hd,
+                nkt,
+                scale,
+            },
+        );
+        b.output(at);
+        let g = b.build();
+
+        let (xb_q, xb_k, xb_v) = (
+            cb.alloc_buffer(nh * hd),
+            cb.alloc_buffer(nkt),
+            cb.alloc_buffer(nkt),
+        );
+        let xb_p = cb.alloc_buffer(1);
+        let ob_at = cb.alloc_buffer(nh * hd);
+        let (kreg, vreg) = (
+            cb.alloc_buffer(n_ctx * row_elems),
+            cb.alloc_buffer(n_ctx * row_elems),
+        );
+        // Q8_0-representable query (±1, amax = 1) so the dp4a K dot's per-block
+        // query quantize is exact and the CPU reference stays tight (the #848
+        // gate's fixture).
+        let qs: Vec<f32> = (0..nh * hd)
+            .map(|i| if (i * 7) % 3 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let ks: Vec<f32> = (0..nkt)
+            .map(|i| ((i * 41) % 13) as f32 / 4.0 - 1.5)
+            .collect();
+        let vs: Vec<f32> = (0..nkt)
+            .map(|i| ((i * 57) % 11) as f32 / 3.0 - 1.8)
+            .collect();
+        let pb = vec![f32::from_bits(pos0 as u32)];
+        cb.write_host(xb_q, &qs).unwrap();
+        cb.write_host(xb_k, &ks).unwrap();
+        cb.write_host(xb_v, &vs).unwrap();
+        cb.write_host(xb_p, &pb).unwrap();
+        cb.write_host(kreg, &vec![0f32; n_ctx * row_elems]).unwrap();
+        cb.write_host(vreg, &vec![0f32; n_ctx * row_elems]).unwrap();
+
+        cb.exec_ids(
+            &g.nodes[store],
+            &[xb_k, xb_v, xb_p],
+            kreg,
+            Some((kreg, vreg)),
+        )
+        .unwrap();
+
+        // (1) Direct state calls: each regime in turn. Only the live sibling
+        //     computes; the hint-selected regime must equal the dual launch.
+        let mut outs: Vec<Vec<f32>> = Vec::new();
+        for regime in [ATTN_REGIME_DUAL, ATTN_REGIME_INCUMBENT, ATTN_REGIME_HYBRID] {
+            cb.state.gqa_attn_split(
+                cb.ptr_of(xb_q).unwrap(),
+                cb.ptr_of(kreg).unwrap(),
+                cb.ptr_of(vreg).unwrap(),
+                cb.ptr_of(ob_at).unwrap(),
+                cb.ptr_of(xb_p).unwrap(),
+                crate::cuda::AttnWindow::Causal.code(),
+                nh,
+                nk_h,
+                hd,
+                scale,
+                KV_LAYOUT_Q8_0,
+                row_bytes,
+                regime,
+            );
+            outs.push(cb.copy_to_host(ob_at).unwrap());
+        }
+        let live = if nkv >= H4W_MIN_NKV {
+            ATTN_REGIME_HYBRID
+        } else {
+            ATTN_REGIME_INCUMBENT
+        };
+        assert_eq!(
+            to_bits(&outs[live as usize]),
+            to_bits(&outs[ATTN_REGIME_DUAL as usize]),
+            "nkv={nkv}: the hint-selected packed regime must be bitwise identical to the dual launch"
+        );
+        // The `live == dual` assertion above is the contract: the regime drops
+        // the sibling the dual launch would have self-gated out, so the output
+        // bits do not move. The two packed siblings are different warp
+        // geometries and are not bitwise equal to each other in general; the
+        // crossing gate below catches a capture replayed past the threshold.
+        // CPU reference over the dequantized stored cells.
+        let pk = cb.copy_to_host(kreg).unwrap();
+        let pv = cb.copy_to_host(vreg).unwrap();
+        let mut kfull = vec![0f32; nkt * n_ctx];
+        let mut vfull = vec![0f32; nkt * n_ctx];
+        crate::graph::kvformat::unpack_q8_0_cells(&pk, nkt, 0, nkv, &mut kfull[..nkv * nkt]);
+        crate::graph::kvformat::unpack_q8_0_cells(&pv, nkt, 0, nkv, &mut vfull[..nkv * nkt]);
+        let mut aref = vec![0f32; nh * hd];
+        crate::graph::cpu_backend::cpu_gqa_attn(
+            &qs,
+            &kfull,
+            &vfull,
+            &crate::graph::cpu_backend::causal_span(&[pos0]),
+            1,
+            nh,
+            nk_h,
+            hd,
+            hd,
+            nkt,
+            &mut aref,
+            scale,
+        )
+        .unwrap();
+        for (i, got) in outs.iter().enumerate() {
+            assert_close(
+                &format!("attn_split_q8_regime(regime={i}, nkv={nkv})"),
+                got,
+                &aref,
+                1e-4,
+            );
+        }
+
+        // (2) Through the node dispatch: the positions bound picks the regime
+        //     (0 stays dual; nkv picks the live sibling), bitwise == dual.
+        for hint in [0usize, nkv] {
+            cb.note_plane_rows(hint);
+            assert_eq!(
+                cb.decode_attn_regime(hd, false),
+                attn_regime_for_rows(hint),
+                "nkv={nkv}: packed hint {hint} mapped to the wrong regime"
+            );
+            cb.exec_ids(&g.nodes[at], &[xb_q, kreg, xb_p], ob_at, Some((kreg, vreg)))
+                .unwrap();
+            let got = cb.copy_to_host(ob_at).unwrap();
+            assert_eq!(
+                to_bits(&got),
+                to_bits(&outs[ATTN_REGIME_DUAL as usize]),
+                "nkv={nkv} hint={hint}: packed node dispatch output differs from the dual launch"
+            );
+        }
+        // A windowed attention and a non-128 head dim never take the host regime.
+        assert_eq!(cb.decode_attn_regime(hd, true), ATTN_REGIME_DUAL);
+        assert_eq!(cb.decode_attn_regime(64, false), ATTN_REGIME_DUAL);
+    }
+}
+
+/// #1201: a captured packed-q8_0 decode graph bakes in the regime too. The real
+/// `GraphAllocator` + `BackendScheduler` path walks `nkv` across
+/// `H4W_MIN_NKV` and back: the capture identity drops the old exec, re-warms and
+/// re-captures with the other packed sibling, and every step is bitwise equal to
+/// the graphs-disabled reference. The trace is the same as #1200's f16 gate.
+#[test]
+fn cuda_attn_regime_recaptures_across_h4w_threshold_q8_0() {
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    if device().is_none() {
+        eprintln!("skipping: no CUDA device");
+        return;
+    }
+    use crate::cuda::H4W_MIN_NKV;
+    use crate::graph::cuda_backend::attn_regime_for_rows;
+    use crate::graph::kvformat::KvFormat;
+    let (nh, nk_h, hd, n_ctx) = (4usize, 2usize, 128usize, 4100usize);
+    let nkt = nk_h * hd;
+    let row_elems = KvFormat::Q8_0.row_elems(nkt);
+    let scale = 1.0 / (hd as f32).sqrt();
+    let sched = BackendScheduler::new();
+
+    // Deterministic Q8_0 cells for every row, packed on the host with the same
+    // quantizer the store node uses.
+    let kvals: Vec<f32> = (0..nkt * n_ctx)
+        .map(|i| ((i * 37) % 29) as f32 / 8.0 - 1.75)
+        .collect();
+    let vvals: Vec<f32> = (0..nkt * n_ctx)
+        .map(|i| ((i * 57) % 23) as f32 / 7.0 - 1.5)
+        .collect();
+    let mut kreg = vec![0f32; n_ctx * row_elems];
+    let mut vreg = vec![0f32; n_ctx * row_elems];
+    let mut scratch = vec![0u8; row_elems * 4];
+    for p in 0..n_ctx {
+        crate::graph::kvformat::pack_q8_0_cell_into(
+            &mut kreg[p * row_elems..(p + 1) * row_elems],
+            nkt,
+            &kvals[p * nkt..(p + 1) * nkt],
+            &mut scratch,
+        );
+        crate::graph::kvformat::pack_q8_0_cell_into(
+            &mut vreg[p * row_elems..(p + 1) * row_elems],
+            nkt,
+            &vvals[p * nkt..(p + 1) * nkt],
+            &mut scratch,
+        );
+    }
+    let qs: Vec<f32> = (0..nh * hd)
+        .map(|i| if (i * 7) % 3 == 0 { 1.0 } else { -1.0 })
+        .collect();
+
+    let setup = |graphs: bool| -> (crate::graph::ComputeGraph, GraphAllocator) {
+        let mut b = GraphBuilder::new();
+        b.set_kv_format(KvFormat::Q8_0);
+        let q = b.input("q", [nh * hd, 1, 1, 1], DType::F32);
+        let pp = b.input("positions", [1, 1, 1, 1], DType::I32);
+        let load = b.kvcache_load(0, nkt, n_ctx, nk_h);
+        let at = b.attn(
+            q,
+            load,
+            pp,
+            AttnMode::Gqa,
+            AttnMeta {
+                layer: 0,
+                n_head: nh,
+                n_head_kv: nk_h,
+                hd,
+                hd_kv: hd,
+                nkt,
+                scale,
+            },
+        );
+        b.output(at);
+        let mut g = b.build();
+        let mut alloc = GraphAllocator::new();
+        assert!(alloc.enable_cuda(), "cuda device required");
+        alloc.set_kv_format(KvFormat::Q8_0);
+        if !graphs {
+            alloc.disable_graphs_for_test();
+        }
+        sched.assign_backends(&mut g, &alloc);
+        // The model graph's only CUDA split is its compute body (every I32
+        // input is CPU-assigned and staged); keep q on the CPU side too so the
+        // graph has one CUDA split, as a decode graph does.
+        g.nodes[q].backend = Some(crate::graph::Backend::CPU);
+        alloc.alloc_graph(&g).unwrap();
+        let (k_id, v_id) = alloc.kv_pair(0).unwrap();
+        {
+            let c = alloc.cuda_mut().unwrap();
+            c.write_host(k_id, &kreg).unwrap();
+            c.write_host(v_id, &vreg).unwrap();
+        }
+        (g, alloc)
+    };
+    let (g_cap, mut cap) = setup(true);
+    let (g_ref, mut refr) = setup(false);
+
+    let step = |sched: &BackendScheduler,
+                g: &crate::graph::ComputeGraph,
+                alloc: &mut GraphAllocator,
+                pos: usize|
+     -> Vec<f32> {
+        alloc.fill_input(g, "q", &qs).unwrap();
+        alloc.fill_input_i32(g, "positions", &[pos as u32]).unwrap();
+        sched.execute(g, alloc).unwrap();
+        alloc.copy_to_cpu(g.outputs[0]).unwrap()
+    };
+
+    let poses = [1899usize, 1900, 1901, 1902, 1920, 1921, 1922, 1923];
+    let mut trace = Vec::new();
+    for &pos in &poses {
+        let got = step(&sched, &g_cap, &mut cap, pos);
+        let want = step(&sched, &g_ref, &mut refr, pos);
+        assert_eq!(
+            got, want,
+            "pos {pos}: packed candidate output diverged from the dual-launch reference"
+        );
+        trace.push((
+            pos,
+            cap.cuda_mut().unwrap().captured_count(),
+            cap.cuda_mut().unwrap().captured_attn_regimes(),
+        ));
+    }
+    let masks = |t: (usize, usize, Vec<u8>)| -> (usize, Vec<u8>) {
+        let (pos, count, mut m) = t;
+        m.sort_unstable();
+        (pos, m)
+    };
+    let tr: Vec<(usize, Vec<u8>)> = trace.iter().cloned().map(masks).collect();
+    assert_eq!(tr[0], (1899, vec![]), "trace: {trace:?}");
+    assert_eq!(tr[1], (1900, vec![]), "trace: {trace:?}");
+    assert_eq!(tr[2], (1901, vec![0, 1]), "trace: {trace:?}");
+    assert_eq!(tr[3], (1902, vec![0, 1]), "trace: {trace:?}");
+    assert_eq!(tr[4], (1920, vec![0]), "trace: {trace:?}");
+    assert_eq!(tr[5], (1921, vec![0]), "trace: {trace:?}");
+    assert_eq!(tr[6], (1922, vec![0, 2]), "trace: {trace:?}");
+    assert_eq!(tr[7], (1923, vec![0, 2]), "trace: {trace:?}");
+    assert_eq!(attn_regime_for_rows(H4W_MIN_NKV - 1), 1);
+    assert_eq!(attn_regime_for_rows(H4W_MIN_NKV), 2);
+}
