@@ -19,7 +19,7 @@
 > `scripts/check_pr_body.py --selftest` **31/31** pass, with the `graph/tests*` negatives and
 > both `graph.rs` positives pinned. No engine, kernel, workflow, gate shape or baseline
 > change (`metal=false` for this PR itself); docs now name exactly the paths the classifier
-> matches. **Commit**: code + tests `d513bc61`; docs commit follows. **ADR**: none — a CI
+> matches. **Commit**: PR [#1212](https://github.com/yusiwen/minfer/pull/1212) merged as `1a2fcfb2` (rebase): code + tests `88506760`, docs `1a2fcfb2`. **ADR**: none — a CI
 > classifier trigger list brought into line with its documented contract (#678 /
 > `docs/GATE-CONTRACT.md`); no format, op, default, gate rule or engine change. **Date**:
 > 2026-12-30. **Issues**: [#1179](https://github.com/yusiwen/minfer/issues/1179),
