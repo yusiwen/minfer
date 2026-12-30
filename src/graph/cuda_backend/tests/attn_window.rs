@@ -919,6 +919,7 @@ fn cuda_map_window_costs_no_more_than_the_span_it_replaces() {
             scale,
             crate::cuda::KV_LAYOUT_F32,
             nkt * 4,
+            0,
         );
         cb.copy_to_host(ob).unwrap()
     };
@@ -1109,6 +1110,7 @@ fn cuda_map_window_costs_no_more_than_the_span_it_replaces() {
                 scale,
                 crate::cuda::KV_LAYOUT_F32,
                 nkt * 4,
+                0,
             );
         };
         for _ in 0..warmup {
@@ -1385,6 +1387,7 @@ fn cuda_verify_attention_nt_invariance() {
                             crate::cuda::KV_LAYOUT_F32
                         },
                         if f16_kv { nk * hd * 2 } else { nk * hd * 4 },
+                        0,
                     );
                     let got = cb.copy_to_host(o1).unwrap();
                     let mut full = cb.copy_to_host(oseq).unwrap();

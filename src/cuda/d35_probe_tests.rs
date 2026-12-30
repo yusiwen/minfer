@@ -695,7 +695,7 @@ fn cuda_decode_attn_output_pad40_fused_bitwise() {
         // unfused: attention combine, then the MatMul's standalone quantize
         st.clear_mmq_cache();
         st.gqa_attn_split(
-            dq, dk, dv, o_a, dpos, 0, nh, nk, hd, scale, layout, row_bytes,
+            dq, dk, dv, o_a, dpos, 0, nh, nk, hd, scale, layout, row_bytes, 0,
         );
         st.q8_0_decode_mmvq(wptr, o_a, out_a, od, dim, 1);
         let err = unsafe { cudaStreamSynchronize(st.stream()) };
@@ -705,7 +705,7 @@ fn cuda_decode_attn_output_pad40_fused_bitwise() {
         // fused: combine writes + records the plane; the MatMul hits it
         st.clear_mmq_cache();
         st.gqa_attn_split_quant(
-            dq, dk, dv, o_b, dpos, 0, nh, nk, hd, scale, layout, row_bytes,
+            dq, dk, dv, o_b, dpos, 0, nh, nk, hd, scale, layout, row_bytes, 0,
         );
         st.q8_0_decode_mmvq(wptr, o_b, out_b, od, dim, 1);
         let err = unsafe { cudaStreamSynchronize(st.stream()) };

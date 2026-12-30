@@ -1653,7 +1653,7 @@ void launch_gqa_attn_split_f16kv(
     const float* q, const void* k, const void* v, float* o,
     float* partial, const int* bound, int mode,
     int n_head, int n_head_kv, int hd,
-    float scale, int pstr, uint8_t* q8, cudaStream_t stream
+    float scale, int pstr, uint8_t* q8, int regime, cudaStream_t stream
 ) {
     // D3-4 L1: hd == 128 (Qwen2.5/Qwen3 decode shapes) dual-kernel
     // self-gating dispatch on rpw = ceil(ceil(nkv/ATTN_SPLITS)/4):
@@ -1662,49 +1662,76 @@ void launch_gqa_attn_split_f16kv(
     // static (grid/block nkv-independent), so CUDA-graph capture/replay is
     // unaffected; each kernel re-reads positions[0] on every replay and
     // exactly one is live for the current nkv (the rpw branch is
-    // nkv-uniform). The dud launch costs ~1-2 us/layer but keeps the
-    // small-rpw shapes on the incumbent geometry — running the 1-warp body
-    // inside 128-thread blocks caps the SM at 12 working warps (1536/128)
-    // and measured +78% kernel at 7B @1641 (35.4 vs 19.8 us, nsys). Other
-    // head dims (incl. the hd=8 parity fixtures) keep the single incumbent
-    // launch (rpw_gate=0).
+    // nkv-uniform). Running the 1-warp body inside 128-thread blocks caps the
+    // SM at 12 working warps (1536/128) and measured +78% kernel at 7B @1641
+    // (35.4 vs 19.8 us, nsys), hence the dual-kernel form.
+    //
+    // #1200: `regime` lets the host launch only the live sibling once it knows
+    // nkv. Causal decode announces max(position)+1 through
+    // `GraphAllocator::fill_input_i32` (the #862 plane-row hint) and the
+    // backend passes 1 for nkv < H4W_MIN_NKV (incumbent only) or 2 for
+    // nkv >= H4W_MIN_NKV (hybrid only); 0 keeps the dual self-gating launch for
+    // an unknown hint, explicit windows and the direct kernel drivers. The
+    // regime is baked into a captured graph, so the backend invalidates a
+    // capture whose regime no longer matches the positions bound
+    // (`CapturedGraph::attn_regime`). Other head dims (incl. the hd=8 parity
+    // fixtures) keep the single incumbent launch (rpw_gate=0).
     // C8b S4: `mode` selects the window instantiation (causal / span / map). The
     // hybrid's rpw gate reads `nkv` off the window, which this path resolves for
     // its single query, so the branch stays launch-wide for all three modes.
     if (hd == 128) {
+        // Any value other than 1/2 falls back to the dual self-gating launch.
+        const int r = (regime == 1 || regime == 2) ? regime : 0;
+        const int want_incumbent = (r != 2);
+        const int want_hybrid = (r != 1);
+        // Regime 1 already proved rpw < H4W_MIN_RPW on the host, so its
+        // incumbent launch drops the self-gate; regime 0 keeps it.
+        const int inc_gate = (r == 0) ? H4W_MIN_RPW : 0;
         if (mode == ATTN_WIN_MAP) {
-            minfer_launch_prelude("launch:gqa_attn_split_f16kv__map_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,true>");
-            gqa_attn_split_partial<KV_LAYOUT_F16, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__map_h4w", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2, H4W_MIN_RPW);
-            minfer_launch_ok("launch:gqa_attn_split_f16kv__map_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,true>");
-            minfer_launch_prelude("launch:gqa_attn_split_f16kv__hybrid_map", "gqa_attn_split_partial_hybrid<false,true>");
-            gqa_attn_split_partial_hybrid<false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__hybrid_map", H4W_NTHREADS), 0, stream>>>(
-                q, (const __half*)k, (const __half*)v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr);
-            minfer_launch_ok("launch:gqa_attn_split_f16kv__hybrid_map", "gqa_attn_split_partial_hybrid<false,true>");
+            if (want_incumbent) {
+                minfer_launch_prelude("launch:gqa_attn_split_f16kv__map_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,true>");
+                gqa_attn_split_partial<KV_LAYOUT_F16, false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__map_h4w", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2, inc_gate);
+                minfer_launch_ok("launch:gqa_attn_split_f16kv__map_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,true>");
+            }
+            if (want_hybrid) {
+                minfer_launch_prelude("launch:gqa_attn_split_f16kv__hybrid_map", "gqa_attn_split_partial_hybrid<false,true>");
+                gqa_attn_split_partial_hybrid<false, true><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__hybrid_map", H4W_NTHREADS), 0, stream>>>(
+                    q, (const __half*)k, (const __half*)v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr);
+                minfer_launch_ok("launch:gqa_attn_split_f16kv__hybrid_map", "gqa_attn_split_partial_hybrid<false,true>");
+            }
         } else if (mode == ATTN_WIN_SPAN) {
-            minfer_launch_prelude("launch:gqa_attn_split_f16kv__span_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,false>");
-            gqa_attn_split_partial<KV_LAYOUT_F16, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__span_h4w", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2, H4W_MIN_RPW);
-            minfer_launch_ok("launch:gqa_attn_split_f16kv__span_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,false>");
-            minfer_launch_prelude("launch:gqa_attn_split_f16kv__hybrid_span", "gqa_attn_split_partial_hybrid<false,false>");
-            gqa_attn_split_partial_hybrid<false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__hybrid_span", H4W_NTHREADS), 0, stream>>>(
-                q, (const __half*)k, (const __half*)v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr);
-            minfer_launch_ok("launch:gqa_attn_split_f16kv__hybrid_span", "gqa_attn_split_partial_hybrid<false,false>");
+            if (want_incumbent) {
+                minfer_launch_prelude("launch:gqa_attn_split_f16kv__span_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,false>");
+                gqa_attn_split_partial<KV_LAYOUT_F16, false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__span_h4w", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2, inc_gate);
+                minfer_launch_ok("launch:gqa_attn_split_f16kv__span_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,false,false>");
+            }
+            if (want_hybrid) {
+                minfer_launch_prelude("launch:gqa_attn_split_f16kv__hybrid_span", "gqa_attn_split_partial_hybrid<false,false>");
+                gqa_attn_split_partial_hybrid<false, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__hybrid_span", H4W_NTHREADS), 0, stream>>>(
+                    q, (const __half*)k, (const __half*)v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr);
+                minfer_launch_ok("launch:gqa_attn_split_f16kv__hybrid_span", "gqa_attn_split_partial_hybrid<false,false>");
+            }
         } else {
-            minfer_launch_prelude("launch:gqa_attn_split_f16kv__causal_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,true,false>");
-            gqa_attn_split_partial<KV_LAYOUT_F16, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__causal_h4w", 32), 0, stream>>>(
-                q, k, v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2, H4W_MIN_RPW);
-            minfer_launch_ok("launch:gqa_attn_split_f16kv__causal_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,true,false>");
-            minfer_launch_prelude("launch:gqa_attn_split_f16kv__hybrid_causal", "gqa_attn_split_partial_hybrid<true,false>");
-            gqa_attn_split_partial_hybrid<true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__hybrid_causal", H4W_NTHREADS), 0, stream>>>(
-                q, (const __half*)k, (const __half*)v, partial, bound,
-                n_head, n_head_kv, hd, scale, pstr);
-            minfer_launch_ok("launch:gqa_attn_split_f16kv__hybrid_causal", "gqa_attn_split_partial_hybrid<true,false>");
+            if (want_incumbent) {
+                minfer_launch_prelude("launch:gqa_attn_split_f16kv__causal_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,true,false>");
+                gqa_attn_split_partial<KV_LAYOUT_F16, true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__causal_h4w", 32), 0, stream>>>(
+                    q, k, v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2, inc_gate);
+                minfer_launch_ok("launch:gqa_attn_split_f16kv__causal_h4w", "gqa_attn_split_partial<KV_LAYOUT_F16,true,false>");
+            }
+            if (want_hybrid) {
+                minfer_launch_prelude("launch:gqa_attn_split_f16kv__hybrid_causal", "gqa_attn_split_partial_hybrid<true,false>");
+                gqa_attn_split_partial_hybrid<true, false><<<dim3(ATTN_SPLITS, n_head), minfer_launch_block("launch:gqa_attn_split_f16kv__hybrid_causal", H4W_NTHREADS), 0, stream>>>(
+                    q, (const __half*)k, (const __half*)v, partial, bound,
+                    n_head, n_head_kv, hd, scale, pstr);
+                minfer_launch_ok("launch:gqa_attn_split_f16kv__hybrid_causal", "gqa_attn_split_partial_hybrid<true,false>");
+            }
         }
     } else if (mode == ATTN_WIN_MAP) {
         minfer_launch_prelude("launch:gqa_attn_split_f16kv__map", "gqa_attn_split_partial<KV_LAYOUT_F16,false,true>");

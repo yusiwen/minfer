@@ -199,6 +199,7 @@ extern "C" {
         scale: f32,
         pstr: i32,
         q8: *mut u8,
+        regime: i32,
         stream: *mut std::ffi::c_void,
     );
     pub(crate) fn launch_gqa_attn_split_f32kv(
@@ -217,8 +218,10 @@ extern "C" {
         q8: *mut u8,
         stream: *mut std::ffi::c_void,
     );
-    // C4 S2b: the packed decode path (nt == 1). One 1-warp split-K launch per
-    // window mode, `rpw_gate = 0` — the hybrid 4-warp body is f16-typed.
+    // C4 S2b / #848: the packed decode path (nt == 1). The 1-warp split-K
+    // launch per window mode plus, at hd == 128, the packed hybrid
+    // (`gqa_attn_split_partial_hybrid_q8_0`); it keeps the dual launch — #1200
+    // covers the f16 launcher only (#1201 tracks the packed one).
     pub(crate) fn launch_gqa_attn_split_q8_0(
         q: *const f32,
         k: *const std::ffi::c_void,
@@ -1001,8 +1004,10 @@ impl CudaState {
     }
 
     /// C4 S2b: the decode (nt == 1) split-K path, layout-tagged. A packed cache
-    /// takes `launch_gqa_attn_split_q8_0`, whose `rpw_gate = 0` skips the hybrid
-    /// 4-warp body (f16-typed); f32/f16 keep their pre-C4 launchers unchanged.
+    /// takes `launch_gqa_attn_split_q8_0` (which keeps its dual launch); f32
+    /// keeps its pre-C4 launcher. `regime` (#1200) only chooses which half of
+    /// the hd == 128 f16 dual dispatch launches — see
+    /// [`crate::cuda::ATTN_REGIME_DUAL`]; the other layouts ignore it.
     #[allow(clippy::too_many_arguments)]
     pub fn gqa_attn_split(
         &self,
@@ -1018,6 +1023,7 @@ impl CudaState {
         scale: f32,
         layout: i32,
         row_bytes: usize,
+        regime: i32,
     ) {
         self.gqa_attn_split_inner(
             q,
@@ -1032,6 +1038,7 @@ impl CudaState {
             scale,
             layout,
             row_bytes,
+            regime,
             std::ptr::null_mut(),
         );
     }
@@ -1060,6 +1067,7 @@ impl CudaState {
         scale: f32,
         layout: i32,
         row_bytes: usize,
+        regime: i32,
     ) {
         let dim = nh * hd;
         let q8 = Self::get_or_grow(&self.buf_q8_decode, (dim / 32) * 40);
@@ -1076,6 +1084,7 @@ impl CudaState {
             scale,
             layout,
             row_bytes,
+            regime,
             q8 as *mut u8,
         );
         self.record_mmq_cache_native(o as usize, 1, dim, q8 as usize);
@@ -1096,6 +1105,7 @@ impl CudaState {
         scale: f32,
         layout: i32,
         row_bytes: usize,
+        regime: i32,
         q8: *mut u8,
     ) {
         // #189's mutation seam: 1 unless `MINFER_S4_AB_MAP_REPS=2` doubles the
@@ -1103,7 +1113,7 @@ impl CudaState {
         // second issue writes the same bytes and only the cost changes.
         for _ in 0..s4_ab_map_reps(mode) {
             self.gqa_attn_split_once(
-                q, k, v, o, positions, mode, nh, nk, hd, scale, layout, row_bytes, q8,
+                q, k, v, o, positions, mode, nh, nk, hd, scale, layout, row_bytes, regime, q8,
             );
         }
         // The observation half of gate contract rule 3 (see `gqa_attn_kv_prefill`).
@@ -1152,11 +1162,13 @@ impl CudaState {
         scale: f32,
         layout: i32,
         row_bytes: usize,
+        regime: i32,
         q8: *mut u8,
     ) {
         let pstr = ((4 + hd + 3) & !3) as i32;
-        const ATTN_SPLITS: usize = 32; // mirrors #define ATTN_SPLITS in src/cuda/kernels/attention_decode.cu
-        let need = ATTN_SPLITS * nh * (pstr as usize) * 4;
+        // `crate::cuda::ATTN_SPLITS` mirrors `#define ATTN_SPLITS` in
+        // src/cuda/kernels/attention_decode.cu (and anchors H4W_MIN_NKV).
+        let need = crate::cuda::ATTN_SPLITS * nh * (pstr as usize) * 4;
         let partial = Self::get_or_grow(&self.buf_attn_partial, need);
         let stream = self.stream();
         // #186: the Q8_0 decode arm's same-binary A/B control. The flag is resolved
@@ -1209,6 +1221,7 @@ impl CudaState {
                     scale,
                     pstr,
                     q8,
+                    regime,
                     stream,
                 );
             } else {

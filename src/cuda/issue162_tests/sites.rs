@@ -654,6 +654,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     0.125,
                     68,
                     std::ptr::null_mut(),
+                    0,
                     st,
                 );
             }
@@ -676,6 +677,7 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
                     0.125,
                     68,
                     std::ptr::null_mut(),
+                    0,
                     st,
                 );
             }
