@@ -722,7 +722,7 @@ impl FusionPass {
   the `MmqCache` across the no-op `Op::View` — a zero-offset view keeps the producer's pointer and
   hits the recorded pad40 plane; a non-zero offset misses and quantizes from its own address. The
   rule lives in `graph/add_rms.rs`; the model builders are untouched, which keeps a CUDA-only
-  change out of the Metal-path trigger list (`src/models/*/graph.rs`, #678). See record 234.
+  change out of the Metal-path trigger list (`src/models/*/graph.rs`, #678; model-graph test files are not triggers since #1179). See record 234.
 - **FusedBiasRope (removed)**: the plan's `RoPE(Add(x, b), pos)` → `FusedBiasRope(x, b, pos)` rule
   was implemented but **no backend ever advertised `FusedOp::BiasRope`**, so the rewrite was
   unreachable and `Op::FusedBiasRope` could never be constructed. Rule, op and capability tag were

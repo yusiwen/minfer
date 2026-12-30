@@ -316,6 +316,14 @@ sleeping machine cuts the run in half) and prints the block to paste.
 claim: the checker can refuse `N/A` and refuse a record missing the commit, and it
 cannot make the numbers true — a reviewer still has to read them.
 
+Model-graph **test** files beside the builder (`src/models/*/graph/tests*/**`, e.g.
+`src/models/qwen2/graph/tests/cuda_kv.rs`) are **not** triggers: `build-macos`
+compile-checks them, and a test-only edit that changes a Metal expectation (e.g.
+`src/models/qwen3/graph/tests.rs`'s `metal_prefill_determinism`) is the
+author's/reviewer's call to run `scripts/mac_gate.sh`
+([#1179](https://github.com/yusiwen/minfer/issues/1179)). The trigger list above is the
+whole list — a path it does not name is not a reason to demand a Mac run.
+
 **The PR body's `Mac verification` section is this rule on the one path CI
 cannot run** ([#335]). `build-macos` compiles the crate and — since [#303] — the
 test target, but it has no Metal device, so on the macOS/Metal path the
