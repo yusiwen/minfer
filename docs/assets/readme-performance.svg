@@ -99,53 +99,51 @@
   <line class="stem-a" x1="296.6" y1="688" x2="427.77" y2="688"/>
   <circle class="dot-a" cx="427.77" cy="688" r="5.5"/>
   <text class="val-a" x="427.77" y="677" text-anchor="middle">1.195×</text>
-  <text class="panel" x="561.0" y="121">Decode tg128</text>
-  <text class="panel-sub" x="561.0" y="137">minfer ÷ llama.cpp (1.00 = parity)</text>
-  <line class="grid" x1="632.1" y1="166" x2="632.1" y2="714"/>
-  <text class="tick" x="632.1" y="160" text-anchor="middle">0.80</text>
-  <line class="grid" x1="685.2" y1="166" x2="685.2" y2="714"/>
-  <text class="tick" x="685.2" y="160" text-anchor="middle">0.90</text>
-  <line class="grid" x1="738.3" y1="166" x2="738.3" y2="714"/>
-  <text class="tick" x="738.3" y="160" text-anchor="middle">1.00</text>
-  <line class="grid" x1="791.4" y1="166" x2="791.4" y2="714"/>
-  <text class="tick" x="791.4" y="160" text-anchor="middle">1.10</text>
-  <line class="parity" x1="738.3" y1="162" x2="738.3" y2="716"/>
-  <line class="stem-a" x1="738.3" y1="182" x2="791.05" y2="182"/>
-  <circle class="dot-a" cx="791.05" cy="182" r="5.5"/>
-  <text class="val-a" x="791.05" y="171" text-anchor="middle">1.099×</text>
-  <line class="stem-a" x1="738.3" y1="228" x2="764.05" y2="228"/>
-  <circle class="dot-a" cx="764.05" cy="228" r="5.5"/>
-  <text class="val-a" x="764.05" y="217" text-anchor="middle">1.048×</text>
-  <line class="stem-a" x1="738.3" y1="274" x2="809.29" y2="274"/>
-  <circle class="dot-a" cx="809.29" cy="274" r="5.5"/>
-  <text class="val-a" x="809.29" y="263" text-anchor="middle">1.134×</text>
-  <line class="stem-a" x1="738.3" y1="320" x2="759.01" y2="320"/>
-  <circle class="dot-a" cx="759.01" cy="320" r="5.5"/>
-  <text class="val-a" x="759.01" y="309" text-anchor="middle">1.039×</text>
-  <line class="stem-a" x1="738.3" y1="366" x2="823.73" y2="366"/>
-  <circle class="dot-a" cx="823.73" cy="366" r="5.5"/>
-  <text class="val-a" x="823.73" y="355" text-anchor="middle">1.161×</text>
-  <line class="stem-a" x1="738.3" y1="412" x2="826.05" y2="412"/>
-  <circle class="dot-a" cx="826.05" cy="412" r="5.5"/>
-  <text class="val-a" x="826.05" y="401" text-anchor="middle">1.165×</text>
-  <line class="stem-a" x1="738.3" y1="458" x2="751.04" y2="458"/>
-  <circle class="dot-a" cx="751.04" cy="458" r="5.5"/>
-  <text class="val-a" x="751.04" y="447" text-anchor="middle">1.024×</text>
-  <line class="stem-a" x1="738.3" y1="504" x2="771.07" y2="504"/>
-  <circle class="dot-a" cx="771.07" cy="504" r="5.5"/>
-  <text class="val-a" x="771.07" y="493" text-anchor="middle">1.062×</text>
-  <line class="stem-a" x1="738.3" y1="550" x2="741.86" y2="550"/>
-  <circle class="dot-a" cx="741.86" cy="550" r="5.5"/>
-  <text class="val-a" x="741.86" y="539" text-anchor="middle">1.007×</text>
-  <line class="stem-b" x1="738.3" y1="596" x2="735.11" y2="596"/>
-  <circle class="dot-b" cx="735.11" cy="596" r="5.5"/>
-  <text class="val-b" x="735.11" y="585" text-anchor="middle">0.994×</text>
-  <line class="stem-a" x1="738.3" y1="642" x2="789.81" y2="642"/>
-  <circle class="dot-a" cx="789.81" cy="642" r="5.5"/>
-  <text class="val-a" x="789.81" y="631" text-anchor="middle">1.097×</text>
-  <line class="stem-a" x1="738.3" y1="688" x2="785.53" y2="688"/>
-  <circle class="dot-a" cx="785.53" cy="688" r="5.5"/>
-  <text class="val-a" x="785.53" y="677" text-anchor="middle">1.089×</text>
+  <text class="panel" x="572.5" y="121">Decode tg128</text>
+  <text class="panel-sub" x="572.5" y="137">minfer ÷ llama.cpp (1.00 = parity)</text>
+  <line class="grid" x1="590.5" y1="166" x2="590.5" y2="714"/>
+  <text class="tick" x="590.5" y="160" text-anchor="middle">1.00</text>
+  <line class="grid" x1="709.98" y1="166" x2="709.98" y2="714"/>
+  <text class="tick" x="709.98" y="160" text-anchor="middle">1.10</text>
+  <line class="grid" x1="829.45" y1="166" x2="829.45" y2="714"/>
+  <text class="tick" x="829.45" y="160" text-anchor="middle">1.20</text>
+  <line class="parity" x1="590.5" y1="162" x2="590.5" y2="716"/>
+  <line class="stem-a" x1="590.50" y1="182" x2="709.19" y2="182"/>
+  <circle class="dot-a" cx="709.19" cy="182" r="5.5"/>
+  <text class="val-a" x="709.19" y="171" text-anchor="middle">1.099×</text>
+  <line class="stem-a" x1="590.50" y1="228" x2="648.44" y2="228"/>
+  <circle class="dot-a" cx="648.44" cy="228" r="5.5"/>
+  <text class="val-a" x="648.44" y="217" text-anchor="middle">1.048×</text>
+  <line class="stem-a" x1="590.50" y1="274" x2="750.23" y2="274"/>
+  <circle class="dot-a" cx="750.23" cy="274" r="5.5"/>
+  <text class="val-a" x="750.23" y="263" text-anchor="middle">1.134×</text>
+  <line class="stem-a" x1="590.50" y1="320" x2="637.10" y2="320"/>
+  <circle class="dot-a" cx="637.10" cy="320" r="5.5"/>
+  <text class="val-a" x="637.10" y="309" text-anchor="middle">1.039×</text>
+  <line class="stem-a" x1="590.50" y1="366" x2="782.72" y2="366"/>
+  <circle class="dot-a" cx="782.72" cy="366" r="5.5"/>
+  <text class="val-a" x="782.72" y="355" text-anchor="middle">1.161×</text>
+  <line class="stem-a" x1="590.50" y1="412" x2="787.94" y2="412"/>
+  <circle class="dot-a" cx="787.94" cy="412" r="5.5"/>
+  <text class="val-a" x="787.94" y="401" text-anchor="middle">1.165×</text>
+  <line class="stem-a" x1="590.50" y1="458" x2="619.16" y2="458"/>
+  <circle class="dot-a" cx="619.16" cy="458" r="5.5"/>
+  <text class="val-a" x="619.16" y="447" text-anchor="middle">1.024×</text>
+  <line class="stem-a" x1="590.50" y1="504" x2="664.23" y2="504"/>
+  <circle class="dot-a" cx="664.23" cy="504" r="5.5"/>
+  <text class="val-a" x="664.23" y="493" text-anchor="middle">1.062×</text>
+  <line class="stem-a" x1="590.50" y1="550" x2="598.51" y2="550"/>
+  <circle class="dot-a" cx="598.51" cy="550" r="5.5"/>
+  <text class="val-a" x="598.51" y="539" text-anchor="middle">1.007×</text>
+  <line class="stem-b" x1="590.50" y1="596" x2="583.32" y2="596"/>
+  <circle class="dot-b" cx="583.32" cy="596" r="5.5"/>
+  <text class="val-b" x="583.32" y="585" text-anchor="middle">0.994×</text>
+  <line class="stem-a" x1="590.50" y1="642" x2="706.40" y2="642"/>
+  <circle class="dot-a" cx="706.40" cy="642" r="5.5"/>
+  <text class="val-a" x="706.40" y="631" text-anchor="middle">1.097×</text>
+  <line class="stem-a" x1="590.50" y1="688" x2="696.77" y2="688"/>
+  <circle class="dot-a" cx="696.77" cy="688" r="5.5"/>
+  <text class="val-a" x="696.77" y="677" text-anchor="middle">1.089×</text>
   <text class="row" x="28" y="186">Qwen2.5-0.5B Q4_K_M</text>
   <text class="row" x="28" y="232">Qwen3-0.6B Q8_0</text>
   <text class="row" x="28" y="278">Qwen3-0.6B Q4_K_M</text>
