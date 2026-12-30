@@ -18,8 +18,12 @@ blockquote lines (`Lines verified` then `> at` then the hash, chapter 09) is one
 walkthrough chapter headers are scanned, because that is the set `check_doc_pins.py` judges; the
 hash is rewritten in place, so the sentence's capitalization and wrapping are preserved.
 
-A pin with no reachable tree-twin is *not* guessed at: the script reports it and exits 1, so the
-human decision stays with a human.
+A pin that cannot be resolved is *not* guessed at: the script reports it and exits 1, so the
+human decision stays with a human. The two cases are named separately (#1197): `object not in
+clone` (the commit is absent from this checkout — the `Repoint pins` workflow fetches
+`refs/pull/*/head` for exactly this reason, because GitHub keeps a merged PR's head commit after
+`--delete-branch` removes the branch) and `has no reachable tree-twin` (the object exists, but no
+commit reachable from HEAD carries its tree, so there is nothing safe to rewrite the pin to).
 
 Usage:
     python3 scripts/repoint_unreachable_pins.py            # dry run (default)
@@ -42,8 +46,11 @@ import check_doc_pins as pins  # noqa: E402  # the pin grammar lives in one plac
 
 #: (path, line, byte offset of the hash, old hash, new hash)
 Rewrite = tuple[Path, int, int, str, str]
-#: (path, line, old hash) — an unreachable pin with no reachable tree-twin.
-Unresolved = tuple[Path, int, str]
+#: (path, line, old hash, reason) — an unreachable pin that could not be resolved; `reason` is
+#: `"absent"` (the commit object is not in this clone) or `"no-twin"` (present, no reachable
+#: commit carries its tree). Named separately so the failure tells the reader which fetch is
+#: missing (#1197).
+Unresolved = tuple[Path, int, str, str]
 
 
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -98,13 +105,15 @@ def plan(root: Path) -> tuple[list[Rewrite], list[Unresolved]]:
         try:
             tree = tree_of(root, h)
         except subprocess.CalledProcessError:
-            unresolved.append((path, lineno, h))  # the object is gone entirely
+            # The commit object is not in this clone (#1197): report that separately from a
+            # present object with no reachable twin, because the fix is a fetch.
+            unresolved.append((path, lineno, h, "absent"))
             continue
         twin = trees.get(tree)
         if twin:
             rewrites.append((path, lineno, offset, h, twin))
         else:
-            unresolved.append((path, lineno, h))
+            unresolved.append((path, lineno, h, "no-twin"))
     return rewrites, unresolved
 
 
@@ -147,6 +156,11 @@ def selftest() -> int:
         merged = git(root, "commit-tree", tree, "-m", "merged twin").stdout.strip()
         assert merged != branch_commit, "the tree-twin must be a distinct commit"
         git(root, "reset", "-q", "--hard", merged)
+        # #1197: the branch commit's object is still in the object database (the state the
+        # workflow's refs/pull/*/head fetch restores) but HEAD no longer reaches it — the
+        # present-with-twin case the four forms below exercise.
+        assert git(root, "cat-file", "-e", f"{branch_commit}^{{commit}}", check=False).returncode == 0
+        assert git(root, "merge-base", "--is-ancestor", branch_commit, "HEAD", check=False).returncode != 0
         # Every pin form check_doc_pins accepts, carrying the unreachable branch hash.
         forms = {
             "01-canonical.md": f"Lines verified at `{branch_hash}` (2026-01-01).\n",
@@ -165,13 +179,27 @@ def selftest() -> int:
         (chapter_dir / "05-untwin.md").write_text(
             "Lines verified at `0123456789abcdef` (2026-01-01).\n"
         )
+        # #1197: a commit whose object IS in this clone but whose tree is in no commit reachable
+        # from HEAD (the present, no-twin case) — distinct from the absent object above.
+        side = root / "side.txt"
+        side.write_text("side\n")
+        git(root, "add", "side.txt")
+        side_tree = git(root, "write-tree").stdout.strip()
+        git(root, "rm", "-q", "--cached", "side.txt")
+        side_commit = git(root, "commit-tree", side_tree, "-m", "side branch").stdout.strip()
+        assert git(root, "cat-file", "-e", f"{side_commit}^{{commit}}", check=False).returncode == 0
+        assert git(root, "merge-base", "--is-ancestor", side_commit, "HEAD", check=False).returncode != 0
+        (chapter_dir / "06-notwin.md").write_text(
+            f"Lines verified at `{side_commit}` (2026-01-01).\n"
+        )
         git(root, "add", ".")
         git(root, "commit", "-q", "-m", "pins")
         for name in forms:
             assert pins.pinned_rev((chapter_dir / name).read_text()) == branch_hash, name
         rewrites, unresolved = plan(root)
         assert len(rewrites) == 4, rewrites
-        assert len(unresolved) == 1 and unresolved[0][0].name == "05-untwin.md", unresolved
+        reasons = {u[0].name: u[3] for u in unresolved}
+        assert reasons == {"05-untwin.md": "absent", "06-notwin.md": "no-twin"}, unresolved
         apply(root, rewrites)
         for name in forms:
             text = (chapter_dir / name).read_text()
@@ -182,10 +210,13 @@ def selftest() -> int:
         assert (chapter_dir / "02-lowercase.md").read_text().startswith("> lines verified at `")
         assert "Lines verified\n> at `" in (chapter_dir / "03-wrapped.md").read_text()
         assert "lines verified against commit `" in (chapter_dir / "04-against.md").read_text()
-        # The untwinnable pin is left alone, and the next pass reports no rewrites.
+        # The unresolvable pins are left alone, and the next pass reports no rewrites and the
+        # same two reasons.
         assert "0123456789abcdef" in (chapter_dir / "05-untwin.md").read_text()
+        assert side_commit in (chapter_dir / "06-notwin.md").read_text()
         rewrites2, unresolved2 = plan(root)
-        assert not rewrites2 and len(unresolved2) == 1, (rewrites2, unresolved2)
+        assert not rewrites2 and len(unresolved2) == 2, (rewrites2, unresolved2)
+        assert {u[0].name: u[3] for u in unresolved2} == reasons, unresolved2
     print("repoint_unreachable_pins: selftest passed")
     return 0
 
@@ -202,8 +233,15 @@ def main(argv: list[str]) -> int:
     rewrites, unresolved = plan(root)
     for path, lineno, _offset, old, new in rewrites:
         print(f"REPOINT {path.relative_to(root)}:{lineno} {old} -> {new}")
-    for path, lineno, h in unresolved:
-        print(f"UNRESOLVED {path.relative_to(root)}:{lineno} {h} has no reachable tree-twin")
+    for path, lineno, h, reason in unresolved:
+        where = f"{path.relative_to(root)}:{lineno}"
+        if reason == "absent":
+            print(
+                f"UNRESOLVED {where} {h} object not in clone "
+                "(fetch the pre-merge ref, e.g. refs/pull/*/head; #1197)"
+            )
+        else:
+            print(f"UNRESOLVED {where} {h} has no reachable tree-twin")
     if args.apply and rewrites:
         n = apply(root, rewrites)
         print(f"repoint_unreachable_pins: rewrote {n} pin(s)")
