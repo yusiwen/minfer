@@ -108,10 +108,15 @@ DESIGN_DOC = re.compile(r"\Adocs/[A-Z0-9][A-Za-z0-9-]*-DESIGN\.md\Z")
 #: on purpose — `src/models/*/graph.rs` is in it because that is where the fused nodes and
 #: their Metal execution arms are decided, which is exactly the class of change #671/#673
 #: make; a path this table does not name is *not* a reason to demand a Mac run, and the
-#: reviewer can still ask for one.
+#: reviewer can still ask for one. #1179: the model-graph **test** files beside the builder
+#: (`src/models/*/graph/tests*`) are **not** triggers — they are compile-checked by
+#: `build-macos`, and a change to a test that encodes a Metal expectation (e.g.
+#: `src/models/qwen3/graph/tests.rs`'s `metal_prefill_determinism`) is the reviewer's /
+#: author's call to run `scripts/mac_gate.sh`, not a classifier mandate. This is the list
+#: `docs/GATE-CONTRACT.md` states; before #1179 the regex also matched `graph/`.
 METAL_PREFIXES = ("src/metal/", "src/graph/metal_backend/")
 METAL_FILES = ("src/graph/metal_backend.rs", "build.rs")
-METAL_MODEL_GRAPH = re.compile(r"\Asrc/models/[^/]+/graph(?:\.rs|/)")
+METAL_MODEL_GRAPH = re.compile(r"\Asrc/models/[^/]+/graph\.rs\Z")
 
 
 def touches_metal(paths: list[str]) -> bool:
@@ -582,7 +587,11 @@ def run_selftest() -> int:
     else:
         print("SKIP  the governance cases (not run from a checkout)")
 
-    # #678: the MacBook gate's trigger set, including the model graph builders.
+    # #678: the MacBook gate's trigger set — the documented list, `src/models/*/graph.rs`
+    # only. #1179: model-graph *test* files beside the builder (`graph/tests*`, e.g.
+    # `qwen2/graph/tests/cuda_kv.rs` or `qwen3/graph/tests.rs`) are compile-checked by
+    # `build-macos` and are NOT triggers; a test-only edit that encodes a Metal expectation
+    # is the author's/reviewer's call to run the Mac gate.
     metal_cases = (
         (["src/metal/kernels/mul_f32act_kquant.metal"], True),
         (["src/metal/policy.rs"], True),
@@ -590,7 +599,12 @@ def run_selftest() -> int:
         (["src/graph/metal_backend/tests/packed_kv.rs"], True),
         (["build.rs"], True),
         (["src/models/qwen2/graph.rs"], True),
-        (["src/models/qwen3/graph/tests.rs"], True),
+        (["src/models/qwen3/graph.rs"], True),
+        (["src/models/qwen2/graph/tests/cuda_kv.rs"], False),
+        (["src/models/qwen2/graph/tests.rs"], False),
+        (["src/models/qwen2/graph/tail_tests.rs"], False),
+        (["src/models/qwen3/graph/tests.rs"], False),
+        (["src/models/qwen3/graph/tests/cuda_fused.rs"], False),
         (["src/graph/alloc.rs"], False),
         (["src/models/qwen2/loader.rs"], False),
         (["docs/USAGE.md"], False),
