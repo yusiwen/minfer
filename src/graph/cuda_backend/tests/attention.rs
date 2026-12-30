@@ -838,7 +838,7 @@ fn fa_prefill_q8_0_parity(hd: usize) {
     )
     .unwrap();
     cb.reset_kv_stage_for_test();
-    cb.note_plane_rows(xb_p, nt);
+    cb.note_plane_rows(nt);
     crate::testfail::reset_checked();
     cb.exec_ids(&g.nodes[at], &[xb_q, kbig, xb_p], ob_at, Some((kbig, vbig)))
         .unwrap();
@@ -895,6 +895,139 @@ fn fa_prefill_q8_0_parity(hd: usize) {
         "a refused plane must not be allocated"
     );
 }
+
+/// #1202: the #862 window bound must reach the Attn node through the real
+/// allocator path. `positions` is `I32`, so `assign_backends` puts it on the
+/// CPU backend and the scheduler stages it to CUDA under a pool buffer id that
+/// is not the positions node id; the old per-buffer lookup missed in every
+/// rebuilt model graph, leaving the packed staging plane arena-sized. The
+/// scalar `positions_rows` refreshed by `fill_input_i32` sizes the plane from
+/// the window bucket.
+#[test]
+fn cuda_prefill_plane_rows_reaches_the_attn_node_through_the_allocator() {
+    use crate::graph::kvformat::KvFormat;
+    let _guard = crate::cuda::CudaState::model_load_guard();
+    if device().is_none() {
+        eprintln!("skipping: no CUDA device");
+        return;
+    }
+    let (nh, nk_h, hd) = (4usize, 2usize, 64usize);
+    let nkt = nk_h * hd;
+    // `nt > FA_TQ` (128) so the packed causal prefill takes the once-per-layer
+    // staging plane; the arena is 1024 rows, so a window-bucketed plane
+    // (256 rows) is four times smaller than the arena-sized one.
+    let (nt, n_ctx) = (200usize, 1024usize);
+    let scale = 1.0 / (hd as f32).sqrt();
+    let sched = BackendScheduler::new();
+
+    let qs: Vec<f32> = (0..nh * hd * nt)
+        .map(|i| ((i * 37) % 19) as f32 / 5.0 - 1.9)
+        .collect();
+    let ks: Vec<f32> = (0..nkt * nt)
+        .map(|i| ((i * 41) % 13) as f32 / 4.0 - 1.5)
+        .collect();
+    let vs: Vec<f32> = (0..nkt * nt)
+        .map(|i| ((i * 57) % 11) as f32 / 3.0 - 1.8)
+        .collect();
+    let pos_u32: Vec<u32> = (0..nt as u32).collect();
+    let cells_u32: Vec<u32> = (0..nt as u32).collect();
+
+    let setup = |graphs: bool| -> (crate::graph::ComputeGraph, GraphAllocator) {
+        let mut b = GraphBuilder::new();
+        b.set_kv_format(KvFormat::Q8_0);
+        let q = b.input("q", [nh * hd, nt, 1, 1], DType::F32);
+        let k = b.input("k", [nkt, nt, 1, 1], DType::F32);
+        let v = b.input("v", [nkt, nt, 1, 1], DType::F32);
+        let pp = b.input("positions", [nt, 1, 1, 1], DType::I32);
+        // The store node is cell-addressed; the model graph's `cells` input is
+        // declared ahead of its first consumer and filled with the identity map.
+        b.precreate_cells_input(nt);
+        let _store = b.kvcache_store(0, k, v, n_ctx);
+        let load = b.kvcache_load(0, nkt, n_ctx, nk_h);
+        let at = b.attn(
+            q,
+            load,
+            pp,
+            AttnMode::Gqa,
+            AttnMeta {
+                layer: 0,
+                n_head: nh,
+                n_head_kv: nk_h,
+                hd,
+                hd_kv: hd,
+                nkt,
+                scale,
+            },
+        );
+        b.output(at);
+        let mut g = b.build();
+        let mut alloc = GraphAllocator::new();
+        assert!(alloc.enable_cuda(), "cuda device required");
+        alloc.set_kv_format(KvFormat::Q8_0);
+        if !graphs {
+            alloc.disable_graphs_for_test();
+        }
+        sched.assign_backends(&mut g, &alloc);
+        // Every F32 input stays on the CPU too, so the whole compute body is one
+        // CUDA split and all four inputs reach it through the scheduler's
+        // cross-backend staging — the path that gives `positions` a staged
+        // buffer id different from its node id.
+        for id in [q, k, v] {
+            g.nodes[id].backend = Some(crate::graph::Backend::CPU);
+        }
+        alloc.alloc_graph(&g).unwrap();
+        (g, alloc)
+    };
+    let (g_cap, mut cap) = setup(true);
+    let (g_ref, mut refr) = setup(false);
+
+    let step = |sched: &BackendScheduler,
+                g: &crate::graph::ComputeGraph,
+                alloc: &mut GraphAllocator|
+     -> Vec<f32> {
+        alloc.fill_input(g, "q", &qs).unwrap();
+        alloc.fill_input(g, "k", &ks).unwrap();
+        alloc.fill_input(g, "v", &vs).unwrap();
+        alloc.fill_input_i32(g, "cells", &cells_u32).unwrap();
+        alloc.fill_input_i32(g, "positions", &pos_u32).unwrap();
+        sched.execute(g, alloc).unwrap();
+        alloc.copy_to_cpu(g.outputs[0]).unwrap()
+    };
+
+    let got = step(&sched, &g_cap, &mut cap);
+    let want = step(&sched, &g_ref, &mut refr);
+    assert_eq!(
+        got, want,
+        "the staged prefill output differs from the graphs-disabled reference"
+    );
+    assert!(
+        got.iter().any(|x| *x != 0.0),
+        "the attention output is all zero: the fixture is vacuous"
+    );
+
+    // #1202: the plane is sized by the *window* (`max(position) + 1 == nt`)
+    // rounded up to PLANE_ROW_BUCKET, not by the 1024-row arena the Attn node's
+    // KV region provides. The staging plane is two f16 K/V planes of
+    // `kv_rows * nkt` halves (`2 * kv_rows * nkt * 2` bytes).
+    let rows = crate::graph::cuda_backend::plane_rows(n_ctx, nt);
+    assert_eq!(
+        rows,
+        crate::graph::cuda_backend::PLANE_ROW_BUCKET,
+        "one bucket"
+    );
+    let plane = 2 * (rows * nkt * 2);
+    let arena = 2 * (n_ctx * nkt * 2);
+    assert_eq!(
+        cap.cuda_mut().unwrap().kv_stage_bytes_for_test(),
+        plane,
+        "the plane must be sized by the window ({rows} rows), not by the {n_ctx}-row arena"
+    );
+    assert!(
+        plane < arena,
+        "the window-bucketed plane must be smaller than the arena-sized one"
+    );
+}
+
 // 8d: split-K decode attention parity (nt == 1 routes to the split path).
 // nkv = 3 exercises EMPTY splits (positions[0] = 2 → splits 3..7 have no
 // rows); nkv = 37 exercises a partial last split with SPLITS = 8. Both KV
@@ -1400,7 +1533,7 @@ fn cuda_attn_split_regime_matches_dual_and_picks_the_live_sibling() {
         //     the regime (0 stays dual; nkv picks the live sibling), and the
         //     output stays bitwise identical to the dual launch.
         for hint in [0usize, nkv] {
-            cb.note_plane_rows(xb_p, hint);
+            cb.note_plane_rows(hint);
             assert_eq!(
                 cb.decode_attn_regime(hd, false),
                 attn_regime_for_rows(hint),
@@ -1669,7 +1802,7 @@ fn cuda_attn_regime_recaptures_across_h4w_threshold() {
         // node loop when it declines, and close the split (which ends and
         // launches an open capture window).
         cb.write_host(xb_p, &[f32::from_bits(pos as u32)]).unwrap();
-        cb.note_plane_rows(xb_p, pos + 1);
+        cb.note_plane_rows(pos + 1);
         let replayed = cb.graph_replay(g.uid, (0, g.n_nodes()), g.capture_nt_hint());
         if !replayed {
             cb.exec_ids(&g.nodes[at], &[xb_q, kreg, xb_p], ob_at, Some((kreg, vreg)))
@@ -1683,7 +1816,7 @@ fn cuda_attn_regime_recaptures_across_h4w_threshold() {
 
         // Reference: graphs off and hint 0 → the baseline's dual launch.
         rcb.write_host(rp, &[f32::from_bits(pos as u32)]).unwrap();
-        rcb.note_plane_rows(rp, 0);
+        rcb.note_plane_rows(0);
         rcb.exec_ids(&g.nodes[at], &[rq, rk, rp], ro, Some((rk, rv)))
             .unwrap();
         let want = rcb.copy_to_host(ro).unwrap();

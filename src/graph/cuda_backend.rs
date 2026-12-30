@@ -108,17 +108,20 @@ pub struct CudaBackend {
     /// `positions_i32`, asserted by the memo gates.
     #[cfg(test)]
     pos_conversions: u64,
-    /// #862: the causal prefill **window** bound the host has announced per
-    /// positions-input buffer id (`GraphAllocator::fill_input_i32` records
-    /// `max(position) + 1`; the window itself is device data by the time attention
-    /// runs). The packed staging plane is sized from
-    /// [`plane_rows`]`(region_rows, hint)`, not from the whole arena.
-    plane_rows: std::collections::HashMap<usize, usize>,
-    /// #1200: the most recent `positions` bound the host announced
-    /// (`max(position) + 1` — the same value `note_plane_rows` records). Kept
-    /// beside the per-buffer `plane_rows` map because `graph_replay_step` needs
-    /// the current forward's bound *before* any node runs, and a captured graph
-    /// does not carry the positions buffer id. 0 = no positions fill yet.
+    /// #862/#1200: the most recent `positions` bound the host announced
+    /// (`max(position) + 1`, recorded by `note_plane_rows` from every
+    /// `GraphAllocator::fill_input_i32` positions fill; the window itself is
+    /// device data by the time attention runs). Two consumers read it: the
+    /// causal prefill's packed staging plane (#862, sized from
+    /// [`plane_rows`]`(region_rows, hint)` instead of the whole arena) and the
+    /// `graph_replay_step` regime check (#1200, which needs the current
+    /// forward's bound *before* any node runs).
+    ///
+    /// It is a scalar because a `positions` input is `I32`: the allocator
+    /// assigns it to the CPU backend and the CUDA Attn node reads a
+    /// **cross-backend staging buffer** whose id is not the input's node id, so
+    /// a per-buffer lookup never matched a rebuilt model graph (#1202). 0 = no
+    /// positions fill yet.
     positions_rows: usize,
     /// #1200: the nkv regime constraint accumulated during an open capture
     /// window over the graph's `nt == 1` split-attention nodes: bit 0 = an
@@ -841,12 +844,13 @@ impl CudaBackend {
     /// therefore means "unknown" and keeps the dual self-gating launch.
     ///
     /// The bound is the scalar `positions_rows` that `fill_input_i32`
-    /// announces through `note_plane_rows` for every `positions` fill, not the
-    /// per-buffer map: a positions input is I32, so the allocator assigns it to
-    /// the CPU backend and the CUDA Attn node reads a **cross-backend staging
-    /// buffer** (`BufRef::id` is that staging copy, not the input's buffer).
-    /// The scalar is refreshed before every forward and is what the replay
-    /// check below reads too, so capture and replay agree by construction.
+    /// announces through `note_plane_rows` for every `positions` fill, not a
+    /// per-buffer lookup: a positions input is I32, so the allocator assigns it
+    /// to the CPU backend and the CUDA Attn node reads a **cross-backend
+    /// staging buffer** (`BufRef::id` is that staging copy, not the input's
+    /// buffer). The scalar is refreshed before every forward and is what the
+    /// replay check below reads too, so capture and replay agree by
+    /// construction.
     fn decode_attn_regime(&self, hd: usize, windowed: bool) -> i32 {
         if windowed || hd != 128 || self.kv_layout() != crate::cuda::KV_LAYOUT_F16 {
             return crate::cuda::ATTN_REGIME_DUAL;
@@ -936,7 +940,6 @@ impl CudaBackend {
             pool: Vec::new(),
             free: Vec::new(),
             pool_gen: 0,
-            plane_rows: std::collections::HashMap::new(),
             positions_rows: 0,
             capture_attn_regime: 0,
             kv_stage_bytes: 0,
@@ -988,25 +991,25 @@ impl CudaBackend {
         self.stream
     }
 
-    /// #862: record the window bound the host just filled for `buf_id`
-    /// (`max(position) + 1` over a causal prefill's positions).
+    /// #862/#1200: record the causal prefill window bound the host just filled
+    /// for `positions` (`max(position) + 1`).
     ///
     /// Called from `GraphAllocator::fill_input_i32` — the one place positions
     /// become graph data — so the value is always refreshed before the forward
     /// that reads it. It is an **upper bound** on every row the causal staging
     /// reads (`kv_end` is `bound[last_t] + 1`, and the staging only ever walks
     /// forward from zero), which is what makes a plane sized from it complete.
-    pub fn note_plane_rows(&mut self, buf_id: usize, rows: usize) {
-        self.plane_rows.insert(buf_id, rows);
-        // #1200: the same announcement feeds the replay-time regime check; the
-        // call site (`fill_input_i32`) only announces `positions` inputs.
+    ///
+    /// Two consumers read the scalar: the causal prefill's packed staging plane
+    /// (#862) and the replay-time attention regime (#1200). There is
+    /// deliberately no per-buffer key (#1202): `positions` is I32 and reaches
+    /// the CUDA Attn node as a cross-backend staging copy whose buffer id is
+    /// not the positions node id, so a per-buffer map missed in every rebuilt
+    /// model graph. A non-causal window (`attn_span` / `kv_map`) is not
+    /// announced — its bound is the span data — so a windowed attention keeps
+    /// the arena-sized plane, as before.
+    pub fn note_plane_rows(&mut self, rows: usize) {
         self.positions_rows = rows;
-    }
-
-    /// #862: the window bound recorded for `buf_id`, or 0 for "the host has not
-    /// announced one" (a direct kernel-level driver, or a non-causal window).
-    pub(crate) fn plane_rows_hint(&self, buf_id: usize) -> usize {
-        self.plane_rows.get(&buf_id).copied().unwrap_or(0)
     }
 
     /// #862: this backend's staging-plane bytes, read on the bound stream.
@@ -3147,11 +3150,14 @@ impl CudaBackend {
                     } else {
                         self.pool[k_id].bytes / cell_bytes
                     };
-                    // #862: narrow the plane to the *window* the host announced for
-                    // this forward (the arena is only an upper bound; at a 32k
-                    // context it was 16x the prompt). No hint → the arena, which is
-                    // the pre-#862 behaviour.
-                    let hint = self.plane_rows_hint(bound_buf.id);
+                    // #862/#1202: narrow the plane to the *window* the host
+                    // announced for this forward (the arena is only an upper
+                    // bound; at a 32k context it was 16x the prompt). The
+                    // announcement is the scalar `positions_rows` — a causal
+                    // prefill's positions; an explicit `attn_span`/`kv_map`
+                    // window is not announced and keeps the arena. No fill yet
+                    // → 0 → the arena, which is the pre-#862 behaviour.
+                    let hint = if windowed { 0 } else { self.positions_rows };
                     let kv_rows = plane_rows(region_rows, hint);
                     // #862: a growth reallocates the scratch (the old pointer is
                     // freed), so a captured prefill holding it must re-capture —
