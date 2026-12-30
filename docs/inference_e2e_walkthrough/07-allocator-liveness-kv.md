@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `b39c0fd8914c94bbdafff9a7976028485bb690ac` (2026-12-30).
+> Lines verified at `74fe72d4a154b653b44d815bfbce5dda21db21cf` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
@@ -687,7 +687,7 @@ not the old buffer — one reason `n_ctx` (and the KV format) must stay
 consistent across a live `GraphCache` (§3.3, question 3).
 
 **Excerpt 6 — I32 input filling** `fill_input_i32` (`alloc.rs:1955`) plus the routing tail
-of `fill_input_impl`, `alloc.rs:2157`).
+of `fill_input_impl`, `alloc.rs:2155`).
 
 ```rust
 /// Fill an I32 input (token ids / positions). Stored as `f32::from_bits`
@@ -721,6 +721,14 @@ Inputs are found **by name**, not position — the graph is rebuilt between
 prefill and decode, so node ids may shift, but the names `"token_ids"` /
 `"positions"` / `"tail_ids"` are stable API.
 
+A `positions` fill also announces the causal window bound to the CUDA backend
+(`CudaBackend::note_plane_rows`, #862/#1202): `fill_input_i32` passes
+`max(position) + 1` as a **scalar**, because a positions input is I32 and
+therefore CPU-assigned — the CUDA Attn node reads a cross-backend staging copy
+whose buffer id is not the input's node id, so a per-buffer key never matches a
+rebuilt model graph. The same scalar sizes the packed causal prefill's staging
+plane (#862) and is what the #1200 replay regime compares.
+
 **Excerpt 7 — the copy that must be fresh** `alloc_graph` (`alloc.rs:513`), the tail of
 `copy_across`).
 
@@ -731,7 +739,7 @@ let data = self
     .ok_or_else(|| format!("node {node_id} host read failed"))?;
 self.write_cross_staging(dst, &data)
 
-// `write_cross_staging` (`alloc.rs:2710`) → `write_pool` (`alloc.rs:2890`): one
+// `write_cross_staging` (`alloc.rs:2708`) → `write_pool` (`alloc.rs:2888`): one
 // registry lookup through the handle, never a `match` on a backend variant.
 match self.pool_mut(dst.backend) {
     Some(pool) => pool.write_host(dst.id, data),
