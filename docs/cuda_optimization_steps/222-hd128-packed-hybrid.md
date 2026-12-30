@@ -130,7 +130,7 @@ estimated from the f16 body's price.
 - **Real-model gates:** `FEATURES=cuda scripts/real_model_gates.sh` **35 / 0** on both the 0.5B and
   Qwen3-0.6B Q8_0 configurations, on both boxes.
 - **Packed tolerance gate:** the ignored lib gate `a_packed_kv_cache_answers_like_the_f32_one` on
-  Qwen2.5-0.5B and (with `MINFER_C4_MODEL` = Qwen3-0.6B Q8_0) on Qwen3-0.6B — on GB10 the default 0.5B model and the Qwen3-0.6B Q8_0 override (via `MINFER_C4_MODEL`) both pass 1/0 — CUDA arm max |Δlogit| 2.475 (9/9 greedy) and 1.521 (9/9); on A2000 the 0.5B default passes 1/0 (CUDA max 2.509, 9/9), while the Qwen3 override fails in its **CPU** arm (a pre-existing near-tie continuation flip at step 2, max |Δ| 18.96; the CPU path is untouched by #848 — filed as [#1157](https://github.com/yusiwen/minfer/issues/1157)).
+  Qwen2.5-0.5B and (with `MINFER_C4_MODEL` = Qwen3-0.6B Q8_0) on Qwen3-0.6B — on GB10 the default 0.5B model and the Qwen3-0.6B Q8_0 override (via `MINFER_C4_MODEL`) both pass 1/0 — CUDA arm max |Δlogit| 2.475 (9/9 greedy) and 1.521 (9/9); on A2000 the 0.5B default passes 1/0 (CUDA max 2.509, 9/9), while the Qwen3 override fails in its **CPU** arm (a pre-existing near-tie continuation flip at step 2, max |Δ| 18.96; the CPU path is untouched by #848 — filed as [#1157](https://github.com/yusiwen/minfer/issues/1157); fixed in [record 242](./242-c4-packed-kv-pre-divergence-window.md)).
 - **compute-sanitizer memcheck:** the new hybrid parity test and `cuda_kv_q8_0_roundtrip_attn`,
   **0 errors** on both boxes (1/0 each).
 - **issue162:** `MINFER_TEST_ISSUE162=1 scripts/cuda_test.sh issue162` **5 / 0** on both boxes;
