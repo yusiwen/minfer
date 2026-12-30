@@ -16,7 +16,7 @@
 > the same run rewrites the pin to its tree-twin, second run exits 0. `docs/GATE-CONTRACT.md` and
 > the `check-docs` selftest comment say the same. No engine, kernel, test-count or baseline change;
 > record 243.
-> **Commit**: code + tests `7e254d55`; docs commit follows. **ADR**: none — a CI workflow fetch
+> **Commit**: PR [#1216](https://github.com/yusiwen/minfer/pull/1216) merged as `90f2cc36` (rebase): code + tests `eb2e9125`, docs `90f2cc36`. **ADR**: none — a CI workflow fetch
 > and a diagnostic message; no format, op, default, gate rule or engine change. **Date**: 2026-12-30.
 > **Issues**: [#1197](https://github.com/yusiwen/minfer/issues/1197),
 > [#963](https://github.com/yusiwen/minfer/issues/963),
