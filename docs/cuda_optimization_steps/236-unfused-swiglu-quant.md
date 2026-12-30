@@ -28,7 +28,7 @@
 > `nf = 18944`, f32/q8/MMVQ bits, no-quant fallback) and
 > `graph::cuda_backend::tests::swiglu_quant::decode_swiglu_quant_producer_matches_unfused_and_preserves_plane`
 > (unfused parity, plane record, overwrite probe + cleared-cache negative control); mutations
-> M1–M3 red. **Commit**: code + tests `7d31ed0c`, fixture `3ca10e76`; docs commit follows. **ADR**: none — the `MmqCache` and its pad40 producers already
+> M1–M3 red. **Commit**: PR [#1198](https://github.com/yusiwen/minfer/pull/1198) merged as `d328fb39` (rebase): code + tests `40621e8d`, fixture `cefbbbde`, docs `d328fb39`. **ADR**: none — the `MmqCache` and its pad40 producers already
 > exist (D3-5 1a, #1185/#1189/#1190); this adds the two-input unfused-FFN SwiGLU producer to the
 > same mechanism, with no format, op, default or capability change. **Date**: 2026-12-30. **Box**:
 > `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) for the censuses, A/B, nsys and suites;
