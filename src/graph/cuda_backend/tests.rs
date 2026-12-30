@@ -37,6 +37,7 @@ mod q5k_decode;
 mod rope;
 mod skip_f32;
 mod staging;
+mod swiglu_quant;
 mod weights;
 /// Init the CUDA singleton; silent-skip the test when no device answers
 /// (e.g. CI without a GPU). Run with --nocapture to see skips.

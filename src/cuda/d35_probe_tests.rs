@@ -276,6 +276,151 @@ fn cuda_decode_a_quant_fuse_bitwise() {
     assert!(bits_eq(&oa_a, &oa_b), "MMVQ output diverged (swiglu path)");
 }
 
+/// #1194: the decode two-input SwiGLU producer (`swiglu_f32_quant_pad40`)
+/// must be bit-identical to the unfused pair (`swiglu_f32` + standalone
+/// `quantize_q8_0_pad40`) at every supported hidden size — the f32 output
+/// bits, the pad40 q8_0 bytes and the following q8_0 MMVQ output bits —
+/// through the decode MmqCache path (the plane recorded against `dst`), and
+/// the no-quant fallback (`MINFER_NO_DECODE_A_FUSE`, plain `swiglu_f32`) must
+/// write the same f32 bits and leave the cache empty so the matmul pays its
+/// standalone quantize. Includes 7B's `nf = 18944`.
+#[test]
+fn cuda_swiglu_f32_quant_pad40_fused_bitwise() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    let od = 32usize;
+    let dims = [64usize, 96, 512, 896, 1024, 1536, 2048, 3584, 4096, 18944];
+
+    for &d in &dims {
+        let nb = d / 32;
+        // synthetic q8_0 weights (od x d): f16 scale + 32 signed bytes per block
+        let mut w = Vec::with_capacity(od * nb * 34);
+        for r in 0..od {
+            for b in 0..nb {
+                let sc = 0.01f32 + 0.001 * ((r + b) % 7) as f32;
+                w.extend_from_slice(&half::f16::from_f32(sc).to_le_bytes());
+                for j in 0..32usize {
+                    let q = ((r * 37 + b * 11 + j * 5) % 251) as i32 - 125;
+                    w.push(q as i8 as u8);
+                }
+            }
+        }
+        let name = format!("swigluq_parity_w_{d}");
+        st.register_weight(&name, &w);
+        let wptr = st.get_weight_ptr(&name).expect("weight registered");
+
+        let gate = gen_acts(d, 0x1194 ^ (d as u64));
+        let up = gen_acts(d, 0x1194_0001 ^ (d as u64));
+        let dgate = dev_alloc(d * 4);
+        let dup = dev_alloc(d * 4);
+        h2d_f32(dgate, &gate);
+        h2d_f32(dup, &up);
+        let dsw_a = dev_alloc(d * 4);
+        let dsw_b = dev_alloc(d * 4);
+        let dq_a = dev_alloc(nb * 40);
+        let do_a = dev_alloc(od * 4);
+        let do_b = dev_alloc(od * 4);
+        let stream = st.stream();
+
+        // path A (unfused): swiglu_f32 + standalone quantize_q8_0_pad40, then
+        // the cache-cleared matmul (which quantizes again internally and runs
+        // the decode MMVQ kernel).
+        st.clear_mmq_cache();
+        st.swiglu_f32(dgate, dup, dsw_a, d);
+        unsafe {
+            launch_quantize_q8_0_pad40(
+                dsw_a as *const f32,
+                dq_a as *mut u8,
+                d as i32,
+                1,
+                stream,
+                0,
+            );
+        }
+        let err = unsafe { cudaStreamSynchronize(stream) };
+        assert_eq!(err, 0, "d={d}: sync failed after the unfused producer");
+        let q8_a = d2h_u8(dq_a, nb * 40);
+        let sw_a = d2h_f32(dsw_a, d);
+        st.q8_0_decode_mmvq(wptr, dsw_a, do_a, od, d, 1);
+        let out_a = d2h_f32(do_a, od);
+
+        // path B (fused decode producer): one launch writes dst + pad40 plane
+        // and records it against dst; the following MMVQ matmul hits the plane
+        // and skips its standalone quantize launch.
+        st.clear_mmq_cache();
+        st.swiglu_f32_quant_on_gpu(dgate, dup, dsw_b, d);
+        let recorded = st.mmq_cache.lock().unwrap().values().any(|c| {
+            c.active
+                && !c.transposed
+                && !c.dead_write
+                && c.key == (dsw_b as usize, 1, d)
+                && c.q8 != 0
+        });
+        assert!(
+            recorded,
+            "d={d}: fused two-input swiglu producer did not record the pad40 plane against its dst pointer"
+        );
+        let err = unsafe { cudaStreamSynchronize(stream) };
+        assert_eq!(err, 0, "d={d}: sync failed after the fused producer");
+        let q8_b = read_q8(st, nb * 40);
+        let sw_b = d2h_f32(dsw_b, d);
+        st.q8_0_decode_mmvq(wptr, dsw_b, do_b, od, d, 1);
+        let out_b = d2h_f32(do_b, od);
+
+        assert!(
+            bits_eq(&sw_a, &sw_b),
+            "d={d}: fused two-input swiglu f32 output not bit-identical"
+        );
+        for blk in 0..nb {
+            let off = blk * 40;
+            assert_eq!(
+                &q8_a[off..off + 2],
+                &q8_b[off..off + 2],
+                "d={d} block {blk}: fused pad40 f16 scale differs"
+            );
+            assert_eq!(
+                &q8_a[off + 4..off + 40],
+                &q8_b[off + 4..off + 40],
+                "d={d} block {blk}: fused pad40 payload/sum differs"
+            );
+        }
+        assert!(
+            bits_eq(&out_a, &out_b),
+            "d={d}: q8_0 MMVQ output diverged (fused two-input swiglu path)"
+        );
+
+        // path C: no-quant form (the MINFER_NO_DECODE_A_FUSE shape) — plain
+        // swiglu_f32 writes the same f32 bits, records nothing, and the
+        // matmul's standalone quantize yields the same bytes and result.
+        st.clear_mmq_cache();
+        st.swiglu_f32(dgate, dup, dsw_b, d);
+        let recorded_c = st.mmq_cache.lock().unwrap().values().any(|c| c.active);
+        assert!(
+            !recorded_c,
+            "d={d}: plain swiglu_f32 must not record a pad40 plane"
+        );
+        let sw_c = d2h_f32(dsw_b, d);
+        assert!(
+            bits_eq(&sw_a, &sw_c),
+            "d={d}: no-quant swiglu f32 output not bit-identical"
+        );
+        st.q8_0_decode_mmvq(wptr, dsw_b, do_b, od, d, 1);
+        let out_c = d2h_f32(do_b, od);
+        assert!(
+            bits_eq(&out_a, &out_c),
+            "d={d}: q8_0 MMVQ output diverged (no-quant path)"
+        );
+
+        for p in [dgate, dup, dsw_a, dsw_b, dq_a, do_a, do_b] {
+            let err = unsafe { cudaFree(p) };
+            assert_eq!(err, 0, "cudaFree failed");
+        }
+    }
+}
+
 /// #1182: the one-pass fused `rms_norm_quant_pad40` epilogue must stay
 /// bit-identical to the unfused chain (`rms_norm_f32` + standalone
 /// `quantize_q8_0_pad40`) at every supported hidden size — the small 8-lane

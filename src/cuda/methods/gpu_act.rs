@@ -70,6 +70,17 @@ extern "C" {
         off: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1194: decode fused two-input swiglu + pad40 q8 epilogue (the
+    // unfused-FFN `Op::SwiGLU`; q8 bytes bit-identical to
+    // quantize_q8_0_pad40).
+    pub(crate) fn launch_swiglu_f32_quant_pad40(
+        gate: *const f32,
+        up: *const f32,
+        dst: *mut f32,
+        q8: *mut u8,
+        n: i32,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_gather_rows_f32(
         src: *const f32,
         ids: *const f32,
@@ -205,6 +216,36 @@ impl CudaState {
             launch_swiglu_quant_pad40(buf as *mut f32, q8 as *mut u8, n as i32, off as i32, stream);
         }
         self.record_mmq_cache_native(buf as usize, 1, n, q8 as usize);
+    }
+
+    /// #1194: decode fused two-input swiglu + pad40 q8 epilogue — the
+    /// unfused-FFN (`Op::SwiGLU` with separate gate/up matmul outputs)
+    /// counterpart of [`Self::swiglu_quant_off_on_gpu`]. The f32 `dst` write is
+    /// bit-identical to [`Self::swiglu_f32`] and the q8 bytes to
+    /// `quantize_q8_0_pad40` (same body + epilogue). Records the plane against
+    /// `dst` so the following down-projection decode matmul group hits the
+    /// MmqCache and skips its standalone quantize launch. Callers gate on the
+    /// decode shape (n == 1, dim % 32 == 0) and MINFER_NO_DECODE_A_FUSE.
+    pub fn swiglu_f32_quant_on_gpu(
+        &self,
+        gate: *mut std::ffi::c_void,
+        up: *mut std::ffi::c_void,
+        dst: *mut std::ffi::c_void,
+        n: usize,
+    ) {
+        let q8 = Self::get_or_grow(&self.buf_q8_decode, (n / 32) * 40);
+        let stream = self.stream();
+        unsafe {
+            launch_swiglu_f32_quant_pad40(
+                gate as *const f32,
+                up as *const f32,
+                dst as *mut f32,
+                q8 as *mut u8,
+                n as i32,
+                stream,
+            );
+        }
+        self.record_mmq_cache_native(dst as usize, 1, n, q8 as usize);
     }
 
     /// 7e③: generic f32 row gather on device (`get_rows`: out[t*n+i] =

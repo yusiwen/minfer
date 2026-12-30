@@ -249,7 +249,8 @@ impl CudaState {
 
     /// D3-5 1a: decode-side native pad40 A-quantize with r49-style
     /// consecutive-consumer memoization. The fused decode producers
-    /// ([`Self::rms_norm_quant_on_gpu`] / [`Self::swiglu_quant_off_on_gpu`])
+    /// ([`Self::rms_norm_quant_on_gpu`] / [`Self::swiglu_quant_off_on_gpu`] /
+    /// [`Self::swiglu_f32_quant_on_gpu`] — #1194)
     /// record their pad40 plane here keyed on the producer's f32 output
     /// pointer; the decode matmul group that consumes it hits the cache and
     /// skips the standalone `quantize_q8_0_pad40` launch. Same window-safety
@@ -295,7 +296,8 @@ impl CudaState {
 
     /// D3-5 1a: record a fused-producer NATIVE (pad40, non-transposed) plane
     /// into the MmqCache (decode counterpart of
-    /// [`Self::record_mmq_cache_transposed`]).
+    /// [`Self::record_mmq_cache_transposed`]). #1194 reuses it for the
+    /// unfused-FFN `Op::SwiGLU` decode producer.
     fn record_mmq_cache_native(&self, src: usize, nt: usize, id: usize, q8: usize) {
         let mut map = self.mmq_cache.lock().unwrap();
         let c = map.entry(current_stream_key()).or_default();

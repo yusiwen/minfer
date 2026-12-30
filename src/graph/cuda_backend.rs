@@ -1885,6 +1885,30 @@ impl CudaBackend {
                         _ => {}
                     }
                 }
+                // #1194: decode (rows == 1) two-input SwiGLU producer fuses the
+                // pad40 q8_0 epilogue — the unfused-FFN down projection's
+                // decode matmul group hits the MmqCache plane recorded against
+                // `dst` instead of launching a standalone quantize_q8_0_pad40.
+                // The f32 output is bit-identical to the shipped swiglu_f32
+                // and the q8 bytes to the standalone quantize; the node's own
+                // cache clear above ran before this record (Op::SwiGLU is not
+                // in the preserve set), and the following MatMul is, so the
+                // plane survives exactly to its decode_quantize_native consult.
+                // MINFER_NO_DECODE_A_FUSE=1 falls through to swiglu_f32 with no
+                // plane recorded (the unfused pair, A/B gate).
+                if rows == 1
+                    && dim > 0
+                    && dim % 32 == 0
+                    && !crate::cuda::CudaState::no_decode_a_fuse()
+                {
+                    self.state.swiglu_f32_quant_on_gpu(
+                        self.ptr_of_ref(in_bufs[0])?,
+                        self.ptr_of_ref(in_bufs[1])?,
+                        self.ptr_of_ref(out_buf)?,
+                        dim,
+                    );
+                    return Ok(());
+                }
                 self.state.swiglu_f32(
                     self.ptr_of_ref(in_bufs[0])?,
                     self.ptr_of_ref(in_bufs[1])?,
