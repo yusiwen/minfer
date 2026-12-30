@@ -13,6 +13,17 @@ use super::*;
 /// 0.5B), which is why the continuation agreement is *reported* and the
 /// perturbation's size is asserted.
 ///
+/// **The logit class is evaluated over the pre-divergence window (#1157).** The
+/// two arms generate greedily from their own logits; once their continuations
+/// differ, later logits come from different contexts and a whole-vector delta
+/// there is not a packing error. On x86_64 (nuc11) with the Qwen3-0.6B Q8_0
+/// override the CPU arm flips its continuation at step 2 (tokens agree 1/9,
+/// pre-divergence deltas 1.001 / 0.985 at the argmax 0.149 / 0.009), while the
+/// same source on aarch64 (GB10) agrees 9/9. The gate therefore asserts the
+/// class only for the logit vectors computed from the same context — the prompt
+/// plus each agreeing greedy token, `min(agreeing tokens + 1, steps + 1)` — and
+/// reports the divergence point and the cross-context tail as diagnostics.
+///
 /// **C4 S2 adds a second term and a second arm.** The fused read quantizes the
 /// query row too (the K score is a `Q8_0 × Q8_0` dot), so the tail of the logit
 /// vector moves a little more than S1's scratch path did: measured 3.029 against
@@ -181,11 +192,6 @@ fn a_packed_kv_cache_answers_like_the_f32_one() {
         let (l_ref, t_ref, b_ref) = run(ref_model.as_ref());
         let (l_q8, t_q8, b_q8) = run(q8_model.as_ref());
         let ratio = b_ref as f64 / b_q8 as f64;
-        let worst = l_ref
-            .iter()
-            .zip(&l_q8)
-            .map(|(a, b)| max_delta(a, b))
-            .fold(0.0f32, f32::max);
         let step_deltas: Vec<f32> = l_ref
             .iter()
             .zip(&l_q8)
@@ -205,14 +211,37 @@ fn a_packed_kv_cache_answers_like_the_f32_one() {
             })
             .collect();
         let matched = t_ref.iter().zip(&t_q8).take_while(|(a, b)| a == b).count();
+        // #1157: compare only vectors computed from the same context — the prompt
+        // plus each agreeing greedy token. Once the two arms generate different
+        // tokens the remaining vectors are cross-context and their delta is
+        // unbounded by construction.
+        let in_class = (matched + 1).min(l_ref.len());
+        let worst_in_class = step_deltas[..in_class]
+            .iter()
+            .fold(0.0f32, |m, d| m.max(*d));
+        let worst_cross = step_deltas[in_class..]
+            .iter()
+            .fold(0.0f32, |m, d| m.max(*d));
+        let at_argmax_in_class = at_argmax[..in_class].iter().fold(0.0f32, |m, d| m.max(*d));
         eprintln!(
             "[c4] {label}: KV regions: f32 {b_ref} B vs q8_0 {b_q8} B ({ratio:.2}x smaller); \
-             max |Δlogit| = {worst} of a {spread} spread; per step {step_deltas:?}"
+             max |Δlogit| in-class = {worst_in_class} of a {spread} spread over {in_class} \
+             same-context step(s); per step {step_deltas:?}"
         );
         eprintln!("[c4] {label}: |Δ| at the reference argmax per step: {at_argmax:?}");
+        let cross_note = if in_class == l_ref.len() {
+            "no cross-context vectors (all greedy tokens agree)".to_string()
+        } else {
+            format!(
+                "logit vectors {in_class}..{} are cross-context (max |Δ| = {worst_cross}, \
+                 reported, not asserted)",
+                l_ref.len()
+            )
+        };
         eprintln!(
-            "[c4] {label}: greedy continuation: {matched}/{} steps agree (reported, not \
-             asserted — see the note on this test)",
+            "[c4] {label}: greedy continuation: {matched}/{} tokens agree (reported, not \
+             asserted — see the note on this test); logit vectors 0..{in_class} are \
+             same-context; {cross_note}",
             t_ref.len()
         );
         assert!(
@@ -220,16 +249,22 @@ fn a_packed_kv_cache_answers_like_the_f32_one() {
             "[{label}] packed regions must be at least 3x smaller: {b_q8} vs {b_ref}"
         );
         // Named class, measured on the 0.5B Q4_0 and on Qwen3-0.6B Q8_0 before being
-        // fixed here. Q8_0 rounds every K/V cell, so this is never bitwise. The two
-        // numbers say different things on purpose:
+        // fixed here, and evaluated over the pre-divergence window since #1157.
+        // Q8_0 rounds every K/V cell, so this is never bitwise. The two numbers say
+        // different things on purpose:
         //  * at the reference's argmax the logits move by <= 1.0 (measured 0.60 on the
         //    0.5B, 0.55 on Qwen3) — the decoding-relevant error;
-        //  * over the whole 152k-way logit vector the tail moves by <= 3.0 (measured
-        //    2.50, <= 8% of the 37.8 spread) — a gross-error detector: a wrong row
-        //    width or byte order is off by orders of magnitude, not 8%.
+        //  * over the whole 152k-way logit vector the tail moves by <= 4.0 (measured
+        //    2.50-3.03, <= 8% of the 37.8 spread) — a gross-error detector: a wrong
+        //    row width or byte order is off by orders of magnitude, not 8%.
+        // Both bounds are asserted over the same-context steps only: a continuation
+        // flip makes the later vectors cross-context by construction (the x86_64
+        // Qwen3-0.6B CPU arm flips at step 2 and its tail then reads ~18.96).
         assert!(
-            at_argmax.iter().fold(0.0f32, |m, d| m.max(*d)) <= 1.0,
-            "[{label}] packed vs f32 at the argmax: {at_argmax:?}"
+            at_argmax_in_class <= 1.0,
+            "[{label}] packed vs f32 at the argmax over the {in_class} same-context step(s): \
+             {at_argmax_in_class} (all steps: {at_argmax:?}; matched {matched}/{} tokens)",
+            t_ref.len()
         );
         // The tail bound is a gross-error detector (a wrong row width or byte order is
         // off by orders of magnitude, not by 11% of the spread). S2's query
@@ -238,8 +273,11 @@ fn a_packed_kv_cache_answers_like_the_f32_one() {
         // arm is the same class: a packed cell's bytes are the same bytes, so the
         // rounding is the same rounding.
         assert!(
-            worst <= 4.0,
-            "[{label}] packed vs f32 logits: max |Δ| = {worst} of a {spread} spread"
+            worst_in_class <= 4.0,
+            "[{label}] packed vs f32 logits over the {in_class} same-context step(s): \
+             max |Δ| = {worst_in_class} of a {spread} spread (cross-context tail \
+             {worst_cross}, reported; matched {matched}/{} tokens)",
+            t_ref.len()
         );
 
         // C4 S2's second acceptance: a **physical shift** under Q8_0 keeps the
