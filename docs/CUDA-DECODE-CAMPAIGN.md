@@ -604,8 +604,11 @@ hidden dim ([record 232](./cuda_optimization_steps/232-rms-norm-quant-pad40-one-
 llama**, Q4_K_M 413.21 vs 364.48 = **1.1337×**; both tickets closed). The A2000 7B default-prefill
 residual is **accepted** (record 240: 0.9275× / 0.8884× / 0.8947× llama; the existing wide 128×128
 kernel measured 0.644× / 0.586×, negative) and its kernel campaign redirected to
-**[#1209](https://github.com/yusiwen/minfer/issues/1209)**. Remaining open items are non-decode or
-blocked: #1179/#1157 (MacBook-gate classifier), #1197 (Repoint-pins), #1193 (Qwen2 `cells`
+**[#1209](https://github.com/yusiwen/minfer/issues/1209)**. #1179 (MacBook-gate classifier) is
+closed in [record 241](./cuda_optimization_steps/241-metal-trigger-model-graph-tests.md) — the
+trigger narrows to the documented `src/models/*/graph.rs` list — which unblocks #1157 (its record
+is 242 on branch `fix/1157-c4-pre-divergence`; PR pending). Remaining open items are non-decode or
+blocked: #1197 (Repoint-pins), #1193 (Qwen2 `cells`
 precreate, blocked by #678), #1151's `od = 1024` residual, #1149 (RoPE cos/sin candidate),
 #1153/#856 (Metal), #1112 (TMA). Do not mix levers in one PR: each needs its own per-gate/per-shape
 A/B and tolerance package, and a combined probe cannot attribute which lever met which bar.

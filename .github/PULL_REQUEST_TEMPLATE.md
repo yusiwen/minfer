@@ -69,6 +69,8 @@ FILL-ME: what happened to the citing paragraphs, or `N/A — <reason>`
 
      N/A is REFUSED when the range touches src/metal/**, src/graph/metal_backend*,
      build.rs or src/models/*/graph.rs (#678): run `scripts/mac_gate.sh` on the Mac
-     and paste what it prints. -->
+     and paste what it prints. Model-graph test files (`src/models/*/graph/tests*/**`)
+     are NOT triggers (#1179) — they are compile-checked by `build-macos`; a change to
+     a test that encodes a Metal expectation is the author's call to run the Mac gate. -->
 
 FILL-ME: `<box label> / <date> / <command>`, or `N/A — <reason>`
