@@ -204,7 +204,7 @@ the same memory, which would forbid reordering loads and stores). The bias
 vector itself is 896 × 4 B = 3.5 KB, re-read by every token's block — small
 enough to stay hot in L2 cache across blocks.
 
-The launcher builds that 2-D grid `launch_add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:565`): 64
+The launcher builds that 2-D grid `launch_add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:605`): 64
 threads in x per block, `dim3 grid(n, (d + 63) / 64, 1)` — the same ceil-div
 over the column axis, 896 columns → 14 blocks in y. For one decode token
 (`n = 1`) the grid is 1 × 14 blocks of 64 threads — 896 threads for 896
@@ -250,7 +250,7 @@ a node may alias its input only when it is the sole consumer and runs on the
 same backend — §3 shows the D2D (device-to-device) copy the backend stages
 when the allocator did *not* alias it). Both launch through their launchers'
 ceil-div grid of 256-thread blocks (
-`launch_add_f32` (`src/cuda/kernels/ops_elementwise.cu:575`), `launch_silu_f32` `:597-604`), and every
+`launch_add_f32` (`src/cuda/kernels/ops_elementwise.cu:615`), `launch_silu_f32` `:637-644`), and every
 launcher in the file ends with `, stream)`: the entry-point family is uniform
 so the Rust side can target any stream uniformly. Why that matters is §2.4.
 
@@ -636,7 +636,7 @@ a split run as plain launches (warmup — llama.cpp's protocol), the 3rd opens
 the capture window, `synchronize()` closes it (instantiate + launch once +
 cache, `close_capture_or_sync` (`src/graph/cuda_backend.rs:1269`)), and every later execution is a
 single `graph_launch_exec` (`src/graph/cuda_backend.rs:1186`). The
-backend's `CudaBackend::synchronize` (`src/graph/cuda_backend.rs:3684`) is the
+backend's `CudaBackend::synchronize` (`src/graph/cuda_backend.rs:3708`) is the
 split-boundary drain point from §2.2: bind its own stream, clear the
 per-execution memos, then `close_capture_or_sync`. Replay is gated by
 `MINFER_NO_CUDA_GRAPH=1` (falls back to per-kernel launches — §5 makes the
@@ -757,7 +757,7 @@ CUDA node takes; the layered picture first (the one diagram of this chapter):
      ▼
  `launch_silu_f32` (src/cuda/methods/elementwise.rs:39)               extern "C" launch_silu_f32 (FFI declaration)
      ▼
- `launch_silu_f32` (ops_elementwise.cu:597) launch_silu_f32            (grid = ceil-div, <<<>>>)
+ `launch_silu_f32` (ops_elementwise.cu:637) launch_silu_f32            (grid = ceil-div, <<<>>>)
      ▼
  `silu_f32` (ops_elementwise.cu:342) __global__ silu_f32         (index → guard → math)
      ▼
@@ -791,7 +791,7 @@ under the alias rule (sole consumer + same backend); when the liveness
 allocator did *not* alias the two buffers (they are distinct pool slots), the
 backend stages a device-to-device copy first so the in-place kernel can never
 write a buffer some other node still needs. `copy_d2d`
-`copy_d2d` (`src/graph/cuda_backend.rs:3101`) resolves both pool slots to device
+`copy_d2d` (`src/graph/cuda_backend.rs:3125`) resolves both pool slots to device
 pointers, refuses on a byte-size mismatch (`Err` — the §2.2 contract), and
 enqueues `cudaMemcpyDeviceToDevice` on the backend's bound stream. Two GPU operations
 (copy + kernel) for the price of one node, both asynchronous, both ordered by
@@ -872,7 +872,7 @@ and bandwidth becomes the limit. The grid-size formula does not change; the
 regime does.
 
 **Launch overhead is the decode tax, and CUDA Graphs are the subtraction.**
-The D4-4 record in `docs/CUDA_OPTIMIZATION.md:216` ("§0 Master history table — the complete optimizat") measures what graph replay
+The D4-4 record in `docs/CUDA_OPTIMIZATION.md:217` ("§0 Master history table — the complete optimizat") measures what graph replay
 recovers at "~2 µs/launch" of graph gap; multiply by the ~100+ launches of a
 decode step (the same record's census) and you get hundreds of microseconds —
 a real fraction of a small-model decode step. That, not kernel bandwidth, is
