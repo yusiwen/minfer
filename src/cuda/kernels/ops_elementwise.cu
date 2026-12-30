@@ -381,6 +381,32 @@ __global__ void swiglu_quant_pad40(
         quantize_pad40_block(buf + (size_t)b * 32, q8 + (size_t)b * Q8PB);
 }
 
+// #1194: decode two-input swiglu + pad40 q8 epilogue — the unfused-FFN
+// (`Op::SwiGLU` with separate gate/up matmul outputs) counterpart of the
+// D3-5 1a in-place `swiglu_quant_pad40`. Body = `swiglu_f32` verbatim
+// (guarded, no early return — every thread reaches the barrier); block bx
+// wrote output elements [bx*256, bx*256+256) = quant blocks bx*8 .. bx*8+7,
+// so 8 threads per block re-read them (L1-hot) and quantize; across the grid
+// this is the same thread-count as the standalone quantize kernel. REQUIRES
+// the 256-thread launch geometry and n % 32 == 0.
+__global__ void swiglu_f32_quant_pad40(
+    const float* __restrict__ gate,
+    const float* __restrict__ up,
+    float* __restrict__ dst,
+    uint8_t* __restrict__ q8,
+    int n
+) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid < n) {
+        float g = gate[tid];
+        dst[tid] = (g / (1.0f + expf(-g))) * up[tid];
+    }
+    __syncthreads();
+    int b = blockIdx.x * 8 + (int)threadIdx.x;
+    if (threadIdx.x < 8 && b < (n >> 5))
+        quantize_pad40_block(dst + (size_t)b * 32, q8 + (size_t)b * Q8PB);
+}
+
 __global__ void swiglu_f32(
     const float* __restrict__ gate,
     const float* __restrict__ up,
@@ -494,6 +520,20 @@ void launch_swiglu_quant_pad40(
     minfer_launch_prelude("launch:swiglu_quant_pad40", "swiglu_quant_pad40");
     swiglu_quant_pad40<<<grid, minfer_launch_block("launch:swiglu_quant_pad40", block), 0, stream>>>(buf, q8, n, off);
     minfer_launch_ok("launch:swiglu_quant_pad40", "swiglu_quant_pad40");
+}
+
+// #1194: decode fused two-input swiglu + pad40 q8 epilogue. The 256-thread
+// block size is part of the epilogue's block->quant-block mapping (8 blocks per
+// 256 elements) — do not change it without changing the kernel.
+void launch_swiglu_f32_quant_pad40(
+    const float* gate, const float* up, float* dst, uint8_t* q8, int n, cudaStream_t stream
+) {
+    int block_sz = 256;
+    dim3 block(block_sz, 1, 1);
+    dim3 grid((n + block_sz - 1) / block_sz, 1, 1);
+    minfer_launch_prelude("launch:swiglu_f32_quant_pad40", "swiglu_f32_quant_pad40");
+    swiglu_f32_quant_pad40<<<grid, minfer_launch_block("launch:swiglu_f32_quant_pad40", block), 0, stream>>>(gate, up, dst, q8, n);
+    minfer_launch_ok("launch:swiglu_f32_quant_pad40", "swiglu_f32_quant_pad40");
 }
 
 void launch_quantize_q8_0(

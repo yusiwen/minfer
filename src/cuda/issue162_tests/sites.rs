@@ -222,6 +222,9 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
     go!(&["launch:swiglu_f32"], || unsafe {
         launch_swiglu_f32(ctx.cf(0), ctx.cf(1), ctx.f(2), 64, st);
     });
+    go!(&["launch:swiglu_f32_quant_pad40"], || unsafe {
+        launch_swiglu_f32_quant_pad40(ctx.cf(0), ctx.cf(1), ctx.f(2), ctx.mu(3), 128, st);
+    });
     go!(&["launch:rms_norm_quant_f32_t"], || unsafe {
         launch_rms_norm_quant_f32_t(
             ctx.cf(0),

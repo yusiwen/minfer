@@ -606,7 +606,8 @@ impl CudaState {
         nt: usize,
     ) {
         // D3-5 1a: consult the MmqCache first — the fused decode producers
-        // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu) recorded their
+        // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu / #1194's
+        // swiglu_f32_quant_on_gpu) recorded their
         // pad40 plane, so the matmul group following the producer skips the
         // standalone quantize launch entirely (MINFER_NO_DECODE_A_FUSE=1
         // restores the unconditional standalone launch).
@@ -693,7 +694,8 @@ impl CudaState {
         block: usize,
     ) {
         // D3-5 1a: consult the MmqCache first — the fused decode producers
-        // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu) recorded their
+        // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu / #1194's
+        // swiglu_f32_quant_on_gpu) recorded their
         // pad40 plane, so the matmul group following the producer skips the
         // standalone quantize launch entirely (MINFER_NO_DECODE_A_FUSE=1
         // restores the unconditional standalone launch).
@@ -934,7 +936,8 @@ impl CudaState {
         nt: usize,
     ) {
         // D3-5 1a: consult the MmqCache first — the fused decode producers
-        // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu) recorded their
+        // (rms_norm_quant_on_gpu / swiglu_quant_off_on_gpu / #1194's
+        // swiglu_f32_quant_on_gpu) recorded their
         // pad40 plane, so the matmul group following the producer skips the
         // standalone quantize launch entirely (MINFER_NO_DECODE_A_FUSE=1
         // restores the unconditional standalone launch).
