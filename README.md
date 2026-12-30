@@ -220,7 +220,7 @@ and the f16 incumbent family is unchanged; the same-window llama medians for the
 from the prior windows', so the ratios are same-window as always).
 
 Record 239's clean window refreshes the Qwen3-0.6B Q8_0/Q4_K_M decode cells from its f16-KV
-controls and adds six opt-in q8_0-KV cells (candidate `eba036cf` + fixture `ae2cb014` / binary
+controls and adds six opt-in q8_0-KV cells (candidate `cffaaf5c` + fixture `ce948f3d` / binary
 `efb768f3…`; base `e3cebbe0` / binary `e7f3f11b…`; same-window llama `ca3d5a3e1` / binary
 `ba18aeb9…`; zero optional-plane skips — 253/367/253/253/367/394/73/253 planes admitted; all eight
 pre-registered bars pass — the two f16-KV controls at 1.0002× / 1.0006×; the opt-in q8_0-KV gain
