@@ -24,7 +24,7 @@
 > by 0.05 / 0.002 points on non-separated rounds and passed fresh clean-window rechecks at
 > **0.9965×** and **1.0003×**. Suites GB10 **749 / 0 / 23** (**963 / 0 / 64** all targets), A2000
 > **751 / 0 / 24** (**965 / 0 / 65**); real-model gates 35/0 on both configs on both boxes,
-> issue162 5/0 (203/203), compute-sanitizer 2/0 with 0 errors. **Commit**: code + tests `74fe72d4`, fixture `01f613e6`; docs commit follows.
+> issue162 5/0 (203/203), compute-sanitizer 2/0 with 0 errors. **Commit**: PR [#1205](https://github.com/yusiwen/minfer/pull/1205) merged as `ae3be56e` (rebase): code + tests `590787c3`, fixture `6c4c5efa`, docs `e9e49563` + anchor fix `ae3be56e`.
 > **ADR**: none — the staging plane is sized from a host
 > scalar the allocator already announces; no format, op, default or capability change. **Date**:
 > 2026-12-30. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0) for the A/B, controls and suites;
