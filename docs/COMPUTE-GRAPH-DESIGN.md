@@ -1554,7 +1554,7 @@ Post-plan additions:
 29. **G4 `FusedQKV` ported to CUDA** (class 1 concat) — `Op::FusedQKV` is no longer Metal-only.
 30. **CUDA Graph replay**: `Backend::graph_replay` + `ComputeGraph::capture_nt_hint`, keyed by
     `(uid, node range)`, invalidated by `pool_gen`, the KV layout (#153) and the decode attention
-    regime (#1200); two direct-launch warmups, capture on the third; prefill capture default-on.
+    regime (#1200 f16, #1201 packed q8_0); two direct-launch warmups, capture on the third; prefill capture default-on.
     The scheduler disables replay under trace/live capture.
 31. **`alloc_fresh`** added to the `Backend` trait for split-boundary staging that must not be
     recycled mid-execute.
