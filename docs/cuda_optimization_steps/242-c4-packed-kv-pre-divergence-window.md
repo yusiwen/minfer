@@ -18,8 +18,9 @@
 > format, config or launch changed, and the pre-divergence steps are in class on both boxes: the
 > recorded flip is a near-tie continuation difference, not a CPU packed-KV discrepancy (the issue's
 > decision rule first arm).
-> **Commit**: code + tests `f19093e0` (rebased onto master `55309193` from the branch's 2026-12-29
-> commits; initial verification ran on base `abdc650f`); docs commit follows. **ADR**: none — a
+> **Commit**: PR [#1214](https://github.com/yusiwen/minfer/pull/1214) merged as `cdda39fb` (rebase):
+> code + tests `871679d3`, docs `cdda39fb` (rebased onto master `55309193`; initial verification ran
+> on base `abdc650f`). **ADR**: none — a
 > test-gate comparison window; no contract, format, default or kernel change. **Date**: 2026-12-29,
 > re-verified 2026-12-30 on master `55309193`. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0,
 > driver 580.196.11) and `nuc11btmi7` (x86_64, RTX A2000 12 GB sm_86 visible; the CPU arm is the one
@@ -65,7 +66,7 @@ which the MacBook-gate classifier treated as a Metal trigger (`metal=true`, #678
 
 ## 2. What changed — one test file, no engine code
 
-`src/models/qwen2/graph/tests/cuda_kv.rs` only (one commit `f19093e0`, the branch's original two
+`src/models/qwen2/graph/tests/cuda_kv.rs` only (one commit `871679d3`, the branch's original two
 commits rebased onto master `55309193` and squashed):
 
 - `in_class = (matched + 1).min(l_ref.len())` where `matched` is the leading greedy-continuation
@@ -92,7 +93,7 @@ Run command on both boxes (the ignored lib gate):
 (with `CUDA_VISIBLE_DEVICES` pinned to a GPU UUID).
 
 **Initial verification (2026-12-29)**: pre-fix master `abdc650f`; post-fix the branch's original
-head (rebased as `f19093e0`).
+head (rebased as `871679d3`).
 
 | box / config | arm | pre-fix | post-fix (in-class vectors, matched, max Δlogit, argmax) |
 |---|---|---|---|---|
@@ -108,7 +109,7 @@ head (rebased as `f19093e0`).
 ### 3.1 Re-verification on master `55309193` (2026-12-30)
 
 The fix was re-run after the #1179 rebase on the current master, same command and pinned UUIDs,
-source `f19093e0`:
+source `871679d3`:
 
 | box / config | arm | result (in-class vectors, matched, max Δlogit, argmax) |
 |---|---|---|
@@ -140,7 +141,7 @@ discrepancy"; the x86_64/aarch64 difference is a near-tie greedy flip, not a pac
 
 ## 4. Mutation evidence
 
-Mutations re-run on master `55309193` + `f19093e0`:
+Mutations re-run on master `55309193` + `871679d3`:
 
 - **Mutation 1 — remove the pre-divergence window** (`in_class = l_ref.len()`, i.e. the pre-fix
   whole-vector comparison) on nuc11: the Qwen3-0.6B Q8_0 gate **FAILED** `rc=101` at the argmax
@@ -159,7 +160,7 @@ Mutations re-run on master `55309193` + `f19093e0`:
 
 ## 5. Verification
 
-- **Focused runs** (`f19093e0`, 2026-12-30): GB10 0.5B 1/0, GB10 Qwen3 1/0, nuc11 0.5B 1/0, nuc11
+- **Focused runs** (`871679d3`, 2026-12-30): GB10 0.5B 1/0, GB10 Qwen3 1/0, nuc11 0.5B 1/0, nuc11
   Qwen3 1/0; both arms (CPU + CUDA) in each run; logs in `~/.cache/minfer/1157/logs/r29-*.log` and
   `~/.cache/minfer/1157/logs/nuc11/` (`~/.cache/minfer/1157/logs/pre-*` hold the 2026-12-29
   pre-fix evidence).
