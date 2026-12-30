@@ -1553,8 +1553,9 @@ Post-plan additions:
     bit-equal to the unfused chain (7 nodes → 1). The CPU keeps the unfused chain, bitwise-neutral.
 29. **G4 `FusedQKV` ported to CUDA** (class 1 concat) — `Op::FusedQKV` is no longer Metal-only.
 30. **CUDA Graph replay**: `Backend::graph_replay` + `ComputeGraph::capture_nt_hint`, keyed by
-    `(uid, node range)`, invalidated by `pool_gen`; two direct-launch warmups, capture on the third;
-    prefill capture default-on. The scheduler disables replay under trace/live capture.
+    `(uid, node range)`, invalidated by `pool_gen`, the KV layout (#153) and the decode attention
+    regime (#1200); two direct-launch warmups, capture on the third; prefill capture default-on.
+    The scheduler disables replay under trace/live capture.
 31. **`alloc_fresh`** added to the `Backend` trait for split-boundary staging that must not be
     recycled mid-execute.
 32. **R3-A1**: `tail_ids` is declared at the graph head, not beside its consumer, to avoid extra

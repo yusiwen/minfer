@@ -390,7 +390,7 @@ counted the difference.
   `attn_bias_rope_store_f32` (`src/cuda/kernels/kv_store.cu:153`) — one launch replaces the 7-launch decode tail;
   the graph ops `Op::FusedQKV` (concat matmul + fused epilogue) and
   `Op::FusedFFN` (gate|up concat matmul + in-place swiglu) are declared in
-  `Op::FusedQKV` (`src/graph/ops.rs:162`), `Op::FusedFFN` (`:181`), executed in `execute_node_inner` (`src/graph/cuda_backend.rs:1616`; the `Op::FusedFFN` arm `:2123`, the `Op::FusedQKV` arm `:2253`),
+  `Op::FusedQKV` (`src/graph/ops.rs:162`), `Op::FusedFFN` (`:181`), executed in `execute_node_inner` (`src/graph/cuda_backend.rs:1728`; the `Op::FusedFFN` arm `:2235`, the `Op::FusedQKV` arm `:2365`),
   and gated at build time in `fuse_qkv` (`src/models/qwen2/graph.rs:`). The decode
   A-quantize fusion (`swiglu_quant_pad40`, `rms_norm_quant_pad40` — one pass since
   #1182) writes the quantized activation plane beside the f32 output so the following

@@ -7,7 +7,7 @@
 > `ensure_kv`, `copy_across`), `src/graph/cache.rs` (`GraphCache`),
 > `src/graph/backend.rs` (`Backend` trait: pool + `alloc_fresh`, `KvProvider`),
 > `src/models/qwen2/graph.rs::forward_cached` (input filling call site).
-> Lines verified at `40621e8db24da57917cbac1749dbbb365ae76a16` (2026-12-30).
+> Lines verified at `a4dea7d5766286f574a171e4171dfda92311413f` (2026-12-30).
 
 ## 1. Background — where this stage sits
 
