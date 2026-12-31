@@ -17,8 +17,10 @@
 > identity and nsys census; zero plane skips; p32 253 → 145 with the same plane bytes. Verdict:
 > **7/7 bars MET**, primary 1.0163× / 1.0128×, controls 0.9980–1.0007×, identity identical, nsys
 > `expect=PASS` both cases, zero skips.
-> **Commit**: code + tests `720a99e5`, bench fixture `2a022c5c`; PR [#1226](https://github.com/yusiwen/minfer/pull/1226)
-> (merged hashes in the follow-up docs commit). **ADR**: none — a registration/shadow-rule fix for
+> **Commit**: PR [#1226](https://github.com/yusiwen/minfer/pull/1226) merged as `d8ac92ac` (rebase):
+> code + tests `308e2092`, bench fixture `ce82c711` + identity correction `fd880ba8`, docs
+> `d8ac92ac` (record `e82dc2b2`, anchors `1b83b449`, repin `da2ede26`, wording `d8ac92ac`); the
+> Repoint-pins bot repointed the Metal walkthrough pin at `f8a2e264`. **ADR**: none — a registration/shadow-rule fix for
 > an existing optional weight plane; no format, op, kernel arithmetic, default or gate change.
 > **Date**: 2026-12-31. **Box**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver 580.196.11).
 > **llama.cpp**: `ca3d5a3e1` (binary `ba18aeb9…`). **Issue**:
