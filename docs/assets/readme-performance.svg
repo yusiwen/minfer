@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 786" width="900" height="786" role="img" aria-label="minfer versus llama.cpp on Qwen2.5 and Qwen3 on NVIDIA GB10, throughput ratio (minfer divided by llama.cpp; 1.00x is parity). Prefill pp2048: Qwen2.5-0.5B Q4_K_M 1.129x, Qwen3-0.6B Q8_0 1.234x, Qwen3-0.6B Q4_K_M 1.324x, Qwen3-4B Q8_0 1.134x, Qwen3-4B Q4_K_M 1.235x, Qwen2.5-7B Q4_K_M 1.196x, Qwen2.5-7B Q5_K_M 1.094x, Qwen2.5-7B Q4_0 1.055x, Qwen2.5-7B Q8_0 1.092x, Qwen3-8B Q8_0 1.036x, Qwen3-8B Q4_K_M 1.169x, Qwen2.5-14B Q4_K_M 1.195x. Decode tg128: Qwen2.5-0.5B Q4_K_M 1.099x, Qwen3-0.6B Q8_0 1.048x, Qwen3-0.6B Q4_K_M 1.134x, Qwen3-4B Q8_0 1.039x, Qwen3-4B Q4_K_M 1.161x, Qwen2.5-7B Q4_K_M 1.165x, Qwen2.5-7B Q5_K_M 1.024x, Qwen2.5-7B Q4_0 1.062x, Qwen2.5-7B Q8_0 1.007x, Qwen3-8B Q8_0 0.994x, Qwen3-8B Q4_K_M 1.097x, Qwen2.5-14B Q4_K_M 1.089x. Absolute tok/s and resident weights plus planes are in the README table below.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 786" width="900" height="786" role="img" aria-label="minfer versus llama.cpp on Qwen2.5 and Qwen3 on NVIDIA GB10, throughput ratio (minfer divided by llama.cpp; 1.00x is parity). Prefill pp2048: Qwen2.5-0.5B Q4_K_M 1.129x, Qwen3-0.6B Q8_0 1.234x, Qwen3-0.6B Q4_K_M 1.324x, Qwen3-4B Q8_0 1.134x, Qwen3-4B Q4_K_M 1.235x, Qwen2.5-7B Q4_K_M 1.196x, Qwen2.5-7B Q5_K_M 1.094x, Qwen2.5-7B Q4_0 1.055x, Qwen2.5-7B Q8_0 1.092x, Qwen3-8B Q8_0 1.036x, Qwen3-8B Q4_K_M 1.169x, Qwen2.5-14B Q4_K_M 1.195x. Decode tg128: Qwen2.5-0.5B Q4_K_M 1.099x, Qwen3-0.6B Q8_0 1.048x, Qwen3-0.6B Q4_K_M 1.134x, Qwen3-4B Q8_0 1.039x, Qwen3-4B Q4_K_M 1.161x, Qwen2.5-7B Q4_K_M 1.165x, Qwen2.5-7B Q5_K_M 1.024x, Qwen2.5-7B Q4_0 1.062x, Qwen2.5-7B Q8_0 1.007x, Qwen3-8B Q8_0 1.013x, Qwen3-8B Q4_K_M 1.097x, Qwen2.5-14B Q4_K_M 1.089x. Absolute tok/s and resident weights plus planes are in the README table below.">
   <!-- Self-contained for README: GitHub strips inline SVG and CSS custom properties do not cross an <img> boundary, so the two colour modes are literal colours behind prefers-color-scheme (same convention as docs/assets/architecture.svg). -->
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -135,9 +135,9 @@
   <line class="stem-a" x1="590.50" y1="550" x2="598.51" y2="550"/>
   <circle class="dot-a" cx="598.51" cy="550" r="5.5"/>
   <text class="val-a" x="598.51" y="539" text-anchor="middle">1.007×</text>
-  <line class="stem-b" x1="590.50" y1="596" x2="583.32" y2="596"/>
-  <circle class="dot-b" cx="583.32" cy="596" r="5.5"/>
-  <text class="val-b" x="583.32" y="585" text-anchor="middle">0.994×</text>
+  <line class="stem-a" x1="590.50" y1="596" x2="605.79" y2="596"/>
+  <circle class="dot-a" cx="605.79" cy="596" r="5.5"/>
+  <text class="val-a" x="605.79" y="585" text-anchor="middle">1.013×</text>
   <line class="stem-a" x1="590.50" y1="642" x2="706.40" y2="642"/>
   <circle class="dot-a" cx="706.40" cy="642" r="5.5"/>
   <text class="val-a" x="706.40" y="631" text-anchor="middle">1.097×</text>
@@ -157,6 +157,6 @@
   <text class="row" x="28" y="646">Qwen3-8B Q4_K_M</text>
   <text class="row" x="28" y="692">Qwen2.5-14B Q4_K_M</text>
   <line class="rule" x1="28" y1="726" x2="872" y2="726"/>
-  <text class="foot" x="28" y="744">Source: records 216/218/219/226/228/232/233/234/235/236/237/239 (see docs/PERFORMANCE.md) · same-window medians per row; absolute tok/s and weights+planes: README table.</text>
+  <text class="foot" x="28" y="744">Source: records 216/218/219/226/228/232/233/234/235/236/237/239/244 (see docs/PERFORMANCE.md) · same-window medians per row; absolute tok/s and weights+planes: README table.</text>
   <text class="foot" x="28" y="761">Prefill pp2048 = 2,048-token prompt, no generation; decode tg128 = 128 generated tokens from an empty KV context; default env, 5 alternating rounds × 3 reps.</text>
 </svg>
