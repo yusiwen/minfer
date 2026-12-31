@@ -34,7 +34,7 @@
 - **Self-contained BPE tokenizer** — from GGUF metadata, no tiktoken; special-token templates match llama.cpp exactly
 - **CPU: AVX2 / NEON+SDOT** — all 8 quant dots SIMD'd on NEON+SDOT, 5 of 8 on AVX2 (Q4_0, Q8_0, Q4_K/Q5_K/Q6_K) + persistent thread pool
 - **GPU: Metal** — fused flash attention, simdgroup GEMM, precompiled `.metallib`, f16 KV cache
-- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,120 tok/s @7B q4_K_M prefill (pp2048) = 1.196× llama.cpp**, **55.4 tok/s decode (1.165×)**; Qwen2.5 and Qwen3 rows below (Qwen3-0.6B Q4_K_M decode 1.134×, Q8_0 1.048× after #1108/#1109/#1135/#1142/#1151/#1182/#1185/#1189/#1190/#1194/#1200/#1201; Qwen3-4B/8B rows added by record 226: Q4_K_M decode 1.161×/1.097× (4B/8B), Q8_0 1.039×/0.994× (4B/8B; 8B Q8_0 refreshed in record 234), prefill 1.036–1.235×); CUDA Graph capture, flash attention, memory/speed opt-out gates
+- **GPU: CUDA** — default-on int8 tensor-core MMQ path: **4,120 tok/s @7B q4_K_M prefill (pp2048) = 1.196× llama.cpp**, **55.4 tok/s decode (1.165×)**; Qwen2.5 and Qwen3 rows below (Qwen3-0.6B Q4_K_M decode 1.134×, Q8_0 1.048× after #1108/#1109/#1135/#1142/#1151/#1182/#1185/#1189/#1190/#1194/#1200/#1201; Qwen3-4B/8B rows added by record 226: Q4_K_M decode 1.161×/1.097× (4B/8B), Q8_0 1.039×/1.013× (4B/8B; 8B Q8_0 refreshed in record 244 after #1225's concat p32 plane), prefill 1.036–1.235×); CUDA Graph capture, flash attention, memory/speed opt-out gates
 - **Qwen2 / Qwen3 / Llama 3.x** — GQA, SwiGLU, RoPE, RMSNorm; Qwen3 decoupled head dim + per-head Q/K norm; Llama 3.x tied lm_head, no attention bias and its own stop set
 - **Model download** — Hugging Face Hub / Ollama, resumable
 - **Multi-turn conversation CLI** (`--cnv`) — incremental prefill, session persistence
@@ -152,16 +152,16 @@ not KV, the activation pool or scratch.
 | Qwen2.5-7B-Instruct Q5_K_M | 3,697 tok/s | 1.094× (llama 3,380) | **43.8 tok/s** | **1.024×** (llama 42.8) | 8.23 GiB |
 | Qwen2.5-7B-Instruct Q4_0 | 4,019 tok/s | 1.055× (llama 3,809) | 58.3 tok/s | 1.062× (llama 54.9) | 5.44 GiB |
 | Qwen2.5-7B-Instruct Q8_0 | 4,091 tok/s | 1.092× (llama 3,748) | 31.0 tok/s | 1.007× (llama 30.8) | 24.87 GiB |
-| Qwen3-8B Q8_0 | 3,569 tok/s | 1.036× (llama 3,445) | 28.9 tok/s | 0.994× (llama 29.0) | 30.65 GiB |
+| Qwen3-8B Q8_0 | 3,569 tok/s | 1.036× (llama 3,445) | 29.4 tok/s | 1.013× (llama 29.0) | 30.65 GiB |
 | Qwen3-8B Q4_K_M | 3,753 tok/s | 1.169× (llama 3,211) | 50.5 tok/s | 1.097× (llama 46.1) | 11.52 GiB |
 | Qwen2.5-14B-Instruct Q4_K_M | **2,039 tok/s** | **1.195×** (llama 1,706) | **26.2 tok/s** | **1.089×** (llama 24.1) | 26.34 GiB |
 
-![minfer vs llama.cpp on Qwen2.5 and Qwen3 (NVIDIA GB10): prefill pp2048 is 1.04–1.32× and decode tg128 is 0.99–1.17× across the twelve measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
+![minfer vs llama.cpp on Qwen2.5 and Qwen3 (NVIDIA GB10): prefill pp2048 is 1.04–1.32× and decode tg128 is 1.01–1.17× across the twelve measured cells; 1.00× is parity](docs/assets/readme-performance.svg)
 
 *Median throughput ÷ llama.cpp in the same window per row; 1.00× = parity.*
 
-Prefill is ahead of llama.cpp on every row (**1.036–1.324×**), and decode on eleven of
-the twelve (**0.994–1.165×**). Metal (Apple M4 Pro) reaches up to ~4,775 tok/s prefill /
+Prefill is ahead of llama.cpp on every row (**1.036–1.324×**), and decode too
+(**1.007–1.165×**). Metal (Apple M4 Pro) reaches up to ~4,775 tok/s prefill /
 ~321 tok/s decode on Qwen2.5-0.5B Q4_0, and the AVX2 CPU reference is ~27 / ~21 tok/s
 on Qwen2-0.5B.
 
