@@ -4,8 +4,9 @@
 > (29.00, `ca3d5a3e1`), flipping the README's only behind decode row to ahead. The 36
 > `blk.{i}.attn_qkv` and 36 `blk.{i}.ffn_gu` Q8_0 concat weights (4.53 B of the 7.57 B streamed
 > parameters, 60 %) had no `q80_p32` decode plane: `register_cuda_concat_weight` gave planes only
-> to Q6_K and Q4_K, while the source tensors' `q80_p32` planes were registered and never read. The
-> concat now gets the p32 pair and the shadowed source planes are skipped: **p32 planes 253 → 145**
+> to Q6_K and Q4_K, while the 180 shadowed source tensors still built their p32 planes (253 p32
+> planes admitted in all, only 73 of them read). The concat now gets the p32 pair and the
+> shadowed source planes are skipped: **p32 planes 253 → 145**
 > (admitted plane bytes **19,393,249,280 B** unchanged), pad48 253, zero skips; `nsys` raw q8_0
 > **72 → 0** launches/token and p32 **73 → 145**, q8 family **34.10 → 33.59 ms/token**, total kernel
 > **34.75 → 34.23 ms/token**; identity identical (134 prompt tokens, 20 greedy tokens); no arithmetic
@@ -37,8 +38,8 @@ copy (`blk.{i}.attn_qkv` = wq|wk|wv) and `FusedFFN` reads one concat copy (`blk.
 gate|up); both are built by the loaders and registered through `register_cuda_concat_weight`.
 That function special-cased Q6_K (padded repack) and Q4_K (`q4k_dpl`), but for Q8_0 it registered
 the raw 34-byte-block copy only. The source tensors still went through
-`register_weight_q80_p32` (id ≥ 2048), so the model paid for **253** p32 planes while the decode
-graph's own matmul weights had none. `q80_p32_planes(wptr)` is keyed by the matmul weight's device
+`register_weight_q80_p32` (id ≥ 2048), so the model paid for **253** p32 planes, 180 of them on
+the shadowed QKV/FFN sources, while the decode graph's own matmul weights had none. `q80_p32_planes(wptr)` is keyed by the matmul weight's device
 pointer, so the concat matmul did not find a plane and fell back to the raw kernel.
 
 The issue was isolated from the other Q8_0 rows by arithmetic: 7B Q8_0's `n_ff = 18944` exceeds
