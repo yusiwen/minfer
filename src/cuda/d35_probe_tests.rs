@@ -966,3 +966,53 @@ fn cuda_add_rms_norm_quant_pad40_fused_bitwise() {
         assert_eq!(err, 0, "cudaFree failed");
     }
 }
+
+/// #1225: the Q8_0 p32 split plane is a pure layout sibling of the raw plane
+/// (the same 32-byte payload and `d`, only split into two aligned planes). The
+/// fused concat weights now take it at the Qwen3-8B decode widths, so pin the
+/// kernel-level byte equality at `id = 4096` (attention/FFN widths) and
+/// `id = 12288` (the 8B `ffn_down` width).
+#[test]
+fn cuda_q8_0_p32_is_bitwise_equal_to_raw() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    let od = 16usize;
+    for id in [4096usize, 12288] {
+        let nb = id / 32;
+        let mut w = Vec::with_capacity(od * nb * 34);
+        for r in 0..od {
+            for b in 0..nb {
+                let sc = 0.01f32 + 0.001 * ((r + b) % 7) as f32;
+                w.extend_from_slice(&half::f16::from_f32(sc).to_le_bytes());
+                for j in 0..32usize {
+                    let q = ((r * 37 + b * 11 + j * 5) % 251) as i32 - 125;
+                    w.push(q as i8 as u8);
+                }
+            }
+        }
+        let name = format!("q1225_p32_{id}");
+        st.register_weight(&name, &w);
+        st.register_weight_q80_p32(&name, &w, od, id);
+        let wptr = st.get_weight_ptr(&name).expect("raw weight");
+        let (pp, pd) = st
+            .q80_p32_planes(wptr as usize)
+            .expect("p32 planes must register for the 8B decode widths");
+        let (x, out_raw, out_p32) = (dev_alloc(id * 4), dev_alloc(od * 4), dev_alloc(od * 4));
+        h2d_f32(x, &gen_acts(id, 0x1225_0000 + id as u64));
+        st.q8_0_decode_mmvq(wptr, x, out_raw, od, id, 1);
+        st.q8_0_p32_decode_mmvq(pp, pd, x, out_p32, od, id, 1);
+        let err = unsafe { cudaStreamSynchronize(st.stream()) };
+        assert_eq!(err, 0, "id={id}: cudaStreamSynchronize failed");
+        assert!(
+            bits_eq(&d2h_f32(out_raw, od), &d2h_f32(out_p32, od)),
+            "id={id}: q8_0 p32 output must be bit-identical to the raw kernel"
+        );
+        for p in [x, out_raw, out_p32] {
+            let err = unsafe { cudaFree(p) };
+            assert_eq!(err, 0, "id={id}: cudaFree failed");
+        }
+    }
+}

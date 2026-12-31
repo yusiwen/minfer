@@ -220,13 +220,14 @@ fn load_tensor(
     // #1031: whether the file has a separate `output.weight` (tied embeddings
     // make `token_embd.weight` a MatMul consumer too; see `weight_reg`).
     has_separate_output: bool,
-    // #1151: whether an `nt == 1` decode matmul reads this tensor; false for a
-    // Q4_K weight shadowed by a fused concat (`q4k_dpl_shadowed_names`).
-    q4k_dpl_consumer: bool,
+    // #1151/#1225: whether an `nt == 1` decode matmul reads this tensor; false
+    // for a weight shadowed by a fused concat (`q4k_dpl_shadowed_names`,
+    // `q80_p32_shadowed_names`).
+    decode_plane_consumer: bool,
     device_bytes: &std::cell::Cell<usize>,
 ) -> Tensor {
     let ttype = TensorType::from_ggml_type(ti.type_);
-    let _ = (has_separate_output, q4k_dpl_consumer);
+    let _ = (has_separate_output, decode_plane_consumer);
     // Registry names are namespaced for non-primary models (see the model's `ns` field):
     // the tensor's logical name (set_name) and every GPU registration use the
     // prefixed form, so a second model cannot collide with the first one's
@@ -320,7 +321,7 @@ fn load_tensor(
                 &tensor.shape,
                 crate::gguf::ggml_n_dims(&ti.ne) as usize,
                 crate::models::weight_reg::q5k_matmul_consumer(&ti.name, has_separate_output),
-                q4k_dpl_consumer,
+                decode_plane_consumer,
             );
             device_bytes.set(device_bytes.get() + tensor.data().len());
         }
@@ -510,15 +511,23 @@ pub fn load(
         );
         cuda.begin_optional_plane_plan(raw);
     }
-    // #1151: a Q4_K tensor whose nt==1 decode matmul is served by a fused concat
-    // gets no q4k_dpl plane (the concat owns it); see `q4k_dpl_shadowed_names`.
-    let q4k_dpl_shadowed = crate::models::weight_reg::q4k_dpl_shadowed_names(
+    // #1151/#1225: a tensor whose nt==1 decode matmul is served by a fused
+    // concat gets no q4k_dpl or q80_p32 plane (the concat owns the matmul and
+    // gets the plane through `register_cuda_concat_weight`).
+    let mut decode_plane_shadowed = crate::models::weight_reg::q4k_dpl_shadowed_names(
         &tensor_map,
         hparams.n_layer as usize,
         plan,
         crate::config::get().fuse_qkv,
         crate::config::get().fuse_ffn,
     );
+    decode_plane_shadowed.extend(crate::models::weight_reg::q80_p32_shadowed_names(
+        &tensor_map,
+        hparams.n_layer as usize,
+        plan,
+        crate::config::get().fuse_qkv,
+        crate::config::get().fuse_ffn,
+    ));
     let load_one = |n: &str| -> Option<Tensor> {
         tensor_map.get(n).map(|(pi, ti)| {
             let part = &model.parts[*pi];
@@ -529,7 +538,7 @@ pub fn load(
                 ns,
                 plan,
                 has_separate_output,
-                !q4k_dpl_shadowed.contains(&ti.name),
+                !decode_plane_shadowed.contains(&ti.name),
                 &device_bytes,
             )
         })
@@ -543,7 +552,7 @@ pub fn load(
             ns,
             plan,
             has_separate_output,
-            !q4k_dpl_shadowed.contains(&ti.name),
+            !decode_plane_shadowed.contains(&ti.name),
             &device_bytes,
         )
     };
