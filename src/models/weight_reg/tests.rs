@@ -402,3 +402,95 @@ fn q4k_dpl_skips_tensors_shadowed_by_a_fused_concat() {
         6
     );
 }
+
+/// #1225: the same shadow rule for the Q8_0 decode p32 plane. The wrapper
+/// carries the p32 registration floor (`id >= 2048`, `id % 32 == 0`), so a
+/// Qwen3-0.6B-width source (`id = 1024`) never enters the set, and the FFN
+/// `nf <= 16384` and mixed-type gates keep layers without a concat out.
+#[test]
+fn q80_p32_skips_tensors_shadowed_by_a_fused_concat() {
+    use crate::gguf::GgmlType;
+    fn ti(name: &str, ty: GgmlType, ne0: i64, ne1: i64) -> crate::gguf::GgufTensorInfo {
+        crate::gguf::GgufTensorInfo {
+            name: name.to_string(),
+            ne: [ne0, ne1, 1, 1],
+            nb: [0; 4],
+            type_: ty,
+            offset: 0,
+        }
+    }
+    let owned = vec![
+        // Layer 0 (Qwen3-8B Q8_0): both fusions, all five sources get no p32.
+        ti("blk.0.attn_q.weight", GgmlType::Q8_0, 4096, 4096),
+        ti("blk.0.attn_k.weight", GgmlType::Q8_0, 4096, 1024),
+        ti("blk.0.attn_v.weight", GgmlType::Q8_0, 4096, 1024),
+        ti("blk.0.ffn_gate.weight", GgmlType::Q8_0, 4096, 12288),
+        ti("blk.0.ffn_up.weight", GgmlType::Q8_0, 4096, 12288),
+        // Layer 1: Qwen3-0.6B width, below the p32 id floor — a concat exists
+        // but no p32 plane does, so nothing is collected.
+        ti("blk.1.attn_q.weight", GgmlType::Q8_0, 1024, 2048),
+        ti("blk.1.attn_k.weight", GgmlType::Q8_0, 1024, 1024),
+        ti("blk.1.attn_v.weight", GgmlType::Q8_0, 1024, 1024),
+        ti("blk.1.ffn_gate.weight", GgmlType::Q8_0, 1024, 3072),
+        ti("blk.1.ffn_up.weight", GgmlType::Q8_0, 1024, 3072),
+        // Layer 2: mixed QKV (no concat) and nf 18944 (above the FFN gate).
+        ti("blk.2.attn_q.weight", GgmlType::Q8_0, 4096, 4096),
+        ti("blk.2.attn_k.weight", GgmlType::Q8_0, 4096, 1024),
+        ti("blk.2.attn_v.weight", GgmlType::Q6_K, 4096, 1024),
+        ti("blk.2.ffn_gate.weight", GgmlType::Q8_0, 4096, 18944),
+        ti("blk.2.ffn_up.weight", GgmlType::Q8_0, 4096, 18944),
+        // Layer 3: all-Q8_0 (Qwen3-8B) but off the device under the 3-layer plan.
+        ti("blk.3.attn_q.weight", GgmlType::Q8_0, 4096, 4096),
+        ti("blk.3.attn_k.weight", GgmlType::Q8_0, 4096, 1024),
+        ti("blk.3.attn_v.weight", GgmlType::Q8_0, 4096, 1024),
+        ti("blk.3.ffn_gate.weight", GgmlType::Q8_0, 4096, 12288),
+        ti("blk.3.ffn_up.weight", GgmlType::Q8_0, 4096, 12288),
+    ];
+    let map: std::collections::HashMap<String, (usize, &crate::gguf::GgufTensorInfo)> = owned
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.name.clone(), (i, t)))
+        .collect();
+    let plan = |gpu_layers| crate::graph::offload::OffloadPlan {
+        gpu_layers,
+        n_layers: 4,
+    };
+    let sorted = |set: std::collections::HashSet<String>| {
+        let mut v: Vec<String> = set.into_iter().collect();
+        v.sort();
+        v
+    };
+    // Both fusions on, layers 0-2 on device: only layer 0 is shadowed.
+    assert_eq!(
+        sorted(q80_p32_shadowed_names(&map, 4, plan(3), true, true)),
+        vec![
+            "blk.0.attn_k.weight".to_string(),
+            "blk.0.attn_q.weight".to_string(),
+            "blk.0.attn_v.weight".to_string(),
+            "blk.0.ffn_gate.weight".to_string(),
+            "blk.0.ffn_up.weight".to_string(),
+        ]
+    );
+    // MINFER_NO_FUSE_QKV=1 / MINFER_NO_FUSE_FFN=1: no concat, nothing shadowed.
+    assert!(q80_p32_shadowed_names(&map, 4, plan(3), false, false).is_empty());
+    assert_eq!(
+        sorted(q80_p32_shadowed_names(&map, 4, plan(3), true, false)),
+        vec![
+            "blk.0.attn_k.weight".to_string(),
+            "blk.0.attn_q.weight".to_string(),
+            "blk.0.attn_v.weight".to_string(),
+        ]
+    );
+    assert_eq!(
+        sorted(q80_p32_shadowed_names(&map, 4, plan(3), false, true)),
+        vec![
+            "blk.0.ffn_gate.weight".to_string(),
+            "blk.0.ffn_up.weight".to_string(),
+        ]
+    );
+    // All four layers on device: layer 3 joins; layer 2 still has no concat.
+    let all = q80_p32_shadowed_names(&map, 4, plan(4), true, false);
+    assert_eq!(all.len(), 6);
+    assert!(all.contains("blk.3.attn_q.weight"));
+    assert!(!all.contains("blk.2.attn_q.weight"));
+}

@@ -413,3 +413,78 @@ fn q80_prefill_planes_are_mmq_device_gated_at_registration() {
         "both switches together build nothing"
     );
 }
+
+/// #1225: a fused Q8_0 concat weight owns the `nt == 1` decode matmul, so its
+/// `q80_p32` plane must be registered on the concat and not on the shadowed
+/// source. The source keeps its prefill plane (`q80_pad48`); only the decode
+/// plane moves to the tensor the decode graph actually reads.
+#[test]
+fn q80_concat_weights_get_the_p32_plane_not_the_shadowed_source() {
+    use crate::config::EngineConfig;
+    CudaState::init();
+    let Some(state) = CudaState::get() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _load_guard = CudaState::model_load_guard();
+    let _reset = PlanePlanReset;
+    let (od, id) = (64usize, 4096usize);
+    let source = raw_q80(od, id);
+    let concat = raw_q80(od * 3, id);
+    let shape = [id as i64, od as i64, 1, 1];
+    let model = state.begin_model(FP_SKIP);
+    state.begin_optional_plane_plan(0);
+    let cfg = EngineConfig {
+        mmq: true,
+        mmq_q80_pad48: true,
+        ..Default::default()
+    };
+    crate::config::with_config(cfg, || {
+        // The shadowed source: its decode plane is skipped, its prefill plane
+        // is still built by the same registration path.
+        crate::models::weight_reg::register_cuda_weight(
+            state,
+            "q1225_src_q",
+            crate::tensor::TensorType::Q8_0,
+            &source,
+            &shape,
+            2,
+            true,
+            false,
+        );
+        crate::models::weight_reg::register_cuda_concat_weight(
+            state,
+            "q1225_attn_qkv",
+            crate::tensor::TensorType::Q8_0,
+            &concat,
+            od * 3,
+            id,
+        );
+    });
+    let src_ptr = state
+        .get_weight_ptr("q1225_src_q")
+        .expect("the source raw weight must register") as usize;
+    assert!(
+        state.get_weight_ptr("q1225_src_q\u{1}p32").is_none(),
+        "the shadowed source must not build a q80_p32 decode plane"
+    );
+    let concat_ptr = state
+        .get_weight_ptr("q1225_attn_qkv")
+        .expect("the concat raw weight must register") as usize;
+    assert!(
+        state.get_weight_ptr("q1225_attn_qkv\u{1}p32").is_some(),
+        "the concat must get the q80_p32 decode plane"
+    );
+    assert!(
+        state.q80_p32_planes(src_ptr).is_none(),
+        "dispatch must not find a p32 plane for the shadowed source"
+    );
+    let (pp, pd) = state
+        .q80_p32_planes(concat_ptr)
+        .expect("dispatch must find the concat's p32 plane");
+    assert!(
+        !pp.is_null() && !pd.is_null(),
+        "the concat p32 pair must point at both planes"
+    );
+    drop(model);
+}
