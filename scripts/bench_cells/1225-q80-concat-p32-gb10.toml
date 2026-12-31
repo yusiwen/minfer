@@ -1,0 +1,311 @@
+# #1225 — DGX Spark GB10: the Q8_0 fused concat weights get their p32 decode
+# plane, and the shadowed source p32 planes are no longer built.
+#
+# Baseline = master bf3fa27f (the README-performance tree; binary built from the
+# identical tree at bf3fa27f); candidate = the #1225 branch; llama.cpp =
+# llama-bench at the pinned build below (ca3d5a3e1).
+#
+# Pre-registered bars (issue #1225, before any candidate run):
+#   - primary Qwen3-8B Q8_0 tg128: candidate/baseline >= 1.01 and
+#     candidate/llama >= 1.00.
+#   - controls (candidate/baseline >= 0.995): Qwen3-8B Q4_K_M tg128,
+#     Qwen3-8B Q8_0 pp2048, Qwen3-4B Q8_0 tg128, Qwen2.5-7B Q8_0 tg128,
+#     Qwen3-0.6B Q8_0 tg128.
+#   - identity: Qwen3-8B Q8_0, 155-token prompt x 20 greedy tokens identical
+#     across baseline / candidate.
+#   - nsys (n = 16): baseline q8_0_raw 2448, q8_0_p32 2482; candidate raw 0,
+#     p32 4930; total launches 12478 in both (72 raw + 73 p32 per token at the
+#     8B shapes; 145 p32 after the concat planes land).
+#   - memory: p32 planes 253 -> 145, pad48 253 unchanged, zero optional-plane
+#     skips on every cell; `Weights+planes` stays 30.65 GiB (same plane bytes).
+#   - kernel parity: the q8_0 p32 kernel is bit-identical to the raw kernel
+#     at id 4096 and 12288 (d35 probe test).
+#
+# 3 reps x 5 strict alternating rounds, f16 KV, n_ctx 4096, page cache evicted
+# before the window. Run from the repository root:
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1225-q80-concat-p32-gb10.toml \
+#     --out ~/.cache/minfer/1225/bench-gb10-final \
+#     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=/tmp/minfer-base-bf3fa27f \
+#     --binary minfer_candidate=$PWD/target/release/minfer \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0
+
+[run]
+name = "gb10-1225-q80-concat-p32"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+require_zero_plane_skips = true
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+llama = "llama-bench"
+
+
+# --- models ---
+
+[models."qwen3-8b-q8_0"]
+path = "Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf"
+sha256 = "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
+
+[models."qwen3-8b-q4_k_m"]
+path = "Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
+sha256 = "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+
+[models."qwen3-4b-q8_0"]
+path = "Qwen3-4B-GGUF/Qwen3-4B-Q8_0.gguf"
+sha256 = "8c2f07f26af9747e41988551106f149b03eb9b5cb6df636027b6bf6278473300"
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen2.5-7b-q8_0"]
+parts = [
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00001-of-00003.gguf", sha256 = "26e30cb4559f0d9e9e11f34d351292af6f42199ce3fa742b5e7c5af4bc35b0f0" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00002-of-00003.gguf", sha256 = "e93856ce0cb05d5abd698eb439c0fea3acd412d9040f5ab7d2d4d088add5287d" },
+  { file = "Qwen2.5-7B-Instruct-GGUF-q8_0/qwen2.5-7b-instruct-q8_0-00003-of-00003.gguf", sha256 = "8f29c0e4173d4d92d35c52a7c5807c34a3edfe6bb078ea785d145b7d88c16e44" },
+]
+
+
+# --- primary: Qwen3-8B Q8_0 decode, the row behind llama at 0.994x ---
+
+[[cell]]
+name = "gb10-1225-8b-q80-tg128"
+model = "qwen3-8b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 1.01, issue = "#1225" },
+  { arm = "candidate", base = "llama", min_ratio = 1.00, issue = "#1225" },
+]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- control: 8B Q4_K_M decode (no Q8_0 weights; the q4k_dpl concat path) ---
+
+[[cell]]
+name = "gb10-1225-8b-q4km-tg128"
+model = "qwen3-8b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1225" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- control: 8B Q8_0 prefill (read the source tensors, never the concat) ---
+
+[[cell]]
+name = "gb10-1225-8b-q80-pp2048"
+model = "qwen3-8b-q8_0"
+mode = "prefill"
+pp = 2048
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1225" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- control: Qwen3-4B Q8_0 decode (same concat share, different size) ---
+
+[[cell]]
+name = "gb10-1225-4b-q80-tg128"
+model = "qwen3-4b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1225" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- control: Qwen2.5-7B Q8_0 decode (QKV concat only; FFN is unfused) ---
+
+[[cell]]
+name = "gb10-1225-7b-q80-tg128"
+model = "qwen2.5-7b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1225" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- control: Qwen3-0.6B Q8_0 decode (below the p32 id floor) ---
+
+[[cell]]
+name = "gb10-1225-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1225" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- identity: the Q8_0 concat layout swap is bitwise ---
+
+[[identity]]
+name = "gb10-1225-8b-q80-155x20-identity"
+model = "qwen3-8b-q8_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 155
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- nsys: 72 raw + 73 p32 per token becomes 145 p32, total unchanged ---
+
+[[nsys]]
+name = "gb10-1225-8b-q80-baseline"
+model = "qwen3-8b-q8_0"
+binary = "minfer_baseline"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q8_native = "^q8_0_q8_mmvq\\b", q8_p32 = "^q8_0_p32_q8_mmvq\\b" }
+expect = { q8_native = 2448, q8_p32 = 2482, total_kernel_launches = 12478 }
+
+[[nsys]]
+name = "gb10-1225-8b-q80-candidate"
+model = "qwen3-8b-q8_0"
+binary = "minfer_candidate"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { q8_native = "^q8_0_q8_mmvq\\b", q8_p32 = "^q8_0_p32_q8_mmvq\\b" }
+expect = { q8_native = 0, q8_p32 = 4930, total_kernel_launches = 12478 }
