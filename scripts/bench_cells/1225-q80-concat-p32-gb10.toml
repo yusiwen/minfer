@@ -264,7 +264,10 @@ name = "gb10-1225-8b-q80-155x20-identity"
 model = "qwen3-8b-q8_0"
 prompt = "tests/fixtures/bench/identity-134.txt"
 prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
-expected_prompt_tokens = 155
+# Qwen3-8B tokenizes identity-134.txt to 134 tokens (the 7B fixture's 155 is
+# model-specific); the first window used 155 and the harness flagged the count
+# while the two arms produced the same 134-token prompt and output hash.
+expected_prompt_tokens = 134
 tokens = 20
 n_ctx = 4096
 seed = 42
