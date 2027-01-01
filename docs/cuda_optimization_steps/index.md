@@ -1,18 +1,20 @@
 # CUDA Optimization Step Documents — Master Index
 
-This directory is the expansion layer of [`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md):
-it writes **every step** of the twelve sessions, the two Phase-8 batch records
-(78–79), and ~60 optimization levers from
-2026-08-29 → 2026-09-09 as a standalone, readable document — background, the GPU
-principle (arguing with arithmetic), real code before/after, verification methods,
-results, and lessons.
+This directory expands [`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md). It
+documents **every step** of the twelve sessions, the two Phase-8 batch records
+(78–79), and ~60 optimization levers from 2026-08-29 → 2026-09-09 as a standalone,
+readable document: background, the GPU principle (arguing with arithmetic), real
+code before and after, verification methods, results, and lessons.
 
-**Reading guidance**: only care about the current state → read
-[`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md) §1 (current status) and the
-[doc 77 methodology](77-verification-methodology.md) at the end of this directory;
-want to understand why a mechanism is the way it is → find that step in the table
-below; want to follow the whole campaign → read in number order — the story is
-continuous.
+**Reading guidance**:
+
+- For the current state only, read
+  [`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md) §1 (current status) and
+  the [doc 77 methodology](77-verification-methodology.md) at the end of this
+  directory.
+- To understand why a mechanism is the way it is, find that step in the table
+  below.
+- To follow the whole campaign, read in number order; the story is continuous.
 
 **Status legend**: 🟢 LANDED · 🔵 MEAS-ONLY · 🔴 REVERTED (with the veto mechanism) · ⚪ CLOSED (no code, or analytical conclusions)
 
@@ -128,10 +130,10 @@ The writing contract is in [STYLE.md](https://github.com/yusiwen/minfer/blob/mas
 
 ## Part V-B · D5-R — speculative decoding reopened and closed (2026-09-12)
 
-The doc 81 §4.3 errata voided the original closure's external anchor, doc 82
-made the verify amortization real (2.14× at nt=3), and the plan was rewritten
-([`SPECULATIVE-DECODING-PLAN.md`](../SPECULATIVE-DECODING-PLAN.md)) with the
-old plan kept as an appendix. Six records:
+The doc 81 §4.3 errata voided the original closure's external anchor, and doc 82
+made the verify amortization real (2.14× at nt=3). The plan was then rewritten
+([`SPECULATIVE-DECODING-PLAN.md`](../SPECULATIVE-DECODING-PLAN.md)), with the old
+plan kept as an appendix. Six records:
 
 | # | doc | what | verdict |
 |---|---|---|---|
@@ -315,8 +317,8 @@ old plan kept as an appendix. Six records:
 | Qwen2.5-14B Q4_K_M | **1.018×** | 0.950× @3.3K | ~14.1 GB |
 
 Prefill: 7B pp3314 ~3581 tok/s (**1.080×**); 14B pp3254 ~1830 tok/s (**1.12×**).
-Speculative decoding (D5-R, closed): 14B+0.5B q4_0 d=2 = **1.42×/1.68×**
-(prose/code, 35.7/42.5 tok/s) = 95%/88% of llama.cpp's absolute speculative
-speed in the same window; d=8 measured 0.63× (retired). Open leads: ncu on
-the small-M MMQ gap (counter permissions), nt-invariant accumulation
+Speculative decoding (D5-R, closed): 14B+0.5B q4_0 d=2 reaches **1.42×/1.68×**
+(prose/code, 35.7/42.5 tok/s), which is 95%/88% of llama.cpp's absolute
+speculative speed in the same window. d=8 measured 0.63× (retired). Open leads:
+ncu on the small-M MMQ gap (counter permissions), nt-invariant accumulation
 (prose acceptance + exact greedy identity).

@@ -22,11 +22,11 @@ The eight optional weight planes (q6_K `dpl`/`exp`/`dsc`, q4_K/q5_K `dsc`, q8_0
 device memory at load start (`docs/MEMORY-POLICY-DESIGN.md` §1.1). Every consumer has a raw
 fallback, so a skip is silent in the numbers: the run simply measures a slower raw path. The only
 record of a skip was a `CUDA: optional weight plane '…' skipped` line on stderr, printed once per
-family per process, and **nothing in `minfer bench -o json` or the bench-matrix summary said it
-happened**. During the #1111 README refresh the first pass ran the 14B Q4_K_M and 7B Q8_0 cells at
-~14–19 GiB free of 124 GiB, skipped four and two planes, and read 14B prefill 1,622 tok/s
-(0.955× llama) and 7B Q8_0 3,973 tok/s; after evicting the model files from page cache
-(`POSIX_FADV_DONTNEED`, free 52 GiB) the same binaries read 2,034 tok/s and 4,077 tok/s with zero
+family per process. **Nothing in `minfer bench -o json` or the bench-matrix summary said it
+happened.** During the #1111 README refresh, the first pass ran the 14B Q4_K_M and 7B Q8_0 cells at
+~14–19 GiB free of 124 GiB. It skipped four and two planes and read 14B prefill 1,622 tok/s
+(0.955× llama) and 7B Q8_0 3,973 tok/s. After evicting the model files from page cache
+(`POSIX_FADV_DONTNEED`, free 52 GiB), the same binaries read 2,034 tok/s and 4,077 tok/s with zero
 skips (record 214 §5; record 216 §5 reproduced it on a second window at 51 GiB free). That turned
 #1133 into three work items: structured fields, a fixture-level check, and the page-cache
 precondition in the protocol.
@@ -40,11 +40,11 @@ precondition in the protocol.
   `OptionalPlaneLoad` / `OptionalPlaneSkip` with `CudaState::optional_plane_report()` and the
   process-wide `optional_plane_report()` (which returns `None` when there is no CUDA state or the
   load never reached the optional-plane path, so a CPU/Metal run reports nothing).
-- `src/cuda/methods/weights.rs`: `plane_budget_ok` records every request — admit on the plan and
-  fallback branches, skip on the budget/query-failure branches — and the once-per-family skip line
-  is now derived from the load's tally (so a reload under memory pressure prints again) instead of
-  a process-static set. `begin_model` / `begin_optional_plane_plan` reset the tally with the plan.
-- No admission rule, size, default, env var or kernel changes: the same planes are admitted and
+- `src/cuda/methods/weights.rs`: `plane_budget_ok` records every request. It admits on the plan and
+  fallback branches and skips on the budget/query-failure branches. The once-per-family skip line is
+  now derived from the load's tally instead of a process-static set, so a reload under memory
+  pressure prints again. `begin_model` / `begin_optional_plane_plan` reset the tally with the plan.
+- No admission rule, size, default, env var or kernel changes. The same planes are admitted and
   skipped exactly as before; only their visibility is new.
 
 ### 2.2 CLI — `minfer bench -o json` carries `optional_planes`
@@ -65,7 +65,7 @@ Every `-o json` row gains an `optional_planes` object (`null` for a non-CUDA run
 
 (That is the real 0.5B Q4_K_M row below.) The load's summary is also printed once on stderr
 (`optional planes: admitted N, skipped M; load started with … MiB free of …`), so `-o md`/`-o csv`
-users see it in the log next to the skip lines while JSON consumers get the fields.
+users see it in the log next to the skip lines, while JSON consumers get the fields.
 `skipped_families` carries `family`, `count`, and the first skip's `tensor` / `need_bytes` /
 `reason`; `load` is `null` when no plan was set.
 
@@ -94,8 +94,9 @@ users see it in the log next to the skip lines while JSON consumers get the fiel
 - New `scripts/bench_cells/1133-plane-report.toml`: the small, fast reproduction (0.5B and 7B
   Q4_K_M prefill cells) under the same zero-skip requirement.
 - `docs/BENCHMARK-HARNESS.md`: new "Optional planes and the page-cache precondition (README
-  window)" section — the incident and its measured impact, the JSON shape, the summary fields, the
-  strict/allow switches, and the eviction recipe; config/output/exit-status/selftest notes updated.
+  window)" section covering the incident and its measured impact, the JSON shape, the summary
+  fields, the strict/allow switches, and the eviction recipe; config/output/exit-status/selftest
+  notes updated.
 - `docs/MEMORY-POLICY-DESIGN.md` §1.1: the skip-visibility paragraph with the measured impact.
 - `docs/CUDA-DECODE-CAMPAIGN.md`: the two page-cache witnesses point at this record.
 
@@ -114,14 +115,14 @@ users see it in the log next to the skip lines while JSON consumers get the fiel
   - Qwen2.5-0.5B Q4_K_M: `admitted 61, skipped 0` (`q4k_dsc` 12, `q6k_dpl` 12, `q6k_dsc` 12,
     `q6k_exp` 12, `q80_pad48` 13); load: 99,993 MiB free of 124,544, raw 610 MiB, reserve 24,998
     MiB, cap 74,384 MiB, used 312 MiB — the JSON row is quoted in §2.2.
-  - Qwen2.5-14B Q4_K_M clean vs a **92 GiB co-tenant** holding free memory down:
+  - Qwen2.5-14B Q4_K_M clean against a **92 GiB co-tenant** that holds free memory down:
     - clean: `admitted 436, skipped 0` (q4k_dsc 289, q6k_dpl/dsc/exp 49 each), load 103,221 MiB
       free, raw 12,819 MiB, reserve 25,805 MiB, cap 64,597 MiB, used 8,041 MiB; pp8 112.92 tok/s;
     - low-memory: `admitted 0, skipped 436`, load 12,207 MiB free, raw 12,819 MiB, reserve 3,051
       MiB, **cap 0 MiB**, used 0; the four `skipped_families` carry the first tensor (`token_embd`
       for `q4k_dsc`, `output` for the q6_K planes), need and reason; pp8 110.57 tok/s.
     This reproduces the #1133 incident shape (low free → cap 0 → planes skipped) and makes it
-    visible in one JSON row; pp8 is not the README pp2048 cell, so the impact numbers stay those of
+    visible in one JSON row. pp8 is not the README pp2048 cell, so the impact numbers stay those of
     records 214/216.
 - **Real `bench_matrix.py` run** (`1133-plane-report.toml`, GB10, `--only cells`):
   - clean: **exit 0**, `strict_planes: true`, `plane_skip_rounds: 0`, `plane_skip_failures: 0`;
@@ -136,21 +137,21 @@ users see it in the log next to the skip lines while JSON consumers get the fiel
     admitted); 198.98 / 203.63 tok/s in the two co-tenanted attempts.
 - **`bench_matrix.py --selftest`**: **92 PASS / 0 FAIL** (was 71/0; 21 new checks above).
 - **CUDA suite** (GB10, `scripts/cuda_test.sh --no-fail-fast`): **940 / 0 / 64** (lib **726 / 0 / 23**).
-  A2000 row derived +2 from the measured row (the new module is device-gated and skips without a
-  device) — see `docs/TEST-BASELINES.md` and `scripts/test-baselines.toml`.
+  The A2000 row is derived +2 from the measured row, because the new module is device-gated and
+  skips without a device; see `docs/TEST-BASELINES.md` and `scripts/test-baselines.toml`.
 - **Doc gates** on the final tree: links 2588 in 405 files, line anchors, pins 16/16, anchor drift 0 stale, hashes 1347 tokens / 1125 resolve / 0 unexcused, includes, counts 81, code copies, citations, baselines, support matrix, env vars 107, build_book, book links/coverage 384 chapters / 15 ledgered, figures 52 / 0 warnings, doc_impact, `git diff --check`.
 - `git diff --check` clean; `rustfmt --check` (1.97.1) on the edited Rust files.
 
 ## 4. Honest scope
 
-- **No new measurement of the README impact.** The 14B/7B impact numbers are records 214/216; this
-  record is about visibility and the assertion. The GB10 runs above confirm the structured report
-  and the strict check end-to-end (clean vs a low-memory co-tenant on pp8 cells), not a new
-  benchmark.
+- **No new measurement of the README impact.** The 14B/7B impact numbers come from records 214/216;
+  this record is about visibility and the assertion. The GB10 runs above confirm the structured
+  report and the strict check end to end (clean against a low-memory co-tenant on pp8 cells), not a
+  new benchmark.
 - **A skip is data, not always a failure.** Non-strict runs succeed and record `plane_skips`;
   strict runs fail unless overridden. Non-CUDA arms and pre-#1133 binaries report nothing and are
   never flagged.
-- **The per-family log line is per load now** (was process-static): a long-lived server that
+- **The per-family log line is now per load** (it was process-static): a long-lived server that
   reloads a model under pressure prints the skip again, and the bench report matches the log.
 - **The guard is the README window (and this fixture), not every fixture**: existing fixtures that
   intentionally run on constrained cards keep their behaviour unless they opt into

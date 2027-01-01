@@ -39,7 +39,7 @@
 
 The #1182 clean-window census (`~/.cache/minfer/1182/bench-gb10/nsys/`, 34 forwards,
 `nsys --cuda-graph-trace=node`) puts Qwen3-0.6B Q8_0 decode at **13,566 launches / 3.192 ms kernel
-time per token**. Weight kernels are 86 %; the two largest non-weight families are the decode
+time per token**. Weight kernels are 86 %. The two largest non-weight families are the decode
 attention combine and the attention-output quantize:
 
 | kernel family | launches/token | µs/token | µs/launch |
@@ -50,22 +50,22 @@ attention combine and the attention-output quantize:
 The 28 `quantize_q8_0_pad40` launches are the `attn_output` MatMul's activation quantize: the
 decode combine writes `o[h*hd + i]` but records no `MmqCache` plane, so the MatMul misses and
 quantizes the attention-output row itself. The prefill analog already landed in #1081/#1084 (the
-pad40_t prepass inside the causal FA prefill epilogue, records 198/199); decode had no epilogue.
+pad40_t prepass inside the causal FA prefill epilogue, records 198/199). Decode had no epilogue.
 
 The geometry is 28 layers at `n_head*hd = 2048` for Qwen3-0.6B Q8_0 (16 heads × hd 128), with 24
 layers at 896 (14×64, Qwen2.5-0.5B), 28 at 3584 (28×128, Qwen2.5-7B), 36 at 4096 (32×128,
 Qwen3-8B) and 48 at 5120 (40×128, Qwen2.5-14B). The `attn_output` weight types in the measured set
 are Q8_0 (Qwen3-0.6B Q8_0, Qwen2.5-7B Q8_0, Qwen3-8B Q8_0), Q4_K (Qwen3-0.6B/4B/8B Q4_K_M,
-Qwen2.5-7B/14B Q4_K_M) and Q5_0 (Qwen2.5-0.5B Q4_K_M) — every one of them takes a pad40
+Qwen2.5-7B/14B Q4_K_M) and Q5_0 (Qwen2.5-0.5B Q4_K_M). Every one of them takes a pad40
 decode-MMVQ arm, so every one is inside the producer window.
 
 ## 2. Microbenchmark — captured graph replay, every variant bitwise
 
 Harness: `~/.cache/minfer/attnq/microbench.cu` (standalone, CUDA 13.0, sm_121 on GB10). It carries
-the shipped `gqa_attn_split_combine` body and the standalone `quantize_q8_0_pad40` body plus the
-fused variant, replays a captured graph of one layer's launches (`layers` × combine(+quantize) vs
-`layers` × fused combine) 200 times, and compares the `o` bits and pad40 used bytes with `memcmp`
-against the unfused arm.
+the shipped `gqa_attn_split_combine` body, the standalone `quantize_q8_0_pad40` body and the
+fused variant. It replays a captured graph of one layer's launches (`layers` × combine(+quantize)
+vs `layers` × fused combine) 200 times, and compares the `o` bits and pad40 used bytes with
+`memcmp` against the unfused arm.
 
 | model shape | `nh` | `hd` | layers | combine + quantize µs/token | fused µs/token | Δ | `o` / q8 |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -134,7 +134,7 @@ and the whole split/combine reduction stay verbatim, and `q8 == nullptr` is the 
 ## 4. Formal GB10 A/B, identity and nsys
 
 Protocol: GB10 (CUDA 13.0), f16 KV, `n_ctx = 4096`, `tg128` from an empty KV context, 3 reps × 5
-strict alternating rounds, medians; baseline = master `b8598752` (binary `8f3221f6…` = the #1182
+strict alternating rounds, medians. Baseline = master `b8598752` (binary `8f3221f6…` = the #1182
 candidate binary, source-identical to master: `git diff 3bf6ad9e b8598752 -- src crates
 scripts/bench_cells` is empty), candidate = this branch (code + tests `5e64e16c`, fixture
 `52cfa938`, binary `ca5298b4…`, the committed tree's build), llama.cpp `ca3d5a3e1` (binary
@@ -162,14 +162,14 @@ are positive but inside run noise, as expected from a ~29–50 µs saving on 18�
 **The 7B Q8_0 control miss and its recheck.** The main window's 7B Q8_0 cell read baseline 31.28
 tok/s (rounds 31.55, 31.40, 30.75, 31.06, 31.28; range 30.75–31.55) against candidate 30.84
 (rounds 30.84, 30.81, 30.87, 30.82, 30.87; range 30.81–30.87), so the ratio 0.9859× missed the
-≥0.995 control bar. The baseline arm was the outlier: its baseline/llama ratio 1.0085× (faster
+≥0.995 control bar. The baseline arm was the outlier. Its baseline/llama ratio 1.0085× (faster
 than llama) is out of line with record 232's 0.9888×, the earlier window's 0.9921× and the
 recheck's 0.9917×, while candidate/llama (0.9943×) matches all of them (0.9922×, 0.9931×,
 0.9969×). The 7B Q8_0 cell was re-run in a fresh clean-window recheck
 (`~/.cache/minfer/1185/bench-gb10-final-7bq80-recheck/`, page cache dropped, same binaries):
 baseline **30.80** → candidate **30.96 = 1.0052×** (per-round 1.0010–1.0062×, separated
 `min(candidate) 30.81 > max(baseline) 30.85`; llama 31.06; planes 394/0 both arms). The miss does
-**not** reproduce; the main-window verdict stays a recorded miss, and the recheck is the cell's
+**not** reproduce. The main-window verdict stays a recorded miss, and the recheck is the cell's
 second measurement. A #1185 kernel effect of −1.4 % is also physically impossible: the fused
 epilogue removes ~29 µs/token from a 32.4 ms token (~+0.09 %).
 
@@ -205,9 +205,9 @@ unchanged). The pre-registered census bar (combine + remaining quantize **< 99.5
 expected ≈ 67–78) measured **69.20 µs/token**. The candidate's nsys pass ran with a lower GPU
 clock: every family reads 2–4 % slower (e.g. `q8_0_q8_mmvq` 2,081.0 → 2,130.4 µs, `rms` +2.8 µs,
 `add_f32` +2.0 µs), which is why total kernel time moves +45.8 µs there while the e2e token time
-falls 32.2 µs; the earlier pass (`~/.cache/minfer/1185/bench-gb10/nsys/`) measured the same family
-delta (98.43 → 69.10 µs/token) with total 3,213.6 → 3,189.0 µs/token (−24.6 µs) at baseline-equal
-clocks. The family-level bar passes in both passes.
+falls 32.2 µs. The earlier pass (`~/.cache/minfer/1185/bench-gb10/nsys/`) measured the same family
+delta (98.43 → 69.10 µs/token) with total 3,213.6 → 3,189.0 µs/token (−24.6 µs) at
+baseline-equal clocks. The family-level bar passes in both passes.
 
 ## 5. Verification — tests, mutations, suites, A2000
 
@@ -254,7 +254,7 @@ clocks. The family-level bar passes in both passes.
 ## 6. README refresh, ledger and scope
 
 - **README Performance rows**: the seven rows the window covers are refreshed from the formal
-  window (the 7B Q8_0 row from its recheck) — Qwen2.5-0.5B Q4_K_M decode 411.2 → **417.6 tok/s**
+  window (the 7B Q8_0 row from its recheck): Qwen2.5-0.5B Q4_K_M decode 411.2 → **417.6 tok/s**
   (1.034× → **1.051×** llama 397.2), Qwen3-0.6B Q8_0 298.1 → **301.4** (1.022× → **1.028×** llama
   293.1), Qwen3-0.6B Q4_K_M 397.6 → **404.3** (1.068× → **1.099×** llama 367.8), Qwen2.5-7B Q4_K_M
   54.9 → **55.0** (1.137× → **1.150×** llama 47.9), Qwen2.5-7B Q8_0 30.9 → **31.0** (0.992× →
@@ -298,24 +298,24 @@ clocks. The family-level bar passes in both passes.
   7B Q4_0, 8B Q4_K_M) predate this window; a full 24-cell README window stays a separate campaign
   task.
 - **Lessons**:
-  1. **A metadata plane + strict consumer window is the whole fuse.** The kernel edit is 20 lines;
-     the load-bearing part is the `set_fused_a_map` gate mirroring the decode-MMVQ dispatch arms
+  1. **A metadata plane + strict consumer window is the whole fuse.** The kernel edit is 20 lines.
+     The load-bearing part is the `set_fused_a_map` gate mirroring the decode-MMVQ dispatch arms
      (weight type, shape floors, opt-outs, `in_dim == n_head*hd`, `hd % 32 == 0`, contiguous
      consumer window) and the `MmqCache` record cleared at the Attn node's start. Without the
      dispatch mirror an unfused consumer would read a stale/missing plane.
   2. **A bitwise epilogue needs no tolerance class.** Exact max via an order-free tree, exact
      integer sum, element-local `rintf`/clamp and the standalone kernel's `d`/`di` expressions make
-     all 7 parity cases byte-equal by construction; the 7-case gate (including hd 64 and packed
+     all 7 parity cases byte-equal by construction. The 7-case gate (including hd 64 and packed
      q8_0 KV, which pass through the same combine) is a proof of the lane map, not a tolerance
      check.
   3. **The microbench predicted the e2e to within a few microseconds.** Captured-graph replay
-     measured −25.0 µs/token at 0.6B; the census measured −29.24 µs/token (real graph launch
-     overhead makes the fused combine 2.47 vs 2.40 µs and the standalone quantize 1.30 vs 1.35 µs);
-     the A/B token time fell −32.2 µs/token. Reporting all three numbers makes the chain auditable.
+     measured −25.0 µs/token at 0.6B. The census measured −29.24 µs/token (real graph launch
+     overhead makes the fused combine 2.47 vs 2.40 µs and the standalone quantize 1.30 vs 1.35 µs).
+     The A/B token time fell −32.2 µs/token. Reporting all three numbers makes the chain auditable.
   4. **A bar miss on a control needs a recheck and a verdict, not a rewrite.** The 7B Q8_0 control
      missed its ≥0.995 bar in the formal window because its baseline arm read an outlier 31.28
      tok/s (range 30.75–31.55) while the candidate held 30.84 and candidate/llama matched every
-     adjacent window; the clean-window recheck separated at 1.0052×. The record keeps the miss in
+     adjacent window. The clean-window recheck separated at 1.0052×. The record keeps the miss in
      the main-window table and adds the recheck rather than replacing the window.
   5. **Provenance beats convenience.** A first window was run on a binary built before a
      rustfmt-only reflow of the Rust edits (token streams identical apart from formatting/trailing

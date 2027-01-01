@@ -25,7 +25,7 @@
 
 ## 1. Background — what the concat arm ran before #1135
 
-Qwen3-0.6B files are all-homogeneous or mixed per layer: Q8_0 is 28/28 homogeneous concat,
+Qwen3-0.6B files are all-homogeneous or mixed per layer. Q8_0 is 28/28 homogeneous concat;
 Q4_K_M is 14 mixed (q4_K q/k + q6_K v, handled by #1109) + 14 homogeneous q4_K (the concat class).
 The #200 concat arm ran, per decode layer:
 
@@ -39,19 +39,19 @@ The #200 concat arm ran, per decode layer:
 The QKV spine therefore cost **5** launches on an MMVQ decode tier (4 on the f32-kernel tier, no
 standalone quantize), and the full 34-forward census was Q8_0 **563/token** (19,142) and Q4_K_M
 **549/token** (18,666). The issue's lever was to fold steps 2/4/5 into one `attn_norm_rope_store`
-launch (the #1109 kernel) and preserve the pre-norm's `MmqCache` plane so the concat matmul hits it,
-bringing the concat spine to **2 launches/layer** (concat matmul + epilogue).
+launch (the #1109 kernel) and to preserve the pre-norm's `MmqCache` plane so the concat matmul hits
+it. That brings the concat spine to **2 launches/layer** (concat matmul + epilogue).
 
 ## 2. Design and implementation
 
 - **Reuse the #1109 epilogue kernel.** `attn_norm_rope_store_f32` already implements exactly the
   arithmetic the concat arm needs (shared `minfer_rms_norm_scale/_apply` helpers, `minfer_rope_pair`,
-  and the same K/V store conversions at `cells[0]`); no kernel or launch site was added. The only
+  and the same K/V store conversions at `cells[0]`). No kernel or launch site was added. The only
   difference is where its q/k/v sections come from: three separate matmul outputs for `Mixed`, one
   concat matmul output for `Concat`. The kernel's 256-thread grid and device-side `positions[0]` /
   `cells[0]` reads keep it capture/replay-safe.
 - **CUDA backend (`src/graph/cuda_backend.rs`).** The `FusedQkvNormWeights::Concat` arm runs the
-  concat matmul, then branches on `kv_layout`: f32/f16 KV calls `attn_norm_rope_store` with
+  concat matmul, then branches on `kv_layout`. f32/f16 KV calls `attn_norm_rope_store` with
   `q_ptr`, `k_sec`, `v_sec`, the per-head norm weights and `meta.nqt/nkt/hd/eps`; packed q8_0 KV
   keeps the old two `rms_norm` launches + `attn_rope_store_q8_0` unchanged. The preserve rule is
   now: `MatMul`, `FusedFFN`, `FusedQkvNorm::Mixed`, and `FusedQkvNorm::Concat` **only when
@@ -68,7 +68,7 @@ bringing the concat spine to **2 launches/layer** (concat matmul + epilogue).
 
 ## 3. Why the gain is +2 %, not the +3–5 % the ticket expected
 
-The launch model passed exactly, but inside a CUDA Graph replay the removed launches do **not** carry
+The launch model passed exactly. But inside a CUDA Graph replay, the removed launches do **not** carry
 the 1.3–1.7 µs/launch host-gap cost measured in the un-graphed D3 campaign: the graph launches the
 whole split, so a removed launch saves its **kernel time**, not a per-launch host gap. The nsys
 kernel-time decomposition shows this directly:
@@ -84,15 +84,15 @@ kernel-time decomposition shows this directly:
 | **total kernel time/token** | **3.366 ms** | **3.275 ms** | **−90.5 µs** | **2.449 ms** | **2.463 ms** | **+14.9 µs** |
 | wall time/token (5-round median) | 3.472 ms | 3.405 ms | **−67.3 µs** | 2.662 ms | 2.630 ms | **−31.9 µs** |
 
-- **Q8_0:** the tail's **−67.5 µs/token** matches the wall delta (**−67.3 µs/token**) almost exactly;
-  the weight kernels happened to run ~15 µs/token faster in the candidate capture (clock/noise), so
+- **Q8_0:** the tail's **−67.5 µs/token** matches the wall delta (**−67.3 µs/token**) almost exactly.
+  The weight kernels happened to run ~15 µs/token faster in the candidate capture (clock/noise), so
   the total kernel delta is −90.5 µs, but the wall follows the tail saving. The primary bar needed
   **≥ 3 % baseline** (≈ −101 µs/token) and **≥ 1.00× llama** (baseline/llama was 0.953×; ≈ −140 µs
   at this window's llama 302.2 tok/s), more than this lever's kernel-time budget.
-- **Q4_K_M:** the tail's **−30.8 µs/token** matches the wall's **−31.9 µs/token**; the weight-kernel
+- **Q4_K_M:** the tail's **−30.8 µs/token** matches the wall's **−31.9 µs/token**. The weight-kernel
   kernel-time sum happened to be ~35 µs/token slower in this capture, so the total kernel time looks
   +14.9 µs while the wall still improves 1.21 %.
-- The launch reduction is real and exactly as registered; the ticket's target assumed the removed
+- The launch reduction is real and exactly as registered. The ticket's target assumed the removed
   launches would also recover host/graph-gap time, which a captured decode graph does not pay.
   The remaining Qwen3-0.6B fixed cost is elsewhere: **84 `f32_bits_to_i32` launches/token**
   (≈ 67 µs/token kernel time, unchanged here; D2 / [#1142](https://github.com/yusiwen/minfer/issues/1142)),
@@ -106,14 +106,15 @@ kernel-time decomposition shows this directly:
 - `models::qwen3::graph::tests::cuda_fused` — **2 passed / 0 failed**:
   - Q8_0 gate (rewritten): f16, f32 and packed q8_0 KV; topology (all 28 layers concat, 0
     `QkNorm`/`RoPE`/`KvcacheStore`, 4n+1 matmuls), launch model (2/layer on f16/f32, 5 on packed),
-    no `Input` node between any fused node's pre-norm and `FusedQkvNorm` on f16/f32, prefill + 4
-    greedy decode steps bit-identical logits, and all 28 layers' written K/V cell payloads
+    and no `Input` node between any fused node's pre-norm and `FusedQkvNorm` on f16/f32. Prefill + 4
+    greedy decode steps have bit-identical logits, and all 28 layers' written K/V cell payloads are
     bit-identical on f16/f32;
-  - Q4_K_M gate (updated): 14 mixed + 14 concat, mixed 4 + concat 2 = 84 QKV-spine launches
-    (vs 252 fused-off, vs post-#1109 126, incremental 42), packed-q8_0 fallback graph, prefill + 8
-    greedy steps bit-identical logits and all 28 layers' K/V cell payloads bit-identical (f16 + f32).
+  - Q4_K_M gate (updated): 14 mixed + 14 concat; mixed 4 + concat 2 = 84 QKV-spine launches
+    (vs 252 fused-off, vs post-#1109 126, incremental 42), plus the packed-q8_0 fallback graph.
+    Prefill + 8 greedy steps have bit-identical logits, and all 28 layers' K/V cell payloads are
+    bit-identical (f16 + f32).
 - Kernel-level differential `cuda_mixed_qkv_norm_rope_store_epilogue_matches_the_unfused_chain`
-  (`src/graph/cuda_backend/tests/kv.rs`) still passes; it now pins both the mixed and concat
+  (`src/graph/cuda_backend/tests/kv.rs`) still passes. It now pins both the mixed and concat
   epilogues' shared kernel. `cuda_qkv_norm_epilogue_matches_the_cpu_quantizer` still passes.
 - Full CUDA suite (`scripts/cuda_test.sh --no-fail-fast`): **927 passed / 0 failed / 64 ignored**
   (engine lib 713/0/23; CLI bin 168/0/35; integration 46/0/6), identical to the `a69dd07` baseline
@@ -121,7 +122,7 @@ kernel-time decomposition shows this directly:
 - **Formatting-only rebuild:** CI's `test-linux-cpu` fmt gate flagged four wrapped expressions; commit
   `184ff34` is `rustfmt` only. The pre-format measured binary `351bb8c9…` and the final build
   `a66d02e4…` have bit-identical `.text` (`sha256 fffddd799…`), differing only in non-code metadata, so
-  the formal window transfers unchanged; `rustfmt --check` on the changed files is clean.
+  the formal window transfers unchanged. `rustfmt --check` on the changed files is clean.
 - **Gate mutation:** disabling the concat `precreate_cells_input` gate (keeping only the mixed arm's
   precreate) makes the Q8_0 gate fail with `[f16] input 'cells' sits between a concat
   FusedQkvNorm's pre-norm and the node; that split boundary clears the MmqCache` (Q4_K_M mixed gate
@@ -196,8 +197,8 @@ All six `expect` sets pass (family counts in the fixture):
 Families (per token): Q8_0 `rms_norm_f32` 56→0, `attn_rope_store` 28→0,
 `attn_norm_rope_store` 0→28, `quantize_q8_0_pad40` 56→28, `f32_bits_to_i32` 84→84; Q4_K_M
 `rms_norm_f32` 28→0, `attn_rope_store` 14→0, `attn_norm_rope_store` 14→28,
-`quantize_q8_0_pad40` 42→28, `f32_bits_to_i32` 84→84; q4_K/q6_K matmul counts unchanged
-(112 + 29/token Q4_K_M); the Q8_0 weight-kernel families are not separate fixture families and
+`quantize_q8_0_pad40` 42→28, `f32_bits_to_i32` 84→84; q4_K/q6_K matmul counts are unchanged
+(112 + 29/token Q4_K_M). The Q8_0 weight-kernel families are not separate fixture families, and
 the total moves only by the −84 spine/tail launches. Kernel-time details are in §3.
 
 ### 4.4 README Performance window
@@ -237,7 +238,7 @@ the record-216/217 footer and checked.
   and any epilogue-kernel geometry work. Do not re-register this item's bars or call the Q8_0 target
   met until a new window clears it.
 - **Lessons:** (1) inside CUDA Graph replay, removing launches buys kernel time, not a per-launch
-  host gap — price a launch-reduction ticket from the removed kernels' nsys time, then check the
+  host gap: price a launch-reduction ticket from the removed kernels' nsys time, then check the
   wall; (2) the launch model was exact and proved by `expect`, which made the magnitude miss
   diagnosable rather than mysterious; (3) an unchanged `cells` pre-declaration is load-bearing on
-  layer 0 only — moving it before the pre-norm would silently return one launch.
+  layer 0 only: moving it before the pre-norm would silently return one launch.

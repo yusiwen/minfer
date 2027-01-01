@@ -5,26 +5,26 @@
 
 ## 1. Background — where things stood
 
-Doc 81 closed the D5 speculative-decoding campaign by its pre-registered gate: the
+Doc 81 closed the D5 speculative-decoding campaign by its pre-registered gate. The
 D5-1a instrument (`minfer specverify`) measured the D5-0 gate end-to-end and found
-C_T(3) = 106.0 ms against the ≤ 22.1 ms the speculative economics required. The
+C_T(3) = 106.0 ms, against the ≤ 22.1 ms the speculative economics required. The
 root cause was identified and recorded as the **small-M dispatch hole**: in
 `matmul_f32_ptr_layout` (src/cuda.rs), `nt >= 16` took the tiled MMQ GEMM and
 `nt == 1` took the MMVQ decode kernels, so **nt = 2–15 fell through to the legacy
-f32 kernels**, whose launch grid uses the token count as `grid.y` — one full
-weight re-stream per token, measured at ~34.9 ms/token flat on the 7B (4.36 GiB /
-125 GB/s ≈ 34.9).
+f32 kernels**. Their launch grid uses the token count as `grid.y`, which means one
+full weight re-stream per token, measured at ~34.9 ms/token flat on the 7B (4.36 GiB
+/ 125 GB/s ≈ 34.9).
 
-The hole matters beyond speculative decoding: every short-prompt prefill (CLI,
+The hole matters beyond speculative decoding. Every short-prompt prefill (CLI,
 server), every multi-turn incremental prefill (`--cnv` delta prefill is a stream
 of nt ≈ 1–15 batches), and any future multi-token feature (beam search, parallel
 sampling, MTP (Multi-Token Prediction)) pays the per-token weight re-stream. This
 step fixes the hole itself. It is explicitly **not** a D5 reopening: the doc 81
 gate arithmetic is final, and §5 shows the D5 gate still fails after the fix.
 
-A second, subtler motivation: the engine invariant "a batched step never costs
-more than the equivalent serial steps" was false for every quant type. Pre-fix
-amortization (nt·C_T(1)/C_T(nt)) at nt = 3 was 0.52× on the 7B — batching
+A second, subtler motivation was the engine invariant "a batched step never costs
+more than the equivalent serial steps": it was false for every quant type. Pre-fix
+amortization (nt·C_T(1)/C_T(nt)) at nt = 3 was 0.52× on the 7B, so batching
 **lost** to serial by ~2×.
 
 ## 2. Principle — the GPU mechanism
@@ -38,7 +38,7 @@ dim3 grid(od_blocks, nt, 1);   // every (row-block, token) pair = one block
 Each block streams its weight rows from DRAM, dots them against ONE activation
 row, and exits. The weight bytes are re-read nt times. At 7B shapes the re-read
 is a DRAM-level restream: the per-pass weight set (4.36 GiB) is far beyond any
-cache, so nt = 3 costs 3 × 4.36 GiB ≈ 56 GB ≈ 3 × 18.5 ms of pure weight
+cache. So nt = 3 costs 3 × 4.36 GiB ≈ 56 GB ≈ 3 × 18.5 ms of pure weight
 traffic at the ~238 GB/s the decode kernels sustain.
 
 llama.cpp's `mul_mat_vec_q` (recorded in LLAMA-CPP-MMQ-ANALYSIS.md §12) uses the
@@ -56,10 +56,11 @@ byte is loaded once and dotted against up to 8 activation rows (`tmp[ncols_dst]
   trivially L1-resident). DRAM still sees one stream.
 
 Why not the other candidate? Padding nt ≤ 8 batches into the tiled GEMM's M-tile
-(gate 16 → 2) streams weights once but at the GEMM's ~1/3.1 weight-stream
-efficiency: 3 × 18.33 / 56.7 = 0.97× — it computes *more slowly than running the
-three tokens serially*. Only the token-loop structure wins, because MMVQ's dp4a
-(int8 dot) path makes extra tokens nearly free on the bandwidth axis.
+(gate 16 → 2) streams weights once, but only at the GEMM's ~1/3.1 weight-stream
+efficiency: 3 × 18.33 / 56.7 = 0.97×. It therefore computes *more slowly than
+running the three tokens serially*. Only the token-loop structure wins, because
+MMVQ's dp4a (int8 dot) path makes extra tokens nearly free on the bandwidth
+axis.
 
 ## 3. Implementation
 
@@ -76,12 +77,12 @@ Two mechanisms, split by kernel family:
   stays compile-time and nothing spills to local memory.
 - **Legacy f32 kernels (q4_0 / q4_1 / q5_0 / q5_1 / q8_0 / f32-vec) and the 8c
   q4_0×q8-GEMM — in-place token wrap.** These kernels serve nt = 1 for the
-  non-K-quant types, so adding separate multi variants would double the
-  maintenance for no benefit; instead the per-token body moved inside a
+  non-K-quant types, so separate multi variants would double the maintenance
+  for no benefit. Instead, the per-token body moved inside a
   `for (t = 0; t < nt; ++t)` loop and `grid.y` collapsed to 1. At nt = 1 the
-  loop runs once with the exact original op order — bitwise — and the launch
-  parameters (including nt) are baked per captured graph, so capture semantics
-  are unchanged.
+  loop runs once with the exact original op order, so the result is bitwise
+  identical. The launch parameters (including nt) are baked per captured graph,
+  so capture semantics are unchanged.
 
 Dispatch changes in `matmul_f32_ptr_layout`:
 
@@ -140,34 +141,34 @@ if nt == 1 && id >= 2048 && id % 32 == 0 {
 ### 3.3 Pitfalls
 
 - **C++ name mangling**: the new launchers were appended at the end of
-  `cuda_kernels.cu`, outside the file's `extern "C" { ... }` launcher blocks —
-  nvcc emitted `_Z25launch_...` symbols and Rust's `extern "C"` declarations
-  failed to link. Fixed by wrapping the new launcher section in its own
-  `extern "C" { }`.
+  `cuda_kernels.cu`, outside the file's `extern "C" { ... }` launcher blocks.
+  nvcc therefore emitted `_Z25launch_...` symbols, and Rust's `extern "C"`
+  declarations failed to link. The fix wraps the new launcher section in its
+  own `extern "C" { }`.
 - **q6_K v2 loop bound**: the q4_K/q5_K v2 kernels iterate 8 nibble words
   (`ws[8]`), but the q6_K v2 kernel iterates **4** (`qls[8]`/`qhs[8]` word
   pairs: `qls[v]` with `qls[v + 4]`). The first multi-token build transcribed
-  `v < 8` for q6_K — out-of-bounds reads and double-counted elements. The
+  `v < 8` for q6_K, causing out-of-bounds reads and double-counted elements. The
   bitwise probe caught it on the first run (§4).
 - **Parity-test references**: two existing tests drove K-quant matmuls at
-  nt = 3 with an f32-activation reference — valid when nt = 3 hit the legacy
-  f32 kernel, stale after the dispatch change. Their references now use the
-  pad40 q8 round-trip (the semantics of the kernels the dispatch actually
-  selects), with the mmvq tests' 1e-2 relative tolerance.
+  nt = 3 with an f32-activation reference. That reference was valid when
+  nt = 3 hit the legacy f32 kernel, but stale after the dispatch change. Those
+  tests now use the pad40 q8 round-trip (the semantics of the kernels the
+  dispatch actually selects), with the mmvq tests' 1e-2 relative tolerance.
 
 ## 4. Verification
 
-- **Bitwise probe** (`cuda_multi_token_matmul_bitwise`, new): one batched
-  nt = 3 forward vs three nt = 1 forwards over identical weight bytes and
-  activations, compared by exact f32 bit patterns across 12 dispatch cases —
-  q4_K v2 (id 3584) and v1 (id 3904, partial tail super-block), q5_K v2/v1 at
-  od·id ≥ 24M (so nt = 1 also rides MMVQ and the comparison stays
-  same-family), q6_K padded-224B and raw-210B, q8_0, q4_0 with id > 8192,
-  q4_1, q5_0, q5_1, f32. This defends against any per-(row, token) op-order
-  change introduced by the token loops — and it caught the q6_K loop-bound
-  bug immediately. The 8c q4_0×q8-GEMM arm (nt > 1 only, so it has no same-
-  family nt = 1 sibling) is checked against an independent host dequant
-  reference at the standard 1e-2 relative tolerance.
+- **Bitwise probe** (`cuda_multi_token_matmul_bitwise`, new): it compares one
+  batched nt = 3 forward with three nt = 1 forwards over identical weight bytes
+  and activations, using exact f32 bit patterns across 12 dispatch cases: q4_K
+  v2 (id 3584) and v1 (id 3904, partial tail super-block), q5_K v2/v1 at
+  od·id ≥ 24M (so nt = 1 also rides MMVQ and the comparison stays same-family),
+  q6_K padded-224B and raw-210B, q8_0, q4_0 with id > 8192, q4_1, q5_0, q5_1,
+  f32. This defends against any per-(row, token) op-order change introduced by
+  the token loops, and it caught the q6_K loop-bound bug immediately. The 8c
+  q4_0×q8-GEMM arm (nt > 1 only, so it has no same-family nt = 1 sibling) is
+  checked against an independent host dequant reference at the standard 1e-2
+  relative tolerance.
 - **Updated parity tests**: `cuda_kquant_matmul_parity` and
   `cuda_q5_matmul_parity` (q8-activation references, §3.3).
 - **Full suite**: 175 passed / 0 failed (`cargo test --release --features cuda`).
@@ -195,10 +196,10 @@ decode step):
 | 8  | 279.27  | 48.57    | 5.75×   | 0.53×      | 3.02×       |
 
 The marginal cost per extra token collapsed from ~34.4 ms (a full weight
-re-stream) to ~4.3 ms — that residue is real per-token work (GQA (Grouped-Query
-Attention) reads, q8 activation quantize, the nt × dp4a compute), no longer
-bandwidth. The batching invariant holds for every nt ≥ 3 (amortization > 1×,
-and 1.36× even at nt = 2).
+re-stream) to ~4.3 ms. That residue is real per-token work (GQA (Grouped-Query
+Attention) reads, q8 activation quantize, the nt × dp4a compute), not bandwidth.
+The batching invariant holds for every nt ≥ 3 (amortization > 1×, and 1.36×
+even at nt = 2).
 
 The three smaller models gain less, and the mechanism is instructive:
 
@@ -209,23 +210,23 @@ The three smaller models gain less, and the mechanism is instructive:
 | Qwen3-0.6B q8_0 | 12.22 → 12.44 | 0.98× | 1.00× → 1.00× |
 
 For these models the whole per-layer weight matrix already fits in L2, so the
-old `grid.y = nt` re-reads were L2-buffered, not DRAM restreams — the bug was a
-cache-tax, not a bandwidth bug, and the fix removes only the L2 → SM re-reads.
-The catastrophic regime is specific to large models, where the per-pass weight
-set exceeds L2 by orders of magnitude.
+old `grid.y = nt` re-reads were L2-buffered rather than DRAM restreams. The bug
+was a cache tax, not a bandwidth bug, and the fix removes only the L2 → SM
+re-reads. The catastrophic regime is specific to large models, where the
+per-pass weight set exceeds L2 by orders of magnitude.
 
 **Pre-registered bar: MISSED, root cause recorded.** The plan bar was
 amortization(nt=3) ≥ 2.5× (predicted ~2.9×); measured 1.87×. The bar was
 mis-derived: it took C_T(3) ≈ C_T(1) + ε, treating the per-token marginal as
-negligible, when the correct model is C_T(nt) ≈ weights (≈ 15 ms) +
-nt × token-work (≈ 4.3 ms). The 2.5× figure was in fact the doc 81 D5
-spec-economics threshold (C_T(3) ≤ 22.1 ms) smuggled in as a fix bar. The
-fix's actual goal — weight traffic independent of nt — is fully achieved, and
-the pre-fix amortization regression (0.52×) is gone. D5 stays closed:
-C_T(3) = 29.4 ms > 22.1 ms required. (⚠️ see the doc 81 §4.3 errata, same
-day: the 22.1 threshold traced to a cost model and an external anchor that
-were both later invalidated — corrected economics put post-fix minfer at
-≈1.42× for d=2 on the 14B; the closure verdict is under campaign review.)
+negligible. The correct model is C_T(nt) ≈ weights (≈ 15 ms) + nt × token-work
+(≈ 4.3 ms). The 2.5× figure was in fact the doc 81 D5 spec-economics threshold
+(C_T(3) ≤ 22.1 ms) smuggled in as a fix bar. The fix's actual goal, weight
+traffic independent of nt, is fully achieved, and the pre-fix amortization
+regression (0.52×) is gone. D5 stays closed: C_T(3) = 29.4 ms > 22.1 ms
+required. (⚠️ see the doc 81 §4.3 errata, same day: the 22.1 threshold traced
+to a cost model and an external anchor that were both later invalidated.
+Corrected economics put post-fix minfer at ≈1.42× for d=2 on the 14B; the
+closure verdict is under campaign review.)
 
 Regression: pp512 4075.96 ± 52.96 → 4072.79 ± 62.43 t/s (−0.08%, noise; the
 retimed ≥ 9 GEMM gate does not touch nt ≥ 16 prefill), tg128 51.86 ± 2.93 →
@@ -244,7 +245,7 @@ Artifacts: `/tmp/d82/*.json`, `/tmp/d82/minfer-pre`, `/tmp/d82/minfer-post`
   below that it degrades into a small L2 re-read tax, and the same fix gains
   almost nothing.
 - A fixed-size accumulator array with a uniform `t < nt` guard under
-  `#pragma unroll` keeps all indexing compile-time — llama.cpp's
+  `#pragma unroll` keeps all indexing compile-time. llama.cpp's
   `mul_mat_vec_q` structure transfers directly, and nt = 1 can stay on the
   original hand-tuned kernels.
 - Bitwise batched-vs-serial probes are the sharpest guard for token-loop

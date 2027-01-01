@@ -38,12 +38,12 @@
 ## 1. Background — the window-bounded plane whose bound never arrived
 
 Record [117](./117-c4-packed-q8-kv-window-plane.md) (#862) made record 116's once-per-layer packed
-prefill staging pass allocate a **window-sized** plane instead of an arena-sized one: the scratch
+prefill staging pass allocate a **window-sized** plane instead of an arena-sized one. The scratch
 was `arena_rows × nkt × 2 B` per K/V (16 MiB at `n_ctx` 4096 and hd 128, 128 MiB at 32 768), while
 the kernel only ever stages rows `0..max(position)`. The host holds `max(position) + 1` at
-`GraphAllocator::fill_input_i32` — the one place positions become graph data — so #862 recorded it
-through `CudaBackend::note_plane_rows(id, rows)` and the `Op::Attn` prefill arm read it back with
-`plane_rows_hint(bound_buf.id)`.
+`GraphAllocator::fill_input_i32` — the one place positions become graph data. #862 therefore
+recorded it through `CudaBackend::note_plane_rows(id, rows)`, and the `Op::Attn` prefill arm read
+it back with `plane_rows_hint(bound_buf.id)`.
 
 `id` and `bound_buf.id` are different numbers in a model graph. `positions` is `DType::I32`, and
 `cuda_backend::supports_op` accepts F32 only, so `assign_backends` puts the input on the CPU
@@ -51,7 +51,7 @@ backend and the scheduler stages it to the CUDA Attn node as a cross-backend buf
 (`cross_input_ready` → `alloc_fresh`). The CUDA node's `in_bufs[2]` is that staged copy's pool
 buffer id (observed on Qwen3-0.6B decode: positions node id 1, staged `bound_buf.id` 64), not the
 input node id #862 had keyed. The lookup therefore returned 0 on every rebuilt model graph, and
-`plane_rows(region_rows, 0)` fell back to the arena — the pre-#862 sizing. The #862 tests passed
+`plane_rows(region_rows, 0)` fell back to the arena, the pre-#862 sizing. The #862 tests passed
 because they call `note_plane_rows` with the very buffer id they then pass as the Attn input.
 
 #1200 had already hit the same mismatch while implementing the host nkv regime (record
@@ -104,7 +104,7 @@ still trims the grid to the device-side `bound[nt - 1] + 1`; the host bound only
 
 No gain is claimed: the change sizes one cached scratch allocation and adds no kernel or work to the
 critical path. The pre-registered bars (issue #1202, 2026-12-30) were **non-regression ≥ 0.995** on
-five GB10 control cells; GB10 clean window (`~/.cache/minfer/1202/bench-gb10-final/`, 12:31:42–12:36:12,
+five GB10 control cells. The GB10 clean window (`~/.cache/minfer/1202/bench-gb10-final/`, 12:31:42–12:36:12,
 page cache dropped, GPU idle, 5 strict alternating rounds × 3 reps, `n_ctx 4096`, zero
 optional-plane skips; baseline = master `c2abc93d` tree binary
 `175a2710e7356808b843eb1108f443a970181c305cb5dc8fb6ec22d0a3f7de6e`, candidate = this branch's
@@ -118,10 +118,10 @@ optional-plane skips; baseline = master `c2abc93d` tree binary
 | `gb10-1202-06b-q4km-pp512` (f16 KV) | 32,730.13 | 32,816.74 | 1.0026× | 23,986.04 | 1.3682× |
 | `gb10-1202-06b-q80-tg128-q8kv` (q8_0 KV decode) | 294.60 | 293.85 | 0.9975× | 290.50 | 1.0115× |
 
-Bar verdicts: three cells passed in the main window; the two q8_0-KV prefill cells **missed the
-≥ 0.995 floor** — `pp512-q8kv` at 0.9945× (−0.55 %, by 0.05 points) and `pp2048-q8kv` at 0.9950×
+Bar verdicts: three cells passed in the main window. The two q8_0-KV prefill cells **missed the
+≥ 0.995 floor**: `pp512-q8kv` at 0.9945× (−0.55 %, by 0.05 points) and `pp2048-q8kv` at 0.9950×
 (−0.50 %, by 0.002 points), both **non-separated** and both with the per-round ratios crossing 1
-(0.9856/1.0077/1.0020/0.9900/0.9962 and 0.9878/0.9862/1.0065/1.0060/1.0008 — the baseline arm ran
+(0.9856/1.0077/1.0020/0.9900/0.9962 and 0.9878/0.9862/1.0065/1.0060/1.0008; the baseline arm ran
 fast in rounds 1–2 and the candidate arm in rounds 3–5). The f16 prefill control, whose path does
 not touch the changed code, read **1.0164×** in the same window, so the window's drift is larger
 than either miss. Fresh clean-window rechecks of the two missed cells (each with its own page-cache
@@ -175,13 +175,13 @@ The claim is an allocation claim: it is made by the gate above, not by a through
 ## 6. Docs, ledger and scope
 
 Record 238; `cuda_optimization_steps/index.md` and `SUMMARY.md`; README window list (thirteen GB10
-windows; record 238 contributes prefill controls only); `CUDA_OPTIMIZATION.md` §0 row `C4 #862 L1`
-plus the D3-4 L1b wording (the regime reads the same scalar) and a note on the record-117 row;
-walkthrough 15 (the #1200 paragraph now says the scalar is the #862 channel, and the repaired
-`execute_node` include ranges); walkthrough 07's `fill_input_i32` note (the positions fill announces
-the bound as a scalar); `TEST-BASELINES.md` + `scripts/test-baselines.toml` (GB10 749/963, A2000
-751/965). No decode row, no README performance
-row and no claim changed: the promoted numbers are the same-window controls above.
+windows; record 238 contributes prefill controls only). `CUDA_OPTIMIZATION.md` §0 row `C4 #862 L1`
+gained the D3-4 L1b wording (the regime reads the same scalar) and a note on the record-117 row;
+walkthrough 15 now says the scalar is the #862 channel in the #1200 paragraph and has the repaired
+`execute_node` include ranges; walkthrough 07's `fill_input_i32` note says the positions fill
+announces the bound as a scalar; `TEST-BASELINES.md` + `scripts/test-baselines.toml` moved to GB10
+749/963, A2000 751/965. No decode row, no README performance row and no claim changed: the
+promoted numbers are the same-window controls above.
 
 ## 7. Follow-ups and lessons
 
@@ -190,7 +190,7 @@ row and no claim changed: the promoted numbers are the same-window controls abov
 - **One announcement channel.** A host bound that both a capture-identity check and an allocation
   size depend on should be one scalar refreshed before every forward (here `positions_rows`), not a
   map keyed by an id the consumer never sees. A per-buffer key is only correct when producer and
-  consumer are in the same backend's buffer-id space — a CPU-assigned input is not.
+  consumer are in the same backend's buffer-id space; a CPU-assigned input is not.
 - **Windowed attention still keeps the arena.** `attn_span`/`kv_map` windows are not announced by
   `fill_input_i32` (their bound is the span data), so they take the pre-#862 behaviour. Bounding
   them would need its own announcement; nothing measured here asks for it.

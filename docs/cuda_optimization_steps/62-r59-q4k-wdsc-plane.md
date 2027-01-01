@@ -12,18 +12,19 @@
 ## 1. Background — where things stood
 
 r58's teardown attribution of the q4_K bt kernel left behind an
-evidence-ranked Phase-2 spec, first place going to the **q4_K W_dsc plane** —
-"move the scaffolding r56 validated on q6_K onto the other 63% of busy". r58
-also proved the converse: pipelining (double buffering/cp.async) is negative
-on q4_K because its staging is already a pure copy; but the same attribution
-noted that **one genuine ALU residual remains in the staging phase** — the
-rank-1 scale decode for every (chunk, od-row) pair. Eliminating residual ALU
-(rather than hiding it) is fully compatible with r58's lesson.
+evidence-ranked Phase-2 spec, with first place going to the **q4_K W_dsc
+plane**: "move the scaffolding r56 validated on q6_K onto the other 63% of
+busy". r58 also proved the converse: pipelining (double buffering/cp.async) is
+negative on q4_K because its staging is already a pure copy. The same
+attribution noted, however, that **one genuine arithmetic logic unit (ALU)
+residual remains in the staging phase**, the rank-1 scale decode for every
+(chunk, od-row) pair. Eliminating residual ALU (rather than hiding it) is
+fully compatible with r58's lesson.
 
 On the measurement window: this session ran on a machine carrying a 46 GB
-sglang co-tenant (r59b later proved an idle co-tenant produces no tax at all
-— the on-the-spot attribution was wrong). This doc explains the mechanism
-first; numbers use the clean basis corrected by r59b, with on-the-spot
+sglang co-tenant (r59b later proved that an idle co-tenant produces no tax at
+all, so the on-the-spot attribution was wrong). This doc explains the
+mechanism first. Numbers use the clean basis corrected by r59b, with on-the-spot
 recorded values labeled as such.
 
 ## 2. Principle — the GPU mechanism: turning branchy decoding into a 16 B stream
@@ -42,10 +43,10 @@ dv = d * (float)sc;  mv = -(dmin * (float)m)  // two int→f32 conversion multip
 ```
 
 Scale arithmetic: one staging pass per block tile handles `MMQ_NBJ × KDR` =
-128 × 8 = 1024 (chunk, row) pairs, each walking the **branchy**
-`get_scale_min_k4` (two different bit-extraction paths, `cc < 4` vs `cc ≥ 4`)
-— differing chunk distributions across a warp cause **divergence**; times
-2 h2f + 2 multiplies. This is pure staging-phase ALU — exactly the single
+128 × 8 = 1024 (chunk, row) pairs. Each pair walks the **branchy**
+`get_scale_min_k4` (two different bit-extraction paths, `cc < 4` vs `cc ≥ 4`),
+so differing chunk distributions across a warp cause **divergence**; then come
+2 h2f + 2 multiplies. This is pure staging-phase ALU, exactly the single
 exception to r58's "staging is already a pure copy" conclusion.
 
 ### 2.2 Planarization: one-time pre-decode at registration
@@ -60,17 +61,17 @@ out[(c·od + j)·8 .. +8] = float2(d·sc[c&7], −dmin·m[c&7])
 
 chunk-major (`c` outermost) is the key layout choice: the tile the kernel
 reads at `kt` is exactly the contiguous rectangle rows `j0..j0+128` × chunks
-`c0..c0+7` — stored row-major that is 128 scattered 8 B reads; stored
-chunk-major it is **one regular 16 B `gemm_cp16` per row pair** (two float2
+`c0..c0+7`. Stored row-major, that is 128 scattered 8 B reads; stored
+chunk-major, it is **one regular 16 B `gemm_cp16` per row pair** (two float2
 are exactly 16 B aligned), flowing straight into the cp.async channel
 introduced by r53.
 
 Memory account: the q4_K weights of 7B q4_k_m are actually **5.8 GB** (the
 r58 spec's ~1.07 GB estimate used the wrong byte mass of 4.29 GB),
-od·id/4 ≈ 5.8 GB / 4 → measured **+1456 MB**. This cost belongs, alongside
+and od·id/4 ≈ 5.8 GB / 4 gives a measured **+1456 MB**. This cost belongs, alongside
 r56's q6_K W_dsc (+363 MB) and r53's W_exp (+1.52 GB), to the "plane for
-ALU" family; r54's opt-out mode proved such trades are acceptable on a
-10-GB-class device — but an exit door must be provided.
+ALU" family. r54's opt-out mode proved such trades are acceptable on a
+10-GB-class device, but an exit door must be provided.
 
 ### 2.3 Why it is bit-identical
 
@@ -79,36 +80,37 @@ computation exactly; three guarantees:
 
 1. **exact f16→f32** (`half::f16::to_f32` ≡ device `__half2float`);
 2. **exact u8→f32**;
-3. **exactly one IEEE f32 multiply**, one exact negation, and **FMA
-   contraction forbidden on both sides** — the moment the host compiler fuses
-   `d*s` with a later add into an FMA, bit-identity breaks.
+3. **exactly one IEEE f32 multiply**, one exact negation, and **fused
+   multiply-add (FMA) contraction forbidden on both sides**. The moment the
+   host compiler fuses `d*s` with a later add into an FMA, bit-identity
+   breaks.
 
 The u8 6-bit scale (q4_K's packed sc/m) differs from q6_K's i8 dsc: q6_K's
 dsc is an f16 pair, while q4_K's scale is 6-bit unsigned integers + f16
-d/dmin, so the plane stores the **multiplied f32 products** rather than the
-raw scales — which is also why it needs only 8 B per pair.
+d/dmin. The plane therefore stores the **multiplied f32 products** rather than
+the raw scales, which is also why it needs only 8 B per pair.
 
 ## 3. Implementation
 
 ### 3.1 Design choices (why this shape and not another)
 
 - **Kernel templated `<KDR, DSC>`**: DSC=true takes the plane stream,
-  DSC=false keeps the original scalar decode — two instances of the same
-  kernel, degrading per launch when the plane is missing, not an either/or
+  DSC=false keeps the original scalar decode. These are two instances of the
+  same kernel, degrading per launch when the plane is missing, not an either/or
   at compile time.
 - **Geometry-encoded sibling names** `{name}__q4dsc{od}x{id}`: the W_exp
-  pattern — the same logical weight name does not collide across geometries,
+  pattern. The same logical weight name does not collide across geometries,
   and the map keyed by the **original weight's device pointer** hits in O(1).
 - **Registration gate mirrors the dispatch gate**: the plane is consumed only
   by the NB-BT kernel, so the registration condition = the kernel's dispatch
-  condition (RAW_NB + A_TRANSPOSE) + geometry gates (`id % 256 == 0`, same as
-  the kernel's launch gate; `od % 2 == 0` guarantees a row pair's cp.async is
-  either fully valid or fully out-of-bounds zero-padded).
+  condition (RAW_NB + A_TRANSPOSE) + geometry gates. Those are `id % 256 == 0`,
+  same as the kernel's launch gate, and `od % 2 == 0`, which guarantees that a
+  row pair's cp.async is either fully valid or fully out-of-bounds zero-padded.
 - **Failure must be loud**: an alloc/upload failure leaves the map empty →
-  the kernel takes DSC=false with a once-per-process eprintln; liveness
+  the kernel takes DSC=false with a once-per-process eprintln. Liveness
   labels distinguish `DSC=f32-plane` / `DSC=in-kernel(dsc=off)` /
   **`DSC=in-kernel(fallback!)`** (r53's lesson: a fast path that degrades
-  correctly must carry a visible label — parity cannot see the dispatch
+  correctly must carry a visible label, because parity cannot see the dispatch
   path).
 
 ### 3.2 Key code
@@ -173,23 +175,23 @@ if type_id == 5 && Self::mmq_gate_on("MINFER_MMQ_RAW") && (id / 32) % 8 == 0 {
 
 The kernel-side `DSC=true` branch was already quoted in doc 61: one
 `gemm_cp16` per (kdd, mm) streams the 16 B at `W_dsc + ((c0d+kdd)·od + j)·8`
-(two float2 — the adjacent two rows of a row pair's four coefficients) into
-smem, and `gemm_cp_commit()` commits them in the same group as A/B — no
-branch or h2f remains in the staging phase.
+into smem (two float2, the adjacent two rows of a row pair's four
+coefficients), and `gemm_cp_commit()` commits them in the same group as A/B.
+No branch or h2f remains in the staging phase.
 
 Two implementation details worth calling out:
 
 - **The 16 B payload = one pair of od rows**. The loop variable `mm` of
-  `nc2 = MMQ_NBJ/2` corresponds to the row pair `(j0+2·mm, j0+2·mm+1)` — one
-  16 B cp.async carries, for the same chunk, the `float2(d·sc, −dmin·m)` of
-  two adjacent rows. This is why the registration gate demands `od % 2 == 0`:
-  a row pair is either entirely valid or entirely out-of-bounds (cp.async's
-  src-size qualifier zero-fills the whole pair); there is no half-valid third
-  state.
+  `nc2 = MMQ_NBJ/2` corresponds to the row pair `(j0+2·mm, j0+2·mm+1)`. One
+  16 B cp.async carries, for the same chunk, the `float2(d·sc, −dmin·m)`
+  of two adjacent rows. This is why the registration gate demands
+  `od % 2 == 0`: a row pair is either entirely valid or entirely out-of-bounds
+  (cp.async's src-size qualifier zero-fills the whole pair), and there is no
+  half-valid third state.
 - **The compute side cannot tell the two instances apart**. DSC=true and
   false write the same slots of the same smem array `sds`
   (`sds[kd·NBJ + r]`, one float2 per row), and the mma-side rescale code is
-  unchanged word for word — bit-identity therefore holds structurally, not
+  unchanged word for word. Bit-identity therefore holds structurally, not
   because the two sides happen to compute equal values.
 
 ### 3.3 riders: moving one-time costs out of the measurement window
@@ -198,9 +200,10 @@ The same commit carried in three host-side riders left over from r57
 (`prewarm_prefill()`):
 
 1. **Kernel module preload** — `minfer_prewarm_kernels()` sweeps
-   `cudaFuncGetAttributes` over the MMQ/FA/fused launch set, forcing the
-   fatbin to load outside the measurement window (r58 CUPTI: ~3 ms host stall
-   on each side of the first mode-2 swiglu / first bt matmul);
+   `cudaFuncGetAttributes` over the MMQ/flash-attention (FA)/fused launch
+   set, forcing the fatbin to load outside the measurement window (r58 CUPTI:
+   ~3 ms host stall on each side of the first mode-2 swiglu / first bt
+   matmul);
 2. **Pinned readback pre-grow** — a 4 MB `cudaHostAlloc` allocated up front
    (otherwise it is the "0.78 ms tail malloc" at the first logits readback);
 3. **MmqCache scratch pre-grow** — `buf_q8_prefill`/`buf_qa8_t`/`buf_sda_t`
@@ -214,15 +217,15 @@ The same commit carried in three host-side riders left over from r57
 - **Byte-exactness 0 mismatch**: `expand_q4k_dsc` (the host mirror, including
   the handwritten `get_scale_min_k4` mirror) compared byte-for-byte against
   the device side (the `cuda_q4k_dsc_dense_byte_exact` test, a matrix of
-  od×id shapes) — defends against "the plane decoded wrongly but the
+  od×id shapes). It defends against "the plane decoded wrongly but the
   deviation falls inside scale tolerance".
 - **parity ×3 + the `MINFER_MMQ_Q4K_DSC=0` contrast**: flip the env var on
-  the same binary; both the DSC=true and DSC=false paths must pass parity —
-  defends against the one-sided trap of "plane path wrong, contrast path
-  green".
+  the same binary; both the DSC=true and DSC=false paths must pass parity.
+  That defends against the one-sided trap of "plane path wrong, contrast
+  path green".
 - **greedy byte-identity, both paths**: likewise, each path compared against
   the baseline stream.
-- **liveness 166×/0**: all 166 launches hit the plane, zero fallbacks —
+- **liveness 166×/0**: all 166 launches hit the plane, zero fallbacks. It
   defends against "registered the fast path but silently degraded at
   dispatch" (the institutionalized r53 lesson).
 - **suite 169/0/3**: defends against cross-shape regressions.
@@ -231,10 +234,10 @@ The same commit carried in three host-side riders left over from r57
 
 **On-the-spot record (co-tenant window, basis later corrected by r59b)**:
 interleaved 5× ×2 series, baseline 2836.3/2843.2 → new 3574.7/3588.8 =
-**+26.1/+26.2%**; at the time the baseline reading below 3219.6 was
+**+26.1/+26.2%**. At the time the baseline reading below 3219.6 was
 attributed to a −12% "co-tenant tax". **r59b proved the baseline binary
-itself was the r58 delta build (a −12.5% defect)**; the true clean delta is
-**+11.1%** (3232.0 → 3590.8), and the co-tenant-tax story is voided — doc 63
+itself was the r58 delta build (a −12.5% defect)**. The true clean delta is
+**+11.1%** (3232.0 → 3590.8), and the co-tenant-tax story is voided; doc 63
 has the correction process and the protocol rule.
 
 Mechanism-level evidence (unaffected by baseline contamination; all
@@ -245,8 +248,8 @@ same-binary before/after):
 - nsys census: q4_K bt busy 762.59 → 526.82 ms = **−30.9%**;
 - **but ffn_down is only −5.2%** — r58's premise was half right: the winners
   were gate/up (−37%) and q/o (−18%), the classes with a large staging-phase
-  decode ALU/I2F share; ffn_down's deficit is **L2 reuse-shaped** (each launch
-  re-reads the 61.6 MB qa8 plane), not decode-shaped — the plane cannot help;
+  decode ALU/I2F share. ffn_down's deficit is **L2 reuse-shaped** (each launch
+  re-reads the 61.6 MB qa8 plane), not decode-shaped, so the plane cannot help;
 - item 3 (od re-tile) **skipped with evidence**: it needs ≤85 regs, DSC=true
   is 105, estimated ~+0.2%, below the co-tenant noise floor.
 
@@ -256,19 +259,19 @@ End-of-doc state: default 7B pp3314 ~3581 tok/s = **1.080×** vs llama-bench 332
 ## 6. Lessons
 
 1. **The same symptom (a kernel class being slow) can come from opposite
-   root causes** — per-kt decode ALU and per-launch A-plane DRAM traffic look
-   identical in an attribution table but demand opposite fixes; classify
+   root causes**: per-kt decode ALU and per-launch A-plane DRAM traffic look
+   identical in an attribution table but demand opposite fixes. Classify
    "decode-shaped or reuse-shaped" first, then pick the lever.
 2. **The baseline binary is a measuring instrument**: when it is not built
    from the code you think it is, every delta it produces is fiction (r59b
    formalized this into a protocol rule).
 3. **Memory estimates must use real byte mass**: q4_K is actually 5.8 GB, not
-   4.29 GB — a 36% difference in plane cost; cost accounting for plane-type
+   4.29 GB, a 36% difference in plane cost. Cost accounting for plane-type
    changes belongs on the registration code, not on the spec table.
 4. **Eliminating ALU beats hiding ALU**: r58 proved hiding (pipelining) is
-   negative on a pure-copy host; this doc proves eliminating (planarization)
-   is real at the same site — first ask "can this cost be made not to
-   exist", then ask "can it be hidden".
+   negative on a pure-copy host; this doc proves that eliminating
+   (planarization) is real at the same site. First ask "can this cost be made
+   not to exist", then ask "can it be hidden".
 
 ---
 ← 61 · [Index](./index.md) · 63 →

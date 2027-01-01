@@ -85,11 +85,11 @@ prediction exactly: the first `q80_p32` skip is `blk.12.attn_output.weight` and 
   against the device's resolved `tier_mmq`, so the same test runs on an MMQ card (GB10, A2000) and
   on a non-MMQ card (2080 Ti); the nuc11 runs in §4 are the non-MMQ branch's real-device evidence.
 - **`scripts/bench_cells/1117-q80-prefill-planes.toml`**: a plane-admission census, not a
-  throughput window — five cells × baseline/candidate, 1 rep × 1 round, decode `minfer_n=1`, f16 KV,
-  recording each load's `optional_planes` (admitted/skipped, families, first skipped tensor, load
-  bytes). No bars, no identity hash, no nsys expects and no `require_zero_plane_skips`: a
-  constrained card legitimately skips planes under its cap. Committed as `8d2ff607` before the
-  candidate binary and the census; expectations posted on #1117.
+  throughput window: five cells × baseline/candidate, 1 rep × 1 round, decode `minfer_n=1`, f16
+  key-value (KV), recording each load's `optional_planes` (admitted/skipped, families, first
+  skipped tensor, load bytes). No bars, no identity hash, no nsys expects and no
+  `require_zero_plane_skips`: a constrained card legitimately skips planes under its cap. Committed
+  as `8d2ff607` before the candidate binary and the census; expectations posted on #1117.
 - **Docs**: `docs/MEMORY-POLICY-DESIGN.md` (consumer/type-aware paragraph, the three Q8_0 rows, the
   post-table note), `docs/CUDA-BACKEND-DESIGN.md` (registration list: p32 on every tier, the
   prefill pair only where `cuda.mmq_active()`), and three `CUDA-BACKEND-DESIGN.md` line anchors
@@ -143,7 +143,7 @@ opt-out exposes the gate. With pad48 gone the same cap carries more block `q80_p
 On the 7B `MINFER_MMQ=0` arm the useful decode family grows **8 → 12** and the first `q80_p32` skip
 moves from `blk.0.ffn_gate.weight` (baseline) to `blk.0.ffn_up.weight` (candidate); the kmajor arm
 does the same (10 → 12). `used_bytes` stays at the cap: 693,862,400 (or 694,091,776 with kmajor)
-baseline, 694,091,776 candidate — the change buys decode planes, not headroom. A2000 default is
+baseline, 694,091,776 candidate; the change buys decode planes, not headroom. A2000 default is
 untouched because its tier reads the prefill planes.
 
 ### 3.3 2080 Ti (Turing sm_75, non-MMQ tier, cap 8,592,812,032 B = 8,192.9 MiB) — the issue's target
@@ -164,8 +164,8 @@ The 7B default baseline records **first `q80_p32` skip `blk.12.attn_output.weigh
 `q80_pad48` skip `blk.12.attn_q.weight`** — the `blk.12` position the issue predicted from the
 #1038 replay; the kmajor arm's first skips are `blk.15.attn_q.weight` for both families. The
 candidate admits **all 197** Q8_0 MatMul tensors' `q80_p32` planes (28 layers × 7 + `output.weight`)
-and records **zero** skips, i.e. the dead prefill pair did not merely let a few more p32 blocks in —
-it was enough to keep the last 19 p32 blocks out. Plane bytes: `used_bytes` **8,592,424,960 →
+and records **zero** skips. The dead prefill pair did not merely let a few more p32 blocks in; it
+was enough to keep the last 19 p32 blocks out. Plane bytes: `used_bytes` **8,592,424,960 →
 7,512,178,688** (−1,080,246,272 B = −1,030.2 MiB; kmajor arm 8,592,310,272 → 7,512,178,688) against
 the 8,192.9 MiB cap, so the candidate still has ~1,028.7 MiB of headroom instead of sitting at the
 cap. The 0.6B (tied embeddings, 253 planes) fits either way; the gate halves its plane count to 56.
@@ -212,13 +212,13 @@ cap. The 0.6B (tied embeddings, 253 planes) fits either way; the gate halves its
   (record 228); **#1157**, **#1155**, **#1153**, **#856**, **#1112**, **#1115** are unchanged. The
   other prefill-only optional planes already carry the device gate (#1031's Q5_K `W_dsc` checks
   `cuda.mmq_active()`; `q4k_dsc` is prefill raw-NB, see record 62); `q80_p32` is decode and must
-  stay ungated on non-MMQ tiers — a future change that adds a decode Q8_0 consumer on another card
+  stay ungated on non-MMQ tiers. A future change that adds a decode Q8_0 consumer on another card
   extends that rule, not this gate.
 - **Lessons**:
   1. **The consumer axis has two halves.** #1116 fixed "which tensor type/role may build a plane";
      #1117 is the "which device can read it" half. A plane with a device-conditional consumer is
      dead weight on the other devices, and a shared per-load cap turns that dead weight into a
-     measured loss of useful decode planes — the 2080 Ti did not just waste ~1 GiB, it skipped the
+     measured loss of useful decode planes: the 2080 Ti did not just waste ~1 GiB, it skipped the
      last 19 `q80_p32` blocks.
   2. **The derived replay from the previous record was right — and the fix beat it.** Record 206
      predicted `blk.12`; the baseline census read exactly `blk.12.attn_output` /

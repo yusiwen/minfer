@@ -14,7 +14,7 @@
 
 D1 (doc 65) had attributed 100% of 7B decode @1641's 0.91 ms/step wall-clock
 gap to `gqa_attn_split_partial`, with the diagnosis: 34.1 µs/launch ≈ 12 µs
-bytes + ~22 µs of **exposed memory latency** — each V row's load issues
+bytes + ~22 µs of **exposed memory latency**. Each V row's load issues
 inside the online-softmax dependency chain, and the 4-row batch window
 provides only 4 rows of load-level parallelism. D1 had also calibrated the
 freedoms: **staging-depth-class changes (same split ranges, same row order,
@@ -26,15 +26,15 @@ D2's task was thus defined very narrowly: **without touching any arithmetic,
 move the K and V row loads out of the dependency chain**. This was the only
 unused item on D1's "free knob" list. D1's probe had given a conservative
 signal (−11% for a staging variant in hot-L2 mode); re-measured under
-cold-DRAM it was −42% outright — decode's KV reads are cold-DRAM-shaped at
-real scale, so this lever is 4× the hot-L2 signal.
+cold-DRAM it was −42% outright. Decode's key-value (KV) reads are
+cold-DRAM-shaped at real scale, so this lever is 4× the hot-L2 signal.
 
 One obstacle had to be cleared first, and it was dramatic in its own right:
 an old comment lying in the kernel claimed "V's addresses are known, the
 compiler will hoist the inline V loads above the softmax chain". **That
-comment is wrong** — it is both the entire source of this optimization's
-gain and a good lesson: trusting a comment is no substitute for dumping the
-SASS once.
+comment is wrong**. It is both the entire source of this optimization's gain
+and a good lesson: trusting a comment is no substitute for dumping the SASS
+once.
 
 ## 2. Principle — the GPU mechanism
 
@@ -52,17 +52,17 @@ loop:         for each row j:
 
 The key is that the `shfl`/`expf` chain is a **loop-carried dependency**
 (mx/S updated row by row); the compiler's load reordering does not dare (or
-did not) cross it to hoist the V load: the V load's issue is deferred to
-near its consume point, and the instruction before the consume point is
-`expf`. So every row pays one load latency (hundreds of ns on GB10's
-cold-DRAM path), 52 rows × one each ≈ 20+ µs of pure waiting — exactly
-matching the ~22 µs exposed latency D1 decomposed.
+did not) cross it to hoist the V load. The V load's issue is deferred to near
+its consume point, and the instruction before the consume point is `expf`.
+So every row pays one load latency (hundreds of ns on GB10's cold-DRAM path),
+and 52 rows × one each ≈ 20+ µs of pure waiting, exactly matching the ~22 µs
+exposed latency D1 decomposed.
 
 "Why doesn't the compiler hoist it itself" is worth recording: the inline
 load sits inside an `if (live)` branch, and with a large loop body and a
 tight register budget, ptxas's scheduling window is insufficient to lift it
-to batch start; this is not a compiler bug but an **ownership-of-gain
-problem** — only the code's author knows "this batch's V can all issue
+to batch start. This is not a compiler bug but an **ownership-of-gain
+problem**: only the code's author knows "this batch's V can all issue
 before the chain", and that knowledge must be written explicitly into the
 source.
 
@@ -76,19 +76,19 @@ batch start:  K rows ×4 loads + V rows ×4 loads  ← 16 LDGs back-to-back, all
 loop:         for each row j: dot → shfl → expf → oc update (consuming the in-register v4[j])
 ```
 
-The batch-start back-to-back loads went from 4 (K only) to 8 (K+V) — the V
-loads no longer hang row by row on their consume points but issue early
+The batch-start back-to-back loads went from 4 (K only) to 8 (K+V). The V
+loads no longer hang row by row on their consume points; they issue early
 outside the chain alongside K, and the load latency overlaps the serial
-chain — overlapping not just this batch but the previous batch's residual
-chain. The SASS is the most direct evidence:
+chain, not just this batch's but the previous batch's residual chain as well.
+The SASS is the most direct evidence:
 
 > 16 `LDG.E.CONSTANT` clustered at 0x7a0–0x9f0; the chain's first
 > `SHFL.BFLY`/`MUFU.EX2` at 0xde0.
 
 ### 2.3 The arithmetic: why the wall clock gains only +2.0%
 
-The kernel −43% but the wall clock only +2.0% — that ratio is dictated by
-the decode step's anatomy:
+The kernel is −43% but the wall clock is only +2.0%. That ratio is dictated
+by the decode step's anatomy:
 
 ```
 kernel savings: 28 layers × (34.1 − 19.4) µs ≈ 0.41 ms/step
@@ -98,15 +98,16 @@ step time @1641: ≈21 ms (47.2 tok/s)
 
 attention @1641 is ~4.5% of 7B's decode step (28 × 34.1 µs ≈ 0.95 ms / step
 ~21 ms; the same anatomy measured on 14B in D3-1 shows an even lower
-short-KV share: 0.75%) — D2 cut 43% of it, landing on the wall as **+2.0%**
+short-KV share: 0.75%). D2 cut 43% of it, landing on the wall as **+2.0%**
 (0.41 ms / 21 ms). This is also the conversion rate that recurs throughout
 the later decode campaign: kernel-level big wins ⇒ small wall-clock wins;
 only moving multiple kernels together (the D3-5/D3-7/D3-8/D4-4 bundles)
 stacks up to the +5% class.
 
 Register cost (ptxas `-Xptxas -v`): 40 → 52–58 regs (f16) / 72 (f32),
-STACK/LOCAL **0**, occupancy unchanged (capped at 24 blocks/SM) — 52–58
-regs did not push anything out of the SM; the gain is net.
+STACK/LOCAL **0**, occupancy unchanged, capped at 24 blocks per streaming
+multiprocessor (SM). 52–58 regs did not push anything out of the SM; the
+gain is net.
 
 ## 3. Implementation
 
@@ -114,15 +115,15 @@ regs did not push anything out of the SM; the gain is net.
 
 - **Registers, not shared memory**: each K/V row is only 16 B per lane per
   row (f16 KV 8 B/lane/matrix); smem staging would add an LDS round-trip and
-  a barrier; registers are the zero-cost home for a load. The
+  a barrier, while registers are the zero-cost home for a load. The
   negative-results table (§5) confirms the smem routes are all slower.
 - **Window = the existing 4-row batch (NR=4)**: the batch size is already a
   warp-uniform control-flow boundary; widening to 8 rows (NR=8) measured
-  slower — in-flight load count hits a wall (§5).
+  slower, because in-flight load count hits a wall (§5).
 - **Scheduling only, no arithmetic**: same batch rows, same row order, same
-  per-row op sequence — float summation order bit-for-bit unchanged; that is
-  the entire content of bitwise-identical by construction, and the boundary
-  D1's taxonomy authorized.
+  per-row op sequence, so float summation order stays bit-for-bit unchanged.
+  That is the entire content of bitwise-identical by construction, and the
+  boundary D1's taxonomy authorized.
 
 ### 3.2 Key code
 
@@ -204,26 +205,26 @@ for (int base = lo; base < hi; base += 4) {
 ```
 
 Side by side: the loop body (shfl/expf/oc update) is untouched character for
-character; the only structural change is the `v4` array filled at batch
-start and `v4[j]` replacing the inline load in the row loop. The
+character. The only structural change is the `v4` array filled at batch start
+and `v4[j]` replacing the inline load in the row loop. The
 `kv_ld4<KV>` template (f32 reads float4 directly / f16 converts two half2
 into a float4, `src/cuda_kernels.cu:2784`) is also untouched.
 
 Archival note: this code was later lifted verbatim into the device function
 `attn_split_1w_body` at D3-4 L1 (doc 69), sharing one source with the
-4-warp hybrid kernel — the comment states "math is byte-identical to the
+4-warp hybrid kernel. The comment states "math is byte-identical to the
 pre-refactor kernel". The semantics quoted in this doc are those of the
 current tree's `attn_split_1w_body`.
 
 ### 3.3 Pitfalls
 
 - **The comment lied**: the old comment asserted the compiler would hoist
-  the inline V load. Measurement falsified it — in the SASS of the inline
+  the inline V load. Measurement falsified it: in the SASS of the inline
   form the V loads crowd next to their consume points, not at batch start.
   Lesson: **before optimizing, `cuobjdump -sass`; do not trust comments**
   (doc no. 77's SASS-first rule).
 - **NR=8's in-flight ceiling**: widening the window from 4 to 8 rows to hide
-  one more latency layer measured 22.7 vs 19.9 µs — slower; per-lane
+  one more latency layer measured 22.7 vs 19.9 µs, slower: per-lane
   in-flight load count (and register pressure) has a hard cap, and deepening
   the window is not free (§5).
 - **The probe's wait-group bug (r59b-class)**: the first cp.async probe
@@ -233,8 +234,8 @@ current tree's `attn_split_1w_body`.
   completion when **exactly STAGES groups are in flight**; when the loop
   tail has fewer than STAGES iterations it must be `wait_group 0`. Any
   cp.async ring over a runtime trip count needs this branchy wait. Unfixed,
-  the negative-results table would have been archived under the wrong reason
-  — "concept error" instead of "granularity error".
+  the negative-results table would have been archived under the wrong reason:
+  "concept error" instead of "granularity error".
 
 ## 4. Verification
 
@@ -242,20 +243,20 @@ All gates green (what each defends):
 
 - **probe memcmp gate**: the `gqa_attn_split_partial` partial buffers
   compared byte-for-byte, **ndiff=0, 45/45** @ nkv ∈ {1, 29, 52, 512, 1641},
-  across all candidate variants — defends against a staging change quietly
+  across all candidate variants; defends against a staging change quietly
   touching arithmetic;
 - **greedy stream gate**: greedy-32 and greedy-256 token streams vs the
-  pre-change binary **byte-identical** — defends against end-to-end
+  pre-change binary **byte-identical**; defends against end-to-end
   cumulative drift and sampler interactions;
 - **parity suite**: the trio (`cuda_prefill_mmq_parity`,
   `cuda_prefill_capture_bit_parity_pp16_pp300`,
   `cuda_fa_prefill_attention_parity`) + `cuda_attn_split_decode_parity` +
-  q4k/q6k decode MMVQ parity — defends against collateral damage outside
+  q4k/q6k decode MMVQ parity; defends against collateral damage outside
   attention (prefill/capture/MMVQ);
-- **suite**: **169/0/3** — defends against regressions elsewhere in the repo;
+- **suite**: **169/0/3**; defends against regressions elsewhere in the repo;
 - **three-way consistency**: probe −42% / in-situ nsys −43% / wall clock
-  +2.0% — the kernel-level numbers of two independent instruments agree, and
-  the wall clock lands on the prediction via §2.2's anatomy — defends
+  +2.0%. The kernel-level numbers of two independent instruments agree, and
+  the wall clock lands on the prediction via §2.2's anatomy; it defends
   against pseudo-gains that "look good on only one instrument".
 
 ## 5. Results
@@ -288,7 +289,7 @@ All bitwise-safe (after fixing §3.3's probe wait-group bug), all measured
 
 **Veto mechanism** (under what conditions a retry is worthwhile):
 
-- **LDGSTS granularity**: f16 KV is only 8 B per lane per row — `cp.async`'s
+- **LDGSTS granularity**: f16 KV is only 8 B per lane per row. `cp.async`'s
   `LDGSTS.E.BYPASS.128` vocabulary collapses at this granularity, and the
   smem route forces one LDS round-trip; the direct LDG-into-register route
   pays neither tax. **cp.async remains the right tool — but only where the
@@ -303,7 +304,7 @@ All bitwise-safe (after fixing §3.3's probe wait-group bug), all measured
 ### 5.2 Residuals and what came after
 
 The landed kernel's latency decomposition: 19.4 µs ≈ 12 µs bytes + **~7 µs
-for the serial chain itself** — the chain became the floor. Going further
+for the serial chain itself**. The chain became the floor. Going further
 requires a block/work-mapping change (a llama-vec-style multi-warp 256-row
 cooperative rewrite), unreachable under byte-identity and requiring
 tolerance gates (D3a did it and was reverted for rpw pathology, doc 68;
@@ -314,8 +315,8 @@ empty-split reads (~90 µs/step) were left for later (D3-7 2c / D3b-2).
 ## 6. Lessons
 
 1. **SASS first, comments second**: a "the compiler will do it for me"
-   comment let the inline V load pay 22 µs/launch of latency for nothing;
-   the first step of any load-scheduling optimization is always dumping the
+   comment let the inline V load pay 22 µs/launch of latency for nothing.
+   The first step of any load-scheduling optimization is always dumping the
    SASS to see the issue points.
 2. **Calibrate the bitwise-free class with a probe first, then maximize
    it**: D1's classification (staging-depth free) + D2's execution (8 loads
@@ -324,10 +325,10 @@ empty-split reads (~90 µs/step) were left for later (D3-7 2c / D3b-2).
    price at all.
 3. **Archive negative results with their mechanisms**: the 5 variants died
    of LDGSTS granularity (8 B/lane) and the in-flight hard cap, not
-   "cp.async is bad" — write the mechanism down, and the next layout change
+   "cp.async is bad". Write the mechanism down, and the next layout change
    reveals which premise moved and whether a retry pays.
 4. **Instrument bugs forge concept errors**: one wait_group tail-semantics
-   bug nearly wrote "cp.async doesn't work" into the archive; instruments
+   bug nearly wrote "cp.async doesn't work" into the archive. Instruments
    must prove themselves first (r59b's baseline contamination and this doc's
    probe divergence are the same species).
 

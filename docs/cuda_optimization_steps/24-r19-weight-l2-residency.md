@@ -13,17 +13,17 @@
 ## 1. Background — where things stood
 
 r19 shares r18's day and session, is item 2 of the Phase-7 tasks (task-2), and steps directly on
-r18's autopsy conclusion. r18 had just proven: cutting the B-expansion ALU buys nothing, with SM%
-motionlessly stuck at 30–34, "the latency binding the kernel is elsewhere". But r18's revert record left
+r18's autopsy conclusion. r18 had just proven that cutting the B-expansion ALU buys nothing:
+SM% stuck at 30–34, and "the latency binding the kernel is elsewhere". But r18's revert record left
 one door open — the EB/SB materialization machinery was fully preserved, **"as the precursor for any future L2-residency
-experiment"**. r19 puts that L2 direction directly on the table: without waiting for the pre-expanded planes, ask on the raw
-weight byte span itself — **when the same weight bytes are re-read over and over, do they actually come from
-DRAM or L2? Can they be forced to stay resident in L2?**
+experiment"**. r19 puts that L2 direction directly on the table. Without waiting for the pre-expanded
+planes, it asks on the raw weight byte span itself: **when the same weight bytes are re-read over and
+over, do they actually come from DRAM or L2? Can they be forced to stay resident in L2?**
 
 The problem's magnitude deserves computing first. The wide kernel's tile is 128 tokens × 128 od; the B (weight)
 panel is blocked by od column, and every x-block (token direction) must re-read the **same** B panel completely
 once more. At nt=2630 the x-block count = ⌈2630/128⌉ = 21 — **the same weight bytes are
-re-read 21× within a single launch**; adding the cross-launch re-reads within a layer, the total repeated access to
+re-read 21× within a single launch**. Adding the cross-launch re-reads within a layer, the total repeated access to
 weight bytes is substantial.
 
 The campaign history had in fact probed this question sideways twice:
@@ -38,9 +38,10 @@ But both are indirect evidence. r19 wanted direct intervention: use CUDA's two l
 accident into policy.
 
 The session environment remained harsh: box absolute values ran ~9% below the r15/r17 sessions, and the day drifted violently
-(the KD=8 baseline's three interleaved runs gave 780.0 / 1061.7 / 1252.4 — a ±25% spread). This sets
-r19's metrological situation: **only signals whose effect size exceeds the ±25% noise band are judgeable**. In hindsight
-this constraint mattered enormously — it is what made "−50%" the only judgeable signal in the whole round.
+(the KD=8 baseline's three interleaved runs gave 780.0 / 1061.7 / 1252.4, a ±25% spread). That sets
+r19's metrological situation: **only signals whose effect size exceeds the ±25% noise band are judgeable**.
+In hindsight this constraint mattered enormously; it is what made "−50%" the only judgeable signal in
+the whole round.
 
 ## 2. Principle — the GPU mechanism
 
@@ -55,9 +56,9 @@ only under two premises:
 1. The data really is read-only (r19's targets — the weight bytes within the wide kernel's lifetime — satisfy this);
 2. **The compiler didn't already know it**.
 
-The latter is key: the wide kernel's weight pointers are declared `const __restrict__`, and nvcc for such
-pointers already tends to emit non-coherent loads — if it already does, `__ldg` is a pure
-no-op. Also, it only affects cache-path selection and **changes no byte counts**: if the bottleneck is not
+The latter is key. The wide kernel's weight pointers are declared `const __restrict__`, and nvcc for
+such pointers already tends to emit non-coherent loads; if it already does, `__ldg` is a pure no-op.
+It also only affects cache-path selection and **changes no byte counts**. If the bottleneck is not
 the source of the weight bytes (DRAM vs L2) at all, the hint has nothing to push on.
 
 ### 2.2 Lever two: the L2 persisting window (`cudaAccessPolicyWindow`)
@@ -72,7 +73,8 @@ This is CUDA's L2 residency mechanism. Set an access policy window on a stream:
 | `missProp` | `Streaming` | unmarked accesses take the streaming (low-priority residency) path |
 
 Alongside, `cudaLimitPersistingL2CacheSize` (the persisting carveout) must be raised to
-its maximum — r19 does this once at per-process init; the window is set before each wide-kernel launch.
+its maximum. r19 does this once at per-process init; the window is set before each wide-kernel
+launch.
 
 ### 2.3 What hitRatio 1.0 does, in arithmetic
 
@@ -85,23 +87,23 @@ The three L2 working sets of a single GEMM:
 - A activations and KV traffic: smaller than C, but competing on the Normal side all the same.
 
 The carveout is raised to the driver-allowed ceiling (`persistingL2CacheMaxSize`), while the resident set the window demands
-is the same size as the carveout or larger — the result has two layers.
+is the same size as the carveout or larger. The result has two layers.
 
-**Layer one: capacity hijacking.** A fixed slice of L2 is monopolized by weight lines; the C stores'
-37 MB, activations, KV can only circle in the remaining normal L2, and the miss rate climbs.
+**Layer one: capacity hijacking.** A fixed slice of L2 is monopolized by weight lines. The C stores'
+37 MB, activations and KV can only circle in the remaining normal L2, and the miss rate climbs.
 
 **Layer two (more hidden): re-mark churn.** When the window-marked weight set exceeds the
 carveout, newly accessed weight lines must evict old persisting lines to become persisting
-themselves — "residency" degenerates into a high-frequency mark/evict cycle, every line shuttling in and out of the
-carveout, with L2 control-path metadata overhead stacked on top. The mechanism itself is deterministic — it deterministically does
-the wrong thing.
+themselves, so "residency" degenerates into a high-frequency mark/evict cycle: every line shuttles
+in and out of the carveout, with L2 control-path metadata overhead stacked on top. The mechanism
+itself is deterministic; it deterministically does the wrong thing.
 
 ### 2.4 The premise both levers shared and should have checked first
 
 **Is this kernel's L2 actually tight?** ncu's Speed-of-Light reading had been sitting there all along:
 L2 Cache Throughput 37–46% SOL. A resource below half saturation cannot be the source of a −50% or +5%
 no matter how its residency policy is optimized. Half of r19's value is measuring this
-veto; the other half is nailing the "read SOL first, then act" ordering into the methodology.
+veto. The other half is nailing the "read SOL first, then act" ordering into the methodology.
 
 ## 3. Implementation
 
@@ -114,26 +116,28 @@ veto; the other half is nailing the "read SOL first, then act" ordering into the
 
 ### 3.1 Design choices (why this shape and not another)
 
-**The read-only hint hits only the two weight-side load classes.** Weights are read-only within the kernel's lifetime; the activation
-side is not — `__ldg`'s targets are limited to: (a) the B-staging super-block `uint4`
-bulk reads (the mainstay of the 144 B raw rows), (b) the scale-header `uint16` reads (the d/dmin
-f16 headers). This is parity-neutral by construction (a cache-path hint changes no values).
+**The read-only hint hits only the two weight-side load classes.** Weights are read-only within the
+kernel's lifetime; the activation side is not. `__ldg`'s targets are limited to (a) the B-staging
+super-block `uint4` bulk reads (the mainstay of the 144 B raw rows) and (b) the scale-header
+`uint16` reads (the d/dmin f16 headers). This is parity-neutral by construction (a cache-path hint
+changes no values).
 
 **The window targets the raw weight span, set before every launch.** The set being re-read 21× is the
-raw W byte span itself, so the window should aim at it; `cudaAccessPolicyWindow` is a stream
-(stream) attribute, not a process attribute, so the set point is before each wide-kernel launch — which incidentally guarantees
-only the MMQ wide kernel's launches are affected and no other work on the stream is hit by mistake. The carveout raise
-is a per-process `cudaDeviceSetLimit`.
+raw W byte span itself, so the window should aim at it. `cudaAccessPolicyWindow` is a stream
+attribute, not a process attribute, so the set point is before each wide-kernel launch. That
+incidentally guarantees only the MMQ wide kernel's launches are affected and no other work on the
+stream is hit by mistake. The carveout raise is a per-process `cudaDeviceSetLimit`.
 
 **hitRatio 1.0 first is hypothesis testing, not engineering tuning.** r19's question structure is
 "does weight residency in L2 help at all" — the cleanest experiment pushes the hypothesis to the extreme (the whole weight set
-resident), and only if significantly positive comes back to selective variants; if significantly negative, the whole family closes. In hindsight, the +5%
-bar combined with the ±25% noise band means: **intermediate variants (hitRatio ~0.25) are simply unjudgeable in this
-noise environment**; the extreme test is actually the only metrologically meaningful first step.
+resident) and comes back to selective variants only if the result is significantly positive; if it is
+significantly negative, the whole family closes. In hindsight, the +5% bar combined with the ±25%
+noise band means **intermediate variants (hitRatio ~0.25) are simply unjudgeable in this noise
+environment**; the extreme test is actually the only metrologically meaningful first step.
 
 **The env-var gate `MINFER_MMQ_L2WIN=1`.** The window mechanism has global side effects (the carveout
-is a process-level resource), so it must default off and be enabled explicitly — which also lets A/B toggle via
-env var on the same binary.
+is a process-level resource), so it must default off and be enabled explicitly. That also lets A/B
+toggle via env var on the same binary.
 
 ### 3.2 Key code
 
@@ -179,15 +183,15 @@ cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow,
 - **The noise band itself is this doc's biggest pit**: the KD=8 baseline's three interleaved runs
   780.0 / 1061.7 / 1252.4 make a median meaningless on its own; `__ldg`'s +2% (KD=4)
   is below the judgeable threshold in this environment. Lesson: a lever whose effect size is smaller than the session noise band
-  cannot be judged even if measured — estimate effect sizes first, then order the experiments.
+  cannot be judged even if measured. Estimate effect sizes first, then order the experiments.
 - **"The mechanism works" and "the mechanism helps" are two different things**: the window delivered a 6/6-consistent −50%
-  — extremely deterministic. Without the same-session three-arm interleave (baseline / `__ldg` /
+  and was extremely deterministic. Without the same-session three-arm interleave (baseline / `__ldg` /
   `__ldg`+L2WIN), a deterministic large negative effect could have been misread as an environment problem.
 
 ## 4. Verification
 
 - **Parity two-way gate (window on/off × KD=4/KD=8)** — defends against "a cache-policy change quietly moved the
-  values": an access policy window should not affect bits in theory; that must be proven by measurement.
+  values": an access policy window should not affect bits in theory, and measurement must prove it.
 - **Same-session three-arm 3× interleaved A/B (baseline / `__ldg` / `__ldg`+L2WIN)** — defends against
   machine drift and single-arm hallucination; the ±25% noise band makes any effect smaller than it unjudgeable, and makes the −50%
   conclusion unusually solid.
@@ -213,15 +217,15 @@ window catastrophic and 6/6 consistent. Both levers reverted to the then-HEAD (c
 **Veto mechanism** (each lever stands independently):
 
 1. `__ldg`: the weight tiles were already being re-read from L2 (r13: per-MAC L2 read traffic only
-   1.6× llama's), and L2 throughput 37–46% SOL says it is not the constraint; moreover under
-   `const __restrict__` nvcc most likely already emitted non-coherent loads — a "read-only hint"
+   1.6× llama's), and L2 throughput 37–46% SOL says it is not the constraint. Moreover, under
+   `const __restrict__` nvcc most likely already emitted non-coherent loads; a "read-only hint"
    is literally a no-op once the compiler already holds the information.
 2. L2WIN: the mechanism works completely (deterministic 6/6), but with the hitRatio 1.0 + weight set ≥
-   carveout parameter combination the direction is negative — the resident set eats the carveout, the C stores'
+   carveout parameter combination the direction is negative: the resident set eats the carveout, the C stores'
    37 MB/activations/KV are squeezed into the remaining normal L2, and every re-mark churns the carveout.
 
 **Under what future conditions a retry is worthwhile**: the record names three untested cheap variants (the budget
-was exhausted at the time) —
+was exhausted at the time):
 
 - (a) a selective window at hitRatio ~0.25 (resident only some lines, leaving L2 for normal traffic);
 - (b) windowing only small weights (q/k/v-type weights whose sets ≤ carveout, churn-free objects);
@@ -237,12 +241,13 @@ residency" remains an unclosed road.
 1. **A "read-only hint" is a no-op once the compiler already knows**: `const __restrict__` pointers
    most likely already take non-coherent loads — before adding the hint, confirm what information it changes.
 2. **Read SOL before ordering levers**: the L2 37–46% reading could have killed this direction before any code was
-   written — optimizing an unsaturated resource is a zero-sum game of luck.
+   written. Optimizing an unsaturated resource is a zero-sum game of luck.
 3. **A persisting window needs selectivity**: hitRatio 1.0 applied to a working set ≥ carveout
-   turns a shared cache into a churning private region — the mechanism works
-   deterministically, including deterministically biting back.
+   turns a shared cache into a churning private region. The mechanism works deterministically,
+   including deterministically biting back.
 4. **A lever whose effect size is below the noise band is unjudgeable**: ±25% session noise makes a +2% "micro-win"
-   meaningless — experiment ordering should do the effect-size arithmetic first and put the judgeable extreme hypotheses up front.
+   meaningless. Experiment ordering should do the effect-size arithmetic first and put the judgeable
+   extreme hypotheses up front.
 
 ---
 

@@ -42,22 +42,21 @@
 
 Record 69 (D3-4 L1) fixed the rows-per-warp pathology of the 4-warp fattn-vec-style split kernel
 by launching **both** geometries for `hd == 128` f16-KV decode attention and letting each re-read
-`positions[0]` on every replay: the hybrid is live for `rpw >= H4W_MIN_RPW = 16` (`nkv >= 1921`
-with `ATTN_SPLITS = 32`) and the 32-thread incumbent for the rest. The dual form is what makes a
-captured graph valid at every context length without knowing `nkv` at capture time, and record 69
-accepted the dud launch as the price (it measured ~1–2 µs/layer against a 13.9 % hybrid win at 14B
-@3254).
+`positions[0]` on every replay. The hybrid is live for `rpw >= H4W_MIN_RPW = 16` (`nkv >= 1921`
+with `ATTN_SPLITS = 32`) and the 32-thread incumbent for the rest. The dual form keeps a captured
+graph valid at every context length without knowing `nkv` at capture time, and record 69 accepted
+the dud launch as the price (it measured ~1–2 µs/layer against a 13.9 % hybrid win at 14B @3254).
 
 That price is now the only thing left in the family. The host already knows the window bound at
-the one place positions become graph data: `GraphAllocator::fill_input_i32` computes
-`rows = max(position) + 1` and announces it through `CudaBackend::note_plane_rows`, and at
+the one place positions become graph data. `GraphAllocator::fill_input_i32` computes
+`rows = max(position) + 1` and announces it through `CudaBackend::note_plane_rows`; at
 `nt == 1` causal decode that bound **is** `nkv`. `note_plane_rows` records both a per-buffer map
 (the #862 staging-plane hint, keyed by the positions input's node id) and the scalar
-`positions_rows` tracked for the replay path. The regime reads the **scalar**: a `positions` input
+`positions_rows` tracked for the replay path. The regime reads the **scalar**. A `positions` input
 is `I32`, so `supports_op` assigns it to the CPU backend and the CUDA Attn node reads a
 cross-backend staging copy whose buffer id is not the input's node id (observed on Qwen3-0.6B
-decode: node 1, staged buffer 64) — the per-buffer hint cannot serve the regime, and the same
-mismatch means #862's narrowing does not fire in rebuilt graphs
+decode: node 1, staged buffer 64). The per-buffer hint therefore cannot serve the regime, and the
+same mismatch means #862's narrowing does not fire in rebuilt graphs
 ([#1202](https://github.com/yusiwen/minfer/issues/1202)). The scalar is refreshed before every
 forward and is the same value `graph_replay_step` compares at replay, so capture and replay agree
 by construction. The cost of the idle launch in the 34-forward censuses (baseline, 2 × (16 + 1)
@@ -74,15 +73,15 @@ decode forwards):
 | Qwen2.5-14B Q4_K_M | 48 | 1,632 (48/tok) | 68.17 | 1.46 |
 | Qwen2.5-0.5B Q4_K_M (hd 64) | 24 | 0 | 0 | — |
 
-At long context the accounting flips: at `bench -p 2048 -n 8 -r 1`, `nkv >= 1921` from the first
-decode step, the hybrid computes and the **incumbent** is the idle launch (baseline: 448 hybrid +
-448 incumbent; candidate: 448 hybrid + **0** incumbent). The host regime therefore removes one
+At long context the accounting flips. With `bench -p 2048 -n 8 -r 1`, `nkv >= 1921` from the first
+decode step, so the hybrid computes and the **incumbent** is the idle launch (baseline: 448 hybrid
++ 448 incumbent; candidate: 448 hybrid + **0** incumbent). The host regime therefore removes one
 launch per layer at **every** decode context.
 
-Two facts keep the change small: the hint is already recorded per positions buffer and is refreshed
-before every forward (so replay-time validity can be decided on the host), and a captured graph's
-identity already carries a kernel-selection tag (`kv_layout`, #153) that a regime constraint can
-join exactly.
+Two facts keep the change small. The hint is already recorded per positions buffer and is
+refreshed before every forward (so replay-time validity can be decided on the host), and a
+captured graph's identity already carries a kernel-selection tag (`kv_layout`, #153) that a regime
+constraint can join exactly.
 
 ## 2. Design and implementation
 
@@ -189,10 +188,15 @@ rounds × 3 reps, f16 KV, `n_ctx 4096`, zero optional-plane skips on every cell)
 | Qwen2.5-0.5B Q4_K_M tg128 (hd 64 control) | 430.92 | 430.73 | 0.9996× | 391.81 | 1.0993× |
 | Qwen3-0.6B Q8_0 pp512 (prefill control) | 29,326.60 | 29,198.77 | 0.9956× | 24,247.79 | 1.2042× |
 
-Bar verdicts: the pre-registered gain bars were Qwen3-0.6B Q4_K_M ≥ 1.006 (expected ~1.010),
-Qwen3-0.6B Q8_0 ≥ 1.004 (expected ~1.008) and the depth-2048 cell ≥ 1.002 (expected ~0.005 in the
-candidate's favour); the non-regression floors were ≥ 0.995 on the other seven cells.
-Bar verdicts: the three gain bars — Qwen3-0.6B Q4_K_M **1.0120×** (≥ 1.006 **PASS**), Qwen3-0.6B Q8_0 **1.0091×** (≥ 1.004 **PASS**), depth-2048 **1.0072×** (≥ 1.002 **PASS**) — and the seven non-regression floors (≥ 0.995): C4B 1.0048× **PASS**, C7Q4 1.0011× **PASS**, C7Q40 1.0014× **PASS**, C7Q80 1.0042× **PASS**, C14 0.9958× **PASS**, C05 0.9996× **PASS**, PRE 0.9956× **PASS**.
+The pre-registered gain bars were Qwen3-0.6B Q4_K_M ≥ 1.006 (expected ~1.010), Qwen3-0.6B Q8_0
+≥ 1.004 (expected ~1.008) and the depth-2048 cell ≥ 1.002 (expected ~0.005 in the candidate's
+favour). The non-regression floors were ≥ 0.995 on the other seven cells.
+
+Bar verdicts: the three gain bars pass — Qwen3-0.6B Q4_K_M **1.0120×** (≥ 1.006 **PASS**),
+Qwen3-0.6B Q8_0 **1.0091×** (≥ 1.004 **PASS**), depth-2048 **1.0072×** (≥ 1.002 **PASS**). The
+seven non-regression floors (≥ 0.995) pass too: C4B 1.0048× **PASS**, C7Q4 1.0011× **PASS**,
+C7Q40 1.0014× **PASS**, C7Q80 1.0042× **PASS**, C14 0.9958× **PASS**, C05 0.9996× **PASS**,
+PRE 0.9956× **PASS**.
 
 **Greedy identity** (`.../identity/`): both identities are identical across baseline, candidate
 and the candidate's `MINFER_NO_CUDA_GRAPH=1` direct arm. The crossing identity
@@ -235,15 +239,15 @@ continuation sha256 is `6c1e7fd1…` (all three arms); the 155-token 7B Q8_0 ide
 
 ## 6. README refresh, ledger and scope
 
-Nine README decode cells refreshed from this window (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B Q8_0/Q4_K_M,
-Qwen3-4B Q4_K_M, Qwen2.5-7B Q4_K_M/Q4_0/Q8_0 and Qwen2.5-14B Q4_K_M), the SVG regenerated and
-rendered, the README decode paragraph and window list updated (twelve GB10 windows).
-`docs/TEST-BASELINES.md` + `scripts/test-baselines.toml` moved to 748/962 (GB10)
-and 750/964 (A2000) with the +3 tests and the 203-site count;
-SUMMARY/index/`CUDA_OPTIMIZATION.md`/`CUDA-DECODE-CAMPAIGN.md` landed rows;
-`CUDA-BACKEND-DESIGN.md` attention dispatch + capture-identity notes; `COMPUTE-GRAPH-DESIGN.md`
-capture-identity line; walkthrough 15 and the verification pins moved to the merged code commit.
-The #1157 branch record was renumbered 237 → 238 (branch `fix/1157-c4-pre-divergence`, record
+Nine README decode cells were refreshed from this window (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B
+Q8_0/Q4_K_M, Qwen3-4B Q4_K_M, Qwen2.5-7B Q4_K_M/Q4_0/Q8_0 and Qwen2.5-14B Q4_K_M), the SVG
+regenerated and rendered, and the README decode paragraph and window list updated (twelve GB10
+windows). `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml` moved to 748/962 (GB10) and
+750/964 (A2000) with the +3 tests and the 203-site count. SUMMARY/index/`CUDA_OPTIMIZATION.md`/
+`CUDA-DECODE-CAMPAIGN.md` landed rows; `CUDA-BACKEND-DESIGN.md` gained the attention dispatch +
+capture-identity notes; `COMPUTE-GRAPH-DESIGN.md` gained the capture-identity line; walkthrough 15
+and the verification pins moved to the merged code commit. The #1157 branch record was renumbered
+237 → 238 (branch `fix/1157-c4-pre-divergence`, record
 238) before this record took 237.
 
 ## 7. Follow-ups and lessons
@@ -256,7 +260,7 @@ The #1157 branch record was renumbered 237 → 238 (branch `fix/1157-c4-pre-dive
 - **[#1201](https://github.com/yusiwen/minfer/issues/1201)** — the packed q8_0-KV launcher
   (`launch_gqa_attn_split_q8_0`) has the same dual launch through
   `gqa_attn_split_partial_hybrid_q8_0` (#848). q8_0 KV is opt-in (record 223), so it was left out
-  of this change; the regime plumbing is already in place, only the packed launcher and its
+  of this change. The regime plumbing is already in place; only the packed launcher and its
   capture-identity gate need extending.
 - **#1193** (Qwen2 `cells` precreate, blocked by the #678 MacBook gate), **#1135/#1142**, **#1151**
   (`od = 1024` residual), **#1170** (A2000 7B prefill), **#1153/#856** (Metal), **#1112** (TMA
@@ -264,7 +268,7 @@ The #1157 branch record was renumbered 237 → 238 (branch `fix/1157-c4-pre-dive
 - **Lesson (a host-known device gate is a launch-selection lever, not a kernel change)**: the
   D3-4 L1 dual dispatch was built because the *device* had to decide between two geometries at
   replay. Once the host holds an exact bound (`nkv` from the #862 positions hint), the same
-  decision can be made at launch time; keep the dual form as regime 0 for every path whose bound
+  decision can be made at launch time. Keep the dual form as regime 0 for every path whose bound
   the host does not know (windows, direct kernel drivers, the packed launcher).
 - **Lesson (a capture bakes in launch selection)**: any host decision that changes the set of
   recorded kernels must join the captured-graph identity, or a replay past the decision boundary

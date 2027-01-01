@@ -32,7 +32,7 @@
 At hd 128 all 32 lanes of the 1-warp split body are already live (32 × 4 dims = 128), so the
 hd-64 four-cells-per-warp lever (#847, record 112) does nothing here. The f16 arm has a second
 body: `gqa_attn_split_partial_hybrid`, a 4-warp fattn-vec-style kernel that owns the split when
-`rpw = ceil(ceil(nkv/32)/4) >= 16` (nkv ≥ 1921); both kernels launch with static grids and
+`rpw = ceil(ceil(nkv/32)/4) >= 16` (nkv ≥ 1921). Both kernels launch with static grids and
 self-gate on the device-side nkv (the 1-warp launch early-exits in 0.80 µs when the hybrid owns
 the split). The packed Q8_0 arm kept `rpw_gate = 0` and ran only the 1-warp body, because
 `attn_split_h4w_body` took `const __half*`.
@@ -73,7 +73,7 @@ reads. The packed sibling keeps every one of those decisions and changes only th
   f32 exactly as the f16 body does.
 
 Why the packed hybrid is much faster than the f16 hybrid: at depth 2048 the attention stream
-reads 2 × 2049 × 8 × 128 × 2 B = 8.4 MB/layer for f16 against 4.5 MB/layer for packed, and the
+reads 2 × 2049 × 8 × 128 × 2 B = 8.4 MB/layer for f16 against 4.5 MB/layer for packed. The
 f16 hybrid is near the bandwidth wall (39.4 µs → ~213 GB/s), while the packed hybrid runs
 27.5 µs for 4.5 MB (~162 GB/s) with fewer K-dot instructions. The packed arm therefore gains
 more from the geometry than f16 ever did, and the step moves by ~9 %, not the ≤ 0.9 % record 114
@@ -129,8 +129,14 @@ estimated from the f16 body's price.
   (lib **726 / 0 / 24**).
 - **Real-model gates:** `FEATURES=cuda scripts/real_model_gates.sh` **35 / 0** on both the 0.5B and
   Qwen3-0.6B Q8_0 configurations, on both boxes.
-- **Packed tolerance gate:** the ignored lib gate `a_packed_kv_cache_answers_like_the_f32_one` on
-  Qwen2.5-0.5B and (with `MINFER_C4_MODEL` = Qwen3-0.6B Q8_0) on Qwen3-0.6B — on GB10 the default 0.5B model and the Qwen3-0.6B Q8_0 override (via `MINFER_C4_MODEL`) both pass 1/0 — CUDA arm max |Δlogit| 2.475 (9/9 greedy) and 1.521 (9/9); on A2000 the 0.5B default passes 1/0 (CUDA max 2.509, 9/9), while the Qwen3 override fails in its **CPU** arm (a pre-existing near-tie continuation flip at step 2, max |Δ| 18.96; the CPU path is untouched by #848 — filed as [#1157](https://github.com/yusiwen/minfer/issues/1157); fixed in [record 242](./242-c4-packed-kv-pre-divergence-window.md)).
+- **Packed tolerance gate:** the ignored lib gate `a_packed_kv_cache_answers_like_the_f32_one` runs
+  on Qwen2.5-0.5B and, with `MINFER_C4_MODEL` = Qwen3-0.6B Q8_0, on Qwen3-0.6B. On GB10, the default
+  0.5B model and the Qwen3-0.6B Q8_0 override (via `MINFER_C4_MODEL`) both pass 1/0: CUDA arm
+  max |Δlogit| 2.475 (9/9 greedy) and 1.521 (9/9). On A2000 the 0.5B default passes 1/0 (CUDA max 2.509,
+  9/9), while the Qwen3 override fails in its **CPU** arm (a pre-existing near-tie continuation flip
+  at step 2, max |Δ| 18.96; the CPU path is untouched by #848 and filed as
+  [#1157](https://github.com/yusiwen/minfer/issues/1157); fixed in
+  [record 242](./242-c4-packed-kv-pre-divergence-window.md)).
 - **compute-sanitizer memcheck:** the new hybrid parity test and `cuda_kv_q8_0_roundtrip_attn`,
   **0 errors** on both boxes (1/0 each).
 - **issue162:** `MINFER_TEST_ISSUE162=1 scripts/cuda_test.sh issue162` **5 / 0** on both boxes;
@@ -139,10 +145,10 @@ estimated from the f16 body's price.
 - **`bench_matrix.py --selftest`:** 71 PASS / 0 FAIL (unchanged).
 - **Tolerance calibration** (formal binaries, Qwen3-0.6B Q8_0, 2998-token prompt, 8 greedy decode
   steps at nkv 2999–3006 → `rpw = 24`, so the hybrid owns every decode step): baseline q8_0 vs
-  candidate q8_0 — prefill max |Δ| **0**, decode max |Δlogit| **0.506484** (step 3005), argmax
-  **8/8**, greedy text identical (25 chars); baseline f16 vs candidate f16 — max |Δ| **0** (bitwise
-  identical, the f16 path is untouched); candidate f16 vs candidate q8_0 — 3.526, 8/8, identical;
-  baseline f16 vs baseline q8_0 — 3.529, 8/8, identical (the packed KV format's own class, unchanged).
+  candidate q8_0: prefill max |Δ| **0**, decode max |Δlogit| **0.506484** (step 3005), argmax
+  **8/8**, greedy text identical (25 chars); baseline f16 vs candidate f16: max |Δ| **0** (bitwise
+  identical, the f16 path is untouched); candidate f16 vs candidate q8_0: 3.526, 8/8, identical;
+  baseline f16 vs baseline q8_0: 3.529, 8/8, identical (the packed KV format's own class, unchanged).
 - **Formal window:** `scripts/bench_cells/848-gb10.toml`, `/tmp/bench-848`, `--strict-bars` exit 0,
   0 command/provenance/identity failures, **12/12 bars**, 3/3 identities identical.
 - **Mutation evidence** (each applied alone to `src/cuda/kernels/attention_decode.cu`, rebuilt and
@@ -200,7 +206,7 @@ packed-staging cost (the FA tile staging, record 116) and is unchanged in kind. 
 
 1. **Do not price a sibling body at the other format's speed.** Record 114 estimated the geometry
    at ≤ 0.9 % of a step by assuming the packed hybrid would run at the f16 hybrid's 39.4 µs. It
-   runs at 27.5 µs (half the bytes, `__dp4a`), so the lever is **9.1 %** of the step — 10× the
+   runs at 27.5 µs (half the bytes, `__dp4a`), so the lever is **9.1 %** of the step, 10× the
    estimate. The measurement is the only estimate that transfers.
 2. **Same geometry turns a format comparison into a format answer.** With both arms on the hybrid,
    the hd-128 depth-2048 `q8_0/f16` ratio moved from 0.976× to **1.067×**: the packed cache is

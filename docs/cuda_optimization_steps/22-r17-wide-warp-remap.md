@@ -5,19 +5,19 @@
 
 ## 1. Background — where things stood
 
-r15 had landed the rank-1 fold that very morning (wide kernel 1295 tok/s @KD=8, 8.69 M inst/GMAC), and its record pointed the next lever at two directions: **warp-tile shape (2× od-rows per warp)** or prefetch/stall-structure work. r17 chose the former — the next stop on the "per-MAC instruction efficiency" main line that r13 (counter forensics) and r15 had both pointed to.
+r15 had landed the rank-1 fold that morning (wide kernel 1295 tok/s @KD=8, 8.69 M inst/GMAC). Its record pointed the next lever at two directions: **warp-tile shape (2× od-rows per warp)** or prefetch/stall-structure work. r17 chose the former, the next stop on the "per-MAC instruction efficiency" main line that r13 (counter forensics) and r15 had both pointed to.
 
 The chain of reasons for picking warp shape runs like this:
 
-1. **r9 had noted a shape difference while decoding the llama.cpp reference**: llama's Q4_K MMQ config is 256 threads, tile I=128 × J≤128, 16 mma chains per warp per chunk — the chain count matches ours (post-r12), but **the warp's split differs**: llama gives each warp **32 od-rows × 64 tokens**, ours is **16 od-rows × 128 tokens**.
-2. **r13's ledger**: ours 10.14 → 8.69 M inst/GMAC after r15, llama 6.06 M — still 2.6 M apart. Within the instruction stream, the A/B fragments' smem reads (LDSM) are one of the biggest items, and the LDSM count is set directly by warp shape (how many chains reuse each fragment).
+1. **r9 had noted a shape difference while decoding the llama.cpp reference**: llama's Q4_K MMQ config is 256 threads, tile I=128 × J≤128, 16 mma chains per warp per chunk; the chain count matches ours (post-r12), but **the warp's split differs**: llama gives each warp **32 od-rows × 64 tokens**, ours is **16 od-rows × 128 tokens**.
+2. **r13's ledger**: ours 10.14 → 8.69 M inst/GMAC after r15, llama 6.06 M: still 2.6 M apart. Within the instruction stream, the A/B fragments' smem reads (LDSM) are one of the biggest items, and the LDSM count is set directly by warp shape (how many chains reuse each fragment).
 3. **r14's precedent**: routing B fragments through a single ldmatrix.x4 (fewer smem ops) had bought +18.5–30% — "fewer/wider smem ops" was a proven paying lever class at the time, and warp remapping is another entrance into that same lever class.
 
-**Hypothesis**: change the warp shape to llama's 32od × 64tok; the A-fragment group count drops from 8 to 4 (each warp covers only 64 tokens) so A-side LDSM halves; B-side rises to 2 ldmatrix.x4 covering 32 od-rows; total LDSM per block-chunk falls from 72 to 48 (−33%), and by r13's 1:1 tracking law this should buy back a few percent of wall clock. The session's pre-registered bar: **KD=8 ≥ 1350 tok/s** (baseline 1288–1295, i.e. requiring +4% or more).
+**Hypothesis**: change the warp shape to llama's 32od × 64tok. The A-fragment group count drops from 8 to 4 (each warp covers only 64 tokens), so A-side LDSM halves; B-side rises to 2 ldmatrix.x4 covering 32 od-rows. Total LDSM per block-chunk falls from 72 to 48 (−33%), and by r13's 1:1 tracking law this should buy back a few percent of wall clock. The session's pre-registered bar: **KD=8 ≥ 1350 tok/s** (baseline 1288–1295, i.e. requiring +4% or more).
 
-Two background readings in the execution environment were, in hindsight, both warnings: the wide kernel at KD=8 has 98,304 B of smem (single-buffer synchronous staging) — **1 block/SM**, with latency hiding resting entirely on resident-warp depth rather than prefetch; and the issue-efficiency gap vs llama had been measured in r20's matched-nt comparison: **0.26 vs 0.42 issue/sched (same occupancy)** — 3 of every 4 issue slots waiting. The instruction stream was a "thin yet fat" problem, but the binding constraint was the waiting.
+Two background readings in the execution environment were, in hindsight, both warnings. The wide kernel at KD=8 has 98,304 B of smem (single-buffer synchronous staging): **1 block/SM**, with latency hiding resting entirely on resident-warp depth rather than prefetch. And the issue-efficiency gap vs llama had been measured in r20's matched-nt comparison: **0.26 vs 0.42 issue/sched (same occupancy)**, so 3 of every 4 issue slots were waiting. The instruction stream was a "thin yet fat" problem, but the binding constraint was the waiting.
 
-In hindsight, the hypothesis erred by applying r13's tracking law outside its domain of validity — r13 itself had written the qualifier in its lessons: "per-MAC instruction count is the first-order predictor **but see r25: only while issue is stall-bound**" (r25 had not happened yet, but the SM% 31.5 reading already had the premise sitting right there). r17's value lies in nailing down that boundary with one clean full-remap experiment.
+In hindsight, the hypothesis erred by applying r13's tracking law outside its domain of validity. r13 itself had written the qualifier in its lessons: "per-MAC instruction count is the first-order predictor **but see r25: only while issue is stall-bound**" (r25 had not happened yet, but the SM% 31.5 reading already had the premise sitting right there). r17's value is that it nails down that boundary with one clean full-remap experiment.
 
 ## 2. Principle — the GPU mechanism
 
@@ -53,16 +53,16 @@ More hidden is the block-level redundancy: after the remap the same 32-od span i
 
 ### 2.3 Why −5.8% instructions cannot buy back wall clock: the stall-bound accounting
 
-r13's tracking law (duration ≈ instruction count / 0.10–0.15 warp-inst/ns) carries an implicit premise: **issue is the constraint**. The kernel's true state at this point is SpeedOfLight Compute (SM) ≈ 31.5% — only three-tenths of each SM's issue slots are doing work, the rest are waiting (r20 later localized it: waiting on the A-staging LDG→STS chain's long_scoreboard, a ~600-cycle full-batch stall per 4-deep batch). In a regime where issue is far from saturated:
+r13's tracking law (duration ≈ instruction count / 0.10–0.15 warp-inst/ns) carries an implicit premise: **issue is the constraint**. The kernel's true state at this point is SpeedOfLight Compute (SM) ≈ 31.5%: only three-tenths of each SM's issue slots are doing work, and the rest are waiting. r20 later localized the wait to the A-staging LDG→STS chain's long_scoreboard, a ~600-cycle full-batch stall per 4-deep batch. In a regime where issue is far from saturated:
 
 - Cutting instructions that do not stand on the critical path → wall clock does not move (the critical path is stall, not issue width);
 - Worse: the remap makes the stall structure **worse** — B-side amortization halves and two warps redundantly read the same B span, so the waits on the MIO/smem dependency chain thicken.
 
-Three ncu readings piece together the full causal chain: instructions −5.8% (the stream got thinner), **SM% 31.5 → 29.75** (issue efficiency actually dropped), **SM Active Cycles 4.61 → 5.04 M (+9.2%)** (the same work, but the SM spent more active cycles waiting) → duration −0.3% (net effect ≈ 0). This is not "measurement noise masking the gain" — it is **the gain being mechanically cancelled**.
+Three ncu readings piece together the full causal chain: instructions −5.8% (the stream got thinner), **SM% 31.5 → 29.75** (issue efficiency actually dropped), **SM Active Cycles 4.61 → 5.04 M (+9.2%)** (the same work, but the SM spent more active cycles waiting) → duration −0.3% (net effect ≈ 0). This is not "measurement noise masking the gain"; it is **the gain being mechanically cancelled**.
 
 ### 2.4 Why this veto has general value
 
-This is the **third independent confirmation** of the same rule, and the three lever classes all differed: x-tile/j-tile/cp.async-db cut traffic shape (L2 bytes), r17 cut instruction count — two different dimensions of "getting thinner", both zeroing out at SM% ~30. The rule therefore upgraded from "some class of change doesn't work" to "**this regime's constraint is latency/stall structure, not resource consumption volume**". The rule's positive form was later cashed by r20: without changing a byte of traffic or removing a single instruction, only re-ordering the LDG→STS dependency timing, +7.1%.
+This is the **third independent confirmation** of the same rule, and the three lever classes all differed: x-tile/j-tile/cp.async-db cut traffic shape (L2 bytes), while r17 cut instruction count. Those are two different dimensions of "getting thinner", and both zeroed out at SM% ~30. The rule therefore upgraded from "some class of change doesn't work" to "**this regime's constraint is latency/stall structure, not resource consumption volume**". The rule's positive form was later cashed by r20: without changing a byte of traffic or removing a single instruction, re-ordering only the LDG→STS dependency timing bought +7.1%.
 
 ## 3. Implementation
 
@@ -125,9 +125,9 @@ for (int g = 0; g < 8; g++)                   // 8×2 = 16 chains
 
 ### 3.3 Pitfalls
 
-- **First build was already parity-all-green** — a "pit not stepped in" worth recording: full index remaps fail most easily in the lane→(row,col) fragment mapping (the same minefield as the r15/r16 fold series); under the 4×4 grid both the A-fragment and B-fragment lane distributions changed and both were derived correctly. The precondition: writing out on paper first what each of m16n8k32's registers should hold.
-- **A pre-registered bar is what gives the veto teeth**. Had the bar been set after seeing 1250/1301, +0.9% could easily have been defended into "the direction is right, keep it". This round's bar (KD=8 ≥ 1350) was registered before measurement, and the noise-band reading triggered the revert directly.
-- **Reverts must be cmp-verified**: after reverting the kernel to `708067d`, a byte-for-byte comparison against the pre-experiment state (the commit message's own words: "cmp-verified") — preventing a "revert" from becoming "yet another unverified change".
+- **First build was already parity-all-green**, a "pit not stepped in" worth recording. Full index remaps fail most easily in the lane→(row,col) fragment mapping (the same minefield as the r15/r16 fold series). Under the 4×4 grid both the A-fragment and B-fragment lane distributions changed, and both were derived correctly. The precondition: write out on paper first what each of m16n8k32's registers should hold.
+- **A pre-registered bar is what gives the veto teeth**. Had the bar been set after seeing 1250/1301, +0.9% could easily have been defended as "the direction is right, keep it". This round's bar (KD=8 ≥ 1350) was registered before measurement, and the noise-band reading triggered the revert directly.
+- **Reverts must be cmp-verified**: after reverting the kernel to `708067d`, compare it byte-for-byte against the pre-experiment state (the commit message's own words: "cmp-verified"). That prevents a "revert" from becoming "yet another unverified change".
 
 ## 4. Verification
 
@@ -156,7 +156,7 @@ for (int g = 0; g < 8; g++)                   // 8×2 = 16 chains
 
 **Revert execution**: the kernel was restored to `708067d` (r16's fold kept) and cmp-verified; the remap variant lived only in `/tmp` (never committed), with the recipe fully recorded in `9d09a81`'s commit message.
 
-**The second half of this rule's story** (later verification within the same campaign, showing the "retry conditions" are not lip service): r25's SASS census found that 100% of the stream's excess was supporting instructions (int ALU 77%), and the wall clock stayed lazy after cuts — the same regime conclusion as r17; while **r29, after the NB kernel landed at 2 blocks/SM, measured int ALU −25% / inst −6.5% buying a real +2.80% wall clock** — once occupancy rose (the SM%-degraded premise removed), instruction cuts' payout recovered to near 1:1. r17's veto is therefore "wrong timing" rather than "wrong direction forever": in the 1 block/SM stall-bound regime it is zero; in the 2 blocks/SM regime it is real.
+**The second half of this rule's story** (later verification within the same campaign, showing the "retry conditions" are not lip service): r25's SASS census found that 100% of the stream's excess was supporting instructions (int ALU 77%), and the wall clock stayed lazy after cuts, the same regime conclusion as r17. By contrast, **r29, after the NB kernel landed at 2 blocks/SM, measured int ALU −25% / inst −6.5% buying a real +2.80% wall clock**: once occupancy rose (the SM%-degraded premise removed), instruction cuts' payout recovered to near 1:1. r17's veto is therefore "wrong timing" rather than "wrong direction forever": in the 1 block/SM stall-bound regime it is zero; in the 2 blocks/SM regime it is real.
 
 ## 6. Lessons
 

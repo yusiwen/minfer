@@ -7,21 +7,20 @@
 
 The doc 85 ledger priced the verify marginal and put the batched-attention
 hole first: verify shapes (nt = d+1, i.e. 2..=9) ran the legacy
-per-(token,head) kernel at 9.8 ms (nt=3) where the nt=1 split-KV path does
-the same KV read in 0.8 ms — a shape range that had no caller before
-speculative decoding, so the kernel choice there was never revisited.
+per-(token,head) kernel at 9.8 ms (nt=3), where the nt=1 split-KV path does
+the same KV read in 0.8 ms. That shape range had no caller before speculative
+decoding, so the kernel choice there was never revisited.
 
 ## 2. Principle — why the FA prefill kernel covers verify rows
 
 `fa_prefill_f16kv` computes rows of a block against the KV prefix with
-per-row causal masking driven by the positions array — "positions are
-data", no topology dependence. The verify block has exactly that structure:
-rows at pos..pos+d, each attending to KV[..pos+j] (stale draft slots beyond
-the row's position are masked off). What differs from prefill is only the
-block length, so the kernel that wins at nt=512 should also win at nt=3 —
-the open question was purely empirical (the gate had never been exercised
-below 64), and the doc 85 projection (~1.0–1.5 ms vs 9.8) predicted the
-prize.
+per-row causal masking driven by the positions array: "positions are data",
+with no topology dependence. The verify block has exactly that structure.
+Rows sit at pos..pos+d, and each attends to KV[..pos+j]; stale draft slots
+beyond the row's position are masked off. Only the block length differs from
+prefill, so the kernel that wins at nt=512 should also win at nt=3. The open
+question was purely empirical (the gate had never been exercised below 64),
+and the doc 85 projection (~1.0–1.5 ms vs 9.8) predicted the prize.
 
 ## 3. Implementation
 
@@ -33,9 +32,9 @@ fallback to the legacy kernel. nt == 1 keeps the split-KV decode path —
 the d=0 fallback and the entire non-spec decode path are untouched.
 
 Numerics: the verify stream's kernel assignment changes, so its greedy
-chain flaps move (G1c class, expected); the d=0 fallback and spec-off
-paths are kernel-identical to before. Acceptance at 14B d=2 measured
-50.8% vs 51.6% — same class, prompt-noise level.
+chain flaps move (G1c class, expected). The d=0 fallback and spec-off paths
+are kernel-identical to before. Acceptance at 14B d=2 measured 50.8% vs
+51.6%, the same class at prompt-noise level.
 
 ## 4. Results
 
@@ -58,16 +57,16 @@ llama same-window absolutes: 38.8 prose / 49.0 code → minfer now at 92% /
 87% of llama's absolute speculative speed (was 88% / 83%).
 
 The doc 85 recovery model (attention −8.5, matmul −4, capture −2 → 1.64×)
-is on track: item (1) alone delivered most of the attention term; the
-remaining items are the multi-MMVQ nt 9–16 extension (prize ~14 ms at
-nt=9, irrelevant at d=2) and graph capture (~2 ms/round).
+is on track: item (1) alone delivered most of the attention term. The
+remaining items are the multi-MMVQ nt 9–16 extension (prize ~14 ms at nt=9,
+irrelevant at d=2) and graph capture (~2 ms/round).
 
 ## 5. What was learned
 
 - The ledger's projection validated within ~5% end-to-end — the per-kernel
   ledger is a reliable spending guide.
 - A "never exercised shape range" hid a 12× kernel-choice mistake behind a
-  gate written for a different caller; kill switches
+  gate written for a different caller. Kill switches
   (`MINFER_NO_FA_PREFILL`) and rc-fallbacks made the fix a one-liner
   instead of a new kernel.
 - G1 gates behaved as designed: the flap point moved (byte 552 → 497 on
@@ -77,7 +76,7 @@ nt=9, irrelevant at d=2) and graph capture (~2 ms/round).
 ## 6. Next steps
 
 Stage 4b: multi-MMVQ nt 9–16 extension or a small-M GEMM tile (doc 82's
-acc-register cap to re-derive) — targets d=8 (C_T(9) 86.4 → ~72 projected
+acc-register cap to re-derive). It targets d=8 (C_T(9) 86.4 → ~72 projected
 with matmul at the multi-MMVQ slope; round ≈ 72+23+overhead → ~1.5×).
 Stage 4c: CUDA-graph capture for the fixed verify shapes (~2 ms/round).
 Then stage ⑤ re-runs the doc-84 dual-engine battery with d=8 included.

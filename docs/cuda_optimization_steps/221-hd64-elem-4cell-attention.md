@@ -25,10 +25,10 @@
 ## 1. Background — where things stood
 
 Qwen2.5-0.5B-Instruct has 24 layers, hidden 896, 14 query heads, 2 KV heads and **head dim 64**
-(hd 64). Its decode attention is the split-KV path: `gqa_attn_split_partial` launches
+(hd 64). Its decode attention is the split-KV path. `gqa_attn_split_partial` launches
 `dim3(ATTN_SPLITS=32, n_head=14)` = 448 one-warp blocks, each warp owning one `(split, head)` and
-walking four cells at a time, followed by `gqa_attn_split_combine` (64 threads per head: one per
-output dim).
+walking four cells at a time. `gqa_attn_split_combine` follows (64 threads per head: one per output
+dim).
 
 Record 112 (#847) took the **packed Q8_0** hd-64 body from two cells per warp to four cells per warp
 (four 8-lane groups, 8 dims per lane, 3-step reduction) and measured the partial kernel 20.65 →
@@ -41,9 +41,9 @@ Today's baseline at the record-110/112 protocol (`bench -p 2048 -n 128 -r 3 --n-
 0.5B q4_0, f16 KV) measured **partial 18.30–18.40 µs/layer, combine 2.75–2.78, total 21.06–21.18**
 (post-formal captures; first calibration 18.27 + 2.75 = 21.06). The f32 KV arm measured
 19.74–19.78 + 2.72–2.75 = 22.46–22.53; the packed q8_0 arm 13.06 + 2.78 = 15.84. The decode step at
-KV depth 2048 was **349.9 tok/s** while llama-bench (`-n 128 -d 2048`) ran **386.2** — a 0.906×
+KV depth 2048 was **349.9 tok/s** while llama-bench (`-n 128 -d 2048`) ran **386.2**, a 0.906×
 ratio; at empty KV (the README row) minfer measured 411.7 vs llama 407.3 (1.011×). The attention
-partial is therefore a ~0.5 ms/token stream at depth 2048 and only ~0.05 ms/token at empty KV —
+partial is therefore a ~0.5 ms/token stream at depth 2048 and only ~0.05 ms/token at empty KV:
 the reason the long-context step is the lever's protocol.
 
 ## 2. Principle — the GPU mechanism
@@ -52,14 +52,14 @@ At hd 64 the one-warp body leaves half the warp idle (16 of 32 lanes). The split
 448 warps over 48 SMs (≈9.3 warps/SM, ~19 % of the warp slots), so the kernel is latency-bound on the
 per-cell serial chain, not bandwidth-bound. Two levers act on that chain:
 
-1. **Four KV cells in flight per warp** — the warp's 32 lanes split into four 8-lane groups; each
+1. **Four KV cells in flight per warp.** The warp's 32 lanes split into four 8-lane groups; each
    group owns a quarter of the split's cells and each lane owns 8 dims (two `float4`s). The K dot is
    two `float4` products per lane (f16: one 16-byte load of eight halves, converted through four
    `__half2`; f32: two `float4` loads), reduced over 8 lanes with 3 shuffles instead of 5, and the
    four groups' `(mx, S, oc)` merge pairwise (offset 8, then 16) with the split-combine formula. The
    per-cell serial chain now runs for `quart = ceil(chunk/4)` iterations instead of `chunk`, at the
    same warp count.
-2. **Per-head split weights** — the combine kernel's 32 split `expf(mx_sp - gmx)` values are the same
+2. **Per-head split weights.** The combine kernel's 32 split `expf(mx_sp - gmx)` values are the same
    for every output dim; computing them once per head in shared memory (and `S` once, with the same
    ascending-split order) removes 64× the expf work and the repeated `mx` loads. The output stays
    **bitwise-identical** to the old combine because the max is exact, each split's `expf` input is
@@ -79,7 +79,7 @@ why the result is a tolerance class (as #851 anticipated) rather than a byte cla
 - **F16 loads eight halves at once**: a row is `nk·hd·2` bytes (a multiple of 128 at hd 64) and each
   8-dim lane boundary is `d0·2 = li·16`, so `kv8_elem<F16>` reads one aligned 16-byte `uint4` and
   converts four `__half2` pairs; f32 reads two `float4`s. The 16-lane body's `kv4` loaded two `half2`
-  per four dims — four loads per eight dims.
+  per four dims: four loads per eight dims.
 - **Shared-weight combine, not a new combine layout**: the partial layout and launch shape stay; only
   the per-thread `expf`/`mx` work moves to shared memory. `gqa_attn_split_combine_bt` keeps the old
   form and remains bitwise-equal to the new sequential combine by the same arithmetic order.
@@ -128,7 +128,7 @@ for (int sp = 0; sp < ATTN_SPLITS; sp++) acc += partial[((size_t)sp*nh + h)*pstr
   12.35 µs/layer; with the 16-byte half8 loads it measured 12.03. F32's two `float4`s already had
   that width, and f32 partial came out slightly faster than f16 (11.78 vs 12.03).
 - **The combine cost was not noise.** Candidate combine measured 2.78–2.85 µs/layer against the
-  baseline 2.72–2.75 with the partial work changed, pushing the total to 14.82–14.85 — above the
+  baseline 2.72–2.75 with the partial work changed, pushing the total to 14.82–14.85, above the
   14.6 bar. Recomputing the weights per head brought combine to 2.21 (f16) / 2.18 (f32) / 2.08 (q8_0).
 - **Decode-at-depth was not expressible in the harness.** `bench_matrix.py`'s decode cells always ran
   `-p 0`; the lever lives at KV depth. The harness gained optional `pp` on decode cells (minfer
@@ -142,8 +142,8 @@ for (int sp = 0; sp < ATTN_SPLITS; sp++) acc += partial[((size_t)sp*nh + h)*pstr
 
 - **New/extended gates (GB10 and RTX A2000):** `cuda_attn_split_decode_parity` now includes an
   hd-64 shape (nh 4, nk 2, pos0 sweep across split/group boundaries) against the CPU reference for
-  f32 and f16 (passed 1/0 both boxes); `cuda_verify_attention_nt_invariance` now includes the 0.5B
-  dims (14:2, hd 64) and stays bitwise across batched vs sequential decode (1/0 both);
+  f32 and f16 (passed 1/0 both boxes). `cuda_verify_attention_nt_invariance` now includes the 0.5B
+  dims (14:2, hd 64) and stays bitwise across batched vs sequential decode (1/0 both).
   `cuda_map_window_matches_the_span_over_the_same_rows` (104 cases, all layouts/head dims) stays
   bitwise (1/0 both); `cuda_windowed_attention_matches_causal_for_long_windows` 1/0.
 - **Full CUDA suite:** GB10 `scripts/cuda_test.sh --no-fail-fast` **937 / 0 / 64** all targets (lib
@@ -156,9 +156,9 @@ for (int sp = 0; sp < ATTN_SPLITS; sp++) acc += partial[((size_t)sp*nh + h)*pstr
   sites **190 / 190** unchanged (`check_cuda_launch_returns.py --check-fixture` exit 0).
 - **`bench_matrix.py --selftest`:** 71 pass / 0 fail (5 new checks for decode-at-depth).
 - **Tolerance calibration** (formal binaries, Qwen2.5-0.5B Q4_K_M, `identity-134` prompt, 40 greedy
-  decode steps, f16 KV): baseline f16 vs candidate f16 — max |Δlogit| **0.4898**, argmax **40/40**,
-  greedy text identical; candidate f16 vs candidate f32 — 0.5794, 40/40, identical; baseline f16 vs
-  candidate f32 — 0.5746, 40/40, identical; candidate f16 vs candidate q8_0 KV — 31.44, 11/40,
+  decode steps, f16 KV): baseline f16 vs candidate f16: max |Δlogit| **0.4898**, argmax **40/40**,
+  greedy text identical; candidate f16 vs candidate f32: 0.5794, 40/40, identical; baseline f16 vs
+  candidate f32: 0.5746, 40/40, identical; candidate f16 vs candidate q8_0 KV: 31.44, 11/40,
   greedy differs (the packed KV format's own quantization noise; its kernel is unchanged).
 - **A2000 smoke (nuc11, CUDA 12.8, A2000 pinned):** 0.5B Q4_K_M `-p 2048 -n 128` **255.78 → 287.89
   tok/s = 1.1255×**; empty KV 331.39 → 330.63 = 0.9977× (cross-GPU smoke, not a bar verdict).

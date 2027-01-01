@@ -39,7 +39,7 @@ nb[1]     = nb[0] * (ne[0] / blck_size)
 
 and `data_section_size()` checks every `offset..offset + nbytes` against the part's data section.
 `MXFP4` (id 39) and `NVFP4` (id 40) were in the enum and in `from_i32`, so a file carrying them
-parsed — but with **wrong** rows (72/32 and 80/32). The initial port's numbers match no llama.cpp
+parsed, but with **wrong** rows (72/32 and 80/32). The initial port's numbers match no llama.cpp
 layout:
 
 | type | minfer before | llama.cpp `ggml-common.h` | type_size | blck_size |
@@ -50,9 +50,9 @@ layout:
 Checked against the CUDA reference `ca3d5a3e1` and the local `184f65360` (`ggml-common.h`; the
 matching `ggml_type_traits` rows in `ggml.c`). MXFP4/NVFP4 are **Not Yet Supported** for execution
 (`docs/SUPPORT-MATRIX.md §Not Yet Supported`; `docs/ARCHITECTURE-ROADMAP.md` §2.7), so no kernel or
-real-model gate exercises these ids today — but any tensor-length/offset arithmetic that reaches
-them (the index, the offload fit's `nbytes`, a future loader or converter) was wrong by 4.2× on
-MXFP4 and 2.2× on NVFP4, and blocked later FP4 work.
+real-model gate exercises these ids today. Any tensor-length/offset arithmetic that reaches them
+(the index, the offload fit's `nbytes`, a future loader or converter) was wrong by 4.2× on MXFP4
+and 2.2× on NVFP4, and blocked later FP4 work.
 
 ## 2. What changed
 
@@ -109,16 +109,17 @@ MXFP4 and 2.2× on NVFP4, and blocked later FP4 work.
   changed; MXFP4/NVFP4 stay Not Yet Supported and no model of that type was run (none official is
   cached; the 2026-12-22 model search found no small Qwen MXFP4/NVFP4 GGUF).
 - **Why the parser accepts them while execution does not**: `GgmlType` mirrors the full ggml type
-  list so the on-disk discriminator and byte span are right; `TensorType::from_ggml_type` maps an
-  unexecuted type to `Raw`, and the execution side still refuses it (a model whose weight is `Raw`
-  is not a supported model). That split is unchanged; #1115 only fixes the index metadata.
+  list so the on-disk discriminator and byte span are right. `TensorType::from_ggml_type` maps an
+  unexecuted type to `Raw`, and the execution side still refuses it: a model whose weight is `Raw`
+  is not a supported model. That split is unchanged; #1115 only fixes the index metadata.
 - **Lessons**:
   1. **A type's byte layout is a contract even before its kernel exists.** The two rows were
-     unused by any test, which is exactly why they drifted: the layout table is the first thing a
+     unused by any test. That is exactly why they drifted: the layout table is the first thing a
      future MXFP4/NVFP4 loader will read, and it was off by 4.2× / 2.2×.
   2. **A synthetic index test is cheap and catches both directions.** The 512-byte data section
      fails under the old sizes (576 B / 640 B spans) and passes under the new ones; the truncated
-     arm pins the refusal wording to the true span rather than a stale one — no model file needed.
+     arm pins the refusal wording to the true span rather than a stale one. No model file is
+     needed.
   3. **Pin the supported set beside the unsupported rows.** A corrected row can accidentally move a
      neighbour; the table asserts every supported type's `(type_size, blck_size)` in the same test
      as the two new values.

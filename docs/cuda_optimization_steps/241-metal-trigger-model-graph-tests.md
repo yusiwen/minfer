@@ -39,27 +39,26 @@ paragraph in `docs/GATE-CONTRACT.md` §"Mac verification", name exactly:
 - `src/models/*/graph.rs` — "because that is where the fused nodes and their Metal execution
   arms are decided".
 
-The classifier's regex was `\Asrc/models/[^/]+/graph(?:\.rs|/)`; the `|/` branch also matched
+The classifier's regex was `\Asrc/models/[^/]+/graph(?:\.rs|/)`, so the `|/` branch also matched
 everything under the test-only directories beside the builder. #1179 recorded the discrepancy
 and two options: (1) narrow the trigger to the documented list, or (2) keep the broad trigger
 and change #678/GATE-CONTRACT to `src/models/*/graph/**`, accepting that any model-graph test
 change needs a MacBook run. The discrepancy blocked #1157 — a fix to the comparison window of
 `a_packed_kv_cache_answers_like_the_f32_one` in `src/models/qwen2/graph/tests/cuda_kv.rs` (a
-CUDA-only test module; no engine, kernel, Metal or macOS-only code) — whose 7-path range
-classified `metal=true` only because of that one path, so `check_pr_body` demanded a MacBook
-record while the MacBook is unreachable (#678 was reopened for that reason; #1179 was filed
-from #1155 / record 230).
+CUDA-only test module; no engine, kernel, Metal or macOS-only code). Its 7-path range classified
+`metal=true` only because of that one path, so `check_pr_body` demanded a MacBook record while the
+MacBook is unreachable (#678 was reopened for that reason; #1179 was filed from #1155 / record 230).
 
 ## 2. Decision and change
 
-**Option 1 — narrow the trigger to the documented list.** The gate's rationale is that a
-mistake in a path only a Metal device can validate is invisible to every job CI runs. Model-
-graph **test** files do not decide the Metal path; they are compiled by `build-macos` (the
+**Option 1: narrow the trigger to the documented list.** The gate's rationale is that a
+mistake in a path only a Metal device can validate is invisible to every job CI runs.
+Model-graph **test** files do not decide the Metal path. They are compiled by `build-macos` (the
 test target since #303), and a test-only edit that changes a Metal expectation is a review
 call, not a silent gap in the production path. Keeping the broad trigger (option 2) would
 keep the gate wider than its contract and leave #1157 parked indefinitely.
 
-- **`scripts/classify_changes.py`** — `METAL_MODEL_GRAPH` becomes
+- **`scripts/classify_changes.py`**: `METAL_MODEL_GRAPH` becomes
   `re.compile(r"\Asrc/models/[^/]+/graph\.rs\Z")` (only the builder file, exactly as the
   contract names). The comment above it states the #1179 boundary, and the `--selftest`
   `metal trigger` cases now pin:
@@ -70,15 +69,15 @@ keep the gate wider than its contract and leave #1157 parked indefinitely.
     `src/models/qwen3/graph/tests.rs`, `src/models/qwen3/graph/tests/cuda_fused.rs`;
     the existing `src/graph/alloc.rs`, `src/models/qwen2/loader.rs`, `docs/USAGE.md`
     negatives stay.
-- **`docs/GATE-CONTRACT.md`** — the trigger paragraph keeps the documented list and now says
+- **`docs/GATE-CONTRACT.md`**: the trigger paragraph keeps the documented list and now says
   explicitly that model-graph **test** files (`src/models/*/graph/tests*/**`, e.g.
-  `src/models/qwen2/graph/tests/cuda_kv.rs`) are **not** triggers: `build-macos` compile-checks
+  `src/models/qwen2/graph/tests/cuda_kv.rs`) are **not** triggers. `build-macos` compile-checks
   them, and a test-only edit that changes a Metal expectation (e.g.
   `src/models/qwen3/graph/tests.rs`'s `metal_prefill_determinism`) is the
   author's/reviewer's call to run `scripts/mac_gate.sh` ([#1179]).
-- **`.github/PULL_REQUEST_TEMPLATE.md`** — the `Mac verification` comment names the same
+- **`.github/PULL_REQUEST_TEMPLATE.md`**: the `Mac verification` comment names the same
   boundary (test files are not triggers; a Metal-expectation test edit is the author's call).
-- **`docs/COMPUTE-GRAPH-DESIGN.md`** — the note that a rule in `graph/add_rms.rs` keeps a
+- **`docs/COMPUTE-GRAPH-DESIGN.md`**: the note that a rule in `graph/add_rms.rs` keeps a
   CUDA-only change out of the `src/models/*/graph.rs` trigger list gains "(model-graph test
   files are not triggers since #1179)".
 - **No change** to `scripts/check_pr_body.py` (the `--metal true` shape enforcement is
@@ -91,7 +90,7 @@ keep the gate wider than its contract and leave #1157 parked indefinitely.
 - **`scripts/check_pr_body.py --selftest`**: 31/31 cases pass (the `--metal true` shape
   enforcement is untouched).
 - **Measured on the blocked range**: on the #1157 branch (7 changed paths: docs=5,
-  baselines=1, rust=1 — `src/models/qwen2/graph/tests/cuda_kv.rs` is the only source path),
+  baselines=1, rust=1; `src/models/qwen2/graph/tests/cuda_kv.rs` is the only source path),
   `classify_changes.py --base origin/master --head origin/fix/1157-c4-pre-divergence`
   reports `rust=true baselines=true decision_surface=false doc_cited=false metal=false`
   (before the change the same range reported `metal=true`). Direct calls:
@@ -110,13 +109,13 @@ keep the gate wider than its contract and leave #1157 parked indefinitely.
 ## 4. Honest scope
 
 - **The Mandatory MacBook gate is now exactly the documented list.** A change to a model-graph
-  **test** file no longer triggers it by classifier — including files that do contain
+  **test** file no longer triggers it by classifier, including files that do contain
   macOS/Metal tests (`src/models/qwen3/graph/tests.rs` has `graph_metal_matches_llama_reference`
   and `metal_prefill_determinism`; `src/models/qwen2/graph/tests/offload_copy.rs` and
-  `real_model.rs` carry macOS arms). Those files are compile-checked by `build-macos`; a
+  `real_model.rs` carry macOS arms). Those files are compile-checked by `build-macos`. A
   test-only edit that changes a Metal expectation should still get a `scripts/mac_gate.sh` run
-  at the author's/reviewer's call — now stated in GATE-CONTRACT and the PR template instead of
-  being silently enforced for every test edit. The alternative (option 2: broaden the contract
+  at the author's/reviewer's call; GATE-CONTRACT and the PR template now state that instead of
+  silently enforcing it for every test edit. The alternative (option 2: broaden the contract
   to `graph/**`) was rejected because it leaves #1157 parked until a MacBook is reachable and
   widens the gate beyond what #678's rationale documents.
 - **#1179 is a CI tooling/contract alignment, not a decode optimization**: no engine
@@ -136,8 +135,8 @@ keep the gate wider than its contract and leave #1157 parked indefinitely.
   **#1197** and **#1193** as above; **#1209** (Ampere raw-NB BT kernel campaign, from record
   240) is unrelated.
 - **A documented trigger list and a regex drift silently for months.** The classifier's test
-  enshrined the broadened behaviour (`graph/tests.rs -> True`) while the contract said
-  `graph.rs`; the fix pins both directions in the selftest so the next reader sees the
+  enshrined the broadened behaviour (`graph/tests.rs -> True`), while the contract said
+  `graph.rs`. The fix pins both directions in the selftest so the next reader sees the
   boundary on both sides. When a contract names a path list, its checker's selftest should
   carry the near-miss paths (the ones *not* in the list) as negatives too.
 - **The MacBook gate is a mandate, not the only way to get a Mac run.** Narrowing it does not

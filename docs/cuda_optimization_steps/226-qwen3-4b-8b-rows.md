@@ -21,11 +21,11 @@
 ## 1. Background — the Qwen3 rows were 0.6B only
 
 The README Performance table carried two Qwen3 rows, both Qwen3-0.6B (Q8_0 / Q4_K_M, hidden 896,
-FFN 3072, 28 blocks). The Qwen3 decode epilogues — #1109's mixed-quant `FusedQkvNorm` and #1135's
-homogeneous concat epilogue — had therefore only ever been measured on those shapes. Plan item **D8**
-asks the transfer question: do they still apply, and still pay, when the hidden width grows to 2560
-(Qwen3-4B) / 4096 (Qwen3-8B), when the block count is 36, and when `attn_v` / `ffn_down` stay Q6_K in
-a Q4_K_M mix?
+feed-forward network (FFN) 3072, 28 blocks). The Qwen3 decode epilogues — #1109's mixed-quant
+`FusedQkvNorm` and #1135's homogeneous concat epilogue — had therefore only ever been measured on
+those shapes. Plan item **D8** asks the transfer question: do they still apply, and still pay, when
+the hidden width grows to 2560 (Qwen3-4B) / 4096 (Qwen3-8B), the block count is 36, and `attn_v` /
+`ffn_down` stay Q6_K in a Q4_K_M mix?
 
 Four GGUFs were downloaded to `~/.cache/minfer/models/hf/Qwen/` on 2026-12-29 and pinned by hash in
 the fixture:
@@ -40,8 +40,9 @@ the fixture:
 ## 2. Census — metadata, tensor mix, and which epilogue each layer takes
 
 `minfer info` and an independent GGUF header parse agree on the metadata: `general.architecture =
-qwen3`, 36 blocks, 32 query / 8 KV heads, `key_length = value_length = 128` (hd 128 decoupled), KV
-dim 1024, context 40960, `rope.freq_base = 1e6`; hidden 2560 (4B) / 4096 (8B) and FFN 9728 / 12288.
+qwen3`, 36 blocks, 32 query / 8 KV heads, `key_length = value_length = 128` (hd 128 decoupled),
+key-value (KV) dim 1024, context 40960, `rope.freq_base = 1e6`; hidden 2560 (4B) / 4096 (8B) and
+FFN 9728 / 12288.
 
 | model | F32 | Q4_K | Q6_K | Q8_0 | output head |
 |---|---:|---:|---:|---:|---|
@@ -52,13 +53,14 @@ dim 1024, context 40960, `rope.freq_base = 1e6`; hidden 2560 (4B) / 4096 (8B) an
 
 The 145 F32 tensors are the norms (`output_norm`, and per block `attn_norm`, `ffn_norm`,
 `attn_q_norm`, `attn_k_norm`). The Q4_K_M recipe is **mixed per layer**, and both 4B and 8B carry
-the same pattern: layers `0,1,2,3,6,9,12,15,18,21,24,27,30,31,32,33,34,35` (18) have `attn_v` Q6_K
+the same pattern. Layers `0,1,2,3,6,9,12,15,18,21,24,27,30,31,32,33,34,35` (18) have `attn_v` Q6_K
 and `ffn_down` Q6_K while `q`/`k` are Q4_K; layers `4,5,7,8,10,11,13,14,16,17,19,20,22,23,25,26,28,29`
-(18) are all-Q4_K. So the three QKV inputs have **two** quant types (q4_K, q4_K, q6_K) in 18 layers
-→ the #1109 mixed epilogue, and **one** type (q4_K, q4_K, q4_K) in 18 layers → the #1135 concat
-epilogue. The two Q8_0 files are homogeneous Q8_0 on all 36 layers → concat on all 36. The mixed
-layers are exactly the Q6_K `ffn_down` layers; the fused FFN (`fused_ffn`, gate+up concat) is
-independent of the QKV epilogue and runs on all 36 layers in both files.
+(18) are all-Q4_K. So the three QKV inputs have **two** quant types (q4_K, q4_K, q6_K) in 18
+layers, which take the #1109 mixed epilogue, and **one** type (q4_K, q4_K, q4_K) in 18 layers,
+which take the #1135 concat epilogue. The two Q8_0 files are homogeneous Q8_0 on all 36 layers, so
+they take concat on all 36. The mixed layers are exactly the Q6_K `ffn_down` layers. The fused FFN
+(`fused_ffn`, gate+up concat) is independent of the QKV epilogue and runs on all 36 layers in both
+files.
 
 **Decode graph (trace evidence).** `MINFER_TRACE=… ./target/release/minfer --greedy -n 2 --n-ctx 256
 <model> hi` on the master `386551a` binary; the four traces were compared node by node:
@@ -72,13 +74,13 @@ independent of the QKV epilogue and runs on all 36 layers in both files.
 
 The decode graph is identical in size and op mix for all four files (368 nodes: `rms_norm` 73,
 `matmul` 73, `add` 72, `fused_qkv_norm` 36, `kvcache_load` 36, `attn` 36, `fused_ffn` 36, `input` 5,
-`get_rows` 1); what changes is the **epilogue inside each `fused_qkv_norm`**, which the trace exposes
-via `meta.mixed_qkv` (q/k q4_K, v q6_K) vs a single `weight` + `wtype` concat descriptor. The mixed
+`get_rows` 1). What changes is the **epilogue inside each `fused_qkv_norm`**, which the trace exposes
+via `meta.mixed_qkv` (q/k q4_K, v q6_K) or via a single `weight` + `wtype` concat descriptor. The mixed
 epilogue's `FusedQkvNormMeta` carries `mixed_qkv { q_weight, k_weight, v_weight, q_ttype, k_ttype,
 v_ttype }` and `nh 32 / nk 8 / nqt 4096 / nkt 1024 / hd 128`; the concat descriptor carries the
-fused `weight` name and `wtype`. Both gates are generic over the Qwen3 shape (f16/f32 KV, hd 128,
-non-packed, ≥2 quant types for mixed; homogeneous types for concat), so no shape threshold blocked
-the medium hidden widths.
+fused `weight` name and `wtype`. Both gates are generic over the Qwen3 shape: f16/f32 KV, hd 128,
+non-packed, ≥2 quant types for mixed, homogeneous types for concat. No shape threshold blocked the
+medium hidden widths.
 
 The **prefill** graph is 731 nodes for every file — `matmul` 253, `rms_norm` 73, `qk_norm` 72, `rope`
 72, `add` 72, `kvcache_store` 36, `kvcache_load` 36, `attn` 36, `silu` 36, `swiglu` 36, `input` 6,
@@ -119,7 +121,7 @@ as the small Qwen3 files, and every tensor that asks for a plane gets one:
   --models-root ~/.cache/minfer/models/hf/Qwen --binary minfer_current=./target/release/minfer
   --binary llama=~/.cache/minfer/d8/llama-ca3d5a3e1/build/bin/llama-bench --cuda-home
   /usr/local/cuda-13.0 --only cells --cell …` (the eight cells above). The README fixture has **no
-  pass/fail bars and no identity/nsys cells** — it is a reported window, not a gated A/B
+  pass/fail bars and no identity/nsys cells**: it is a reported window, not a gated A/B
   (`strict_bars = false`, `bar_misses = 0`; `identity_failures = 0` is vacuous here).
 
 ## 4. Results — medians, ranges, ratios
@@ -142,8 +144,8 @@ opposite direction). Prefill is ahead on all four rows (**1.036–1.235×**); de
 
 - The **Q4_K_M** rows behave like Qwen3-0.6B Q4_K_M (1.020× decode) and better: 4B **1.095×**, 8B
   **1.097×** decode, with the largest prefill ratios in the window (4B **1.235×**, 8B **1.169×**).
-  The 18 mixed layers run #1109 and the 18 concat layers run #1135 — a single mixed file exercises
-  both epilogues, per layer, with no shape-specific fallback.
+  The 18 mixed layers run #1109 and the 18 concat layers run #1135. A single mixed file therefore
+  exercises both epilogues, per layer, with no shape-specific fallback.
 - The **Q8_0** rows keep the known Q8_0 ordering: 0.6B Q8_0 0.990× (record 218), 7B Q8_0 0.975×
   (record 216), 4B Q8_0 **1.039×**, 8B Q8_0 **0.981×**. The Q8_0 decode path is launch/epilogue-bound
   rather than weight-bandwidth-bound (record 205/#1105), and the residual is tracked by the open
@@ -162,11 +164,15 @@ at 89.7 tok/s vs 4B Q8_0 (15.91 GiB) at 55.5 tok/s; 8B Q4_K_M (11.52 GiB) at 50.
 `Weights+planes` is `memory_report.weights_bytes` (`minfer_memory_weights_bytes` after one tiny
 request, `MINFER_CACHE_TYPE=f16`, `--n-ctx 4096`), excluding KV, the activation pool, scratch and
 runtime overhead (record 204 §4; GB10 does not expose peak VRAM through `nvidia-smi`). The load's own
-plan in `rounds.jsonl` (`optional_planes.load`) splits that number **exactly** into `raw_bytes`
-(base registrations: raw tensors + Q6_K 224-byte padding + fused concat copies — QKV copies on the
-18 concat layers, gate+up copies on all 36) and `used_bytes` (admitted optional planes). The startup
-`offload:` line reports the raw **tensor** bytes (no padding/copies), which is the "offload raw"
-column earlier records use:
+plan in `rounds.jsonl` (`optional_planes.load`) splits that number **exactly** into `raw_bytes` and
+`used_bytes`:
+
+- `raw_bytes` are the base registrations: raw tensors + Q6_K 224-byte padding + fused concat copies
+  (QKV copies on the 18 concat layers, gate+up copies on all 36).
+- `used_bytes` are the admitted optional planes.
+
+The startup `offload:` line reports the raw **tensor** bytes (no padding/copies), which is the
+"offload raw" column earlier records use:
 
 | model | startup offload raw (MiB) | plan raw (MiB) | admitted planes (MiB) | `weights_bytes` (B) | GiB | planes admitted |
 |---|---:|---:|---:|---:|---:|---|
@@ -189,7 +195,7 @@ zero skipped planes).
 There is **no engine change** in this window: the measured binary is master `386551a`. The rows
 inherit the tolerance picture already documented for Qwen3:
 
-- the Q4_K_M rows' 18 mixed layers run the #1109 mixed-quant epilogue — a q8-activation tolerance
+- the Q4_K_M rows' 18 mixed layers run the #1109 mixed-quant epilogue, a q8-activation tolerance
   class (same as Qwen3-0.6B Q4_K_M; no bitwise claim against an f32 arm);
 - their 18 concat layers, and all 36 layers of the Q8_0 rows, run the #1135 concat epilogue, which is
   bitwise by construction (its parity gate asserts it);
@@ -239,7 +245,7 @@ that picture (mixed layers → q8-activation tolerance class; concat layers → 
 - **Follow-ups**:
   - Qwen3-8B Q8_0 decode **0.981×** (separated) is the only new row behind llama; it is the same
     Q8_0 decode ordering as 0.6B Q8_0 (0.990×) and 7B Q8_0 (0.975×), and #1135 (open) owns the
-    Qwen3 Q8_0 residual — the 4B Q8_0 1.039× and 8B Q8_0 0.981× rows are now recorded measurements
+    Qwen3 Q8_0 residual; the 4B Q8_0 1.039× and 8B Q8_0 0.981× rows are now recorded measurements
     for it. No new issue was filed for a known ordering; a future Q8_0 decode lever should treat the
     8B Q8_0 row as a target.
   - Plan **D8**'s remaining items are separate: Metal Qwen3 mixed-quant epilogue (needs a real Mac

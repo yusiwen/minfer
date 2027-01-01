@@ -12,30 +12,31 @@
 ## 1. Background — where things stood
 
 This is the middle of the q4_K MMQ campaign (Era C). r20 (the previous doc) had just taken the
-campaign's first clear scheduling-level victory with split-phase A staging: tearing apart the serial chain where
-"the first STS of every 4-deep unrolled batch stalls on the global load
-latency", issuing all global loads into the register array first and then writing smem in one go — addresses, traffic,
-instruction counts all unchanged, only the dependency schedule changed. KD=4 1230.4 → 1317.7 (+7.1%), KD=8 1275.8 →
-1319.9 (+3.5%), 6/6 reproducible, and it landed even without reaching the ≥1350 bar.
+campaign's first clear scheduling-level victory with split-phase A staging. It tore apart the serial
+chain where "the first STS of every 4-deep unrolled batch stalls on the global load latency": all
+global loads are issued into the register array first, then smem is written in one go. Addresses,
+traffic and instruction counts were unchanged; only the dependency schedule changed. KD=4 1230.4 →
+1317.7 (+7.1%), KD=8 1275.8 → 1319.9 (+3.5%), 6/6 reproducible, and it landed even without reaching
+the ≥1350 bar.
 
 But r20's ncu evidence also handed over two "not dead yet" leads:
 
 1. **The A fetch is still 8-sector scattered**. The A-side source layout is per-token pad40 blocks
-   (`d(2B) | qs(32B) | ssum(4B)`, pitch 40B), and staging enumerates "one 4B word per thread";
-   one warp step covers 4 non-adjacent 32B segments; measured sector efficiency only **62.5%**
+   (`d(2B) | qs(32B) | ssum(4B)`, pitch 40B), and staging enumerates "one 4B word per thread".
+   One warp step covers 4 non-adjacent 32B segments; measured sector efficiency is only **62.5%**
    (the top stall site holds 16.7% of all stalls, each 4-deep batch eating about one ~600-cycle memory latency).
 2. **The freed stalls immediately squeezed in somewhere else**: long_scoreboard 6.22 → 2.92 (−53%),
    yet lg_throttle surged from 0.33 to 2.38. r20's lesson's own words: "staging latency and request
-   count are serially co-bound" — fix one, and the other becomes the new binder.
+   count are serially co-bound"; fix one, and the other becomes the new binder.
 
 r21's hypothesis is therefore very direct: **if the binder is request quality (sector efficiency) and request count
-(L2TEX queue depth), then change the A fetch to coalesced block-linear access** — the warp steps through contiguous
+(L2TEX queue depth), then change the A fetch to coalesced block-linear access**. The warp steps through contiguous
 per-token regions, moving one granule per 16B `uint4`, with d/ssum folded into the same pass along the way.
 In theory sector efficiency → 100%, load instruction count ÷4, and lg_throttle's queue pressure should fall with it.
 This is a frontal assault on item (1) of r20's leftover list.
 
 The overall coordinates of the moment: the wide-tile raw kernel at ~1320 tok/s (KD=8), llama-bench at the same anchor
-3401, bar ≥1350. Every percentage point of the campaign had to be attribution-driven — r21 is the decisive experiment for
+3401, bar ≥1350. Every percentage point of the campaign had to be attribution-driven; r21 is the decisive experiment for
 "is r20's remaining gap really a sector/request problem".
 
 ## 2. Principle — the GPU mechanism
@@ -48,18 +49,19 @@ The q8_0-quantized activation plane `q8x` is stored per token, one pad40 block p
 token t, chunk c:  [d: 2B][qs: 32B @+4][ssum: 4B @+36]   block pitch = 40B
 ```
 
-The r20-shape staging enumeration (see the §3.1 code): `x = tid + i*256`, `u = x & 7` (the u-th
-4B word within the block), `r = (x>>3) & 127` (token row within the tile). That is, **each thread fetches 4B**;
-32 threads in a warp = one (r, u=0..7) 32B qs row × 4 adjacent r's — the global address is
-`(tok*nb32 + c)*40 + 4 + u*4`, and rows of adjacent r's are 40B apart. One warp step issues 4
-32B transactions landing on 4 different cache lines, and each 40B block's qs(4..35) + ssum(36..39)
-straddles two 32B sectors, with the d field's header in between — the combined measured efficiency is 62.5%.
+The r20-shape staging enumeration (see the §3.1 code) uses `x = tid + i*256`, with `u = x & 7` (the
+u-th 4B word within the block) and `r = (x>>3) & 127` (token row within the tile). That is, **each
+thread fetches 4B**: 32 threads in a warp cover one (r, u=0..7) 32B qs row × 4 adjacent r's. The
+global address is `(tok*nb32 + c)*40 + 4 + u*4`, and rows of adjacent r's are 40B apart. One warp
+step issues 4 32B transactions landing on 4 different cache lines, and each 40B block's qs(4..35) +
+ssum(36..39) straddles two 32B sectors, with the d field's header in between; the combined measured
+efficiency is 62.5%.
 
 ### 2.2 r21's coalescing plan and theoretical gains
 
 r21 flips the enumeration: **the warp steps through contiguous per-token regions, each lane fetching one 16B `uint4` at a time**.
-Each (token, chunk)'s qs plane is 32B = two 16B granules; one warp step = 32 lanes ×
-16B = 512B contiguously covering 4 blocks' qs; d(2B) and ssum(4B) are folded into smem in the same store pass.
+Each (token, chunk)'s qs plane is 32B = two 16B granules. One warp step is 32 lanes × 16B = 512B,
+contiguously covering 4 blocks' qs; d(2B) and ssum(4B) are folded into smem in the same store pass.
 Three theoretical gains:
 
 - **Sector efficiency → ~100%**: the 16B granularity divides the qs plane exactly, no more half-empty
@@ -70,17 +72,17 @@ Three theoretical gains:
   disappears.
 
 On paper this is a change where "every line should win". r21's verdict value lies precisely here: **it won every line, yet lost the wall
-clock** — that is exactly the mechanism this doc leaves behind.
+clock**. That is exactly the mechanism this doc leaves behind.
 
 ### 2.3 Stall-mass conservation
 
 A warp issues at most one instruction per cycle; the kernel's wall clock is decided by "whichever resource stalls the warp first".
-Moving stalls from long_scoreboard (data latency) to lg_throttle (queue full) was r20;
+Moving stalls from long_scoreboard (data latency) to lg_throttle (queue full) was r20.
 r21 wanted to move stalls away from lg_throttle, premised on **the freed issue slots not being immediately
-refilled by the next binder**. Coalesced staging saves load instructions and requests, but to compute where each 16B
-granule goes, the enumeration itself pays new address ALU and branches — if these added instructions plus
-the reshuffled, shallower load batches (deep LDG batches chopped up) refill the issue slots, the wall clock does not move or even regresses.
-r21's measurement was the latter ending.
+refilled by the next binder**. Coalesced staging saves load instructions and requests, but the enumeration
+itself pays new address ALU and branches to compute where each 16B granule goes. If these added
+instructions, plus the reshuffled, shallower load batches (deep LDG batches chopped up), refill the issue
+slots, the wall clock does not move or even regresses. r21's measurement was the latter ending.
 
 ## 3. Implementation
 
@@ -88,9 +90,8 @@ r21's measurement was the latter ending.
 
 Below is the wide-tile kernel (`mmq_raw` family) A-side staging as it stands today. The r20-introduced "all LDGs into
 registers first, then unified STS" structure is preserved as-is (the three sections
-`av[KDR*4]` / `dv[]` / `sv[]`); the only difference from the r21-era baseline is that qa8's store addresses got
-r22's XOR swizzle (noted in the comment) —
-r21 at the time faced the un-swizzled flat address `qa8 + R*32 + u*4`:
+`av[KDR*4]` / `dv[]` / `sv[]`). The only difference from the r21-era baseline is that qa8's store addresses got
+r22's XOR swizzle (noted in the comment); r21 at the time faced the un-swizzled flat address `qa8 + R*32 + u*4`:
 
 ```cuda
 /* src/cuda_kernels.cu — wide-tile raw MMQ kernel, RAW_STAGE macro A side (today's tree) */
@@ -126,7 +127,7 @@ r21 at the time faced the un-swizzled flat address `qa8 + R*32 + u*4`:
 }
 ```
 
-Key point: addresses, traffic, and instruction counts are word-for-word identical to r20's landing (except the store-side swizzle); the dependency
+Key point: addresses, traffic, and instruction counts are word-for-word identical to r20's landing (except the store-side swizzle). The dependency
 schedule is "one batch of deep LDG → one batch of STS".
 
 ### 3.2 after: r21's block-linear enumeration (record narration)
@@ -139,8 +140,8 @@ r21's shape (reverted, no code survives; its structure restored per the record):
   d/ssum scattered small round;
 - **Split-phase kept**: still the "load first, store second" phase structure, with only the enumeration and addresses changed.
 
-Three parity fixes (quoted as-is from the record; all are the index accounts easiest to get wrong when rewriting an
-enumeration):
+Three parity fixes (quoted as-is from the record; all are the index accounts that are easiest to get wrong when
+rewriting an enumeration):
 
 1. Each lane's **slice count** must be recomputed at the new granularity (at 16B granularity, 256 threads × K slices must exactly tile
    the `128×KDR×32B` smem mirror);
@@ -150,13 +151,13 @@ enumeration):
    "single-shape testing missing an addressing bug".
 
 Alongside came a **byte-exact CPU simulator**: on the CPU, replay both enumerations' smem write
-sequences byte by byte, confirming the old and new shapes produce exactly the same smem mirror — verifying
-"did the layout rewrite change the data" off the GPU.
+sequences byte by byte, confirming the old and new shapes produce exactly the same smem mirror. That
+verifies "did the layout rewrite change the data" off the GPU.
 
 ### 3.3 Pitfalls
 
 - **The i0 loss only surfaced at nt=256**: the single-point nt (the main measured shapes like 2630/2659) happens to start from tile 0,
-  so `i0=0` and the lost global token base never fires; only the sweep shape reveals it. The lesson, distilled:
+  so `i0=0` and the lost global token base never fires; only the sweep shape reveals it. Distilled lesson:
   addressing-class changes must pass a shape sweep.
 - **The index accounting of enumeration rewrites**: once granularity changes, the "thread → (kd, r, u)" three-dimensional decomposition must be fully re-derived;
   two of the three parity fixes were this class of decomposition error.
@@ -190,25 +191,26 @@ sequences byte by byte, confirming the old and new shapes produce exactly the sa
 
 **Veto mechanism**: all three "should-win" accounts cashed in (sectors, request count, and queue stalls all improved massively),
 yet the wall clock is negative. The freed issue slots did not become useful work; they were refilled by the reshuffled, shallower load
-batches (`wait`/`short_scoreboard` rebound) and the enumeration's own added instructions (warp-inst +11.5%) —
-**stall-mass conservation**: sector efficiency and request counts are not the binder; the warp instruction stream is
+batches (`wait`/`short_scoreboard` rebound) and the enumeration's own added instructions (warp-inst +11.5%). That
+is **stall-mass conservation**: sector efficiency and request counts are not the binder; the warp instruction stream is
 (r25 later corrected "instruction count" to "issue/occupancy", but the direction agrees: the MIO/byte side is not this
 phase's ceiling). The code was fully reverted.
 
-**Under what future conditions a retry is worthwhile**: only when the instruction stream already matches the opponent's and the issue slots
-genuinely have slack can "fewer, wider requests" convert into wall clock. The campaign actually took another road — r34 moved the entire A-side
-layout transform out of the kernel (quantize-transpose prepass), so the staging problem was **eliminated** rather
-than optimized; r51/r52 went further and had the producers emit the already-quantized plane directly. Looking back at r21, it tried to optimize within
-the premise of "per-token 40B scattered source" — and the premise itself was later changed.
+**When a retry is worthwhile**: only when the instruction stream already matches the opponent's and the issue slots
+genuinely have slack can "fewer, wider requests" convert into wall clock. The campaign actually took another road:
+r34 moved the entire A-side layout transform out of the kernel (quantize-transpose prepass), so the staging problem was
+**eliminated** rather than optimized; r51/r52 went further and had the producers emit the already-quantized plane
+directly. Looking back at r21, it tried to optimize within the premise of "per-token 40B scattered source", and the
+premise itself was later changed.
 
 ## 6. Lessons
 
-1. **Stall-mass conservation**: fixing the current binder only makes room for the next one — predicting (and measuring)
+1. **Stall-mass conservation**: fixing the current binder only makes room for the next one; predicting (and measuring)
    "who picks up the freed slots" is what completes an attribution.
 2. **Counters winning ≠ the wall clock winning**: sector/request/queue-class metrics improving while the wall clock regresses means they are not on the
    critical path; measure the next stall before writing the next lever.
 3. **Deep load batches are an asset**: when re-enumerating, the old shape's implicit "one deep independent LDG batch per warp"
-   gets torn apart unintentionally — the issue shape is an explicit design object, not a byproduct.
+   gets torn apart unintentionally. The issue shape is an explicit design object, not a byproduct.
 4. **Addressing rewrites must pass a shape sweep**: bugs like a lost `i0` base are symptom-free on main measured shapes
    where i0=0; the byte-exact simulator and the shape sweep are two gates, both indispensable.
 

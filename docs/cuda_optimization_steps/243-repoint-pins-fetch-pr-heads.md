@@ -27,7 +27,7 @@
 ## 1. Background — the object was never in the checkout
 
 The `Repoint pins` workflow (#963) runs `scripts/repoint_unreachable_pins.py --apply` on every push
-to `master`: for a pin whose commit is unreachable from `HEAD` it reads the commit's **tree**, looks
+to `master`. For a pin whose commit is unreachable from `HEAD`, it reads the commit's **tree**, looks
 for the newest reachable commit with the same tree (the merged tree-twin), rewrites the pin, then
 commits and pushes as the Actions bot. #1140/#1163 made its pin grammar `check_doc_pins.py`'s so a
 pin the checker accepts cannot escape the bot; both rules are described in `docs/GATE-CONTRACT.md`
@@ -54,29 +54,29 @@ the PR refs (or the missing commits) and/or name the two cases.
 
 **Both halves: make the object present, and make a missing fetch self-diagnosing.**
 
-- **`.github/workflows/repoint-pins.yml`** — after the full-history checkout, a new step fetches
+- **`.github/workflows/repoint-pins.yml`**: after the full-history checkout, a new step fetches
   the PR head refs:
   ```yaml
   - name: Fetch the PR head refs so a merged-away branch commit is present (#1197)
     run: git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/pull/*'
   ```
-  GitHub keeps `refs/pull/<n>/head` for every PR after the merge and after `--delete-branch`;
-  measured on this repository: **749** PR head refs, the wildcard fetch took **7.7 s**. The
-  fetched commits become remote-tracking refs only — `tree_index()` still scans `HEAD`'s history,
-  so a pin can only be rewritten to a commit reachable from `master`; fetching never makes a
-  branch commit an acceptable target.
-- **`scripts/repoint_unreachable_pins.py`** — `Unresolved` now carries a reason: `"absent"` when
-  `tree_of()` raises (the object is not in the clone) and `"no-twin"` when the object exists but
+  GitHub keeps `refs/pull/<n>/head` for every PR after the merge and after `--delete-branch`.
+  Measured on this repository: **749** PR head refs, and the wildcard fetch took **7.7 s**. The
+  fetched commits become remote-tracking refs only. `tree_index()` still scans `HEAD`'s history, so
+  a pin can only be rewritten to a commit reachable from `master`; fetching never makes a branch
+  commit an acceptable target.
+- **`scripts/repoint_unreachable_pins.py`**: `Unresolved` now carries a reason: `"absent"` when
+  `tree_of()` raises (the object is not in the clone), and `"no-twin"` when the object exists but
   no commit reachable from HEAD carries its tree. `main()` prints
   `UNRESOLVED <path>:<n> <hash> object not in clone (fetch the pre-merge ref, e.g. refs/pull/*/head; #1197)`
   for the first and `… has no reachable tree-twin` for the second; both still exit 1.
-- **`--selftest`** — in addition to the four rewrite forms (canonical, lowercase, wrapped,
+- **`--selftest`**: in addition to the four rewrite forms (canonical, lowercase, wrapped,
   against-commit) and the pre-existing untwinnable pin (a 16-hex placeholder, now asserted as the
   `absent` case), the selftest creates a commit whose object exists in the clone but whose tree
-  is in no commit reachable from HEAD and asserts it is reported as `no-twin`; it also asserts
+  is in no commit reachable from HEAD, and asserts it is reported as `no-twin`. It also asserts
   that the four rewrite forms' branch commit is still an object in the clone while no longer
   reachable from HEAD (the post-fetch state), so the rewrite path is the fetched-object path.
-- **`docs/GATE-CONTRACT.md`** — the pin paragraph now states the `refs/pull/*/head` fetch and the
+- **`docs/GATE-CONTRACT.md`**: the pin paragraph now states the `refs/pull/*/head` fetch and the
   two unresolved messages; the `check-docs` selftest comment in `.github/workflows/ci.yml` names
   the new selftest cases.
 - **No change** to the pin grammar (`check_doc_pins.py`), the rewrite target rule, the workflow's
@@ -91,10 +91,10 @@ the PR refs (or the missing commits) and/or name the two cases.
   removed after the measurement.)
 - **End-to-end reproduction** (`~/.cache/minfer/1197-repro.log`): a temp repo with base `C0`, a
   branch commit `B` (code), a docs commit `W` pinning `B`, a simulated rebase-merge (`B'`/`W'`
-  with the same trees over `C0`), the branch deleted and `refs/pull/1/head` left in the source;
-  a fresh `--no-local` clone of `master` has **no `B` object**. Pre-fetch the script prints
+  with the same trees over `C0`), the branch deleted and `refs/pull/1/head` left in the source.
+  A fresh `--no-local` clone of `master` has **no `B` object**. Pre-fetch, the script prints
   `UNRESOLVED … object not in clone (fetch the pre-merge ref, e.g. refs/pull/*/head; #1197)` and
-  exits 1; after the workflow fetch (`+refs/pull/*/head`) `B` is present, dry-run prints
+  exits 1. After the workflow fetch (`+refs/pull/*/head`), `B` is present, a dry run prints
   `REPOINT … B -> B'`, `--apply` rewrites the pin, and a second run exits 0.
 - **Current tree**: `python3 scripts/repoint_unreachable_pins.py` on the branch → no rewrites,
   `rc=0`; the ten pins are current.
@@ -117,7 +117,7 @@ the PR refs (or the missing commits) and/or name the two cases.
 - **A fetch-only fix would still fail opaquely for a genuinely lost commit**: hence the second
   half, the message split. The selftest keeps both classes pinned.
 - **Lessons**:
-  1. **"has no reachable tree-twin" was two failures in one message** — an absent object (a
+  1. **"has no reachable tree-twin" was two failures in one message**: an absent object (a
      fetch fix) and a present object with no reachable twin (a human decision). A diagnostic that
      names the case is the difference between a 10-second fix and a one-PR manual repoint.
   2. **A rebase-merge with `--delete-branch` removes the branch ref, not GitHub's PR ref.**

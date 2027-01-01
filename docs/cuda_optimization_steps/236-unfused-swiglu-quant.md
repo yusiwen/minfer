@@ -41,7 +41,7 @@
 `quantize_q8_0_pad40` 986 = 29/token on Qwen2.5-7B Q8_0/Q4_0: 28 of them are the `ffn_down`
 standalone quantizes, one is layer 0's `FusedQKV` miss (#1193). The reason is structural: the
 Qwen2 builder's `FusedFFN` gate (`nt == 1`, GPU layers, `fuse_ffn`, `gu_concat_available` and
-`nf <= 16384`) excludes the 7B middle dimension (`n_ff = 18944`); a gate/up concat matmul at
+`nf <= 16384`) excludes the 7B middle dimension (`n_ff = 18944`). A gate/up concat matmul at
 `od = 37888` measured slower on the 7B decode, so the FFN stays `ffn_gate` MatMul → `ffn_up`
 MatMul → `Silu` + `Mul` (folded by the `FusionPass` into one two-input `Op::SwiGLU`) →
 `ffn_down` MatMul.
@@ -51,12 +51,12 @@ per-layer shape: `add_rms_norm` (the #1189 two-input norm) → `matmul ...ffn_ga
 `matmul ...ffn_up.weight` → `swiglu` (`[18944, 1, 1, 1]`, sources gate/up) → `matmul
 ...ffn_down.weight`. The `SwiGLU` node's CUDA arm had only the prefill producer (`swiglu_quant*`
 for MMQ GEMMs, gated `rows >= 16`) and the plain `swiglu_f32` fallback, so the decode `ffn_down`
-matmul always missed the `MmqCache` and quantized its activation from scratch — the two-input
-analogue of the in-place `swiglu_quant_pad40` the `FusedFFN` path already had (D3-5 1a).
+matmul always missed the `MmqCache` and quantized its activation from scratch. That is the
+two-input analogue of the in-place `swiglu_quant_pad40` the `FusedFFN` path already had (D3-5 1a).
 
-Two facts made this a small, self-contained change: the `Op::SwiGLU` node's own cache clear
+Two facts made this a small, self-contained change. The `Op::SwiGLU` node's own cache clear
 already runs **before** it executes (it is not in the preserve set), so the producer only has to
-record the plane after writing it; and the following `MatMul` is in the preserve set, so the entry
+record the plane after writing it. The following `MatMul` is in the preserve set, so the entry
 survives to its `decode_quantize_native` consult. No `MmqCache` preserve-set edit is needed.
 
 ## 2. Design and implementation
@@ -131,9 +131,9 @@ alternating rounds × 3 reps, f16 KV, `n_ctx 4096`, zero optional-plane skips on
 | Qwen3-0.6B Q8_0 tg128 (unaffected control) | 301.80 | 301.77 | 0.9999× | 288.73 | 1.0452× |
 | Qwen3-0.6B Q8_0 pp512 (prefill control) | 28,901.12 | 29,065.24 | 1.0057× | 24,610.73 | 1.1810× |
 
-Bar verdicts: the pre-registered floors are non-regression only (28 removed kernel launches ≈
+Bar verdicts: the pre-registered floors are non-regression only. 28 removed kernel launches ≈
 60 µs/token on a ~32 ms 7B token ≈ 0.2 %, below the ±0.4–0.5 % window noise; a captured decode
-graph pays kernel time, not per-launch host gaps — record 217): primary 1.0074×
+graph pays kernel time, not per-launch host gaps (record 217). Primary 1.0074×
 (≥ 0.995 **PASS**); controls 1.0050×, 1.0069×, 0.9989×, 1.0018×,
 0.9999× (all ≥ 0.995 **PASS**); prefill control 1.0057× (≥ 0.995 **PASS**); zero
 optional-plane skips (73/253/396/3/394/628 admitted on the six decode cells; 253 on the `pp512` control).
@@ -172,30 +172,30 @@ cases (baseline and candidate for 7B Q8_0, 7B Q4_0, 7B Q4_K_M, 14B Q4_K_M and 0.
 
 ## 6. README refresh, ledger and scope
 
-Six README decode rows refreshed from this window (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B Q8_0, Qwen2.5-7B
-Q4_K_M/Q4_0/Q8_0, Qwen2.5-14B Q4_K_M), the SVG regenerated and rendered, the README decode
-paragraph and window list updated (eleven GB10 windows). `docs/TEST-BASELINES.md` +
-`scripts/test-baselines.toml` moved to 744/958 (GB10) and 746/960
-(A2000) with the +2 tests and the 203-site count; SUMMARY/index/`CUDA_OPTIMIZATION.md`/
-`CUDA-DECODE-CAMPAIGN.md` landed rows; `CUDA-BACKEND-DESIGN.md` §4.4 producer paragraph and dispatch
-table; `COMPUTE-GRAPH-DESIGN.md` CUDA tables; walkthrough 15 and the verification pins moved to the
-merged code commit. The #1157 branch record was renumbered 236 → 237 (branch
+Six README decode rows were refreshed from this window (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B Q8_0,
+Qwen2.5-7B Q4_K_M/Q4_0/Q8_0, Qwen2.5-14B Q4_K_M), the SVG regenerated and rendered, and the README
+decode paragraph and window list updated (eleven GB10 windows). `docs/TEST-BASELINES.md` +
+`scripts/test-baselines.toml` moved to 744/958 (GB10) and 746/960 (A2000) with the +2 tests and
+the 203-site count. SUMMARY/index/`CUDA_OPTIMIZATION.md`/`CUDA-DECODE-CAMPAIGN.md` landed rows;
+`CUDA-BACKEND-DESIGN.md` §4.4 gained the producer paragraph and dispatch table;
+`COMPUTE-GRAPH-DESIGN.md` gained the CUDA tables; walkthrough 15 and the verification pins moved
+to the merged code commit. The #1157 branch record was renumbered 236 → 237 (branch
 `fix/1157-c4-pre-divergence`, record 237) before this record took 236.
 
 ## 7. Follow-ups and lessons
 
 - **#1193** — Qwen2 decode's shared `cells` input is created lazily inside `fused_qkv`, so layer 0 of
   a homogeneous-first model still has a CPU split between its pre-norm and `FusedQKV`; its one
-  standalone quantize stays (1/token after #1194). The fix touches `src/models/qwen2/graph.rs` — the
+  standalone quantize stays (1/token after #1194). The fix touches `src/models/qwen2/graph.rs`, the
   #678 Metal-path trigger list, with the MacBook unreachable (same blocker as #1157 / #1179).
 - **#1135/#1142** remain open for the Qwen3 Q8_0 gap; #1151's `od = 1024` residual, #1170 (A2000 7B
   prefill), #1153/#856 (Metal), #1112 (TMA prefill) are unchanged.
 - **Lesson (the producer needs no preserve-set entry when the node is already the window reset)**:
   #1189/#1190/#1135 all had to add a node to the preserve set because the fused node *sat between*
-  the producer and its matmul consumer; an unfused `Op::SwiGLU` that itself becomes the producer
+  the producer and its matmul consumer. An unfused `Op::SwiGLU` that itself becomes the producer
   runs its own clear first and records afterwards, so the entry naturally survives across the
   following `MatMul`. Check the built graph's node order before touching the preserve set.
 - **Lesson (where the launch-count lever was)**: after #1190 the only launch families left on the
-  7B decode census were the FFN's own `swiglu_f32` + the `ffn_down` quantize; the same "give the
+  7B decode census were the FFN's own `swiglu_f32` + the `ffn_down` quantize. The same "give the
   producer the pad40 epilogue and record it" pattern closed the last standalone quantize of the
   policy's decode path (leaving only #1193's layer-0 split).
