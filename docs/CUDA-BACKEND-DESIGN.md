@@ -29,8 +29,8 @@ memory and safety rules that hold it together.
 ### 1.1 Goal
 
 Implement `CudaBackend` (`src/graph/cuda_backend.rs`) as the third backend of the compute graph by
-**wrapping** the existing `src/cuda.rs` device layer — not stubbing it — so that on a CUDA machine
-the whole per-layer chain runs on the GPU through the standard
+**wrapping** the existing `src/cuda.rs` device layer, not stubbing it. On a CUDA machine the whole
+per-layer chain then runs on the GPU through the standard
 `build → assign → fuse → alloc → execute` pipeline, with the same correctness contract as CPU and
 Metal: backend placement is decided at build time, kernel-invariant violations return `Err`, and
 there is never a silent mid-run fallback.
@@ -51,7 +51,8 @@ there is never a silent mid-run fallback.
 
 - **Multi-GPU / tensor split** (llama.cpp's split machinery) — single-GPU engine.
 - **FP16/BF16 activations and cuBLAS/cublasLt.** Prefill uses f16 weight tiles and int8 tensor-core
-  MMQ, and the KV cache can be f16, but activations stay f32 and the matmul path is minfer's own.
+  MMQ, and the key-value (KV) cache can be f16. Activations stay f32, and the matmul path is
+  minfer's own.
 - **IQ\*/Q2_K/Q3_K kernels** — not implemented and not planned without a model that needs them.
 - **Windows** and a **self-hosted CUDA CI runner** (deferred; device-gated tests skip gracefully).
 - **`graph_optimize`-style node reordering** — the graph topology is the builder's decision.
@@ -107,38 +108,38 @@ pub struct CudaBackend {
 }
 ```
 
-`new()` returns `None` when `CudaState::get()` fails (no device, or `MINFER_DISABLE_CUDA=1`, both
-handled inside the device layer), which is how `GraphAllocator::enable_cuda` declines. The struct is
-`unsafe impl Send/Sync`: raw device pointers are dereferenced only by the GPU, and mutation happens
-only through `&mut self` (mirroring `MetalBackend`).
+`new()` returns `None` when `CudaState::get()` fails, which is how `GraphAllocator::enable_cuda`
+declines. The device layer handles both failure causes: no device, or `MINFER_DISABLE_CUDA=1`. The
+struct is `unsafe impl Send/Sync`: raw device pointers are dereferenced only by the GPU, and
+mutation happens only through `&mut self` (mirroring `MetalBackend`).
 
 ### 2.3 Weight residency and registry
 
 Every graph-referenced tensor is uploaded once at model load and referenced by name afterwards:
 
-- `CudaState::register_weight(name, data)` allocates and H2D-copies; the same name, size **and**
-  model fingerprint is a reuse of the same device copy (reloading the same GGUF must not leak a
-  second device model), while a different fingerprint or size replaces the entry with a fresh
-  device copy. The replaced buffer is **not** leaked: it stays in the ownership ledger under its
-  own model registration and is freed when that registration is released — or retained until the
-  last captured graph referencing it is dropped. The whole lifetime contract and the ledger are
-  below.
-- `has_weight_of_size(name, raw_len)` is the size-aware gate used by the model wiring; it matches
+- `CudaState::register_weight(name, data)` allocates a device buffer and makes a host-to-device
+  (H2D) copy into it; the same name, size **and** model fingerprint reuse the same device copy
+  (reloading the same GGUF must not leak a second device model), while a different fingerprint or
+  size replaces the entry with a fresh device copy. The replaced buffer is **not** leaked: it stays
+  in the ownership ledger under its own model registration. It is freed when that registration is
+  released, or retained until the last captured graph referencing it is dropped. The whole lifetime
+  contract and the ledger are below.
+- `has_weight_of_size(name, raw_len)` is the size-aware gate used by the model wiring. It matches
   repacked weights by their **original** raw length, so a foreign-architecture entry reads as "not
   registered" and that model stays on CPU.
 - `get_weight_ptr(name)` is the only lookup the executor uses.
 - Quant-specific registrations: Q6_K uses a 224-byte-padded repack
-  (`register_weight_q6k_padded`, enabling 16-byte `uint4` loads); Q8_0 optionally registers a p32
-  split plane (`register_weight_q80_p32`, the decode plane — built on every tier) plus, only where
+  (`register_weight_q6k_padded`, enabling 16-byte `uint4` loads). Q8_0 optionally registers a p32
+  split plane (`register_weight_q80_p32`, the decode plane, built on every tier) and, only where
   the MMQ prefill path is active (`cuda.mmq_active()`, #1117), the `q80_pad48` / `q80_kmajor`
-  prefill planes; Q6_K/Q4_K optionally build pre-expanded / pre-decoded
+  prefill planes. Q6_K/Q4_K optionally build pre-expanded / pre-decoded
   planes (`register_weight_q6k_exp`, `register_weight_q6k_dsc`, `register_weight_q4k_dsc`, and the
   D4-4 `{name}__dpl` / #1151 `{name}__q4dpl` dense split planes; the Q4_K one is built only on
   the measured GB10 tier, `device_tier::q4k_dpl_available`). Plane maps are keyed by the
   weight's device pointer and looked up inside the consumer (`prefill_mmq` for the prefill planes,
-  the decode MMVQ wrappers for the dpl planes). The complete set of nine optional-plane classes —
-  each with its size formula, consumer, default gate and per-class record link — is tabulated in
-  [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md).
+  the decode MMVQ wrappers for the dpl planes). The complete set of nine optional-plane classes is
+  tabulated in [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md); each class has its size
+  formula, consumer, default gate and per-class record link.
 - **The q4_K `W_dsc` plane is admitted for q4_K and only q4_K** (`src/q4k_dsc.rs`,
   `q4k_dsc_plane_admitted` — issue [#165](https://github.com/yusiwen/minfer/issues/165)). The rule
   has two halves: the *type* gate (`TensorType::Q4_K` is the one type `mmq_raw_nb_bt` dispatches the
@@ -154,16 +155,16 @@ Every graph-referenced tensor is uploaded once at model load and referenced by n
   type's bytes of the same length — that is the type gate's job.
 - **The per-tensor registration dispatch is one shared rule** (`src/models/weight_reg.rs`,
   issue [#167](https://github.com/yusiwen/minfer/issues/167)). Both loaders call
-  `register_cuda_weight` for every tensor the E5 plan puts on the device; it carries the whole
+  `register_cuda_weight` for every tensor the E5 plan puts on the device. It carries the whole
   contract: the quantized-type `matches!` set, the F16 raw branch, the F32 (1-D norms/biases vs
   2-D matmul weights) branch, the Q6_K padded repack, the q8_0 p32 plane, the q4_K `W_dsc` plane
   under `q4k_dsc_plane_admitted`, and the `clear_mmq_nb_bt_only` rule. The **decision**
-  (`cuda_weight_reg`) is pure — no `CudaState`, no environment; the r59 dispatch gates are passed
-  in — so CI's CPU job *runs* its tests, exactly like `src/q4k_dsc.rs`. Both loaders previously
-  carried a copy of this block and the copies had drifted twice: the qwen3 copy had neither the
-  f16 branch (#141) nor the q4_K dsc call (r59/#165), so an f16 Qwen3 fell to the CPU and a q4_K
-  Qwen3 kept the in-kernel scalar dsc decode. The graph-side type gate is per architecture and
-  must list the same types (`Qwen3Graph::weights_on_cuda` gained F16 in #167).
+  (`cuda_weight_reg`) is pure: no `CudaState`, no environment, with the r59 dispatch gates passed
+  in. CI's CPU job therefore *runs* its tests, exactly like `src/q4k_dsc.rs`. Both loaders
+  previously carried a copy of this block, and the copies had drifted twice: the qwen3 copy had
+  neither the f16 branch (#141) nor the q4_K dsc call (r59/#165), so an f16 Qwen3 fell to the CPU
+  and a q4_K Qwen3 kept the in-kernel scalar dsc decode. The graph-side type gate is per
+  architecture and must list the same types (`Qwen3Graph::weights_on_cuda` gained F16 in #167).
 - A per-weight f16 dequant cache (`w16_cache`) is enabled by the loader only when quantized matmul
   weights exceed 2 GiB **and** MMQ is off; `MINFER_NO_W16CACHE=1` reverts.
 - `ModelLoadGuard` (reentrant, process-wide) serializes loader registration so two models with
@@ -176,7 +177,7 @@ The name map (`weights`) is a **lookup**, not an ownership record. Ownership is
 with its pointer, size, owner registration ids and a `retired` flag. The loader
 calls `begin_model(fingerprint) -> Arc<CudaModelRegistration>` before the first
 weight registration and stores the handle on the model (`Qwen2Model::cuda` /
-`Qwen3Model::cuda`); the registration id is separate from the fingerprint, so two
+`Qwen3Model::cuda`). The registration id is separate from the fingerprint, so two
 loads of one file share the fingerprint (and reuse the device copy) yet remain
 separately releasable.
 
@@ -192,18 +193,18 @@ The contract, in the four states an allocation can be in:
    (`cudaFree` after the context stream is synchronized), its current names and
    companion-plane entries removed. `ReleaseOutcome::Freed { bytes }` records it.
 4. **Retired** — the same release, but at least one captured graph is live. The
-   buffer is kept and `ReleaseOutcome::Retained { bytes, captures }` names why; the
-   names are removed (a dropped model must not be served), the bytes stay charged.
-   `CapturedGraph` owns a `CaptureLease`; the last lease's drop frees every retired
-   allocation and records `Freed { bytes }`. Every path that clears or replaces
-   captured execs (`CudaBackend::drop`, `set_kv_layout`, the graph-mode toggles, a
-   `pool_gen`/layout/regime mismatch) drops leases naturally.
+   buffer is kept, and `ReleaseOutcome::Retained { bytes, captures }` names why. The
+   names are removed (a dropped model must not be served), and the bytes stay
+   charged. `CapturedGraph` owns a `CaptureLease`, and the last lease's drop frees
+   every retired allocation and records `Freed { bytes }`. Every path that clears or
+   replaces captured execs (`CudaBackend::drop`, `set_kv_layout`, the graph-mode
+   toggles, a `pool_gen`/layout/regime mismatch) drops leases naturally.
 
 `weights_bytes()` sums **the ledger** (retired allocations included), not the name
 map, so E4's weights term and `cudaMemGetInfo` describe the same memory. The
 companion planes (q6_K exp/dsc/dpl, q4_K dsc/dpl, q5_K dsc, q8_0 p32/kmajor/pad48; see the
 nine-class table in [MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md)) and
-the lazily-built f16 prefill cache are ledger entries too — they are freed with the
+the lazily-built f16 prefill cache are ledger entries too: they are freed with the
 weight, not left for the process lifetime. `forget_released` drops a
 companion-plane map entry when either its key or its plane allocation is released,
 so the q8_0 optional-plane maps (`q80_p32` pair, `q80_pad48` and `q80_kmajor` with
@@ -213,11 +214,11 @@ the second registration (#1118); `q80_kmajor_plane` refuses a mismatched shape l
 `a_cuda_reload_frees_the_first_models_device_weights` (free bytes return to the
 pre-reload baseline within 128 MiB, outputs differ) and
 `a_cuda_release_is_retained_while_a_capture_is_live` (the named `Retained` outcome,
-then the deferred reap); the `#1118` map-lifecycle gates are
+then the deferred reap). The `#1118` map-lifecycle gates are
 `cuda::q80_plane_lifecycle_tests`.
 
 The graph-side CPU registry is separate: `register_graph_weights` registers into the allocator's CPU
-backend, which is what a CPU split of a mixed graph executes from; the CUDA registry is filled by the
+backend, which is what a CPU split of a mixed graph executes from. The CUDA registry is filled by the
 loaders at model-load time.
 
 ### 2.4 Streams, capture windows and the per-instance discipline
@@ -255,8 +256,8 @@ instance**, not on a process-wide one. That is the #188 change:
   the current stream, and the `MmqCache` memo is keyed the same way (a hit records a
   scratch pointer, so a shared memo would hand one engine's plane to another). The
   staging ring (`write_input_async`) is keyed on the stream for the same reason.
-  Everything unbound — the legacy layer path, direct `CudaState` tests — keys on the
-  context stream, which is why the #185 guard is **narrowed** to that path (§2.5).
+  Everything unbound (the legacy layer path, direct `CudaState` tests) keys on the
+  context stream. That is why the #185 guard is **narrowed** to that path (§2.5).
 
 **Device selection is bound per host thread.** `try_new` resolves one CUDA ordinal
 (auto-select = highest compute capability, or `--gpu N`) and stores it on
@@ -266,10 +267,10 @@ thread-local cache: `bind_stream` (every `CudaBackend` operation starts with it)
 `CudaState::stream()`/`context_stream()`, `create_stream`, and every direct runtime
 entry point (`cuda_malloc`/`cuda_free`, `get_or_grow`, copies, events,
 `cudaMemGetInfo` queries, `graph_destroy`, pre-warm). On a single-GPU host this is a
-no-op after the one `cudaSetDevice(0)`; on a multi-GPU host where the selected
-ordinal is not 0 (e.g. nuc11: CUDA ordinal 0 = RTX 2080 Ti, ordinal 1 = RTX A2000)
-it is the difference between worker threads driving the selected device and them
-issuing device-1 streams/pointers while their current device is 0 (#1125/#1126,
+no-op after the one `cudaSetDevice(0)`. On a multi-GPU host where the selected
+ordinal is not 0 (e.g. nuc11: CUDA ordinal 0 = RTX 2080 Ti, ordinal 1 = RTX A2000),
+the rebinding is the difference between worker threads driving the selected device and
+workers that issue device-1 streams/pointers while their current device is 0 (#1125/#1126,
 record 210). `minfer_optin_limit()` stays a process-wide static; that is safe
 because every thread binds the same selected device before querying it.
 
@@ -287,11 +288,11 @@ thread-local) — it exists for the #188 probe's measurement, not for production
 **The #188 probe is the instrument.** `graph::cuda_backend::tests::
 capture_window_on_one_thread_survives_a_weight_registration_on_another` opens a
 capture window on one thread and issues a weight-registration copy on another while
-the window is open, then closes it and checks both that `cudaStreamEndCapture`
+the window is open. It then closes the window and checks both that `cudaStreamEndCapture`
 returned `0` (never 901) and that the replayed graph produced the bytes it recorded.
-It has two env knobs so the *mode* can be judged rather than assumed:
-`MINFER_PROBE_STREAM=context` captures on the context (blocking) stream — the pre-#188
-shared-stream model — and `MINFER_PROBE_LEGACY_MEMCPY=1` issues the registration with
+It has two env knobs so the *mode* can be judged rather than assumed.
+`MINFER_PROBE_STREAM=context` captures on the context (blocking) stream, the pre-#188
+shared-stream model. `MINFER_PROBE_LEGACY_MEMCPY=1` issues the registration with
 the pre-#188 blocking `cudaMemcpy`. Measured on GB10 sm_121, 5 process runs per cell
 (90 s watchdog; `crash` = the probe's own assertion failed), 2026-09-27:
 
@@ -317,52 +318,52 @@ Three measured readings, none assumed:
    the acceptance forbids — in 5/5 runs (`cudaMalloc` inside the window also fails,
    `CUDA: failed to allocate 16384 bytes`). It is not adopted.
 3. **Thread-local is the mode.** With it, the probe passes 5/5 in both the pre-#188
-   shared-stream cell (the deadlock aside) and the instance cell; `global` also passes
-   the instance cell but is the mode that lets a *foreign* thread's driver call
-   belong to the capture, which is the class this ticket exists to remove.
+   shared-stream cell (the deadlock aside) and the instance cell. `global` also passes
+   the instance cell, but it is the mode that lets a *foreign* thread's driver call
+   belong to the capture, the class this ticket exists to remove.
 
-Two readings: the **mode** is what makes the historical shared-stream setup safe
+Two readings. The **mode** is what makes the historical shared-stream setup safe
 (global is not viable; thread-local and relaxed both are, and thread-local keeps the
-capturing thread's own mistakes fatal, so it is the one adopted), and the
+capturing thread's own mistakes fatal, so it is the one adopted). The
 **structural** change makes the mode irrelevant by removing the sharing. The
 concurrent device gate
 (`models::qwen2::graph::tests::cuda_kv::two_cuda_engines_forward_concurrently_and_stay_bitwise_identical`)
 is the positive half: two engines on two threads, two distinct streams, bitwise equal
 to their serial references.
 
-**The prefill-GEMM smem opt-in (#145, #147; lazy and gated since #218).**
+**The prefill General Matrix-Multiply (GEMM) smem opt-in (#145, #147; lazy and gated since #218).**
 A `gemm_f16_nt_kernel_t` instantiation whose dynamic shared memory exceeds the 48 KiB default must be
-opted in with `cudaFuncSetAttribute(.., cudaFuncAttributeMaxDynamicSharedMemorySize, N)` — a launch
+opted in with `cudaFuncSetAttribute(.., cudaFuncAttributeMaxDynamicSharedMemorySize, N)`: a launch
 over an un-opted-in dynamic smem is rejected with `cudaErrorInvalidValue` and cannot succeed. The
 number requested is the kernel's own byte layout — `As 2*TN*KS halves + Am 2*TN*KS floats (AF32 only)
-+ Bs 2*TM*KS halves + Cs NW*256 floats`, TN = 64, NW = `blockDim.x/32` = 8 — and
++ Bs 2*TM*KS halves + Cs NW*256 floats`, TN = 64, NW = `blockDim.x/32` = 8. The function
 `gemm_dynamic_smem_bytes(tm, ks, af32)` is the single source the launcher (`launch_gemm_f16`) reads;
 before #145 an eager sweep carried a stale copy of it while the launcher carried a copy that dropped
 the AF32 mirror. A request that exceeds the device's own
-`cudaDevAttrMaxSharedMemoryPerBlockOptin` is **skipped with the reason printed**, instead of called:
-the call could only return `cudaErrorInvalidValue` (which `compute-sanitizer` counts) and the
+`cudaDevAttrMaxSharedMemoryPerBlockOptin` is **skipped with the reason printed** rather than called:
+the call could only return `cudaErrorInvalidValue` (which `compute-sanitizer` counts), and the
 instantiation cannot launch on that device at all. On GB10/sm_121 (limit 101376 B) that is exactly one
 combination, `gemm_f16_nt_kernel_t<256,64,true>` at 122880 B.
 
 **The design is eager pre-warm at context creation + lazy per-launch opt-in (#223 restored the eager
 half).** [#188](https://github.com/yusiwen/minfer/issues/188)
 deleted `gemm_prefill_smem_init`'s `CudaState::try_new` call site with no mention in its commit message
-or its docs commit; two later "dead code hygiene" commits annotated the orphan
+or its docs commit. Two later "dead code hygiene" commits annotated the orphan
 `#[cfg_attr(not(test), allow(dead_code))]` instead of asking why a production-looking init had no
-production caller; [#218](https://github.com/yusiwen/minfer/issues/218) removed the function and its
+production caller. [#218](https://github.com/yusiwen/minfer/issues/218) removed the function and its
 `checked`/`skipped` introspection, leaving the invariant tested but not **enforced** by production.
 [#223](https://github.com/yusiwen/minfer/issues/223) put the runtime guarantee back **at the same
 site**: `CudaState::try_new` calls the production entry `gemm_prefill_smem_prewarm_one(tm, ks, af32)`
 once per process for every launchable combination (the `MINFER_GEMM_OPTIN_SET` X-macro in
 `src/cuda/kernels/common.cuh`, shared with the fatbin lookup and the test seam). The placement *is* the argument:
 `try_new` runs under `CUDA.get_or_init`, before the state is published, before any `CudaBackend`
-exists, and therefore before the per-instance stream `graph_begin_capture` needs — so "the attribute
+exists, and therefore before the per-instance stream `graph_begin_capture` needs. So "the attribute
 is set outside any capture window" holds **by construction**, not by inference from the warmup count
 or the capture mode. It is once per process, not once per backend. The entry drives the **same**
 `gemm_smem_optin<TM,KS,AF32>` the launcher reads, so the pre-warm and the lazy path share one
 per-instantiation cache and one `cudaFuncSetAttribute` site; a cache-keying regression therefore
 cannot hide behind the pre-warm (it would leave the pre-warmed instantiations un-opted-in, which the
-gates read back from the device). A successful pre-warm prints nothing; a failure or a deliberate
+gates read back from the device). A successful pre-warm prints nothing. A failure or a deliberate
 over-limit skip is named per instantiation, and `MINFER_NO_GEMM_PREWARM=1` is the documented control
 that skips the loop (same-binary A/B and the "lazy path alone" gate arms).
 
@@ -371,13 +372,13 @@ launcher's `GEMM_ONE`) invokes the shared `minfer_smem_optin` helper on an insta
 launch and caches the answer in a function-local `static` per instantiation (a test
 injection is never cached). The helper names the site, the instantiation, the attribute, the requested
 bytes, the queried device limit and `cudaGetErrorName`, clears the latch, and the launcher **does not
-launch** when the answer is false; its own `<<<>>>` error is read too (`minfer_launch_ok`) and returned
+launch** when the answer is false. Its own `<<<>>>` error is read too (`minfer_launch_ok`) and returned
 as 0, which `prefill_gemm_f16_inner` turns into an `Err`. The af32 wrapper `launch_gemm_f32a` returns
 the same result. A request above `cudaDevAttrMaxSharedMemoryPerBlockOptin` is **skipped without calling
 the attribute** on both paths, with the reason named. The same treatment covers every MMQ launcher
 (`launch_mmq_nt`/`launch_mmq_raw_nt`/`launch_mmq_raw_nb_nt`/`launch_mmq_raw_nb_bt_nt`/
-`launch_mmq_raw_nb_bt_q6k_nt`/`launch_mmq_raw_wide_nt`); the terminal two return 0 → `Err` at the
-Rust caller, the fallback ones keep their documented `0 = clean fallback` contract. The operator's
+`launch_mmq_raw_nb_bt_q6k_nt`/`launch_mmq_raw_wide_nt`). The terminal two return 0 → `Err` at the
+Rust caller; the fallback ones keep their documented `0 = clean fallback` contract. The operator's
 signal stays the **first-launch site report**: a refused or skipped instantiation prints once, at the
 launch site (`minfer_smem_optin`). The removed `checked`/`skipped` counters did not come back, and a
 fully admitted pre-warm is silent.
@@ -437,26 +438,26 @@ GPU clock), the 17-module split's effect on it, and the `MINFER_OP_TIMING` readi
 smaller because it now times one seventeenth of the work. The Step 5 record in
 [`docs/ARCHITECTURE-EXECUTION-PLAN.md`](ARCHITECTURE-EXECUTION-PLAN.md) holds the ticket-level entry.
 
-The **net** effect is still the proxy's conclusion: the module load **moves** rather than appears —
+The **net** effect is still the proxy's conclusion: the module load **moves** rather than appears,
 but only because something later would pay it anyway. `prewarm_prefill()` (the r59 rider's
 `minfer_prewarm_kernels`, called at the end of Qwen2/Qwen3 weight registration, before the first
-forward) already pushes that fatbin load into the startup path; with the pre-warm on it costs ~2.3 ms,
-with the pre-warm off ~4.5 ms — the same ~2.2 ms, moved earlier. **The coupling is explicit and
-load-bearing: the ≈ 0 net holds only while a later step pays that same module load — today
-`prewarm_prefill()`, otherwise the first launch from the fatbin. Move that rider after the first
+forward) already pushes that fatbin load into the startup path. With the pre-warm on it costs
+~2.3 ms; with the pre-warm off, ~4.5 ms — the same ~2.2 ms, moved earlier. **The coupling is
+explicit and load-bearing: the ≈ 0 net holds only while a later step pays that same module load —
+today `prewarm_prefill()`, otherwise the first launch from the fatbin. Move that rider after the first
 launch, or remove it, and the pre-warm's loop becomes ~2.2 ms of net-new startup cost of the same
 clock-dependent magnitude.** Controlled probe on the real binary (fresh process, `MINFER_MMQ=0/1` ×
 `MINFER_GEMM_K64=0/1`): the first prefill forward is 2288–2314 µs with the pre-warm off and 78–120 µs
 with it on; `prewarm_prefill()` is 4.3–4.6 ms off vs 2.2–2.4 ms on. The hot path is untouched:
-`minfer bench -p 2048 -n 128`, same binary, 7 interleaved matched rounds, medians — `pp2048` 2546.55
+`minfer bench -p 2048 -n 128`, same binary, 7 interleaved matched rounds, medians: `pp2048` 2546.55
 vs 2544.34 t/s (**+0.09%**), `tg128` 236.30 vs 236.45 t/s (**−0.06%**), bar ±1%. The full transcript
 is in the #223 record.
 
-**The same-thread `ThreadLocal` in-window case — measured (2026-09-29).** The open question this
-section used to carry — is `cudaFuncSetAttribute` legal inside a **same-thread**
-`cudaStreamCaptureModeThreadLocal` window? — is now measured: the
+**The same-thread `ThreadLocal` in-window case: measured (2026-09-29).** This section used to carry
+one open question: is `cudaFuncSetAttribute` legal inside a **same-thread**
+`cudaStreamCaptureModeThreadLocal` window? It is now measured. The
 `MINFER_TEST_CAPTURE_WARMUP=1` mutation arm drives the opt-in into the first, captured run, and on
-GB10 sm_121 / CUDA 13.0 / driver 580.178.04 the call is **tolerated** — the attribute publishes, the
+GB10 sm_121 / CUDA 13.0 / driver 580.178.04 the call is **tolerated**: the attribute publishes, the
 >48 KiB graph still captures, instantiates and replays bitwise-identically, and only
 `gemm_smem_optin_in_capture_count()` moves. (The 2026-09-25 probe below measured the *Global* mode
 instead; this one is the adopted mode.) The design nevertheless keeps the call out of the window:
@@ -468,8 +469,8 @@ inside a window" an observed property rather than a driver assumption. The full 
 (`/tmp/fix147_attr_capture_probe.cu`) shows the historical claim above no longer holds verbatim on
 this runtime: `cudaFuncSetAttribute` returns `cudaSuccess` when called *inside* an open
 `cudaStreamCaptureModeGlobal` window, both for the already-set value and for a new one. The eager
-sweep that was in tree then has since been removed by #218 (it was already dead code — #188 had
-dropped its caller), and because the launcher caches one answer per instantiation it does not re-ask
+sweep that was in tree then has since been removed by #218 (it was already dead code: #188 had
+dropped its caller). Because the launcher caches one answer per instantiation, it does not re-ask
 inside a window either.
 > **#223 forward note (2026-09-29):** the eager half is back, as a **pre-warm through the lazy
 > entry**, not as the old sweep: `CudaState::try_new` calls `gemm_prefill_smem_prewarm_one` for every
@@ -545,9 +546,9 @@ Pool rules worth restating because they carry correctness weight:
   device memory for the next graph. Only `Drop` returns memory to the driver.
 - **`alloc_fresh`** exists for split-boundary staging: ids in the free list are still referenced by
   `node_to_buf` and physically live during the execute that follows.
-- **OOM is not a panic.** `cuda_malloc` logs and returns null; the null buffer fails cleanly at
-  execute time (`ptr_of`). Panicking is forbidden because it would poison the shared scratch maps
-  and the device-entry token (the legacy path) for every other user.
+- **Out of memory (OOM) is not a panic.** `cuda_malloc` logs and returns null; the null buffer fails
+  cleanly at execute time (`ptr_of`). Panicking is forbidden because it would poison the shared
+  scratch maps and the device-entry token (the legacy path) for every other user.
 
 ### 4.2 Backend trait mapping
 
@@ -612,31 +613,32 @@ concat arm keeps its clear-then-quantize behaviour (and its two-`rms_norm` +
 Since [#1189](https://github.com/yusiwen/minfer/issues/1189) `Op::View` is in the preserve set:
 a view is a no-op alias (D1), so it writes nothing and a recorded plane stays valid across it. The
 memo is keyed by the source pointer, so a zero-offset view keeps that pointer and its `y` consumers
-hit the plane a fused decode producer recorded, while a non-zero offset (the residual window of
-the two-input `Op::RmsNorm`) changes the pointer and a consumer of the window misses and quantizes
+hit the plane a fused decode producer recorded. A non-zero offset (the residual window of the
+two-input `Op::RmsNorm`) changes the pointer, so a consumer of the window misses and quantizes
 from its own address. That is what lets the decode residual-add fusion rewrite `Add -> RmsNorm` in
-place (`graph/add_rms.rs`: the add slot becomes the two-input norm with output `[2*d, 1, 1, 1]`,
-the norm slot the residual window or a zero-offset `y` view) without paying a standalone quantize.
+place without paying a standalone quantize (`graph/add_rms.rs`: the add slot becomes the two-input
+norm with output `[2*d, 1, 1, 1]`, the norm slot the residual window or a zero-offset `y` view).
 The Qwen3 builder declares the shared `cells` input before every fused layer's pre-norm that
-keeps the plane (the mixed arm and the f32/f16 concat arm; not Metal or packed q8_0):
+keeps the plane (the mixed arm and the f32/f16 concat arm; not Metal or packed q8_0).
 `cells` is I32, hence CPU-assigned, and a lazily created `Input` node between the pre-norm and the
-fused node would be a CPU/CUDA split boundary whose `retire` clears the `MmqCache` — costing the
+fused node would be a CPU/CUDA split boundary whose `retire` clears the `MmqCache`, costing the
 first fused layer a standalone quantize the unfused chain does not pay.
-Since [#1190](https://github.com/yusiwen/minfer/issues/1190) `Op::FusedQKV` — Qwen2's homogeneous
-concat decode spine — is in the preserve set: its internal concat matmul is the unfused chain's
-single QKV `MatMul` and must hit the plane the preceding pre-norm recorded at `in_bufs[0]`; its
+Since [#1190](https://github.com/yusiwen/minfer/issues/1190) `Op::FusedQKV` (Qwen2's homogeneous
+concat decode spine) is in the preserve set: its internal concat matmul is the unfused chain's
+single QKV `MatMul` and must hit the plane the preceding pre-norm recorded at `in_bufs[0]`. Its
 epilogue (`attn_bias_rope_store` / `attn_bias_rope_store_q8_0`) reads the q|k|v concat output and
 the positions/cells inputs, never the activation plane, so the preserve holds for f32/f16 and
 packed q8_0 KV alike (the next `Attn`/`KvcacheLoad` node clears the cache as before). The Qwen2
 builder creates `cells` lazily, so layer 0 of a homogeneous-first model still has that CPU split
-between its pre-norm and `FusedQKV` and keeps one standalone quantize/token; the precreate fix is
+between its pre-norm and `FusedQKV` and keeps one standalone quantize/token. The precreate fix is
 [#1193](https://github.com/yusiwen/minfer/issues/1193) (the Qwen3 builder already does it, #1135).
-Since [#1194](https://github.com/yusiwen/minfer/issues/1194) the **unfused-FFN** `Op::SwiGLU`
-decode arm writes the pad40 plane too: the two-input producer (`swiglu_f32_quant_pad40`) writes
-`dst = silu(gate) * up` and its pad40 q8_0 plane in one launch and records the plane against `dst`,
-so the following `ffn_down` `MatMul` hits the `MmqCache` instead of launching a standalone
+Since [#1194](https://github.com/yusiwen/minfer/issues/1194) the **unfused feed-forward network
+(FFN)** `Op::SwiGLU` decode arm writes the pad40 plane too: the two-input producer
+(`swiglu_f32_quant_pad40`) writes `dst = silu(gate) * up` and its pad40 q8_0 plane in one launch and
+records the plane against `dst`, so the following `ffn_down` `MatMul` hits the `MmqCache` instead of
+launching a standalone
 quantize. `Op::SwiGLU` is **not** in the preserve set itself: the node's own cache clear runs
-before it executes — the window reset a graph needs before the new producer — and the recorded
+before it executes (the window reset a graph needs before the new producer), and the recorded
 plane then survives across the following `MatMul` (which is in the set). The decode arm is
 `rows == 1 && dim % 32 == 0` and honours `MINFER_NO_DECODE_A_FUSE=1` (falling through to
 `swiglu_f32` with no plane recorded).
@@ -676,7 +678,7 @@ plane then survives across the following `MatMul` (which is in the set). The dec
   persistent f16 weight cache / `MINFER_FUSED_B` dequant-in-GEMM).
 - **Decode / small batch**: per-type **MMVQ** (dp4a over q8_0 activations) for `nt == 1` with
   shape gates, `_multi` variants for `nt 2..8`, and f32-activation kernels otherwise. Q4_1/Q5_1
-  have f32 kernels only; **Q5_0 joins the raw-22B MMVQ family (#1111)** — `nt == 1` at `id >= 256`
+  have f32 kernels only. **Q5_0 joins the raw-22B MMVQ family (#1111)**: `nt == 1` at `id >= 256`
   and `nt 2..8` at `id >= 2048` (`id % 32 == 0`; `MINFER_NO_Q50_MMVQ=1` reverts), reading the raw
   blocks with 2-byte-half loads and no optional plane; F32 weights use
   `f32_f32_matmul_vec`/`_scalar`.
@@ -701,8 +703,8 @@ plane then survives across the following `MatMul` (which is in the set). The dec
   header one `uint4`; the per-pair math and the accumulation/reduction order are the raw v2 / r8
   kernels' verbatim, so the decode output is **bitwise** (no new tolerance class — unlike the q5_K
   v1/v2 pair above). The pure table `q4k_dpl_uses_r8` (`src/cuda/methods/dispatch.rs`) picks the
-  half-warp `q4_k_q8_mmvq_r8_dpl` for `id <= 1024` — including `k` at `od = 1024`, where the raw r8
-  gate is off — and the one-row `q4_k_q8_mmvq_v2_dpl` above. `MINFER_Q4K_DPL=0` drops the plane and
+  half-warp `q4_k_q8_mmvq_r8_dpl` for `id <= 1024` (including `k` at `od = 1024`, where the raw r8
+  gate is off) and the one-row `q4_k_q8_mmvq_v2_dpl` above. `MINFER_Q4K_DPL=0` drops the plane and
   restores the raw path; a map miss (`id % 256 != 0`, budget skip, allocation failure) does the
   same. The plane is MatMul-only (an embedding-only `token_embd.weight` gets none, #1116) and is
   built only on the measured GB10 tier (`device_tier::q4k_dpl_available`: the 32-byte qs load is
@@ -715,11 +717,12 @@ plane then survives across the following `MatMul` (which is in the set). The dec
   is the `MINFER_MMQ=0` fallback for the quantized types, not an f16-weight kernel. The weight bytes
   stay 2 B/element **on the device**: there is no registration-time dequant to f32, so the memory the
   f16 file exists to save is actually saved (a 0.5B f16 GGUF registers 942.4 MiB of device weights;
-  ~1.9 GiB if it were dequantized). The kernel converts in-register with `__half22float2` and FMA's
-  against the f32 activations, so the accumulation is f32 like every other CUDA matmul. Both launchers
-  read their own launch return through the #147 helpers and return non-zero → `Err`, rather than
+  ~1.9 GiB if it were dequantized). The kernel converts in-register with `__half22float2` and uses
+  fused multiply-add (FMA) instructions against the f32 activations, so the accumulation is f32 like
+  every other CUDA matmul. Both launchers read their own launch return through the #147 helpers and
+  return non-zero → `Err`, rather than
   joining the unchecked `<<<>>>` sites of [#162](https://github.com/yusiwen/minfer/issues/162). The
-  f16 **embedding** gather is `embed_rows_f16` (one thread per output element) — without it the
+  f16 **embedding** gather is `embed_rows_f16` (one thread per output element); without it, the
   all-or-nothing `weights_on_cuda` check would drop a converted f16 GGUF to the CPU over its
   `token_embd` alone.
 - **bf16 weights (#208, the CUDA half)**: the exact sibling of the f16 pair — `bf16_f32_matmul_vec`
@@ -732,7 +735,7 @@ plane then survives across the following `MatMul` (which is in the set). The dec
   same two design decisions as f16 apply and for the same reasons: the weights stay 2 B/element on
   the device (the f16 bullet above carries the measured figure — the f16 twin's number — where a
   dequantized copy would be ~1.9 GiB), and a bf16 prefill does **not** enter the int8 MMQ GEMM
-  quantized types only; MMQ streams quantized bytes and bf16 is not a format). bf16 is registered by
+  (quantized types only; MMQ streams quantized bytes and bf16 is not a format). bf16 is registered by
   the shared `models::weight_reg::cuda_weight_reg` rule, so both architectures admit it in one place;
   `cuda::concat_rows` has **no** 2 B/element arm, so the `attn_qkv` / `ffn_gu` concat copies are not
   registered and the bf16 graph runs the unfused matmul chain. The exactness gate is
@@ -743,7 +746,7 @@ plane then survives across the following `MatMul` (which is in the set). The dec
   nodes all on CUDA; device vs CPU max |Δlogit| 7.82e-5 / 4.24e-6 relative, bar 0.01 / 1e-3, greedy
   identical). The Metal twin is [#208](https://github.com/yusiwen/minfer/issues/208)'s other half and
   landed separately (PR [#323](https://github.com/yusiwen/minfer/pull/323)), which widened the Metal
-  registration arm to `matches!(ttype, F32 | F16 | BF16)` — see
+  registration arm to `matches!(ttype, F32 | F16 | BF16)`; see
   `METAL-BACKEND-DESIGN.md` §4.4.
 - **Bias** is applied by `add_bias_f32` after the GEMM; its last argument is the **row count** `nt`
   (the kernel maps one block row per token).
@@ -788,8 +791,8 @@ epilogue also writes the K-quant/legacy **pad40_t** activation plane for the att
 output. `fused_a_pad40` admits an attention producer only when its strict direct/contiguous
 consumer window is entirely CUDA raw-NB Q4_K/Q5_K/Q6_K or legacy MatMuls with
 `in_dim == n_head*hd`; the whole-256 window is the skip-eligible subset
-(`fused_a_pad40_skip`). Mode 2 compiles out the f32 output and records `dead_write`, mode 1
-keeps it; the following `attn_output` MatMul hits the `MmqCache` entry, removing the standalone
+(`fused_a_pad40_skip`). Mode 2 compiles out the f32 output and records `dead_write`; mode 1
+keeps it. The following `attn_output` MatMul hits the `MmqCache` entry, removing the standalone
 `quantize_q8_0_pad40_t` launch on both A2000 and GB10. The eight pad40 instantiations
 (hd 64/128 × f16/q8_0 × mode 1/skip) are prewarmed and hd-128 opt-in'd. Since
 [#1084](./cuda_optimization_steps/199-pad40-attn-output-tail-fusion.md) the epilogue also
@@ -839,10 +842,12 @@ stay whole-256), and the `TAIL8` specialization handles the 8-mod-16 row stride
 of Q4_0/Q5_0 tails without changing full-256 codegen. The Q5_K phase-1 and
 legacy phase-2 staging/decode shapes are recorded in
 [184](./cuda_optimization_steps/184-q5k-raw-decode.md) and
-[185](./cuda_optimization_steps/185-legacy-raw-decode.md). Since #1065 (record
+[185](./cuda_optimization_steps/185-legacy-raw-decode.md).
+
+Since #1065 (record
 [196](./cuda_optimization_steps/196-7b-q40-centering-full-staging.md)) Q4_0/Q5_0
-nibble centering uses an exact SWAR sequence instead of `__vsubss4` (the same
-bytes, preserving #1039's raw==generic bitwise parity, with fewer pre-MMA
+nibble centering uses an exact SIMD Within A Register (SWAR) sequence instead of `__vsubss4` (the
+same bytes, preserving #1039's raw==generic bitwise parity, with fewer pre-MMA
 instructions), and whole-tile Q4_0 shapes use a `FULL` staging specialization
 with no runtime tail branches; Q5_0 keeps the tail-capable staging because
 `FULL` measured slower on 0.6B Q5_0. Q5_1 also keeps the runtime-tail body: #1072's
@@ -866,8 +871,9 @@ attention-output prepass (record [197](./cuda_optimization_steps/197-a2000-06b-q
 - KV regions are created by `ensure_kv` on the layer's assigned backend, so with CUDA assignment the
   per-layer K/V regions live in the CUDA pool and `KvProvider::kv_pair` returns pool ids that
   `execute_node` resolves to device pointers. `init_kv_cache` is bypassed.
-- Cross-backend values go through the allocator's staging path: `copy_to_cpu` (pinned D2H) +
-  `write_host` (pinned H2D) into a buffer allocated with `alloc_fresh` on the consumer's backend.
+- Cross-backend values go through the allocator's staging path: a pinned device-to-host (D2H) copy
+  via `copy_to_cpu`, then a pinned host-to-device copy via `write_host`, into a buffer allocated
+  with `alloc_fresh` on the consumer's backend.
 - The scheduler syncs at split boundaries (`sync_backend` → `CudaState::sync()`), which is also where
   a pending capture window closes. In practice the post-7e③ graph is a **single CUDA split** for
   Qwen2/Qwen3 (embed gather and tail gather are on device), so there are no per-step cross-backend
@@ -911,8 +917,8 @@ CParams.gpu = metal_on || cuda_on
   Metal's concat arm is unchanged. Since #1109 the same node also takes a **mixed-quant** descriptor:
   three separate matmuls into the q|k|v sections of the output buffer, then one
   `attn_norm_rope_store_f32` launch that folds both per-head norms (shared `minfer_rms_norm_*`
-  helpers, so bitwise `rms_norm_f32`), the no-bias rope (`minfer_rope_pair`) and the K/V store —
-  9 launches → 4 per mixed layer for Qwen3-0.6B Q4_K_M (q4_K q/k + q6_K v; 14 of its 28 layers —
+  helpers, so bitwise `rms_norm_f32`), the no-bias rope (`minfer_rope_pair`) and the K/V store. That
+  is 9 launches → 4 per mixed layer for Qwen3-0.6B Q4_K_M (q4_K q/k + q6_K v; 14 of its 28 layers;
   the other 14 are homogeneous q4_K and take the concat class). That mixed arm is CUDA-only,
   f32/f16 KV and hd 128 only; a packed q8_0 cache keeps the unfused chain. The node takes the
   `cells` input, so a CUDA Qwen3 keeps the fused chain under an explicit span exactly as Qwen2
@@ -934,14 +940,14 @@ positions and logits cross PCIe (tiny for decode). Quant-specific registrations 
 for speed: the Q6_K padded repack (224-byte slots), the q8_0 p32 split plane (≈ +94% of that
 tensor's bytes), the q6_K `W_exp` dense plane (~1.52 GB on 7B), the q4_K/q6_K `W_dsc` f32-pair planes
 (~1.46 GB), and the D4-4 q6_K dense split plane. Each has an opt-out gate (§5, env-gate reference in
-`CUDA_OPTIMIZATION.md` Appendix A); the complete class table, sizes and defaults are in
-[MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md), and the current weights+planes totals and
+`CUDA_OPTIMIZATION.md` Appendix A). The complete class table, sizes and defaults are in
+[MEMORY-POLICY-DESIGN.md §1.1](./MEMORY-POLICY-DESIGN.md); the current weights+planes totals and
 prefill/decode table are in README Performance / record 214 (7B Q8_0 totals now record 206).
 
 **KV layout.** The persistent K/V regions keep their f32 IR shape, but the store/attention kernels
 run one of three layouts, tagged by `crate::cuda::KV_LAYOUT_F32/F16/Q8_0` — the same `0/1/2` codes
 `KvFormat` uses, and a host contract the kernels are templated on (`int LAYOUT` in the
-`src/cuda/kernels/*.cu` KV/attention TUs):
+`src/cuda/kernels/*.cu` KV/attention translation units (TUs)):
 
 - `KV_LAYOUT_F32` — one f32 per element;
 - `KV_LAYOUT_F16` — one f16 per element in the first half of the f32-shaped region
@@ -962,20 +968,21 @@ head's base is `hd`-aligned and `hd % 32 == 0` (`ensure_kv`'s packed-width check
 `CudaBackend` holds that `int` in its `kv_layout` field, and `kv_row_bytes(nkt)` derives the stride
 (`nkt*4`, `nkt*2`, or `KvFormat::Q8_0.row_bytes(nkt)`). The packed store is `store_kv_q8_0`, whose
 quantizer is the CPU's scalar/AVX2 step for step (`amax/127`, `id = 1/d`, f16 scale, round-ties-even; #1033), so both backends store
-the same bytes. Before C4 S2b this was a `bool` that mapped anything not exactly `f16` to f32 — which
+the same bytes. Before C4 S2b this was a `bool` that mapped anything not exactly `f16` to f32: it
 would have addressed a packed region as f32 rows, the silent corruption the layout tag exists to make
 impossible.
 
 **Per-engine scope ([#99](https://github.com/yusiwen/minfer/issues/99), completed by
 [#153](https://github.com/yusiwen/minfer/issues/153)).** #99 made the KV *format* per engine for the
 model, the graph builder (`CParams::kv_format`), the allocator and the CPU kernels; #153 finished the
-device half. There is **no** `cuda::KV_LAYOUT` static any more: the engine's resolved `KvFormat` —
-including the GPU auto policy, which `kvformat::resolve` now folds in from the model dims — reaches
+device half. There is **no** `cuda::KV_LAYOUT` static any more. The engine's resolved `KvFormat`
+(including the GPU auto policy, which `kvformat::resolve` now folds in from the model dims) reaches
 `CudaBackend` through `GraphAllocator::set_kv_format` (and `enable_cuda` builds a fresh backend from
 the same stamp), so `CudaBackend::kv_layout` is the only source the dispatch reads. `cuda::layout_of`
-/ `format_of` are the one binding between `KvFormat` and the FFI tag. The launchers already took the
-tag as an argument; what was process-wide was the value. Two engines in one process therefore run
-their own layouts, and the captured-graph key carries the tag (below), so an exec instantiated for
+/ `format_of` are the one binding between `KvFormat` and the foreign function interface (FFI) tag.
+The launchers already took the tag as an argument; what was process-wide was the value. Two engines
+in one process therefore run their own layouts, and the captured-graph key carries the tag (below),
+so an exec instantiated for
 one layout cannot replay for another. `models::load_model_configured` no longer restates anything.
 
 **All three backends keep the format per engine.** Metal joined in [#44](https://github.com/yusiwen/minfer/issues/44)
@@ -1009,10 +1016,10 @@ while the conversion still belongs to the current `(exec_gen, pool_gen)`: one sc
 input, so `positions` and `attn_span` never clobber each other (the `4c52802` bug; the D3-7 memo's
 single shared scratch is why it was removed), and each input converts once per execution window
 instead of once per consumer. Invalidation: `exec_gen` advances and the memo clears in `synchronize()`
-and `retire()` (the same window boundary that clears the MMQ cache), `write_host_window` drops the
-entry of the input it overwrites, a capture window clears the memo so the conversion kernel is
+and `retire()` (the same window boundary that clears the MMQ cache); `write_host_window` drops the
+entry of the input it overwrites; a capture window clears the memo so the conversion kernel is
 always recorded (a memo hit is not captured; replay re-executes the recorded conversion against the
-input's fresh contents), and a `pool_gen` bump — positions-scratch growth, prefill staging-plane
+input's fresh contents); and a `pool_gen` bump — positions-scratch growth, prefill staging-plane
 growth, or a pool allocation — invalidates hits.
 
 ### 4.8 CUDA Graph capture and replay
@@ -1048,8 +1055,8 @@ The state machine:
    session.
 
 Replay correctness rests on stable addresses: pool ids never move memory, `copy_across` rewrites the
-same staging buffers each step, and the positions scratch pointer is embedded in captured execs — so
-growing it bumps `pool_gen` and forces re-capture. The capture window opens with the positions memo
+same staging buffers each step, and the positions scratch pointer is embedded in captured execs.
+Growing it bumps `pool_gen` and forces re-capture. The capture window opens with the positions memo
 cleared, so each input's conversion kernel is recorded in the graph; replay re-executes it against
 the input's fresh contents.
 
@@ -1059,7 +1066,7 @@ Two interactions are part of the contract:
   live viz capture is active, because per-node host readbacks inside a capture window are illegal.
 - **A node error inside the window aborts it** (`abort_capture`): end capture without launching,
   destroy the exec, disable graphs, sync. Later steps run direct-launch with graphs disabled; the
-  aborted step's outputs were never produced and are consumed as-is — there is no poisoned-error
+  aborted step's outputs were never produced and are consumed as-is: there is no poisoned-error
   mechanism, and the code says so explicitly.
 
 ### 4.9 GPU safety (CUDA edition)
@@ -1201,9 +1208,9 @@ Categories and the invariants they pin:
 - **KV cell movement (C3/C7b)** — `cuda_copy_cells_moves_overlapping_rows_in_both_directions`
   (rows `[1, 4)` -> `[0, 3)` and then `[0, 3)` -> `[1, 4)`, i.e. two of three rows are read *and*
   overwritten in each direction; the whole buffer is compared against the bytes a copy through a
-  temporary would produce. The kernel walks the rows in the order the overlap requires — ascending
+  temporary would produce). The kernel walks the rows in the order the overlap requires — ascending
   when the run slides down, descending when it slides up — and `kvcache::order_moves` fixes that
-  order across several runs).
+  order across several runs.
 - **Prefill GEMM / MMQ / FA** — `cuda_prefill_mmq_parity`, `cuda_prefill_f16_gemm_parity`,
   `cuda_q4_0_prefill_q8_0_gemm_parity`, `cuda_fa_prefill_attention_parity` (note: causal,
   single-sequence, `start = 0` — the *windowed* FA mask is covered by
@@ -1259,13 +1266,14 @@ bit-identical prefill/decode logits, and bit-identical per-layer K/V cell payloa
 | 7d | replay bit-parity; re-capture on `pool_gen` change; long-generation parity; graphs-off A/B identical greedy text |
 | 7e+ | per-lever A/B, recorded in `CUDA_OPTIMIZATION.md` and the step docs |
 
-The campaign's verification methodology — the five-gate chain (parity ×3, greedy-32 identity,
-interleaved A/B medians with a +1.5% whole-prefill bar, the device suite, the ncu/nsys/SASS protocol)
-and its transferable lessons — is `docs/cuda_optimization_steps/77-verification-methodology.md`. Read
-it before running any A/B on this engine. Two standing measurement rules: never quote llama-bench
-long-context throughput as an attention target without an ncu byte-count or a llama-cli recall
-cross-check, and an end-to-end max|Δlogits| ≈ 0.38/0.39 is the inherent class of any
-accumulation-order change — argmax + greedy divergence + A/B are the operative gates.
+The campaign's verification methodology and its transferable lessons are in
+`docs/cuda_optimization_steps/77-verification-methodology.md`: the five-gate chain (parity ×3,
+greedy-32 identity, interleaved A/B medians with a +1.5% whole-prefill bar, the device suite, the
+ncu/nsys/SASS protocol). Read it before running any A/B on this engine. Two standing measurement
+rules: never quote llama-bench long-context throughput as an attention target without an ncu
+byte-count or a llama-cli recall cross-check, and an end-to-end max|Δlogits| ≈ 0.38/0.39 is the
+inherent class of any accumulation-order change — argmax + greedy divergence + A/B are the
+operative gates.
 
 Suite baselines in the campaign records: the Phase-7e entries say "144/0 (CUDA parallel + single),
 130/0 plain"; the decode campaign's later rows reach `187/0/3`. The non-CUDA baseline on the current
@@ -1373,14 +1381,14 @@ bar's #123 provenance are in the plan's #189 section.
    every **map-mode** attention launch twice — an implementation mutation, not a test edit.
 
 **Honest scope.** Every number is a local GB10 measurement; CI has no GPU, so its CUDA job only compiles
-the harness. The two-run value arms are the gate's *own* fixtures, not the graph path — the graph-path
+the harness. The two-run value arms are the gate's *own* fixtures, not the graph path; the graph-path
 bitwise coverage stays with `cuda_map_window_matches_the_span_over_the_same_rows` (which sweeps
 f32/f16/q8_0 over one/two/three runs and both batch shapes). The `MINFER_S4_AB_MAP_REPS` seam is wired to
 the two launches this gate drives (`gqa_attn_split`, `gqa_attn_kv_prefill`), not to the batched split
 path. The bar 1.25x is inherited unchanged from #123; this ticket changed the statistic and added the
-value arm, and did not widen it. The measured tables — the idle gate and six parallel runs, with every
-per-round ratio — the mutation output, the suite counts and the superseded `src/device_entry.rs` guard
-note are in the plan's #189 section.
+value arm, and did not widen it. The measured tables (the idle gate and six parallel runs, with every
+per-round ratio), the mutation output, the suite counts and the superseded `src/device_entry.rs`
+guard note are in the plan's #189 section.
 
 
 ## 8. Out of Scope / Future
@@ -1399,7 +1407,7 @@ note are in the plan's #189 section.
 
 ## Running on a real device — stream ownership and launch checks (moved from `AGENTS.md`)
 
-`scripts/cuda_test.sh` (`cargo test --release --features cuda --lib --bins --tests -- --test-threads=1`) is the only way to run the device-gated tests — CI has **no** GPU and its CUDA job only compiles the harness — and because the device state is a process-wide singleton (`CudaState`) it must **run serially** ([#64](https://github.com/yusiwen/minfer/issues/64)); the wrapper selects the test targets only (`--lib --bins --tests`), so the `cuda_graph_diag` example is gated separately by `cargo build --release --features cuda --examples` in `build-linux-cuda` ([#787](https://github.com/yusiwen/minfer/issues/787)); a local run must rebuild the CLI *with* the feature (a plain `cargo test --release` overwrites `target/release/minfer` with a CPU-only build and silently measures the CPU), and `MINFER_DISABLE_CUDA` is presence-checked (`=0` disables CUDA). The per-instance stream, capture-window and scratch design, the #188 probe and its measured table, the launch-return audit (`scripts/check_cuda_launch_returns.py`) and the injection lever (`MINFER_TEST_ISSUE162=1`, which drives every audited launch return through a real failing launch) are §2.4; the retired `src/device_entry.rs` guard is the #240/#241 record in `docs/ARCHITECTURE-EXECUTION-PLAN.md`.
+`scripts/cuda_test.sh` (`cargo test --release --features cuda --lib --bins --tests -- --test-threads=1`) is the only way to run the device-gated tests: CI has **no** GPU and its CUDA job only compiles the harness. Because the device state is a process-wide singleton (`CudaState`), the suite must **run serially** ([#64](https://github.com/yusiwen/minfer/issues/64)). The wrapper selects the test targets only (`--lib --bins --tests`), so the `cuda_graph_diag` example is gated separately by `cargo build --release --features cuda --examples` in `build-linux-cuda` ([#787](https://github.com/yusiwen/minfer/issues/787)). A local run must rebuild the CLI *with* the feature, because a plain `cargo test --release` overwrites `target/release/minfer` with a CPU-only build and silently measures the CPU. `MINFER_DISABLE_CUDA` is presence-checked (`=0` disables CUDA). The per-instance stream, capture-window and scratch design, the #188 probe and its measured table, the launch-return audit (`scripts/check_cuda_launch_returns.py`) and the injection lever (`MINFER_TEST_ISSUE162=1`, which drives every audited launch return through a real failing launch) are §2.4. The retired `src/device_entry.rs` guard is the #240/#241 record in `docs/ARCHITECTURE-EXECUTION-PLAN.md`.
 
 ## Decisions governing this document
 
