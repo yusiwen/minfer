@@ -377,7 +377,7 @@ path, and it is *announced*, not silent. (Until #845 the launcher also returned
 shapes fit the 48 KiB default cap: 18 432 B at hd 64, 34 816 B at hd 128.)
 
 Both head dims take this path, which is what #845 fixed: `fa_prefill_kv` used to
-be gated to hd 128, so Qwen2.5-0.5B (`docs/QWEN2-SUPPORT.md:79`, §4 "Verified
+be gated to hd 128, so Qwen2.5-0.5B (`docs/QWEN2-SUPPORT.md:81`, §4 "Verified
 models") and the other hd-64 classes ran the legacy `gqa_attn_f32_f16kv` kernel
 over the whole prompt. That kernel was 72.7% (f16 KV) / 78.5% (packed q8_0) of
 the hd-64 `pp2048` GPU time, and the packed arm's extra per-element dequant is
@@ -497,7 +497,7 @@ and they compound:
 1. **Launch overhead.** Every kernel launch has a fixed CPU-side cost, and the
    decode step is a chain of hundreds of small kernels (§4 does the arithmetic).
    TECH-PRIMER §6.4 puts decode chains in the "launch-overhead-bound" regime
-   ("2 µs/graph-gap scale", `docs/CUDA-TECH-PRIMER.md:297-299` (§6 "Element-wise and fused epilogue kernels") ). Three launches
+   ("2 µs/graph-gap scale", `docs/CUDA-TECH-PRIMER.md:301-303` (§6 "Element-wise and fused epilogue kernels") ). Three launches
    replaced by one saves two gaps *per layer per token*, plus the L2
    (layer-2 cache on the GPU) round-trips of writing q/k/v out and reading them
    back.
@@ -512,7 +512,7 @@ and they compound:
 The graph-level counterpart of this kernel is `Op::FusedQKV`, AGENTS rule 7:
 "Decode fusions: `Op::FusedQKV` (concat matmul + bias/rope/store)…"
 (`AGENTS.md:129` ("Compute Graph — core rules", rule 7)). The mechanics are in TECH-PRIMER §6.4
-(`docs/CUDA-TECH-PRIMER.md:291-295` (§6 "Element-wise and fused epilogue kernels") ). Section 3.4 shows the Rust arm that
+(`docs/CUDA-TECH-PRIMER.md:295-299` (§6 "Element-wise and fused epilogue kernels") ). Section 3.4 shows the Rust arm that
 launches it.
 
 **Two ways to call the same kernel.** The `q/k/v` parameters are *pointer-form
@@ -616,7 +616,7 @@ attention, next layer) touches pool device memory and crosses no host boundary.
 One structural guard backs that layout: attention requires `hd == hd_kv` and
 `nkt == n_head_kv · hd` (the kernels stride KV rows by `nkt`), and violations
 return `Err`, not a workaround, in `execute_node_inner` (`cuda_backend.rs:1736`).
-The same guard has a GPU_SAFETY audit entry, `docs/GPU_SAFETY.md:105` (§3 "Audit
+The same guard has a GPU_SAFETY audit entry, `docs/GPU_SAFETY.md:106` (§3 "Audit
 findings (2026-08-02) — status", the H1 finding).
 
 ### 3.4 The Rust host side — `cuda_backend.rs` as a `Backend`
@@ -758,14 +758,14 @@ kernels see the data. The rule behind the asymmetry is **never host-copy a
 GPU-pending buffer**, AGENTS rule 5 (`AGENTS.md:127` ("Compute Graph — core rules", rule 5)), written in the blood of Phase 3. In three
 sentences: a per-node host readback inside a split whose command buffer was
 still open read *stale* (not-yet-written) data, which surfaced as an all-zero
-KV region and garbled output (`docs/COMPUTE-GRAPH-DESIGN.md:979-981` (§7 "In-place execution and the aliasing rule") , the §7.3
+KV region and garbled output (`docs/COMPUTE-GRAPH-DESIGN.md:982-984` (§7 "In-place execution and the aliasing rule") , the §7.3
 "In-place execution and the aliasing rule" hard rule). The fix was not "sync
 more" but structural: the in-place aliasing rule plus a single sanctioned copy
 point at split boundaries, so the bug class has nowhere to reappear. The
 GPU_SAFETY audit generalizes the lesson: any change to shared mutable GPU state
 must be validated against a known-good reference, not just an A/B of two paths
 over the same corrupted state
-(`docs/GPU_SAFETY.md:175-180` (§4a "Split-attention and float4 kernel guards", the shared-mutable-state lesson)).
+(`docs/GPU_SAFETY.md:176-181` (§4a "Split-attention and float4 kernel guards", the shared-mutable-state lesson)).
 
 **`synchronize` and the bounded-wait rule.**
 
@@ -790,7 +790,7 @@ window), an open capture window closes here, and the actual wait is
 checked, then `cudaStreamSynchronize`, and its error code checked. That is the
 CUDA expression of the GPU-safety rule "synchronize() is the one choke point:
 stream-ordered work is waited with a bounded loop and the status is checked"
-(TECH-PRIMER §7, `docs/CUDA-TECH-PRIMER.md:314-315` (§7 "Synchronization discipline (GPU Safety, `docs/GP"); the
+(TECH-PRIMER §7, `docs/CUDA-TECH-PRIMER.md:318-319` (§7 "Synchronization discipline (GPU Safety, `docs/GP"); the
 rules themselves are `docs/GPU_SAFETY.md`). At a split boundary the scheduler
 calls `alloc.retire_backend`, whose CUDA arm is the deferred-wait form; §3.5
 picks up.
@@ -800,7 +800,7 @@ picks up.
 **The problem.** A decode step is a few hundred small kernel launches (§4
 counts them), each paying a CPU-side cost. TECH-PRIMER §8's one-liner is
 "per-launch CPU overhead (~2–7 µs) is pure tax"
-(`docs/CUDA-TECH-PRIMER.md:319-320` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). **CUDA Graphs** (record a sequence of
+(`docs/CUDA-TECH-PRIMER.md:323-324` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). **CUDA Graphs** (record a sequence of
 launches once, then submit them all with a single replay call) remove most of
 that tax without changing the kernels. The scheduler asks the CUDA backend,
 before executing a split, whether it wants to replay a capture
@@ -824,7 +824,7 @@ between steps. Two invariants hold it up. First, **positions are data**
 (§3.3): kernel arguments (pointers, dims) are identical every step; only
 buffer *contents* change, and those are rewritten before replay — TECH-PRIMER
 §8's "why replay is safe in minfer's design"
-(`docs/CUDA-TECH-PRIMER.md:335-340` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
+(`docs/CUDA-TECH-PRIMER.md:339-344` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
 buffer (re)allocation bumps `pool_gen`, and a replay whose captured `pool_gen`
 differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:1254`).
 
@@ -835,9 +835,9 @@ the plain per-node launch path. It is also the *recovery* switch: any
 capture/replay failure disables graphs for the rest of the session with a loud
 message saying exactly that (`cuda_backend.rs:1302` and `:1360`, the two "graphs disabled for this session" messages). TECH-PRIMER
 §8 calls it "the A/B control used by every graph-adjacent step doc"
-(`docs/CUDA-TECH-PRIMER.md:333-334` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
+(`docs/CUDA-TECH-PRIMER.md:337-338` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
 capture window may sync. A debug readback corrupts the capture (the 7e②
-"faster but wrong" incident, `docs/GPU_SAFETY.md:230` ("CUDA (Phase 7, aarch64 GB10)", rule 2, the 7e② incident)), which is why
+"faster but wrong" incident, `docs/GPU_SAFETY.md:231` ("CUDA (Phase 7, aarch64 GB10)", rule 2, the 7e② incident)), which is why
 trace/viz capture disables replay in the scheduler (`BackendScheduler::execute` (`src/graph/scheduler.rs:137`)).
 
 **The split/copy story at backend boundaries.** On a mixed graph, or any graph
@@ -893,8 +893,8 @@ AGENTS states the contract once: "kernel-invariant violations return `Err` from
 `execute_node` — never a silent CPU fallback; backend assignment is decided at
 build time" (`AGENTS.md:117` ("GPU Safety", the Err-never-fallback contract));
 TECH-PRIMER §7 repeats it
-(`docs/CUDA-TECH-PRIMER.md:309-311` (§7 "Synchronization discipline (GPU Safety, `docs/GP")); the design record states
-the rule (`docs/COMPUTE-GRAPH-DESIGN.md:1107-1109` (§9.2 "Eligibility") ); the assignment walkthrough gives the
+(`docs/CUDA-TECH-PRIMER.md:313-315` (§7 "Synchronization discipline (GPU Safety, `docs/GP")); the design record states
+the rule (`docs/COMPUTE-GRAPH-DESIGN.md:1110-1112` (§9.2 "Eligibility") ); the assignment walkthrough gives the
 reason — a quiet fallback would mask the bug the guard exists to catch
 (`docs/inference_e2e_walkthrough/06-assign-fusion.md` §2).
 
@@ -903,7 +903,7 @@ reason — a quiet fallback would mask the bug the guard exists to catch
 **Launch overhead, decoded into numbers.** Count the kernels one decode step
 launches, directly off the dispatch table of §3.4, for **Qwen2.5-0.5B** (24
 layers, 14 query heads / 2 KV heads, `hd = 64`, `n_kv_embd = 128`;
-`docs/QWEN2-SUPPORT.md:79` (§4 "Verified models")), with the default decode
+`docs/QWEN2-SUPPORT.md:81` (§4 "Verified models")), with the default decode
 fusions on:
 
 | per layer | launches |
@@ -921,7 +921,7 @@ conversion, final norm, and lm_head ≈ **292 launches per token**. That number
 is counted from the dispatch table, not measured; `nsys stats` (§5) shows the
 real number for your quant and gate combination. Price it: TECH-PRIMER §8's
 measured band for per-launch CPU overhead is ~2–7 µs
-(`docs/CUDA-TECH-PRIMER.md:319-320` (§8 "CUDA Graphs — capture once, replay many (Phase 7")), so the eager path spends roughly
+(`docs/CUDA-TECH-PRIMER.md:323-324` (§8 "CUDA Graphs — capture once, replay many (Phase 7")), so the eager path spends roughly
 **0.6–2.0 ms per token just launching kernels**, before the GPU has done any
 work. A captured step replays all of it with one launch call. The repo has a
 measured anchor for this class of win: the positions-conversion memo (§3.4)
@@ -929,7 +929,7 @@ eliminated re-conversions that cost "240 launches/step … ~0.28 ms of pure
 launch overhead" at a 14B decode (`cuda_backend.rs:`, the positions-memo comment), or about 1.2 µs per
 launch, right in TECH-PRIMER's band. §3.2's fusion is the same arithmetic at
 graph level: the 7-launch QKV tail becomes 1 ("−310 launches/step" across a
-whole model, `docs/CUDA-TECH-PRIMER.md:291-295` (§6 "Element-wise and fused epilogue kernels")  — and the dispatch notes
+whole model, `docs/CUDA-TECH-PRIMER.md:295-299` (§6 "Element-wise and fused epilogue kernels")  — and the dispatch notes
 price even one wasted launch at "~1-2 us/layer" ([record 69](../cuda_optimization_steps/69-d3-4-hybrid-rpw-dispatch.md), the D3-4 dual-dispatch note; the idle launch was removed for the causal f16 decode path by [#1200](../cuda_optimization_steps/237-attn-split-live-sibling.md)).
 
 **f16 KV bytes per token per layer.** With `nkt = n_head_kv · hd`, each region

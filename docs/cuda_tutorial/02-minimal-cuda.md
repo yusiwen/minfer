@@ -332,22 +332,22 @@ Why no *sync* per launch? The graph path launches ~100+ kernels per decode
 step. A `cudaGetLastError()` after each is cheap and does happen, but a
 `cudaStreamSynchronize` after each would serialize the pipeline. So the
 drain happens once per split, and `docs/GPU_SAFETY.md` rule 4
-(`docs/GPU_SAFETY.md:232`, the CUDA section's rule 4) keeps that latch honest: *"A latched error is never blamed on
+(`docs/GPU_SAFETY.md:233`, the CUDA section's rule 4) keeps that latch honest: *"A latched error is never blamed on
 the kernel that just ran."* The first call reports whatever an *earlier* call
 latched, which is not evidence about the kernel, and the error is counted, never dropped.
 
 **The GPU safety contract.** The CUDA section of `docs/GPU_SAFETY.md`
-(`docs/GPU_SAFETY.md:225-242`) translates the project-wide hard rules to the
+(`docs/GPU_SAFETY.md:226-243`) translates the project-wide hard rules to the
 CUDA backend; read the whole doc before touching this code. In four lines:
 kernel-invariant violations **return `Err` from `execute_node`** — never a
-silent CPU fallback — and a guard failure aborts with the node's name (`docs/GPU_SAFETY.md:229`).
+silent CPU fallback — and a guard failure aborts with the node's name (`docs/GPU_SAFETY.md:230`).
 **No sync inside an active capture window**: a stray `cudaStreamSynchronize`
 while CUDA records a graph corrupts the capture (the 7e② "faster but wrong"
-incident; §2.4 builds on this, `docs/GPU_SAFETY.md:230`). **Device memory is not host-readable
+incident; §2.4 builds on this, `docs/GPU_SAFETY.md:231`). **Device memory is not host-readable
 via plain memcpy on GB10**: dereferencing a device pointer from the host
 segfaults, so all D2H traffic goes through `cudaMemcpy`
-(`docs/GPU_SAFETY.md:231`). A latched error is reported, never blamed on the kernel that just ran, and
-same-stream ordering is the correctness contract for async fills (`docs/GPU_SAFETY.md:232`, `:238`). Rule 1's Rust shape is on
+(`docs/GPU_SAFETY.md:232`). A latched error is reported, never blamed on the kernel that just ran, and
+same-stream ordering is the correctness contract for async fills (`docs/GPU_SAFETY.md:233`, `:239`). Rule 1's Rust shape is on
 the elementwise dispatch arm: the backend checks the kernel's preconditions
 *before* launching and returns a formatted `Err` naming the node
 (`src/graph/cuda_backend.rs:1856`, the `Op::Add` arm) — `Op::Add` rejects input-size
@@ -394,7 +394,7 @@ grow-on-demand D2H readback buffer for per-step logits (`PinnedBuf`,
 `src/cuda.rs:600`), and the capture staging pool (`CaptureStaging`,
 `src/cuda.rs:620`). When pinned allocation fails it falls back to a
 stream-ordered pageable `cudaMemcpyAsync` (never the legacy default stream; #1040).
-`docs/GPU_SAFETY.md:238` (CUDA rule 6) states the rule that makes this safe: *same-stream
+`docs/GPU_SAFETY.md:239` (CUDA rule 6) states the rule that makes this safe: *same-stream
 ordering* — the async fill is safe because every consumer kernel is enqueued
 later on the *same* stream.
 
@@ -527,7 +527,7 @@ stream is what makes CUDA asynchronous at all: a launch into a stream returns
 immediately, and the GPU drains the queue at its own pace. The semantics you
 build everything on: **within a stream, total order**. Item N starts only after
 item N-1 finishes. That is the correctness backbone, and minfer's "same-stream
-ordering" rule (`docs/GPU_SAFETY.md:238`, CUDA rule 6) is just this sentence
+ordering" rule (`docs/GPU_SAFETY.md:239`, CUDA rule 6) is just this sentence
 applied: an async H2D fill is safe because the kernel that reads the buffer is
 enqueued *later on the same stream*. **Across streams, no order and potential
 parallelism**: work in stream A and stream B may run concurrently, if resources
