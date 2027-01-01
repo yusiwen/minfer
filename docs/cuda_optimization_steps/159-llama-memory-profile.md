@@ -24,22 +24,22 @@
 
 - **17.2 sectors per request** is the signature of the padded plane's **16-byte `cp.async` copies**: 32 lanes ×
   16 B = 512 B = 16 sectors per instruction. **5.69 sectors per request** is llama's **two `u16` loads per
-  word** (`get_int_b2`) — 32 lanes × 2 B = 64 B, a couple of sectors per instruction. We are *fewer, larger*
-  requests; llama is *more, smaller* ones.
+  word** (`get_int_b2`): 32 lanes × 2 B = 64 B, a couple of sectors per instruction. We issue *fewer, larger*
+  requests; llama issues *more, smaller* ones.
 - **The L2 reads are 2.02× ours**, and that is not the block-size ratio: 48/34 = 1.41× on the weights and
-  40/36 = 1.11× on the activations multiply to ≈1.26×. The extra ≈1.6× is **redundancy** — the same weight or
+  40/36 = 1.11× on the activations multiply to ≈1.26×. The extra ≈1.6× is **redundancy**: the same weight or
   activation sector fetched more than once from L2 because of how our k-tile loop walks the planes:
   - our loop walks the **chunk-major** plane one `KDR=4` k-tile at a time for a 128-row × 128-token block;
   - llama's `K_vram = 256` + **stream-K** (48 persistent blocks) walks its tiles in an order that keeps the
-    working set resident — its L1→L2 pass-through is 51 % against our 68 %.
-- So the question "why did the raw 34-byte arm not reach llama's 4.85 M sectors" now has an answer: it changed
-  the **request shape** (u16 pairs) but kept **our k-tile order and tile loop**, and the L2 redundancy stayed.
+    working set resident; its L1→L2 pass-through is 51 % against our 68 %.
+- So the question "why did the raw 34-byte arm not reach llama's 4.85 M sectors" now has an answer. It changed
+  the **request shape** (u16 pairs) but kept **our k-tile order and tile loop**, so the L2 redundancy stayed.
   Record [157](./157-q80-raw-arm-read.md)'s 7.86 M sectors was that same locality, with smaller requests.
 
 ## 3. What a rewrite would have to change (now with a target)
 
 1. **Request shape**: 34-byte raw blocks, `get_int_b2` pairs — llama's 5.69 sectors/request (we measured that
-   alone is not enough: record 157).
+   this alone is not enough: record 157).
 2. **Locality**: the K loop and the block schedule — llama's `K_vram = 256` tiles and **stream-K** (48
    persistent blocks, one per SM) against our `(nt/128)×(od/128)` grid with `KDR=4` tiles. **This is the piece
    the counters point at**, and it is why `mul_mat_q_stream_k_fixup` exists after every matmul.
@@ -47,7 +47,7 @@
 
 ## 4. Answering the ticket
 
-- The 1.62× was **not** a hidden instruction cost: it is **L2 redundancy** (2.02× the L2 sectors at the same
+- The 1.62× was **not** a hidden instruction cost. It is **L2 redundancy** (2.02× the L2 sectors at the same
   block layout) plus the request-shape difference.
 - The rewrite target is therefore **llama's schedule** (stream-K + `K_vram` tiling), not another layout of the
   weight plane. A 34-byte plane alone is measured useless (157); a schedule change alone has never been tried.

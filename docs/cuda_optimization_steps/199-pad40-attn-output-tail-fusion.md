@@ -38,56 +38,60 @@
 
 [#1081](https://github.com/yusiwen/minfer/issues/1081) (record
 [198](./198-pad40-attn-output-fusion.md)) fused the K-quant/legacy
-attention-output `pad40_t` prepass into the causal FA prefill for attention
-widths that are whole 256-k rows (`(n_head * hd) % 256 == 0`). On the 0.6B cells
-that removed all 56 standalone `quantize_q8_0_pad40_t` launches over two passes
-(A2000 +2.54–2.82 %, GB10 +2.15–4.16 %) and left the 7B cells at parity.
+attention-output `pad40_t` prepass into the causal flash-attention (FA) prefill
+for attention widths that are whole 256-k rows (`(n_head * hd) % 256 == 0`). On
+the 0.6B cells this removed all 56 standalone `quantize_q8_0_pad40_t` launches
+over two passes (A2000 +2.54–2.82 %, GB10 +2.15–4.16 %). The 7B cells stayed at
+parity.
 
-Qwen2.5-0.5B has `n_head = 14`, `n_head_kv = 2`, `hd = 64`, hidden 896, 24 layers.
-The attention output is 896 wide: 28 quantize chunks, padded by the raw-NB
-consumer to `nchunk_pad = 32` (four 8-chunk KDR k-tiles). The fused epilogue was
-head-major: each head wrote its own `[h*CH, (h+1)*CH)` chunks, so chunks
-`[28, 32)` had no owner and were never written, while the standalone prepass
-zero-filled them. The launcher, host wrapper, backend map and consumer predicate
-also all required whole 256 rows. #1084 was the hand-off for that residual, and
-the remaining non-q8_0 attention-output prepass on the 0.5B cells.
+Qwen2.5-0.5B has `n_head = 14`, `n_head_kv = 2`, `hd = 64`, hidden 896, 24
+layers. Its attention output is 896 wide: 28 quantize chunks, padded by the
+raw-NB consumer to `nchunk_pad = 32` (four 8-chunk KDR k-tiles). The fused
+epilogue was head-major: each head wrote its own `[h*CH, (h+1)*CH)` chunks.
+Chunks `[28, 32)` therefore had no owner and were never written, while the
+standalone prepass zero-filled them. The launcher, host wrapper, backend map and
+consumer predicate also all required whole 256 rows. #1084 was the hand-off for
+that residual and for the remaining non-q8_0 attention-output prepass on the 0.5B
+cells.
 
 #1074 (record [195](./195-05b-tail-p3-fusion-staging.md)) had already made the
 RMSNorm/SwiGLU producers write the padded `nchunk_pad` plane for whole-32-block
 tails (mode 1 only; mode 2 stayed whole-256) and added the `TAIL8` staging
 specialization. Its A2000 attribution left the 24-per-pass attention-output
 prepass as the last `pad40_t` producer for the 0.5B cells. The 0.5B model files
-come in two shapes: HF `q4_0` is pure Q4_0 (all 896/4864-wide blocks); HF
-`q4_k_m` and `q5_k_m` carry q5_0/q5_1 on the 896-wide projections but have
-**12 `attn_v` layers in Q8_0**, so those layers keep a mixed q/k/v prepass.
+come in two shapes: Hugging Face (HF) `q4_0` is pure Q4_0 (all 896/4864-wide
+blocks); HF `q4_k_m` and `q5_k_m` carry q5_0/q5_1 on the 896-wide projections,
+but they have **12 `attn_v` layers in Q8_0**, so those layers keep a mixed q/k/v
+prepass.
 
 ## 2. Principle — owning the padded tail without slowing the 256 path
 
 The pad40_t plane is indexed `[ntb][nchunk_pad]` with two per-block regions:
 `MMQ_A_QASZ = 2048 B` of swizzled qs and `MMQ_A_SDASZ = 256 B` of packed
 `d|ssum`. Each 64-token block therefore has `nchunk_pad - nchunk` **contiguous**
-tail chunks at the end of its chunk range. Because every byte in those chunks is
-zero in the standalone plane, and the swizzle is a permutation, zeroing the
-contiguous 2048 B / 256 B regions with `uint4` stores is byte-identical to the
-standalone kernel's per-token swizzled zero stores. No second copy of the
-swizzle formula is needed for the tail.
+tail chunks at the end of its chunk range. In the standalone plane every byte in
+those chunks is zero, and the swizzle is a permutation. Zeroing the contiguous
+2048 B / 256 B regions with `uint4` stores is therefore byte-identical to the
+standalone kernel's per-token swizzled zero stores, so the tail needs no second
+copy of the swizzle formula.
 
 Ownership must be exclusive and clipped. A tile owns `tb = tq0/64` and, if
-present, `tb+1`; tail chunk `j` belongs to head `j % nh`, so 896's four tail
-chunks are spread across heads 0–3 rather than all landing on head 0 (a
-head-0-only zero-fill is correct, but leaves one CTA with 4 extra chunks per
-row). The number of allocated blocks is `ntb = ceil(nt/64)`, so a partial last
+present, `tb+1`. Tail chunk `j` belongs to head `j % nh`, so 896's four tail
+chunks are spread across heads 0–3 instead of all landing on head 0. A
+head-0-only zero-fill is correct, but it leaves one CTA with 4 extra chunks per
+row. The number of allocated blocks is `ntb = ceil(nt/64)`, so a partial last
 tile must clip with `tb < ntb`: `nt = 20` has only `tb = 0`, and `nt = 130` has
-only `tb = 2` in its second tile. Unconditional "both blocks of the tile" writes
-past the allocation.
+only `tb = 2` in its second tile. An unconditional "both blocks of the tile"
+writes past the allocation.
 
 The second principle is **codegen isolation**. `fa_prefill_kv` is register
-sensitive (one block per SM at hd 128; 122–128 registers). Adding a runtime
-tail branch to the shared `PAD40OUT` template changed the whole-256 kernels'
-SASS and cost 0.4–0.7 % on the 0.6B controls. The tail path is therefore a
-separate template instantiation (`PAD40TAIL = true`), selected by the launcher
-only when `(n_head*hd) % 256 != 0`; the eight whole-256 instances keep the
-#1081 epilogue body verbatim and compile to byte-identical SASS.
+sensitive: one block per streaming multiprocessor (SM) at hd 128 with 122–128
+registers. Adding a runtime tail branch to the shared `PAD40OUT` template
+changed the whole-256 kernels' SASS and cost 0.4–0.7 % on the 0.6B controls. The
+tail path is therefore a separate template instantiation (`PAD40TAIL = true`),
+selected by the launcher only when `(n_head*hd) % 256 != 0`. The eight whole-256
+instances keep the #1081 epilogue body verbatim and compile to byte-identical
+SASS.
 
 ## 3. Implementation
 
@@ -96,19 +100,19 @@ only when `(n_head*hd) % 256 != 0`; the eight whole-256 instances keep the
 - **Kernel**: `fa_prefill_kv` gains a trailing `PAD40TAIL = false`. The eight
   whole-256 `PAD40OUT` instances (hd 64/128 × f16/q8_0 × mode 1/skip) emit no
   tail code. Four mode-1 tail instances (hd 64/128 × f16/q8_0) carry the
-  zero-fill and are prewarmed and hd-128 opt-in'd. The mode-1 launcher selects
-  the tail template when `(nh*hd) % 256 != 0`; the skip launcher keeps its
+  zero-fill; they are prewarmed and hd-128 opt-in'd. The mode-1 launcher selects
+  the tail template when `(nh*hd) % 256 != 0`. The skip launcher keeps its
   whole-256 gate.
-- **Host**: `gqa_attn_kv_prefill_pad40` accepts `dim % 32 == 0`, requires
-  `nh > 0`, `nk > 0`, `nh % nk == 0`, and forces `skip_f32 = skip_f32 &&
-  dim % 256 == 0` so a tail width can never request the skip kernel. Both
-  launchers also validate `nh % nk == 0` (the kernel's `hk = h/(nh/nk)` would
-  otherwise read past the KV head range).
-- **Graph**: `fused_a_pad40` is the mode-1 eligible set — the existing
+- **Host**: `gqa_attn_kv_prefill_pad40` accepts `dim % 32 == 0` and requires
+  `nh > 0`, `nk > 0`, `nh % nk == 0`. It forces `skip_f32 = skip_f32 &&
+  dim % 256 == 0`, so a tail width can never request the skip kernel. Both
+  launchers also validate `nh % nk == 0`, because the kernel's `hk = h/(nh/nk)`
+  would otherwise read past the key-value (KV) head range.
+- **Graph**: `fused_a_pad40` is the mode-1 eligible set: the existing
   whole-256 strict direct/contiguous window **union** a legacy-only tail window
   (CUDA, non-transposed Q4_0/Q4_1/Q5_0/Q5_1 MatMuls, `in_dim == n_head*hd`,
-  registered weight, raw-NB gates on, producer not a graph output). A new
-  `fused_a_pad40_skip` holds only the whole-256 strict window, and
+  registered weight, raw-NB gates on, producer not a graph output). The new
+  `fused_a_pad40_skip` holds only the whole-256 strict window.
   `pad40_producer_mode()` mirrors `kquant_producer_mode()`: a global mode-2
   request outside the skip set degrades to mode 1. `kquant_skip_consumer_ready`
   and the weight-registration gates are unchanged.
@@ -116,19 +120,19 @@ only when `(n_head*hd) % 256 != 0`; the eight whole-256 instances keep the
   `matmul_consumers` traversal for RMSNorm/SwiGLU and shares only the
   per-consumer predicate with the new strict `legacy_tail_window_ready`.
 - **Q5_0/Q5_1 models**: official HF Q5_0 is pure Q5_0 (all 896/4864 blocks) and
-  is the Q5_0 acceptance cell; the Q5_1 acceptance cell uses the F6 pure Q5_1
+  is the Q5_0 acceptance cell. The Q5_1 acceptance cell uses the F6 pure Q5_1
   reference (`~/.cache/minfer/f6-src/ref/qwen2.5-0.5b-q5_1.gguf`, tied
-  embedding, no `output.weight`, `general.name = "Hf Src"`). It is structurally
-  different from an official HF Q5_1 release; its throughput is reported as a
-  pure-legacy geometry check, not as an official-model result. The HF
-  `q4_k_m`/`q5_k_m` files are diagnostic cells (their 896-wide weights are
-  q5_0/q5_1 with 12 Q8_0 `attn_v` layers).
+  embedding, no `output.weight`, `general.name = "Hf Src"`). That file is
+  structurally different from an official HF Q5_1 release; its throughput is
+  reported as a pure-legacy geometry check, not as an official-model result. The
+  HF `q4_k_m`/`q5_k_m` files are diagnostic cells: their 896-wide weights are
+  q5_0/q5_1 with 12 Q8_0 `attn_v` layers.
 - **No new env default, quantization format, or weight plane.** The standalone
   prepass still runs for non-eligible windows and for the mixed q/k+v groups.
 
 ### 3.2 Key code
 
-Tail zero-fill, inside the mode-1 tail instantiation
+The tail zero-fill inside the mode-1 tail instantiation
 ([attention_prefill.cu](../../src/cuda/kernels/attention_prefill.cu#L659-L690)):
 
 ```cuda
@@ -158,8 +162,8 @@ if constexpr (PAD40TAIL) {
 ```
 
 Launcher selection ([attention_prefill.cu](../../src/cuda/kernels/attention_prefill.cu#L1163-L1206)):
-`const bool tail = (long long)nh * hd % 256 != 0;` — the tail branch launches
-the four `PAD40TAIL=true` instantiations; the existing whole-256 branch and its
+`const bool tail = (long long)nh * hd % 256 != 0;`. The tail branch launches the
+four `PAD40TAIL=true` instantiations; the existing whole-256 branch and its
 launch-site names are unchanged. The skip launcher still rejects
 `(nh*hd) % 256 != 0`.
 
@@ -185,39 +189,39 @@ fn pad40_producer_mode(&self, node: usize) -> u8 {
 }
 ```
 
-The whole-256 path still maps through `kquant_skip_consumer_ready`; the skip set
+The whole-256 path still maps through `kquant_skip_consumer_ready`. The skip set
 is populated only from that branch, so tail nodes always take mode 1 even when
 `NbBtGuard::mode2()` forces the global policy to 2.
 
 ### 3.3 Pitfalls
 
 - **The first revision regressed whole-256 controls.** A runtime tail branch in
-  the shared `PAD40OUT` epilogue changed the whole-256 codegen; A2000 0.6B Q4_0
-  dropped 0.69 % (pad40-skip FA 62.67 → 71.53 ms over 56 launches, same kernel),
-  A2000 Q5_K_M/Q5_1 0.45–0.55 %, GB10 Q5_1 0.52 %. Moving the tail code into
-  `PAD40TAIL=true` restored all eight whole-256 functions to identical register
-  counts and byte-identical SASS (see §4); the final run has all controls at
-  0.998–1.008×.
+  the shared `PAD40OUT` epilogue changed the whole-256 codegen. A2000 0.6B Q4_0
+  dropped 0.69 % (pad40-skip FA 62.67 → 71.53 ms over 56 launches, same kernel);
+  A2000 Q5_K_M/Q5_1 dropped 0.45–0.55 %, and GB10 Q5_1 0.52 %. Moving the tail
+  code into `PAD40TAIL=true` restored all eight whole-256 functions to identical
+  register counts and byte-identical SASS (see §4). The final run has all
+  controls at 0.998–1.008×.
 - **`t_limit`, not `nt`, clips the block loop.** For `nt = 20`, `tb = 1` is not
-  allocated; for `nt = 130`, the second tile only owns `tb = 2`. The kernel
+  allocated. For `nt = 130`, the second tile only owns `tb = 2`. The kernel
   test fills a one-block guard after the plane and rejects writes past `ntb`.
 - **`(nh*hd) % 32 == 0` is effectively always true for hd 64/128.** The real
-  relaxation is admitting non-256 widths; the `hd ∈ {64,128}` check and the
-  new `nh % nk == 0` check stay at the launcher.
+  relaxation is admitting non-256 widths. The `hd ∈ {64,128}` check and the new
+  `nh % nk == 0` check stay at the launcher.
 - **Mixed HF Q4_K_M/Q5_K_M cannot reach zero.** Their 12 mixed `attn_v` layers
   keep a q/k prepass per pass; the expected count is 72 → 24, not 48 → 0. The
-  issue text's "56 → 0" was the 0.6B (28-layer) count; the 0.5B baseline census
+  issue text's "56 → 0" was the 0.6B (28-layer) count. The 0.5B baseline census
   is 48 for pure legacy and 72 for the mixed files.
-- **Model provenance matters for Q5_1.** The F6 reference is pure Q5_1 but tied
-  and not an official HF release; the 0.5B Q5_0 cell uses the official file
-  (`sha256 925946ab…`). The HF Q4_K_M/Q5_K_M 896-wide projections were verified
-  with a direct GGUF tensor-type parse (q5_0/q5_1 plus q8_0 `attn_v`).
+- **Model provenance matters for Q5_1.** The F6 reference is pure Q5_1, but it
+  is tied and not an official HF release. The 0.5B Q5_0 cell uses the official
+  file (`sha256 925946ab…`). The HF Q4_K_M/Q5_K_M 896-wide projections were
+  verified with a direct GGUF tensor-type parse (q5_0/q5_1 plus q8_0 `attn_v`).
 - **`nsys` warmup count.** The nsys fixtures set
-  `MINFER_BENCH_WARMUP_MS=0` so each profile is exactly one warmup + one measured
-  pass; `q8_pad40` is a custom family because the built-in
+  `MINFER_BENCH_WARMUP_MS=0`, so each profile is exactly one warmup plus one
+  measured pass. `q8_pad40` is a custom family because the built-in
   `quantize_q8_0_pad40` regex does not match the `_t` kernel.
 - **Launch-site fixture.** The four tail instantiation sites are driven by the
-  #162 gate; the fixture grows 176 → 180 rows. Whole-256 site names are
+  #162 gate, and the fixture grows 176 → 180 rows. Whole-256 site names are
   unchanged.
 
 ## 4. Verification
@@ -227,8 +231,9 @@ is populated only from that branch, so tail nodes always take mode 1 even when
   896 hd-64 geometry (nh 14, nk 2), an hd-128 896 tail (nh 7, nk 1), T=2/4/6
   tails (including T > nh), whole-256/512 controls, 0x5A-filled planes plus a
   full padded-block guard, and byte equality of the whole plane against
-  `quantize_q8_0_pad40_t`; f32 output equals ordinary FA; the skip launcher
-  returns −1 for every tail width, and the invalid GQA `nh=7,nk=2` is refused.
+  `quantize_q8_0_pad40_t`. The f32 output equals ordinary FA. The skip launcher
+  returns −1 for every tail width, and the invalid grouped-query attention (GQA)
+  `nh=7,nk=2` is refused.
 - **Graph/cache** — six `pad40_attn` tests pass: the tail map matrix (Q4_0/
   Q4_1/Q5_0/Q5_1 true; Q4_K/Q5_K/Q6_K/Q8_0, mixed, CPU, interleaved,
   producer-output, `in_dim=512` mismatch, transposed-B, unregistered and
@@ -239,10 +244,10 @@ is populated only from that branch, so tail nodes always take mode 1 even when
   packed-q8_0-skip tests. `kquant_skip` (6), `attention` (7) and `skip_f32` (4)
   tests also pass, proving the legacy predicate refactor kept RMSNorm/SwiGLU
   behavior.
-- **SASS/codegen** — ptxas on sm_86 and sm_121: all 29 existing FA kernels keep
-  their instruction streams; the eight whole-256 `PAD40OUT` functions have the
-  exact #1081 register counts and byte-identical SASS. The four new tail
-  instances have zero spills (sm_86: F16 hd64 96 regs, F16 hd128 122, Q8_0
+- **SASS/codegen** — ptxas on sm_86 and sm_121 shows all 29 existing FA kernels
+  keep their instruction streams, and the eight whole-256 `PAD40OUT` functions
+  have the exact #1081 register counts and byte-identical SASS. The four new
+  tail instances have zero spills (sm_86: F16 hd64 96 regs, F16 hd128 122, Q8_0
   hd64 76, Q8_0 hd128 122; sm_121: 80/122/79/123).
 - **Mutation evidence** — four mutations, each run against the new gates on
   GB10:
@@ -258,12 +263,12 @@ is populated only from that branch, so tail nodes always take mode 1 even when
      at `0.5b-896-hd64: fused qs guard (nt 20): first unexpected byte at 57344:
      0x00 (expected 0x5a)` — the extra block writes into the guard.
 - **Suites** — GB10 full CUDA suite: engine lib **695 passed / 0 failed /
-  22 ignored**, all targets **909 passed / 0 failed / 63 ignored**; A2000 full
+  22 ignored**, all targets **909 passed / 0 failed / 63 ignored**. A2000 full
   CUDA suite (run with `CUDA_VISIBLE_DEVICES=$A2000_UUID`; the host also has a
   2080 Ti): engine lib **697 passed / 0 failed / 23 ignored**, all targets
-  **911 passed / 0 failed / 64 ignored**; `cuda_prefill_mmq_parity` green.
-  The A2000 baseline before this change was 694/0/23 lib and 908/0/64 all
-  targets, so the +3 tests are the three #1084 tests.
+  **911 passed / 0 failed / 64 ignored**; `cuda_prefill_mmq_parity` green. The
+  A2000 baseline before this change was 694/0/23 lib and 908/0/64 all targets,
+  so the +3 tests are the three #1084 tests.
 - **Greedy identity** — 155-token prompt, 20 greedy tokens, seed 42, arms
   baseline/candidate/mode1/unfused: Q4_0 `c2d974c5…`; Q5_0, f6 Q5_1, Q4_K_M,
   Q5_K_M all `581f1aff…` on both boxes (identical across all four arms).
@@ -307,7 +312,7 @@ is populated only from that branch, so tail nodes always take mode 1 even when
 | 7B Q4_0 control | 1,447.91 | 1,448.04 | 1.0001× | +0.01 % | 0.8814× | ≥0.995 pass |
 
 `bar_misses = 0`; `identity_failures = 0`; `nsys_expected_failures = 0`.
-llama build `ca3d5a3e1` seen; the 0.5B cells remain below llama (0.93–0.95×,
+llama build `ca3d5a3e1` seen. The 0.5B cells remain below llama (0.93–0.95×,
 the accepted #1074 residual), but all improve over baseline.
 
 ### 5.3 `nsys` census (two passes = 1 warmup + 1 measured)
@@ -348,15 +353,15 @@ Total launches drop by exactly 48 per box for the pure-legacy cells
 ## 6. Lessons
 
 1. **A runtime tail branch in a register-sensitive kernel is a whole-256
-   feature.** Isolate tail geometry in a template parameter and prove codegen
+   feature.** Isolate tail geometry in a template parameter, and prove codegen
    equality with ptxas/SASS before accepting controls.
 2. **The standalone prepass is the specification for the plane.** Its all-zero
    tail chunks are contiguous per 64-token block, so zero-fill needs no second
-   swizzle copy; guard bytes after the plane catch both missing fill and
+   swizzle copy. Guard bytes after the plane catch both missing fill and
    `ntb`-clipping bugs.
 3. **Global mode 2 is a request, not a per-node permission.** Pair the mode-1
    map with an explicit whole-256-only skip set and force `skip_f32=false` in
-   the host wrapper and skip launcher; tests should force mode 2 to prove tail
+   the host wrapper and skip launcher. Tests should force mode 2 to prove tail
    degradation rather than relying on `nb_bt_only` being clear.
 4. **Fix acceptance counts from the model's layer count, not the previous
    model's.** 0.6B's 56 is 28 layers × 2 passes; 0.5B's pure-legacy baseline is

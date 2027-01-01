@@ -43,19 +43,19 @@ Both records are explicit that their lever is `hd == 64`-gated, and neither meas
 other column.
 
 That other column has been quoted for two months from measurement trees that no longer
-exist. Decode: **1.01x**, 136.66 vs 136.73 tok/s on Qwen3-0.6B Q8_0 ([record
-108](./108-c4-dp4a-packed-q8-kv-cuda.md), 2026-09-27). Prefill: **1.04x** from the [#144](https://github.com/yusiwen/minfer/issues/144)
-round ([record 107](./107-c4-packed-q8-kv-cuda.md)). Four levers have landed since — the
-dp4a K dot, #186's wide arm, E1's epilogue rewrite, E2's cell packing — and none of them was
+exist. Decode was **1.01x**, 136.66 vs 136.73 tok/s on Qwen3-0.6B Q8_0 ([record
+108](./108-c4-dp4a-packed-q8-kv-cuda.md), 2026-09-27). Prefill was **1.04x** from the [#144](https://github.com/yusiwen/minfer/issues/144)
+round ([record 107](./107-c4-packed-q8-kv-cuda.md)). Four levers have landed since: the
+dp4a K dot, #186's wide arm, E1's epilogue rewrite, E2's cell packing. None of them was
 measured here.
 
 [#848](https://github.com/yusiwen/minfer/issues/848) filed the reason the pair cannot simply be reprinted: the two arms do not run the
 same body. `attn_split_h4w_body` takes `const __half*` and "is not converted, so it is not
 offered for a packed cell" (`src/cuda/kernels/attention_decode.cu`, the
-`launch_gqa_attn_split_q8_0` comment), so at hd 128 the f16 arm runs a 4-warp hybrid over
-more rows per warp while the packed arm is stuck on the 32-split one-warp body. A ratio
+`launch_gqa_attn_split_q8_0` comment). At hd 128 the f16 arm therefore runs a 4-warp hybrid
+over more rows per warp, while the packed arm is stuck on the 32-split one-warp body. A ratio
 between two bodies is a fact about the shipping code — which is what a reader of the book
-actually runs — but it is not a statement about how close the *implementations* are, and the
+actually runs — but it is not a statement about how close the *implementations* are. The
 ticket is right that reprinting it as "current" hides which of the two it is.
 
 [#842](https://github.com/yusiwen/minfer/issues/842) is the book's carrier: Chapter 10 · Lesson 5 quotes the packed Q8_0 residual, and its
@@ -91,9 +91,9 @@ what is left over is smaller than the cross-arm noise in the trace.
 
 **The prefill geometry.** The FA prefill template takes a layout parameter — `fa_prefill_kv`
 exists as `<(bool)1, (bool)0, (int)1>` (f16) and `<(bool)1, (bool)0, (int)2>` (packed) —
-because a packed cell cannot be read as `__half` tiles; its blocks are staged (dequantized)
+because a packed cell cannot be read as `__half` tiles. Its blocks are staged (dequantized)
 into f16 tiles first. The gate is `nt >= 2 && hd == 128 && layout != f32`, so at hd 128 the
-**packed arm does take the FA prefill**, at the price of that staging; at hd 64 neither arm
+**packed arm does take the FA prefill**, at the price of that staging. At hd 64 neither arm
 does, and the packed prefill falls back to the per-element-dequantizing body — which is
 [#845](https://github.com/yusiwen/minfer/issues/845) and is why the hd-64 prefill penalty (1.245x) is three times the hd-128 one (1.080x).
 The two prefill penalties have nothing in common except the format.
@@ -226,10 +226,10 @@ Both arms take the FA prefill here — the packed one through the `<(int)2>` lay
 instantiation, which stages each packed block into f16 tiles before the tensor-core tile
 maths. 91 launches per 2 048-token prompt × 206.22 µs = 18.8 ms, against the 18.6 ms the
 `pp2048` figures differ by (232.8 vs 251.4 ms). This is a **different defect** from [#845](https://github.com/yusiwen/minfer/issues/845)'s
-(at hd 64 there is no FA prefill at all), it had no ticket before this measurement, and it
+(at hd 64 there is no FA prefill at all). It had no ticket before this measurement, and it
 is filed as [#858](https://github.com/yusiwen/minfer/issues/858) with the three shapes the
-evidence favours — stage once per layer, dequantize inside the tile maths, or write the 8%
-down as the price of 1.88x fewer bytes.
+evidence favours (stage once per layer, dequantize inside the tile maths, or write the 8%
+down as the price of 1.88x fewer bytes).
 
 ## 6. Lessons
 

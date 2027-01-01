@@ -74,22 +74,22 @@
 
 Per-device build target: both GPUs are covered by the same CUDA 12.8 build (`minfer` targets
 `sm_70,72,75,80,86,87,89,90,100,120` + PTX `compute_120`; `llama-bench` targets `sm_75` + `sm_86`).
-Driver/CUDA/toolkit are identical on both nuc11 devices; memory totals above are `cudaMemGetInfo`
+Driver/CUDA/toolkit are identical on both nuc11 devices. Memory totals above are `cudaMemGetInfo`
 totals.
 
 **llama-bench alignment.** spark's `build/bin/llama-bench` (mtime 2026-08-29) embeds build commit
-`ca3d5a3e1`; its source checkout later moved to `184f65360`. nuc11 was built from
+`ca3d5a3e1`, although its source checkout later moved to `184f65360`. nuc11 was built from
 `ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc` with the spark CMake options
 (`Release`, `GGML_CUDA=ON`, `GGML_CUDA_FA=ON`, `GGML_CUDA_GRAPHS=ON`,
 `GGML_CUDA_COMPRESSION_MODE=size`, `GGML_NATIVE=ON`, `GGML_OPENMP=ON`, `BUILD_SHARED_LIBS=ON`,
 GCC 13.3.0). The #1032 audit corrected the earlier campaign records' measured-reference citations
-to this build commit; `184f65360` remains only the later source-checkout HEAD, not the measured
+to this build commit. `184f65360` remains only the later source-checkout HEAD, not the measured
 binary. Unavoidable differences: CUDA 13.0 vs 12.8; target `sm_121a` vs `sm_75+sm_86`;
 `GGML_CUDA_NCCL=ON` vs `OFF` (no libnccl on nuc11, not installed); driver 580.196.07 vs
 595.112.07; GB10 aarch64 vs x86_64. Benchmark flags were identical on both engines:
 `llama-bench -p N -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`; `minfer bench -p N -n 8 -r 3
 --n-ctx 4096 -o json`. The 134-token identity prompt is a newly constructed deterministic prompt
-(sha256 `fea438e6…`; full text in §8): the original spark prompt text was not recoverable; the
+(sha256 `fea438e6…`; full text in §8). The original spark prompt text was not recoverable, so the
 A2000/2080 Ti identity checks compare current/baseline/controls on this same prompt.
 
 ## 2. #1010 — RTX A2000 (`sm_86`, non-GB10 sm_80+ row)
@@ -133,7 +133,7 @@ written, `0` = producers off):
 
 So on A2000 the pure #1002 producer effect is smaller than on GB10 (+2.03 % vs +5.75 %), the #1005
 attention-output fusion is nearly flat (+0.87 %), and #1006 carries most of the remaining gain
-(+3.46 %). These are recorded performance misses (no gate/default change in this issue); the
+(+3.46 %). These are recorded performance misses (no gate/default change in this issue). The
 launch-count proof still holds.
 
 ### 2.3 `nsys` launch census (A2000, two prefill passes, 0.6B Q8_0 pp2048)
@@ -148,7 +148,7 @@ Profiles are `bench -p 2048 -n 0 -r 1` (one warm-up + one measured pass), `nsys 
 | current default (`A_FUSE=2`) | **0** | **110 `rms_norm_quant_swz_nw`** | **54 `swiglu_quant_swz_nw`** | **56 Q8OUT** | 1 300 |
 
 The expected sm_80+ outcome holds: the standalone prepass disappears (220 → 0; #1002 alone takes
-it 220 → 56, #1005 takes the last 56 → 0) and the prepass work moves into the `_nw` producers; the
+it 220 → 56, #1005 takes the last 56 → 0) and the prepass work moves into the `_nw` producers. The
 A2000 panel path is `mmq_raw_wide_nt_kernel<(int)4,(bool)1>` (386 launches in the default profile).
 
 ### 2.4 Memory-constrained row: 7B and plane admission
@@ -165,14 +165,14 @@ in `GraphAllocator::memory_budget` (#1038). Observed (default configuration, n_c
 
 The allocator counts already-resident weights (raw + optional planes) against three quarters of the
 *remaining* free memory after persistent KV, so a physically fitting 7B load is refused. Optional
-planes are admitted by a registration-time free-memory race; `MINFER_MMQ_Q4K_DSC=0` etc. lowered
+planes are admitted by a registration-time free-memory race. `MINFER_MMQ_Q4K_DSC=0` etc. lowered
 Q4_K_M `weights` to 4 664 MiB but still failed by 8 MiB (4 664 + 134 pooled + 37 activation vs
 4 827 budget); `MINFER_GPU_LAYERS=24` alone failed (5 878 vs 4 019). The only A2000 default/fallback
 cell that ran was **Q4_K_M pp512 with planes disabled and `MINFER_GPU_LAYERS=24`**: **130.07 tok/s**
 vs llama **1 543.27 tok/s = 0.0843×** (one round; 24 GPU + 4 CPU layers). Its long-prompt output is
 corrupt (#1040); full 28-layer GPU fallback (`planes off`, f16 KV, n_ctx 512) and full CPU are
-coherent on a 155-token prompt. 0.6B Q8_0 plane accounting: allocator 1 903 MiB vs 604 MiB raw in the
-Qwen3 test, with the pad48 panel kernel taken; no plane-skip warning was logged.
+coherent on a 155-token prompt. For 0.6B Q8_0 plane accounting, the allocator reads 1 903 MiB vs
+604 MiB raw in the Qwen3 test, with the pad48 panel kernel taken; no plane-skip warning was logged.
 
 ### 2.5 Identity and suite (A2000)
 
@@ -188,7 +188,7 @@ Qwen3 test, with the pad48 panel kernel taken; no plane-skip warning was logged.
 ### 3.1 Qwen3-0.6B Q8_0 cells and decode
 
 5 strict alternating rounds (controls 2 rounds); 64 KB shared-memory opt-in refused the large f16
-GEMM prewarm tiles and the hd-128 FA prefill; the fallback is the generic f16 GEMM path.
+GEMM prewarm tiles and the hd-128 FA prefill. The fallback is the generic f16 GEMM path.
 
 | cell | llama rounds | llama med | minfer rounds | minfer med | ratio |
 |---|---|---:|---|---:|---:|
@@ -202,7 +202,7 @@ Controls: `default` vs `pre-#1005 73947b8` read **648.38 vs 649.03** (2 rounds),
 earlier 3-round cell also had `A_FUSE=0` 649.75 / `A_FUSE=1` 649.72 vs default 649.70 (within noise).
 No fusion path exists on this tier; `A_FUSE` is a no-op. The huge prefill gap is the expected
 mechanism (no MMQ / panel; f16 fallback with 64 KB SMEM), but its size (0.0295× at pp2048, worsening
-with N) is the §9.1 decision input; no gate change was made here.
+with N) is the §9.1 decision input. No gate change was made here.
 
 ### 3.2 `nsys` census (2080 Ti, 2 passes, 0.6B cells)
 
@@ -213,16 +213,16 @@ with N) is the §9.1 decision input; no gate change was made here.
 | Q4_0 default | 2 072 | 0 | 0 | 0 | `gemm_f16_nt_kernel_t<128,32,false>` 386; `dequant_q4_0_f16` 386; `dequant_q6_k_f16` 54; `gqa_attn_f32_f16kv` 56; `rms_norm_f32` 222; `swiglu_f32` 56 |
 
 Pre-#1005 and current are identical (2 072 launches, same top kernels). The expected pre-sm_80
-outcome holds: no q8_0 panel, no fused producer, no FA prefill; decode uses 2 `q8_0_p32_q8_mmvq`
+outcome holds: no q8_0 panel, no fused producer, no FA prefill. Decode uses 2 `q8_0_p32_q8_mmvq`
 launches, so the p32 optional plane is registered/used on this card even though the panel is off.
 
 ### 3.3 7B and #1022 fallback on 2080 Ti
 
 Default 7B cells all fail the same budget check (#1038): Q4_K_M `weights 16 996 MiB` / budget
 3 075 MiB; Q5_K_M 17 110 / 3 074; Q4_0 17 243 / 3 134. The high counts include optional planes and
-the f16 fallback's `w16_cache`; Q8_0 default did not finish loading (22.0/22.0 GiB VRAM after
-~69 s, killed). With both planes and `w16_cache` disabled (`MINFER_NO_W16CACHE=1`), 7B fallback runs
-(pp512; llama against each):
+the f16 fallback's `w16_cache`. Q8_0 default did not finish loading (22.0/22.0 GiB VRAM after
+~69 s, killed). With both planes and `w16_cache` disabled (`MINFER_NO_W16CACHE=1`), the 7B fallback
+runs (pp512; llama against each):
 
 | model (fallback) | llama rounds | llama med | minfer rounds | minfer med | ratio |
 |---|---|---:|---|---:|---:|
@@ -245,14 +245,14 @@ The 7B fallback outputs are coherent on simple prompts and match the `MINFER_MMQ
 | Q5_1 (2 rounds) | 19,734.1, 19,728.1 / 650.7, 650.8 | 19,731.1 | 650.7 | 0.0330× |
 
 All five #1022 0.6B models produce greedy output identical to `MINFER_MMQ=0` (no raw-NB path is
-selected); the fallback is uniform ~650 tok/s, dominated by the f16 prefill. No parity claim is
+selected). The fallback is uniform ~650 tok/s, dominated by the f16 prefill. No parity claim is
 made on this row.
 
 ### 3.4 Identity and suite (2080 Ti)
 
 - `cuda_prefill_mmq_parity`: **passed**.
 - 134-token / 40-greedy identity: current, pre-#1005 `73947b8`, `A_FUSE=0`, `A_FUSE=1` all match
-  (sha256 `2cf741976b875d80d54c8bf9382bf59aced3378fdc4e9f5e5b91800af2d63b05`); the device's own
+  (sha256 `2cf741976b875d80d54c8bf9382bf59aced3378fdc4e9f5e5b91800af2d63b05`). The device's own
   fallback output differs from the A2000 output, as expected for a different compute path, and is
   only compared within the 2080 Ti.
 - Full CUDA suite: engine lib **671 passed / 13 failed / 23 ignored**; all targets **885 passed /
@@ -278,7 +278,7 @@ in #1031; this row is measurement only.
 plane is now MatMul-only and MMQ-device-gated (7B Q5_K_M plane 1,452.94 → 1,323.00 MiB). Re-run
 on A2000 with the current tree: 0.6B pp2048 default 11,473.3 vs opt-in 11,660.5 tok/s
 (0.9582× / 0.9739× llama, +1.63 % over default); 7B pp512 default 1,285.5 (0.8453×) vs opt-in
-1,275.4 (0.8387×) — the opt-in 7B load skips `q5k_dsc` and then `q6k_*` planes against the
+1,275.4 (0.8387×). The opt-in 7B load skips `q5k_dsc` and then `q6k_*` planes against the
 3,431 MiB cap, raising peak VRAM 9,663 → 10,201 MiB. See record 184 §5.
 
 ### 4.2 Legacy cells (0.6B and 0.5B f16-KV, pp2048, 5 rounds)
@@ -299,7 +299,7 @@ reads raw-vs-llama **1.1676× / 1.1158×** for Q4_0/Q5_0 (record 191 §3.5). The
 the known non-256 tail limitation (record 185: 0.524× / 0.340× on GB10; post-#1039 Q4_0 refresh
 0.5231×); A2000 reads 0.4701× / 0.3022×. **Update #1068 (record
 [194](./194-05b-tail-raw-nb.md))**: with the legacy raw-NB / Q8_0 panel tail, A2000 0.5B now reads
-0.8792× / 0.8753× / 0.9269× (Q4_0/Q4_K_M/Q5_K_M), still below the 0.95 bar (#1074); the rows above
+0.8792× / 0.8753× / 0.9269× (Q4_0/Q4_K_M/Q5_K_M), still below the 0.95 bar (#1074). The rows above
 stay the pre-#1068 measurement.
 
 ### 4.3 `nsys` census (A2000, 0.6B Q5_K_M and Q4_0, 2 passes)
@@ -311,7 +311,7 @@ stay the pre-#1068 measurement.
 | Q4_0 default | 56 `quantize_q8_0_pad40_t` | 386 `mmq_raw_nb_bt_kernel<8,0,0,1>` | 110 `rms_norm_quant_nw_f32_t` + 54 `swiglu_quant_nw_f32_t` | 56 | 1 356 |
 
 The raw-NB kernels are active on A2000 (`<8,0,1,0>` Q5_K, `<8,0,0,1>` Q4_0); the DSC toggle switches
-`<8,0,1,0>` → `<8,1,1,0>` with identical launch counts; the q8_0 prepass has no `_swz` kernel in
+`<8,0,1,0>` → `<8,1,1,0>` with identical launch counts. The q8_0 prepass has no `_swz` kernel in
 these non-raw cells. Q4_0 mode-2 producer skip is visible as `_nw` producers.
 
 ### 4.4 Greedy identity and the Q4_0 divergence (A2000, 20 greedy tokens, 134-token prompt)
@@ -322,8 +322,8 @@ these non-raw cells. Q4_0 mode-2 producer skip is visible as `_nw` producers.
 - **Q4_0 0.6B: default != `MINFER_MMQ_LEGACY_NB=0`**; default == `A_FUSE=0` == `A_FUSE=1`;
   `LEGACY_NB=0` == `RAW_NB=0` == `MMQ=0` (isolation table in #1039). The first 20 tokens differ
   after a shared prefix. 0.5B Q4_0 f16-KV repeats the divergence; 0.5B Q5_K_M matches.
-- 2080 Ti fallback: all five 0.6B models match `MINFER_MMQ=0` (no raw-NB path); 7B fallback matches
-  generic on simple prompts (20-greedy identity for Q4_K_M/Q8_0); 7B partial offload long-prompt
+- 2080 Ti fallback: all five 0.6B models match `MINFER_MMQ=0` (no raw-NB path). 7B fallback matches
+  generic on simple prompts (20-greedy identity for Q4_K_M/Q8_0). 7B partial offload long-prompt
   degeneration is tracked in #1040.
 
 ## 5. Correctness, suite counts and blockers
@@ -349,14 +349,14 @@ the first full run.
 | #1040 | Qwen2.5-7B partial offload corrupts a 155-token prompt on A2000 (24/27 layers; 93-token prompt coherent; threshold not bisected); full GPU/CPU coherent | **fixed** — threshold is the 2 MiB H2D fill; record [188](188-stream-ordered-h2d-fill.md) |
 
 Consequences for #1010 acceptance:
-- pre-sm_80 row: **no** q8_0 panel/fusion/FA path was used (nsys), tier is Turing; the fallback
-  performance is measured. Correctness suite has 13 failures, 8 of them test-gating and 5 generic
-  blockers; the pre-sm_80 correctness claim is therefore **not clean**.
-- sm_80+ row: A2000 launch census shows the expected prepass removal (220 → 0; `_nw` producers);
-  bit-identity of the full suite is **blocked** by #1033/#1034/#1035/#1036, so "bit-identical
+- pre-sm_80 row: **no** q8_0 panel/fusion/FA path was used (nsys), and the tier is Turing. The
+  fallback performance is measured. The correctness suite has 13 failures, 8 of them test-gating
+  and 5 generic blockers, so the pre-sm_80 correctness claim is **not clean**.
+- sm_80+ row: A2000 launch census shows the expected prepass removal (220 → 0; `_nw` producers).
+  Bit-identity of the full suite is **blocked** by #1033/#1034/#1035/#1036, so "bit-identical
   correctness" cannot be claimed as green.
-- low-memory row: 0.6B runs; default 7B is blocked by #1038; the one fallback run measures;
-  partial-offload long-prompt correctness is blocked by #1040. Optional-plane admission was
+- low-memory row: 0.6B runs; default 7B is blocked by #1038; the one fallback run measures.
+  Partial-offload long-prompt correctness is blocked by #1040. Optional-plane admission was
   observed to differ by card (A2000 vs 2080 Ti `weights` for the same 7B model), a direct finding
   for #1038.
 - #1002 control: present and same-session on A2000; result +2.03 % isolated #1002 / +6.48 % combined.
@@ -369,8 +369,8 @@ Consequences for #1010 acceptance:
   are active. No tier/provenance change is proposed.
 - **2080 Ti**: tier `Turing` (`mmq=false`) is confirmed; the §9.1 field measurements are filled
   (prefill 0.0295–0.0947×, tg128 0.4304×; full suite not clean, so "everything passes" is false).
-  The large prefill gap is the decision input for the §9.1 remedy (Turing MMA vs cuBLAS fallback);
-  this record does **not** change `mmq_available` or promote provenance while correctness blockers
+  The large prefill gap is the decision input for the §9.1 remedy (Turing MMA vs cuBLAS fallback).
+  This record does **not** change `mmq_available` or promote provenance while correctness blockers
   are open. See `docs/DEVICE-ADAPTATION-PLAN.md` §9.1.
 - **#1022**: A2000 raw-NB defaults are measured only; they do not change defaults or #1031. Q4_0
   raw-NB greedy divergence (#1039) and 7B blockers mean no cross-GPU promotion claim.

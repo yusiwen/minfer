@@ -28,13 +28,14 @@
   CUDA 13.0, `cargo build --release --features cuda`); the pre-fix tree is `3c8e0066…`.
   The merged-tree rebuild (`3e89b3a`, binary `639cb0a0…`, built in the README worktree) was
   spot-checked at 0.5B `tg128` 341.9, 7B Q4_K_M `tg128` 53.6 and 7B `pp2048` 4,168 tok/s
-  (1 rep), matching the recorded medians; the binary hash differs from the fix-worktree
+  (1 rep), matching the recorded medians. The binary hash differs from the fix-worktree
   build because the build path differs.
 - one llama.cpp reference: `llama-bench` at **`ca3d5a3e1`** (same build for all rows);
 - prefill = `pp2048` (minfer `-p 2048 -n 0`, llama-bench `-p 2048 -n 0`);
 - decode = `tg128` (minfer `-p 0 -n 128`, llama-bench `-p 0 -n 128`);
-- **f16 KV** (`MINFER_CACHE_TYPE=f16` on every minfer arm; llama-bench's f16 default is
-  recorded per log), `n_ctx=4096`, default env, 3 reps, 5 strict alternating rounds, median;
+- **f16 key-value (KV)** (`MINFER_CACHE_TYPE=f16` on every minfer arm; llama-bench's f16
+  default is recorded per log), `n_ctx=4096`, default env, 3 reps, 5 strict alternating
+  rounds, median;
 - no pass/fail bars: these cells are reported, not gated.
 
 Run from the repository root:
@@ -84,7 +85,7 @@ GB10, default env, f16 KV, `n_ctx=4096`; medians and per-round ranges; llama.cpp
 
 Prefill rose 0.3–3.0 % over the pre-fix run (e.g. 0.5B 30,364→31,284; 7B Q4_K_M
 4,101→4,128) because `minfer bench` reuses one graph across its reps and the #1100 fix
-stopped the per-rep re-map; decode recovered as recorded in record 202.
+stopped the per-rep re-map. Decode recovered as recorded in record 202.
 
 ## 3. Memory accounting
 
@@ -111,7 +112,7 @@ planes are performance copies with a raw fallback and links §1.1 for the opt-ou
 ## 4. SVG figure
 
 `docs/assets/readme-performance.svg` is generated from `summary.json` + the memory table
-above, self-contained (literal colours behind `prefers-color-scheme`, like
+above and is self-contained (literal colours behind `prefers-color-scheme`, like
 `docs/assets/architecture.svg`, because GitHub strips inline SVG and CSS variables do not
 cross an `<img>` boundary). Two panels share the six rows:
 
@@ -122,39 +123,39 @@ cross an `<img>` boundary). Two panels share the six rows:
 - the footer names record 203, the protocol and the absolute-values-in-table rule.
 
 Visual checks: rendered in headless Chromium at 900×520 (2× DPR) in light and dark modes
-(`/tmp/readme-perf-light.png`, `/tmp/readme-perf-dark.png`); all six rows, labels, parity
-line and footers fit; no text crosses the card. The README's alt text carries the same
+(`/tmp/readme-perf-light.png`, `/tmp/readme-perf-dark.png`). All six rows, labels, parity
+line and footers fit, and no text crosses the card. The README's alt text carries the same
 ratio range (prefill 1.06–1.21×, decode 0.87–1.14×).
 
 ## 5. README and live-doc changes
 
 - `README.md`: top CUDA feature bullet, Performance protocol, the six-row table, SVG +
-  caption, memory/decode notes; old pp3314/long-KV/speculative claims are demoted to
+  caption, memory/decode notes. Old pp3314/long-KV/speculative claims are demoted to
   dated campaign references (record 76; records 94/101/104) instead of current numbers.
   Metal and CPU sections are unchanged (out of scope).
 - `docs/FEATURES.md`, `docs/CUDA-BACKEND-DESIGN.md` (performance row + §4.7 memory prose),
   `docs/ARCHITECTURE-ROADMAP.md` (opening summary) and
   `docs/inference_e2e_walkthrough/15-cuda-backend.md` (the 7B decode/bandwidth/14B
   memory illustrations) now quote the current numbers or point at record 203.
-- `docs/CUDA_OPTIMIZATION.md` §1.1 gets a "current defaults" pointer; its table stays the
+- `docs/CUDA_OPTIMIZATION.md` §1.1 gets a "current defaults" pointer. Its table stays the
   2026-09 campaign snapshot.
 - `scripts/bench_cells/readme-perf-gb10.toml` is the durable fixture; record 203 is
   indexed in `cuda_optimization_steps/index.md` and `docs/SUMMARY.md`.
 
 ## 6. Verification and scope
 
-- Preflight validated every model hash; the run reported 0 command/provenance failures
-  and the expected llama commit; no `--strict-bars` (report-only).
+- Preflight validated every model hash. The run reported 0 command/provenance failures
+  and the expected llama commit. No `--strict-bars` (report-only).
 - `python3 scripts/bench_matrix.py --selftest` green; doc gates (`check_docs_links`,
   `check_doc_line_anchors`, `check_doc_counts`, `check_doc_hashes`,
   `check_doc_code_copies`, `check_doc_includes`, `check_doc_citations`,
   `check_book_coverage`, `check_baselines --check`, `check_status --check`,
   `check_adr`, `check_agents_size`, `check_figures --strict`) and `git diff --check`.
 - No engine code changes in this PR: the fix is record 202 (#1100). No A2000 table, no
-  Metal/CPU refresh, no long-context or speculative re-measurement; those remain
+  Metal/CPU refresh, no long-context or speculative re-measurement. Those remain
   explicit historical links. The memory column is weights+planes, not peak VRAM.
 - 7B Q5_K_M decode (0.867×), 0.5B Q4_K_M decode (0.883×) and 7B Q8_0 decode (0.982×)
-  are below/at parity in this window and are shown as measured; they are not hidden or
+  are below/at parity in this window and are shown as measured. They are not hidden or
   averaged away.
 
 [Index](./index.md) · [#1099](https://github.com/yusiwen/minfer/issues/1099) ·

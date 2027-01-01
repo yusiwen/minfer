@@ -24,8 +24,8 @@ static_assert(sizeof(block_q8_1_mmq) == 4*sizeof(block_q8_1));
 ```
 
 - **144 bytes per 128 values** = 36 B per 32 values (the 36-vs-40 figure);
-- the header is **4 × half2**: per 32-value block one f16 **scale** and one f16 **partial sum**;
-- the data is **transposed** (128-value group) — a layout change on the activation plane, not just a stride.
+- the header is **4 × half2**: one f16 **scale** and one f16 **partial sum** per 32-value block;
+- the data is **transposed** (128-value group): a layout change on the activation plane, not just a stride.
 
 ## 2. Why our pad40 is 40 B, and why 36 B breaks the gate
 
@@ -36,12 +36,12 @@ static_assert(sizeof(block_q8_1_mmq) == 4*sizeof(block_q8_1));
 | partial sum | **f16** (`ds4[i].y`) | **int32** (offset 36) |
 | layout | 128-value transposed | per-token row-major / chunk-major |
 
-The four bytes pad40 spends beyond 36 are: 2 B of header alignment **plus** an exact **int32** sum instead of an
+The four bytes pad40 spends beyond 36 are 2 B of header alignment **plus** an exact **int32** sum instead of an
 f16 one (an exact sum needs 4 B; with the f16 scale that is 6 B → 8 B aligned header → 40 B blocks).
 
 **The prefill is bit-identical there because that sum is exact** (`sa_q[..] = (float)ssat[...]` in
 `mmq_int8.cu`, and the parity reference computes the same integer sum). Storing it as f16 would round every
-`da·sa·dmv` correction of the **K-quant arms** by one step — the sentence that used to follow ("the parity sweep
+`da·sa·dmv` correction of the **K-quant arms** by one step. The sentence that used to follow ("the parity sweep
 would fail") was not reproduced: the local probe in the erratum changed no parity maximum at all, and the q8_0
 arm does not read the sum in the first place.
 

@@ -33,10 +33,11 @@
 [#1084](https://github.com/yusiwen/minfer/issues/1084) (record
 [199](./199-pad40-attn-output-tail-fusion.md)) fused the attention-output
 `pad40_t` prepass for the 0.5B hidden-896 width. Pure-legacy 0.5B models then
-drop `quantize_q8_0_pad40_t` from 48 to 0; the official HF Q4_K_M/Q5_K_M files
-stop at **72 → 24** because 12 of their 24 layers carry `attn_v` in Q8_0 while
-q/k and `attn_output` are q5_0/q5_1. The remaining 24 launches are one q/k
-prepass per mixed layer per pass (12 per pass, 24 over two passes), caused by
+drop `quantize_q8_0_pad40_t` from 48 to 0. The official Hugging Face (HF)
+Q4_K_M/Q5_K_M files stop at **72 → 24**, because 12 of their 24 layers carry
+`attn_v` in Q8_0 while q/k and `attn_output` are q5_0/q5_1. The remaining 24
+launches are one q/k prepass per mixed layer per pass (12 per pass, 24 over two
+passes), caused by
 the mixed `attn_norm` consumer group `[q(legacy), k(legacy), v(Q8_0)]`:
 
 - `fused_a_transposed` only admitted all-K-quant (`fused_a_is_transposed_only`)
@@ -46,30 +47,30 @@ the mixed `attn_norm` consumer group `[q(legacy), k(legacy), v(Q8_0)]`:
   `quantize_q8_0_pad40_t` before q/k, plus the existing standalone
   `quantize_q8_0_a_swz` for v.
 
-#1087 asked for that q/k prepass to be fused/removed without changing the
-Q8_0 v path, or for the producers to be split. The proposed bar was ≥1.0 % on
-at least one mixed cell per box, with no regression on the legacy and
-whole-256 controls.
+#1087 asked either to fuse or remove that q/k prepass without changing the Q8_0
+v path, or to split the producers. The proposed bar was ≥1.0 % on at least one
+mixed cell per box, with no regression on the legacy and whole-256 controls.
 
 ## 2. Principle — one mode-1 producer, two planes
 
 The mixed group has two possible planes: the transposed `pad40_t` plane for
 the legacy raw-NB consumers, and the Q8_0 panel's pre-swizzled plane for v.
-#1087 keeps the Q8_0 v path exactly as it was and only asks the producer to
+#1087 keeps the Q8_0 v path exactly as it was, and asks the producer only to
 write the existing mode-1 outputs: f32 (which v keeps reading) plus the
 padded `pad40_t` plane (which q/k read). The existing `rms_norm_quant` /
 `swiglu_quant` kernels already do this for `d = 896` since #1074, so no CUDA
 kernel or SASS change is needed.
 
 The `MmqCache` is a single-entry consecutive-window cache. The producer
-records the transposed entry; q and k both hit it. v then calls
+records the transposed entry, and q and k both hit it. v then calls
 `quantize_q8_0_a_swz`, which overwrites the entry with its swz/native plane.
-Therefore the mixed consumer window must put **every legacy consumer before
-every Q8_0 consumer**: a legacy consumer after v would miss the transposed
-entry and launch a standalone prepass anyway (correct, but the producer's
-pad40_t write would be wasted). This ordering is a strictness/performance
-rule, not a correctness requirement: mode 1 always writes f32, so all
-fallbacks and the Q8_0 native/panel paths still read valid data.
+The mixed consumer window must therefore put **every legacy consumer before
+every Q8_0 consumer**. A legacy consumer after v would miss the transposed
+entry and launch a standalone prepass anyway; that is correct, but the
+producer's pad40_t write would be wasted. This ordering is a
+strictness/performance rule, not a correctness requirement: mode 1 always
+writes f32, so all fallbacks and the Q8_0 native/panel paths still read valid
+data.
 
 Mode 2 is impossible for this group: the Q8_0 v consumer reads f32, so the
 f32 output cannot be skipped. The skip map already rejects Q8_0 consumers
@@ -100,9 +101,9 @@ degrades a global mode-2 request to mode 1. The new window is mode-1 only.
   existing mode-1 legacy map: `RmsNorm` and `SwiGLU`. The 0.5B cells exercise
   only `attn_norm`; SwiGLU has map and execution coverage.
 - **Rejected alternatives.** Splitting q/k and v into duplicate producers
-  would add a second norm pass and require model-graph changes; relaxing
+  would add a second norm pass and require model-graph changes. Relaxing
   `legacy_raw_group_ready` to ignore Q8_0 consumers would admit Q8_0-first,
-  wrong-width or non-contiguous groups and waste the producer's plane; a
+  wrong-width or non-contiguous groups and waste the producer's plane. A
   dual-plane producer (also writing the Q8_0 swz plane and possibly skipping
   f32) was deferred to [#1090](https://github.com/yusiwen/minfer/issues/1090).
 - **Boundary.** Non-256 Q8_0 attention output (`Q8OUT`) and non-256 Q8_0
@@ -178,8 +179,8 @@ producing the same numbers.
 ### 3.3 Pitfalls
 
 - **Compiler pin.** The first candidate was accidentally built with the
-  harness's Rust 1.100.1 while the baseline and CI use the repo-pinned
-  1.97.1; pure-legacy controls then read about −0.5 % and the candidate was
+  harness's Rust 1.100.1, while the baseline and CI use the repo-pinned
+  1.97.1. Pure-legacy controls then read about −0.5 %, and the candidate was
   rebuilt. All numbers in this record compare two 1.97.1 binaries.
 - **Per-cell bars vs the issue's "at least one" bar.** `bench_matrix` bars
   are per cell. The fixtures encode the 0.995 no-regression floor; the
@@ -187,7 +188,7 @@ producing the same numbers.
   ratios and reported here. `--strict-bars` alone cannot fail on the
   ≥1.010 miss.
 - **The launch win does not equal a wall win.** The producer's added work is
-  almost the sum of the two kernels it replaces; the net saving is only
+  almost the sum of the two kernels it replaces. The net saving is only
   launch overhead plus one avoided f32 read. The 24 removed launches are
   real, but the wall-clock effect is ~0–0.35 %.
 - **Control noise.** Pure-legacy and whole-256 cells do not execute the new
@@ -201,10 +202,10 @@ producing the same numbers.
 - **Tests** — new
   [`mixed_producer.rs`](../../src/graph/cuda_backend/tests/mixed_producer.rs):
   1. map strictness: eligible `[Q5_0/Q5_1, Q5_0/Q5_1, Q8_0]` at 896 and a
-     whole-256 512 mixed group; Q8_0-before-legacy / Q8_0-in-the-middle,
+     whole-256 512 mixed group. Q8_0-before-legacy / Q8_0-in-the-middle,
      legacy+Q4_K, `in_dim != dim`, CPU/unregistered/transposed Q8_0 or
-     legacy, interleaved or extra non-MatMul consumers all rejected; pure
-     legacy (896 mode 1, 512 skip) and all-Q8_0 maps unchanged; mode 0/1/2
+     legacy, interleaved or extra non-MatMul consumers are all rejected. Pure
+     legacy (896 mode 1, 512 skip) and all-Q8_0 maps are unchanged. Mode 0/1/2
      and skip accessor assertions, with a control assertion that the forced
      `NbBtGuard::mode2()` setup really selects mode 2;
   2. execution at `nt = 16` and `nt = 130`: q/k/v outputs and f32 output
@@ -236,7 +237,7 @@ producing the same numbers.
   (the +3 tests are `mixed_producer.rs`; CLI bin 168/35 and integration
   46/6 unchanged). `cuda_prefill_mmq_parity` is green inside the suites.
 - **Regression matrices** — GB10 11-cell **0.9929–1.0040×** (bars 0.98),
-  A2000 5-cell **0.9993–1.0015×** (bars 0.99); all pass, `bar_misses = 0`.
+  A2000 5-cell **0.9993–1.0015×** (bars 0.99). All pass, `bar_misses = 0`.
   A same-binary self-comparison on the negative control cells gives
   0.9943–1.0016× (GB10) and 0.9983–1.0025× (A2000), all
   `separation=False`.
@@ -277,7 +278,7 @@ producing the same numbers.
 | 0.6B Q8_0 | 13,664.9 | 13,670.6 | 1.0004× | +0.04 % | ≥0.995 pass |
 | 7B Q4_0 | 1,447.1 | 1,447.0 | 0.9999× | −0.01 % | ≥0.995 pass |
 
-**Verdict**: bar **MISSED**. A2000 has no mixed cell ≥1.010; GB10 has one
+**Verdict**: bar **MISSED**. A2000 has no mixed cell ≥1.010. GB10 has one
 (Q5_K_M 1.0114×) while Q4_K_M is flat. The owner accepted the result on the
 launch-count/risk basis after the report, with the miss recorded here.
 
@@ -305,7 +306,7 @@ The same 70 pre-existing fused launches exist in both binaries; the added
 Other kernels drift between sequential profiles: A2000 Q4_K_M raw-NB
 129.54 → 136.32 ms, while GB10 Q5_K_M raw-NB 52.45 → 51.88 ms and Q6_K
 8.64 → 8.30 ms. That explains why wall gains do not track the net RMS
-saving exactly; the wall runs are authoritative for the bar, and the
+saving exactly. The wall runs are authoritative for the bar, and the
 GB10 Q5_K_M +1.14 % should not be read as a general 1 % gain.
 
 ### 5.3 Controls and noise
@@ -333,15 +334,15 @@ regression matrices (GB10 0.9929–1.0040×, A2000 0.9993–1.0015×) pass their
 
 1. **A launch-count win can be a memory-traffic wash.** Fusing a producer
    with a prepass pays only if the producer's extra writes stay cheaper than
-   the removed kernel; here the fused RMSNorm's added cost all but equaled
+   the removed kernel. Here the fused RMSNorm's added cost all but equaled
    `rms_norm_f32` + `quantize_q8_0_pad40_t`. Check kernel-time deltas before
    betting a wall-clock bar on launch count.
 2. **A mixed consumer group needs an order rule, not just a type rule.**
    With a single-entry consecutive cache, all legacy consumers must run
-   before the Q8_0 consumer that overwrites the entry; otherwise the
+   before the Q8_0 consumer that overwrites the entry. Otherwise the
    producer's plane is wasted even though the result is still correct.
 3. **Pin the compiler on both sides.** A 0.5 % pure-legacy delta came purely
-   from comparing a Rust 1.100.1 candidate against a 1.97.1 baseline; always
+   from comparing a Rust 1.100.1 candidate against a 1.97.1 baseline. Always
    check the control cells before reading a mixed-cell result.
 4. **Measure the noise floor with a same-binary arm.** A same-binary
    5-round control run (down to 0.9943× on GB10) is the fastest way to
@@ -359,10 +360,10 @@ regression matrices (GB10 0.9929–1.0040×, A2000 0.9993–1.0015×) pass their
 > candidate not merged.
 
 - **#1090** — trial a dual-plane mixed producer: write the Q8_0 swz panel
-  beside `pad40_t` and, if safe, skip f32; this could remove the remaining
+  beside `pad40_t` and, if safe, skip f32. This could remove the remaining
   24 `quantize_q8_0_a_swz` launches (0.44–0.98 ms over two passes) and the
   f32 write, at the cost of a new kernel and `MmqCache` dual-entry. Expected
-  extra gain is roughly +0.4–0.7 %; it may still miss the 1.0 % bar.
+  extra gain is roughly +0.4–0.7 %. It may still miss the 1.0 % bar.
 - **Boundary** — non-256 Q8_0 attention output (`Q8OUT`) and non-256 Q8_0
   producer fusion remain whole-256-only; no 0.5B Q8_0 cell is added here.
 - No environment default, quantization format, weight-registration gate,

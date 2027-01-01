@@ -22,10 +22,10 @@
 
 ## 2. The defect, and why the gate missed it
 
-A GGUF Q8_0 block is **`d`(2) + payload(32)**; a padded block is **payload(32) + `d`(2)** — the halves
-**swap ends**. `pack` copied `raw[0..32]` into the payload slot, which put the scale's two bytes at the payload's
-start and the payload's last two bytes into the scale slot: an arbitrary f16 scale, i.e. the `1e7…1e8` magnitudes
-the parity diff showed.
+A GGUF Q8_0 block is **`d`(2) + payload(32)**; a padded block is **payload(32) + `d`(2)**, so the halves
+**swap ends**. `pack` copied `raw[0..32]` into the payload slot. That put the scale's two bytes at the payload's
+start and the payload's last two bytes into the scale slot, producing an arbitrary f16 scale, i.e. the `1e7…1e8`
+magnitudes the parity diff showed.
 
 **The bijection test passed the whole time**, because it only proved a *permutation* — and a shift is a
 permutation. P0's gate was incomplete, not wrong:
@@ -33,10 +33,10 @@ permutation. P0's gate was incomplete, not wrong:
 - `the_payload_and_the_scale_swap_ends` (new) pins the semantics: padded payload == `raw[2..34]`, padded
   scale == `raw[0..2]`.
 
-Finding it took the two steps P0's plan promised: (1) prove the CUDA translation unit really rebuilds when the
-`.cu` changes (it does — the archive stamp moves), then (2) **copy the plane's first bytes back from the device**
-(a temporary `minfer_peek_device`) and compare them with `pack`'s host output. They matched byte-for-byte, which
-exonerated both the plane and the reader and pointed at the packer.
+Finding it took the two steps P0's plan promised. (1) Prove the CUDA translation unit really rebuilds when the
+`.cu` changes; it does, because the archive stamp moves. Then (2) **copy the plane's first bytes back from the
+device** (a temporary `minfer_peek_device`) and compare them with `pack`'s host output. They matched
+byte-for-byte, which exonerated both the plane and the reader and pointed at the packer.
 
 ## 3. Evidence
 

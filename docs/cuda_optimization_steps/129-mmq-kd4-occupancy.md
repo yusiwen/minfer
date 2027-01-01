@@ -34,15 +34,15 @@ KD=4 rounds: 10 265.9 / 10 518.0 / 10 352.0 (median 10 352.0). Against the pre-c
 
 ## 3. Gates
 
-- **Bit identity**: `KD=4` vs `KD=8` dumps are **65/65 identical** — the k-accumulation order is
+- **Bit identity**: `KD=4` vs `KD=8` dumps are **65/65 identical**: the k-accumulation order is
   ascending in both, so the change is a staging-depth change, not a sum-order change.
 - `cuda_prefill_mmq_parity` green (the CPU-reference gate).
 - `scripts/cuda_test.sh`: **869 / 0 / 62**.
 
 ## 4. What is left of #882
 
-`KD=4` was the cheap structural lever; the phase list continues with `cp.async` staging (the transport
-was synchronous because it has to unpack quantized bytes — the *load* can still be asynchronous) and then
+`KD=4` was the cheap structural lever. The phase list continues with `cp.async` staging (the transport
+was synchronous because it has to unpack quantized bytes; the *load* can still be asynchronous) and then
 the address-math reduction. The `ffn_down` bar (record 123's normalized 1 600 → ≤ 730) is still open;
 this step moves the whole family, so the per-class table must be re-taken before the bar is judged.
 

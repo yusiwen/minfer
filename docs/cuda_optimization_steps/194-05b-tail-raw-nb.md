@@ -34,11 +34,13 @@ Parsing the cached GGUFs (Qwen2.5-0.5B-Instruct, hidden 896, ffn 4864):
 | Q5_K_M | 12 Q5_K + 12 Q6_K (already raw) | 5 per layer q5_1; attn_v 12 q5_1 + 12 q8_0 | q5_1 / q8_0 |
 
 So `#1068` is **not** a Q5_K half-block issue: the 896-wide weights are legacy q5_1/q5_0 (plus q8_0
-attn_v), and Q5_K/Q4_K/Q6_K are already raw at K=4864. The work is (P1) legacy raw-NB tail and
-(P2) Q8_0 panel tail. The earlier "0.5B Q5_K_M remains generic" wording in records 183–185 was
-about the pre-#1068 gate; the tensor mix above is recorded in the #1068 P0 comment.
+attn_v), and Q5_K/Q4_K/Q6_K are already raw at K=4864. The work is (P1) the legacy raw-NB tail
+and (P2) the Q8_0 panel tail. The earlier "0.5B Q5_K_M remains generic" wording in records
+183–185 referred to the pre-#1068 gate; the tensor mix above is recorded in the #1068 P0
+comment.
 
-P0 baseline (`4ffc4bd`, binary `bd2274b7…`, 5 rounds, `minfer_n = 0`, f16 KV, llama `ca3d5a3e1`):
+P0 baseline: `4ffc4bd`, binary `bd2274b7…`, 5 rounds, `minfer_n = 0`, f16 key-value (KV) cache,
+llama `ca3d5a3e1`.
 
 | cell | llama med (range) | current med (range) | ratio | generic (`MMQ_RAW=0`) med | current/generic |
 |---|---:|---:|---:|---:|---:|
@@ -56,23 +58,23 @@ All three pre-registered 0.95 bars failed at P0 — the expected starting point.
 - `quantize_q8_0_pad40_t` / `mmq_quantize_transposed` pad the transposed A plane to whole 8-chunk
   KDR tiles (`nchunk_pad = ceil(nchunk/8)*8`), zero-filling tail chunks; whole-256 shapes have
   `nchunk_pad == nchunk`, so their A layout is unchanged.
-- `mmq_raw_nb_bt_kernel` reads A with `nchunk_pad`; its legacy staging keeps the uint4 fast path
-  for full rows and, for a tail shape, chooses the widest natural width `walign` (16/8/4/2 B) that
-  divides the row stride and copies only the valid blocks of the last k-tile. A legacy row stride
-  such as `28*18 = 504 B` is not 16-B aligned — a naive uint4 load faults with
-  `cudaErrorMisalignedAddress`, caught by the first parity run; `walign` is the fix. The compute
-  loop already breaks at `c >= nchunk`.
+- `mmq_raw_nb_bt_kernel` reads A with `nchunk_pad`. Its legacy staging keeps the uint4 fast path
+  for full rows and, for a tail shape, chooses the widest natural width `walign` (16/8/4/2 B)
+  that divides the row stride, copying only the valid blocks of the last k-tile. A legacy row
+  stride such as `28*18 = 504 B` is not 16-B aligned; a naive uint4 load faults with
+  `cudaErrorMisalignedAddress`, which the first parity run caught, and `walign` is the fix. The
+  compute loop already breaks at `c >= nchunk`.
 - Legacy dispatch accepts `id % 32 == 0`; Q5_K/Q4_K/Q6_K keep whole-256 gates. No new resident
-  weight plane; tail groups stay out of the fused/mode-2 window (standalone prepass), preserving
-  the dead-write safety.
+  weight plane is added; tail groups stay out of the fused/mode-2 window (standalone prepass),
+  which preserves the dead-write safety.
 - Prewarm sizes use the padded `max_nchunk_pad`.
 
 **P2 — Q8_0 panel tail** (`src/cuda/methods/prefill_mmq.rs`, `src/cuda/kernels/mmq_raw.cu`):
 
 - The q8_0 panel dispatch accepts `id % 32 == 0` (`q80_pad48` registration already allowed
   `id % 32`; `mmq_quantize_a_swz` / `quantize_q8_0_a_swz` already zero-pad the tail).
-- `mmq_raw_wide_nt_kernel`'s sds staging now guards `j < od && c < nchunk`; without it a tail tile
-  read past the padded plane.
+- `mmq_raw_wide_nt_kernel`'s sds staging now guards `j < od && c < nchunk`; without it, a tail
+  tile read past the padded plane.
 - New liveness site `cuda_mmq_q80_panel` asserted by the parity gate.
 
 ## 3. GB10 results
@@ -94,15 +96,15 @@ Final run (binary `3c9fdd4d…`, `ca3d5a3e1` expected and seen, all 45 rounds, `
 
 P0 → final: Q4_0 **1.855×**, Q4_K_M **1.802×**, Q5_K_M **3.357×**; current/generic **2.39× /
 2.80× / 4.53×**. Generic medians are unchanged from P0 (12,014 vs 11,970; 9,624 vs 9,654; 6,996
-vs 6,996), so the gain is the P1/P2 tail paths, not a generic-path change. The P0 vs final llama
-medians differ by <1.5 % (session), and each bar uses its own session's llama.
+vs 6,996), so the gain comes from the P1/P2 tail paths, not from a generic-path change. The P0
+and final llama medians differ by <1.5 % (session), and each bar uses its own session's llama.
 
 **P1-only control** (`MINFER_MMQ_Q80_PAD48=0`, 5 rounds, 2 cells; `/tmp/bench-1068-nopanel/`):
 Q4_K_M 26,771.7 vs llama 27,832.6 = **0.9619×**; Q5_K_M 31,231.1 vs 27,639.6 = **1.1299×**.
-P2's contribution is therefore small (±1 % session variation: 0.9619 vs 0.9571; 1.1299 vs 1.1439);
-P1 carries the win and P2 is kept for the K=896 q8_0 attn_v coverage at low risk. P3 (tail
-producer fusion) is not needed to meet the pre-registered bars; the residual Q4_0/Q4_K_M 1.7 %/4.3 %
-gap vs llama is recorded in #1074 along with the A2000 residual.
+P2's contribution is therefore small (±1 % session variation: 0.9619 vs 0.9571; 1.1299 vs
+1.1439). P1 carries the win, and P2 is kept for the K=896 q8_0 attn_v coverage at low risk. P3
+(tail producer fusion) is not needed to meet the pre-registered bars; the residual Q4_0/Q4_K_M
+1.7 %/4.3 % gap vs llama is recorded in #1074 along with the A2000 residual.
 
 ## 4. A2000 cross-check
 
@@ -116,10 +118,10 @@ gap vs llama is recorded in #1074 along with the A2000 residual.
 | Q5_K_M | 15,795.6 (15,730.6–15,873.8) | 14,640.2 (14,600.4–14,705.3) | **0.9269×** | 3,581.2 | 4.09× | 0.3022× (4,707.4) |
 
 A2000 improved 1.92× (Q4_0) and 3.11× (Q5_K_M) over record 186 and is 2.3–4.1× over the generic
-control, but remains 7.3–12.5 % behind llama — the 0.95 bar is missed on this box while GB10
-passes. Candidate causes: tail groups stay out of producer fusion/mode-2 (standalone A prepass;
-A2000's full-256 Q4_0 raw cell is 1.039× llama), `walign=8` for Q4_0/Q5_0, q5_0/q5_1 raw tail
-decode, and q8_0 panel tail on half the attn_v layers. Tracked in
+control, but it remains 7.3–12.5 % behind llama: the 0.95 bar is missed on this box while GB10
+passes. Candidate causes are tail groups staying out of producer fusion/mode-2 (standalone A
+prepass; A2000's full-256 Q4_0 raw cell is 1.039× llama), `walign=8` for Q4_0/Q5_0, q5_0/q5_1
+raw tail decode, and q8_0 panel tail on half the attn_v layers. Tracked in
 [#1074](https://github.com/yusiwen/minfer/issues/1074); the two boxes' greedy identities match
 (§5). A2000's full `cuda_prefill_mmq_parity` passed on this binary (CUDA 12.8, sm_86).
 
@@ -127,10 +129,10 @@ decode, and q8_0 panel tail on half the attn_v layers. Tracked in
 
 - **Tail parity** (same `cuda_prefill_mmq_parity`, existing test count unchanged): for
   `(od,id,nt)` in `(70,896,33)`, `(128,896,70)`, `(70,288,33)`, `(128,640,70)`, all four legacy
-  types' raw-NB output is **bit-identical** to generic inside the 1e-3 host-reference gate; Q8_0
-  panel output is bit-identical to generic and has the `cuda_mmq_q80_panel` counter >0; legacy
-  liveness counter >0; full-256 shapes still pass and keep the existing bitwise Q8_0 panel/raw
-  and legacy raw/generic assertions.
+  types' raw-NB output is **bit-identical** to generic inside the 1e-3 host-reference gate. Q8_0
+  panel output is bit-identical to generic and has the `cuda_mmq_q80_panel` counter >0; the
+  legacy liveness counter is >0. Full-256 shapes still pass and keep the existing bitwise Q8_0
+  panel/raw and legacy raw/generic assertions.
 - **Mutations**: (1) changing the legacy tail gate back to `(id/32)%8==0` makes the parity test fail
   at `legacy raw-NB path did not run on the tail shape 896x70 (q4_0)`; (2) changing the q8_0 panel
   gate back to `(id/32)%8==0` makes it fail at `q8_0 panel path did not run on the tail shape

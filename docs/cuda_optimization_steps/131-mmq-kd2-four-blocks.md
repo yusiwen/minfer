@@ -10,7 +10,7 @@
 ## 1. Why depth 2 was even tried
 
 The `ffn_down` profile at depth 4 (this round, `ncu`, quiet box, 32×16 grid) says the kernel is
-**memory-latency bound, not instruction bound**, and that more resident warps is the lever:
+**memory-latency bound, not instruction bound**, and that the lever is more resident warps:
 
 | | value |
 |---|---:|
@@ -41,7 +41,7 @@ taking at this tile size, which is why the rule caps the target there.
 
 - `src/cuda/kernels/mmq_int8.cu`: depth **2** added to the instantiation set and the supported-depth query.
 - `src/cuda/mmq_config.rs`: `pick_kd` now tries block targets `[4, 2, 1]` and takes the largest depth that
-  fits the first achievable count; the unit tests cover GB10 (→ depth 2, four blocks), a 200 KB cap
+  fits the first achievable count. The unit tests cover GB10 (→ depth 2, four blocks), a 200 KB cap
   (→ depth 4, four), 48 KB (→ depth 2, two), 30 KB (→ depth 2, one) and 10 KB (→ none).
 - `src/cuda/methods/init.rs`: the log line names the block count it predicts:
   `minfer/cuda: MMQ staging depth kd=2 (23552 B of 101376 B per-block cap, 4 block(s)/SM)`.
@@ -55,10 +55,10 @@ taking at this tile size, which is why the rule caps the target there.
 ## 5. What this says about #882 phase 2
 
 The stall is still the **L1TEX scoreboard on the staging loads** (49.4%), so `cp.async` remains the right
-lever — but the naive two-stage form (raw bytes into a new smem buffer, then unpack) does **not** fit: at
-depth 2 the tile is 23 552 B and the raw buffers would add ~9.5 KB per block (2 × (2 560 B A + 2 176 B B)
-per chunk pair), which is affordable at four blocks (4 × 33 KB = 132 KB > 101 KB — still not). The workable
-shape is to **keep the existing buffers and store raw bytes in them**, converting at use, which needs the
+lever. The naive two-stage form (raw bytes into a new smem buffer, then unpack) does **not** fit: at
+depth 2 the tile is 23 552 B, and the raw buffers would add ~9.5 KB per block (2 × (2 560 B A + 2 176 B B)
+per chunk pair), so four resident blocks no longer fit either (4 × 33 KB = 132 KB > 101 KB). The workable
+shape is to **keep the existing buffers and store raw bytes in them**, converting at use. That needs the
 scale/sum handling to move into the mma path (the f16 scale becomes a read-time conversion, the int sum a
 plain copy). That is the next increment, and this record's profile is its justification.
 

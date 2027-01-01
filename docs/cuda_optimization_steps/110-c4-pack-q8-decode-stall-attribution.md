@@ -25,9 +25,9 @@
 cut the packed arm's L1 load sectors 1.71x -> 0.98x of f16's and bought
 **+0.27%** on `tg128`: a counter moved the whole way, the step did not. That left
 the residual — 1.23x packed/f16 on the whole decode step at hd 64 — attributed to
-nothing, with one hypothesis on record: the per-lane critical path (a separate
-per-block scale load, a `cvt`, and on V four scale multiplies) inside a single-warp
-block that stages four rows, against f16's two `__half2` loads and
+nothing. Only one hypothesis was on record: the per-lane critical path (a separate
+per-block scale load, a `cvt`, and on V four scale multiplies) inside a
+single-warp block that stages four rows, against f16's two `__half2` loads and
 `__half22float2`. This record measures that hypothesis at the stall level, then
 tests the two layout-preserving levers it implies.
 
@@ -37,12 +37,12 @@ step's ~5.18 ms (19%), so a kernel-level 2.13x explains essentially the whole
 
 **Same binary, same shape, both arms.** `q8_0` runs
 `gqa_attn_split_partial<(int)2,(bool)1,(bool)0,(bool)1,(bool)1>` (Q8_0 / causal /
-non-map / dp4a / wide) and `f16` runs `<1,1,0,0,0>` — the *same*
+non-map / dp4a / wide) and `f16` runs `<1,1,0,0,0>`: the *same*
 `attn_split_1w_body`, one warp per block, four rows staged per iteration, 16 of 32
 lanes live at hd 64. The 4-warp hybrid (D3-4 L1) is gated `hd == 128` **and** f16
-KV, so it is not in this comparison; a re-run at hd 128 for contrast would compare
-the packed 1-warp kernel against a 4-warp f16 one and measure geometry, not the
-chain.
+key-value (KV), so it is not in this comparison. A re-run at hd 128 for contrast
+would compare the packed 1-warp kernel against a 4-warp f16 one and measure
+geometry, not the chain.
 
 ## 2. The attribution
 
@@ -87,15 +87,16 @@ Read the two tables together:
 
 - **The stall is long-scoreboard, and it is the whole gap.** The packed arm burns
   15.60 warp cycles per issued instruction to f16's 7.76 (2.01x) on 1.10x the
-  instructions — the duration ratio is latency, not work. Long-scoreboard alone
+  instructions: the duration ratio is latency, not work. Long-scoreboard alone
   accounts for 10.09 of the 15.60; every other named reason is at or below f16's
   (short-scoreboard 2.09 vs 2.22, not-selected 0.19 vs 0.27). Both arms sit at the
-  same occupancy (~19% of 48 warp slots: 448 blocks of one warp over 48 SMs =
-  9.3 warps/SM), so occupancy is not the discriminator either.
+  same occupancy (~19% of 48 warp slots: 448 blocks of one warp over 48 streaming
+  multiprocessors (SMs) = 9.3 warps/SM), so occupancy is not the discriminator
+  either.
 - **The load shape is not the binder, again and harder.** The byte control issues
-  **66% more** load instructions and **74% more** L1 sectors for the same bytes —
-  and its long-scoreboard is **10.01**, i.e. identical, and it is 2.4% *slower* on
-  the real path today (record 109 measured 1.4-1.7% the same way; both are parity
+  **66% more** load instructions and **74% more** L1 sectors for the same bytes.
+  Its long-scoreboard is **10.01**, i.e. identical, and it is 2.4% *slower* on the
+  real path today (record 109 measured 1.4-1.7% the same way; both are parity
   within this box's spread). A stall that does not move when the request count
   moves 74% is not a request-count stall.
 - **The chain is.** Per row the packed lane does: scale load -> `cvt`; two `u16`
@@ -120,7 +121,7 @@ Read the two tables together:
 **Hypothesis.** The body stages four rows before the first softmax step (D2) so
 that all of a batch's loads overlap. But `kv4_q8_0_packed` *converts inside the
 accessor*, and the SASS shows what that does: one row's ~6 `LDG.E.U16`, then
-`I2F.S8`/`I2F.S16` on those results, then the next row's loads — the load phase
+`I2F.S8`/`I2F.S16` on those results, then the next row's loads. The load phase
 ends after every row, so the batch never overlaps. Keeping the staging loop
 load-only (quants as an `int`, block scale as its raw 16 bits) and converting in
 the consumer should expose one latency per four rows instead of four.
@@ -154,10 +155,10 @@ with the staged arm and with the control: **123 / 123 dump files identical**
 | long-scoreboard | 10.06 | 9.60 |
 | ncu duration (same run set) | 93.2 us | 92.4 us |
 
-Bar (a) is not assessable from this pair — the runtime branch taxes **both** arms
+Bar (a) is not assessable from this pair: the runtime branch taxes **both** arms
 (the kernel grows to 1 032 instructions, the control path alone executes 3 037 902
-against the pre-change 2 687 888), so the two durations sit under the same overhead
-— and bar (b) missed at +0.09% against +2%.
+against the pre-change 2 687 888), so the two durations sit under the same
+overhead. Bar (b) missed at +0.09% against +2%.
 
 **The clean rebuild — the number the gated arm could not give.** After the revert,
 the same staging was rebuilt **without** the runtime switch (staged form
@@ -177,13 +178,13 @@ could not show this because the branch overhead sat on both arms.
 
 **Why it is a regression, not a shorter chain.** The staging keeps four rows' raw
 words live (four `int` + four `u16` for K, the same again for V, on top of the
-existing `float4` staging) and moves every conversion *after* the whole load phase,
-so the `cvt`/int8 work no longer overlaps the loads that produce it — the dependent
-chain gets longer, and the register pressure rises. The incumbent's "convert right
-after each load" is what lets the next row's loads issue while the previous row's
-values are being built. That is the opposite of what the hypothesis assumed, and it
-is the third independent confirmation that this kernel's cost is the chain, not the
-loads.
+existing `float4` staging) and moves every conversion *after* the whole load phase.
+The `cvt`/int8 work therefore no longer overlaps the loads that produce it: the
+dependent chain gets longer, and the register pressure rises. The incumbent's
+"convert right after each load" is what lets the next row's loads issue while the
+previous row's values are being built. That is the opposite of what the hypothesis
+assumed, and it is the third independent confirmation that this kernel's cost is
+the chain, not the loads.
 
 **Reverted.** Both forms are gone: `q8_0_load4_bits`, `kv4_q8_0_raw`, the `q8stage`
 argument and `q8_kv_stage_enabled` were removed after the measurement; the tree
@@ -195,11 +196,11 @@ difference of this record is documentation only.
    (`f16 d; pad; i8 qs[32]`) or the `p32` split plane lets one group's four quants
    be a single `LDG.32` and moves the scale off the quant line. This is #202's
    priced-and-deferred alternative, and this record does **not** overturn the
-   deferral — it strengthens it: the byte/wide pair shows that a 74% sector cut and
+   deferral; it strengthens it. The byte/wide pair shows that a 74% sector cut and
    a 66% load-instruction cut together buy ~2%, so a 3-load -> 2-load change inside
    the same chain would not pay for the blast radius (CPU store/read, `copy_cells`
-   stride, `map_q8_0_cells`, FA-prefill staging, the C5 session version +
-   `FLAG_PACKED`, and Metal's own `q8_0` readers).
+   stride, `map_q8_0_cells`, flash-attention (FA) prefill staging, the C5 session
+   version + `FLAG_PACKED`, and Metal's own `q8_0` readers).
 2. **Geometry.** 448 warps (32 splits x 14 heads) over 48 SMs, 16 of 32 lanes live
    at hd 64, one warp per block. More splits, or two rows per warp (16 lanes each),
    would raise memory-level parallelism — and both change the numerics: the split
@@ -214,7 +215,7 @@ attribution alone.
 So the "packed cache is decode-useful" question closes with numbers: on CUDA the
 packed cell is a **memory** win (3.76x smaller than f32, 1.88x smaller than f16)
 that costs **1.23x decode / 1.24x prefill at hd 64** and **1.01x / 1.04x at
-hd 128**; the residual is a latency chain that no load-shape change moves, and
+hd 128**. The residual is a latency chain that no load-shape change moves, and
 closing it requires a layout or geometry reshape that changes the file contract or
 the tolerance class.
 
@@ -246,7 +247,7 @@ the tolerance class.
    and the scheduling together. The only counter that moved the duration in this
    family is *arithmetic* (the convert arm's +55%).
 2. **"Stages four rows" is a comment, not a guarantee.** The accessor's inline
-   conversion ended the load phase after every row; the SASS was the only place
+   conversion ended the load phase after every row. The SASS was the only place
    that was visible. Read the SASS before trusting a staging comment — and note
    that deferring the conversion is not a fix either: rebuilt clean it costs
    **+18% kernel**, because the conversion stops overlapping the next row's loads.

@@ -31,14 +31,14 @@ main weight's device pointer. `q80_p32`, `q80_pad48` and `q80_kmajor` are the Q8
 families; the prefill planes (`q80_pad48`, `q80_kmajor`) are lookups in
 `prefill_mmq.rs` keyed by the raw q8_0 weight pointer. The ownership ledger frees
 those allocations with the model registration (`#758`), and `forget_released`
-removes the name entries and the q6_K/q4_K/q80_p32/w16 companion maps — but it had
+removes the name entries and the q6_K/q4_K/q80_p32/w16 companion maps. But it had
 never listed `q80_pad48` or `q80_kmajor`.
 
 That leaves a stale pointer behind in two ways:
 
 - **Same-shape reload with a skipped registration.** Drop model A (raw weight and
-  plane allocation released), load model B: the CUDA allocator commonly returns the
-  same raw weight address. If B's plane registration is skipped — optional-plane
+  plane allocation released), then load model B: the CUDA allocator commonly returns
+  the same raw weight address. If B's plane registration is skipped — optional-plane
   budget (`#1038`, the 12 GB A2000 budget case) or the consumer gate (`#1116`, an
   embedding-only `token_embd`) — the old map entry is still keyed by that raw
   pointer and names A's freed plane. `q80_pad48_plane` validates `(od, id)`, but a
@@ -71,7 +71,7 @@ self.q80_pad48
 ```
 
 The value check is essential. A reload that reuses the same raw allocation adds a
-second owner to the raw buffer but skips the new plane registration; releasing the
+second owner to the raw buffer but skips the new plane registration. Releasing the
 first registration frees only the old plane, so the raw key is still live while the
 mapped plane is dead. A key-only filter would keep exactly the stale entry this
 fix is about. `release_registration` and `reap_retired` both call `forget_released`,
@@ -92,7 +92,7 @@ m.get(&wptr)
 
 The issue text says "update its two call sites", but the current tree has a single
 `q80_kmajor_plane` lookup call site (`git grep` finds the definition plus that one
-caller); all callers were updated. `q80_pad48_plane` already had the same filter.
+caller). All callers were updated. `q80_pad48_plane` already had the same filter.
 
 ### 2.3 Tests
 
@@ -107,12 +107,12 @@ no model file, skip without a CUDA device):
 2. `q80_plane_maps_drop_on_a_skipped_reload`: two arms share the raw weight
    pointer through a same-fingerprint second registration.
    - `q80_pad48`: the optional-plane plan is forced to a zero cap, so the second
-     pad48 registration is skipped; `weights_bytes()` is asserted unchanged to
-     prove the skip, then A is released while B still owns the raw buffer and the
+     pad48 registration is skipped. `weights_bytes()` is asserted unchanged to
+     prove the skip. Then A is released while B still owns the raw buffer and the
      lookup must be `None`. A `Drop` guard clears the per-load plan so a panic
      cannot contaminate later direct-registration tests.
    - `q80_kmajor`: the second model registers only the raw weight (the #1116
-     consumer-skip shape), then the first model is released; the lookup by the
+     consumer-skip shape). Then the first model is released; the lookup by the
      still-live raw pointer must be `None`.
 
 The tests deliberately use the production `begin_model`, `release_registration`,

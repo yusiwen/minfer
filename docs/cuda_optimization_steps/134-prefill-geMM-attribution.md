@@ -10,7 +10,7 @@
 ## 1. The census (per-launch durations, one `pp2048` pass, `nsys`)
 
 `nsys` inflates absolute µs on this box (record 123's errata), but the *shares inside one run* are
-consistent, and that is what this table uses.
+consistent. That is what this table uses.
 
 | grid (blocks in x, y) | classes it covers | launches | median µs | **share of GEMM time** |
 |---|---|---:|---:|---:|
@@ -29,7 +29,7 @@ Two corrections to the campaign's working assumption follow.
    `od/tile`.
 
 The per-class sectors/instructions measured under `ncu` are recorded in the table below for future
-comparisons (same metric as records 127 and 133, so ratios are comparable):
+comparisons. It is the same metric as records 127 and 133, so the ratios are comparable:
 
 | class | grid | global-load sectors | instructions |
 |---|---:|---:|---:|
@@ -39,8 +39,8 @@ comparisons (same metric as records 127 and 133, so ratios are comparable):
 | `ffn_down` (od 1 024) | 32×16 | 10 223 616 (same group) | 22 151 168 |
 
 Caveat, stated because it bit the previous attempts: the absolute sector number is **not** a bytes model
-(it is ~100× the analytic weight bytes, so it is a request count, not a transferred-byte count). It is used
-here only as a *within-metric* ratio.
+(it is ~100× the analytic weight bytes, so it is a request count, not a transferred-byte count). Here it
+is used only as a *within-metric* ratio.
 
 ## 2. Attribution of the +26.4%
 
@@ -54,7 +54,7 @@ Wall numbers for the same model, prompt and box, in the order they landed:
 | `KD=2` — four resident blocks (record 131) | 10 590.8 | +2.4% | +25.3% |
 | re-measured today | 10 677.7 | +0.8% | **+26.4%** |
 
-So: **≈13% came from moving fewer bytes** (the two chunk-major planes, which cut global-load sectors
+So **≈13% came from moving fewer bytes** (the two chunk-major planes, which cut global-load sectors
 10.9% per launch on every class) and **≈12% came from occupancy** (one → four resident blocks). The last
 point is noise-level, and the two neutral transport attempts (records 132/133) confirm that the remaining
 time is not in the instruction stream or the smem issue width.
@@ -73,13 +73,13 @@ reading the full weight panel for its own `by` slice. Options, cheapest first:
 **Recommendation**: probe **BI = 128** first. It is a parameter of the existing template (the tile constants
 are macros), it directly tests the redundancy hypothesis, and it is the only option whose cost is a
 *measurable* trade rather than a new mechanism. If it loses to the occupancy loss, cluster multicast is the
-next step and it keeps occupancy intact.
+next step, and it keeps occupancy intact.
 
 ## 4. Verdict on "is there anything worth doing"
 
 Yes, but not in the places the last two records probed. The family is at the memory-system limit for its
 tile geometry (record 131's profile: 76.9% memory throughput, 49.4% L1TEX scoreboard stalls), so only
-**fewer bytes per output tile** moves it. `BI = 128` and cluster multicast are the two candidates; both are
-tile-geometry changes, both are measurable, and neither was tried yet.
+**fewer bytes per output tile** will move it. `BI = 128` and cluster multicast are the two candidates; both
+are tile-geometry changes, both are measurable, and neither was tried yet.
 
 <- [133 · #882 phase 2b: an 8-byte A-fragment read — no gain](./133-mmq-int2-a-negative.md) · [Index](./index.md)

@@ -16,17 +16,16 @@
 
 ## 1. Background — the plane was sized for the wrong bound
 
-Record [116](./116-c4-packed-q8-kv-once-per-layer.md) left one kernel: `dequant_kv_q8_0_f16` costs
-**35.68 µs per layer** at hd 128 (1.00 ms of a 235 ms prompt, 0.43%) and **2.50 µs** at hd 64, and it
-is memory-bound (~350 GB/s effective). Its *time* is therefore nearly at the floor. Its *memory* was
-not: the plane was sized from the KV region's row capacity — the arena — because the dispatch "did
-not know the window", and the window is device data by the time attention runs.
+Record [116](./116-c4-packed-q8-kv-once-per-layer.md) left one kernel: `dequant_kv_q8_0_f16`. It
+costs **35.68 µs per layer** at hd 128 (1.00 ms of a 235 ms prompt, 0.43%) and **2.50 µs** at hd 64,
+and it is memory-bound (~350 GB/s effective). Its *time* is therefore nearly at the floor; its
+*memory* was not. The plane was sized from the KV region's row capacity — the arena — because the
+dispatch "did not know the window", and the window is device data by the time attention runs.
 
-That reasoning was half right. The window is device data **at attention time**; it is host data one
-step earlier, in `GraphAllocator::fill_input_i32`, which is the single place positions become graph
-data (it already scans them for `check_positions_bound`). A 32k context being asked a 2k prompt is the
-normal case for a server, and it paid **16x** the window's memory for a transient scratch: 128 MiB
-where 8 MiB does.
+That reasoning was half right. The window is device data **at attention time**. It is host data one
+step earlier, in `GraphAllocator::fill_input_i32`, the single place where positions become graph data
+(it already scans them for `check_positions_bound`). A server normally runs a 2k prompt in a 32k
+context, and it paid **16x** the window's memory for a transient scratch: 128 MiB where 8 MiB does.
 
 ## 2. Principle — an upper bound, a bucket, and a high-water mark
 
@@ -36,20 +35,22 @@ a plane with that many rows is complete. It is exactly the device's own `nrows` 
 monotone (the normal case) and conservative when they are not. No sync is needed in either direction.
 
 **The bucket.** The hint is rounded up to `PLANE_ROW_BUCKET = 256` rows (512 KiB per plane at hd 128)
-and capped by the arena. Without it, every slightly different prompt would grow the scratch — and a
-growth is not free: `get_or_grow` frees the old pointer, and a **captured prefill** (which is on by
-default for repeated identical prefills) may have embedded it. So the growth bumps `pool_gen`,
-exactly as `pos_scratch`'s growth does, and the captured graph re-captures. The bucket keeps that
-rare; after a few prompts the plane sits at the largest window the engine has seen.
+and capped by the arena. Without it, every slightly different prompt would grow the scratch. Growth
+is not free: `get_or_grow` frees the old pointer, and a **captured prefill** (on by default for
+repeated identical prefills) may have embedded it. So growth bumps `pool_gen`, exactly as
+`pos_scratch`'s growth does, and the captured graph re-captures. The bucket keeps that rare; after a
+few prompts the plane sits at the largest window the engine has seen.
 
-**The high-water mark.** It never shrinks. The win is "window, not arena", not "exactly this prompt";
-shrinking would need a different caller knowing that no captured graph references the old size.
+**The high-water mark.** It never shrinks. The win is "window, not arena", not "exactly this
+prompt". Shrinking would need a different caller that knows no captured graph references the old
+size.
 
-**The guard.** A plane is a *caching* scratch: the per-tile route needs none. So it is admitted only
+**The guard.** A plane is a *caching* scratch; the per-tile route needs none. So it is admitted only
 when `need <= free / KV_STAGE_FREE_DIVISOR` (8), a pure rule with pass/fail cases
-(`allocplan::kv_stage_admitted`). The refusal is the documented per-tile fallback, announced once on
-stderr and counted at its chokepoint, never an error. A **failed** memory query is not a refusal —
-#122's rule, in the other direction: unknown is not zero, and the allocation itself is the authority.
+(`allocplan::kv_stage_admitted`). A refusal takes the documented per-tile fallback: it is announced
+once on stderr, counted at its chokepoint, and never an error. A **failed** memory query is not a
+refusal — #122's rule, in the other direction: unknown is not zero, and the allocation itself is the
+authority.
 
 ## 3. Implementation
 
@@ -63,10 +64,10 @@ stderr and counted at its chokepoint, never an error. A **failed** memory query 
   `cuda_kv_stage_refused` chokepoint counter. `cuda_kv_stage_budget` (the #147 seam) drives the
   refusal in a gate.
 - Tests: `the_kv_stage_plane_needs_an_eighth_of_free_memory` (pure policy: the boundary is
-  inclusive, a zero-free device admits nothing, a failed query admits — verified as an unknown, not
-  as memory); and the packed parity gate grows two device arms — a 100-row window pointed at a
-  1 024-row region must allocate `4 * 256 * nkt` bytes and stay bit-identical, and an armed refusal
-  must leave the plane at 0 bytes, produce the per-tile output bit for bit, and move
+  inclusive, a zero-free device admits nothing, and a failed query admits — verified as an unknown,
+  not as memory); and the packed parity gate grows two device arms. A 100-row window pointed at a
+  1 024-row region must allocate `4 * 256 * nkt` bytes and stay bit-identical. An armed refusal must
+  leave the plane at 0 bytes, produce the per-tile output bit for bit, and move
   `cuda_kv_stage_refused`.
 
 ## 4. Verification
@@ -102,11 +103,11 @@ read and a policy branch on the *first* staging launch of a forward; nothing per
    data at attention time and host data at fill time; one map turned a 16x over-allocation into a
    one-line lookup.
 2. **A growable pointer is a capture-invalidation event.** The scratch pattern (grow, free, realloc)
-   is only safe because something bumps the identity a capture is keyed on; a plane whose size now
-   varies with the prompt had to say so out loud (`pool_gen`), or a captured prefill would replay
-   into freed memory.
+   is safe only because something bumps the identity a capture is keyed on. A plane whose size now
+   varies with the prompt had to say so out loud (`pool_gen`); otherwise a captured prefill would
+   replay into freed memory.
 3. **A scratch that can be refused needs its fallback exercised.** The guard is three lines of policy
-   and one branch, and the gate drives it three ways: pure boundary cases, an armed refusal on the
-   device, and the bit-identity that proves the fallback is the per-tile route and not a wrong answer.
+   and one branch; the gate drives it three ways: pure boundary cases, an armed refusal on the
+   device, and bit identity that proves the fallback is the per-tile route and not a wrong answer.
 
 <- [116 · #858: the packed prefill stages once per layer — the hd-128 cell at 1.021x](./116-c4-packed-q8-kv-once-per-layer.md) · [Index](./index.md)

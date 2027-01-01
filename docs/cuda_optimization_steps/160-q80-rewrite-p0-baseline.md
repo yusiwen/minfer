@@ -37,11 +37,11 @@ configuration).
 | `ffn_down` cycles | 1 179 675 | 1 123 202 | **−4.8 %** |
 | `attn_q` L2 read sectors | 4 973 723 (record 159) | 4 981 034 | +0.15 % |
 
-- **Sectors are identical** — the counter is deterministic for the same launch shape, which is what makes it the
-  right anchor for P1/P2 (a change must move it, and a re-capture must reproduce it).
+- **Sectors are identical**: the counter is deterministic for the same launch shape, so it is the right anchor
+  for P1/P2 (a change must move it, and a re-capture must reproduce it).
 - **Instructions and cycles are lower than record 156** because that capture predates record
   [151](./151-q80-rescale-dmv-free.md) (the `dmin` term skip): −8.6 % instructions is that phase's own effect.
-  The reference for the rewrite is therefore **this** capture, not 156's.
+  The rewrite reference is therefore **this** capture, not 156's.
 - L2 read sectors reproduce record 159 within 0.15 % — the near-2× gap against llama (2 459 258) is stable.
 
 ## 3. What the gates will read
@@ -55,7 +55,7 @@ configuration).
 
 ## 4. Baseline for reference
 
-`pp2048` is **15 723–15 880 tok/s** across three runs — the ±0.7 % noise band the project's wall bars must clear.
-The llama comparison stays record 158's: 23 295 tok/s same-session, 1.47×.
+`pp2048` is **15 723–15 880 tok/s** across three runs — the ±0.7 % noise band that the project's wall bars must
+clear. The llama comparison stays record 158's: 23 295 tok/s same-session, 1.47×.
 
 <- [159 · #973: the 1.62× explained — half the requests, 2× the L2 reads](./159-llama-memory-profile.md) · [Index](./index.md)

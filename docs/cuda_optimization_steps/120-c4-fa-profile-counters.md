@@ -19,11 +19,11 @@
 Two environment facts, both needed:
 
 1. **Launching through the system loader.** The binary is nix-built (its ELF interpreter is the nix
-   glibc), so `ncu`'s injection could not resolve the driver: with `LD_LIBRARY_PATH` pointing at the
-   toolkit it reports "failed to connect to the CUDA driver (stub libcuda.so on path?)", and without
-   it the binary cannot find `libcudart`. The working form is to launch the *system* loader
+   glibc), so `ncu`'s injection could not resolve the driver. With `LD_LIBRARY_PATH` pointing at the
+   toolkit, it reports "failed to connect to the CUDA driver (stub libcuda.so on path?)"; without
+   it, the binary cannot find `libcudart`. The working form launches the *system* loader
    explicitly: `ncu … /lib/ld-linux-aarch64.so.1 --library-path /usr/lib/aarch64-linux-gnu:/usr/local/cuda-13.0/lib64 ./target/release/minfer …`.
-2. **Root.** As the login user `ncu` connects but every collection fails with **ERR_NVGPUCTRPERM**
+2. **Root.** As the login user, `ncu` connects but every collection fails with **ERR_NVGPUCTRPERM**
    ("the user does not have permission to access NVIDIA GPU Performance Counters"); the driver
    restricts counters to admin users. `sudo -n` is available here, and the profile below was taken
    through it. (`sudo ncu` leaves a root-owned `/tmp/nvidia`; remove it, or `nsys` later fails with
@@ -52,10 +52,10 @@ At `pp512` (64 blocks, the same shape) the mix is even more extreme: long_scoreb
 barrier 1.22 (13%), wait 1.59, math_pipe 1.02; duration 112.86 µs, `SM Active Cycles` 93,963 of
 241,437 elapsed.
 
-The arithmetic that explains "one resident block": 256 threads at 128 registers is 32.8 K of the
-65,536 register file (2 blocks would need 65.5 K), and 69.6 KB of the 102.4 KB shared budget (2 blocks
-would need 139 KB). So **8 warps/SM is the ceiling** at the 128-row tile, and with `PREF` tiles in
-flight the staging's L2 latency cannot be hidden by other blocks.
+The arithmetic explains "one resident block": 256 threads at 128 registers is 32.8 K of the 65,536
+register file (2 blocks would need 65.5 K), and 69.6 KB of the 102.4 KB shared budget (2 blocks would
+need 139 KB). So **8 warps/SM is the ceiling** at the 128-row tile, and with `PREF` tiles in flight
+the staging's L2 latency cannot be hidden by other blocks.
 
 ## 3. The change — act on the two named stalls, not on the guess
 
@@ -69,9 +69,9 @@ flight the staging's L2 latency cannot be hidden by other blocks.
   the evidence, not a preference.
 - The single-buffer packed arm keeps its trailing barrier (it stages into the same tiles).
 - One authority for the buffer count (`FA_NBUF_F16_HD128`/`_HD64`), because the kernel's `NBUF`, the
-  launcher's shared-memory size and the hd-128 opt-in must agree. They did not, for one build: the
-  opt-in still asked for the 2-buffer 69,632 B while the launcher requested 87,040 B, so every launch
-  was refused and the route-counter gates in the FA parity tests caught it — the numbers were fine
+  launcher's shared-memory size and the hd-128 opt-in must agree. They did not agree for one build:
+  the opt-in still asked for the 2-buffer 69,632 B while the launcher requested 87,040 B, so every
+  launch was refused. The route-counter gates in the FA parity tests caught it: the numbers were fine
   (`max err 5.8e-5`, the *fallback* kernel is more accurate than FA on that shape) and only the
   "did the launch happen" assertion failed. That is the gate doing its job.
 
@@ -97,11 +97,11 @@ per-warp parallelism, and both are priced in registers/shared memory at the 128-
 - 2 resident blocks would need ≤ 128 registers (met) and a smaller block than this tile's 52,224 B
   minimum (`Qs` 34,816 + one K/V pair 17,408). **Corrected by [121](./121-c4-fa-shape-study.md)**: the
   2-block boundary is *not* 51.2 KB — 47,872 B gives two blocks and 52,224 B gives one — and a
-  2-block shape was measured there: **429.0 µs against this record's 372.6 µs**, i.e. occupancy is
+  2-block shape was measured there, at **429.0 µs against this record's 372.6 µs**. Occupancy is
   reachable and still loses to the pipeline. The `hd + 4` stride idea is dead on its own merits too:
   `ldmatrix` needs 16-byte alignment, so a stride of 132 halves is not a legal shape (the first
   attempt produced a wrong answer, not a slow one).
-- Two query-row fragments per warp would add ILP (the 22% `wait` stall) but doubles the accumulator
+- Two query-row fragments per warp would add ILP (the 22% `wait` stall) but double the accumulator
   fragments: 16 × 8 floats = 128 registers for `acc` alone → spills at this tile.
 - The math-pipe-throttle 16% says the mma issue rate is already near what 8 warps can sustain, so
   more warps (not more mma per warp) is the direction that can pay.

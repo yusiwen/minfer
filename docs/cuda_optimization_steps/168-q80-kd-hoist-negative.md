@@ -13,8 +13,8 @@
 1. `if constexpr (!Q80) { if (c >= nchunk) break; }` — the panel arm only launches when `(id/32) % 8 == 0`
    and `KDR` divides 8, so the bound check never triggers; removing it should drop the `ISETP.GE` + branch per
    chunk.
-2. additionally `const uint8_t* qat = qa8;` with `qat += MMQ_WBI*32` per iteration (a pointer walk instead of
-   `qa8 + kd*4096`).
+2. additionally use `const uint8_t* qat = qa8;` with `qat += MMQ_WBI*32` per iteration (a pointer walk instead
+   of `qa8 + kd*4096`).
 
 ## 2. Measurements (`attn_q`, same binary shape)
 
@@ -28,16 +28,17 @@ Both variants are bit-identical (parity green) — the regression is pure codege
 
 ## 3. Why it regresses
 
-The bound check is dead at runtime but its **control-flow structure** (`for kd … { if (c >= nchunk) break; … }`)
-is what the compiler was using to treat the body as a reconverging loop with a predictable trip count. Replacing
-it with `if constexpr` changes the loop into a plain counted loop whose body ptxas schedules differently: the
-instruction count rose 4.6 % and the cycles 1.9 % — more than the 2 instructions per chunk the check itself cost.
+The bound check is dead at runtime, but the compiler used its **control-flow structure**
+(`for kd … { if (c >= nchunk) break; … }`) to treat the body as a reconverging loop with a predictable trip count.
+Replacing it with `if constexpr` turns the loop into a plain counted loop whose body ptxas schedules differently:
+the instruction count rose 4.6 % and the cycle count 1.9 % — more than the 2 instructions per chunk the check
+itself cost.
 
 ## 4. Verdict
 
 **Reverted both.** The record-166 bookkeeping gap (IMAD +1.39 M, LOP3 +1.22 M, IADD3 +0.86 M, ISETP +0.80 M) is
-real but **not** reachable by deleting the check or by a pointer walk; any further attempt must be judged on the
-`smsp__inst_executed.sum` counter, not on the source-level instruction count — this experiment is the proof that
-the two can move in opposite directions.
+real but **not** reachable by deleting the check or by a pointer walk. Any further attempt must be judged on the
+`smsp__inst_executed.sum` counter, not on the source-level instruction count — this experiment proves the two can
+move in opposite directions.
 
 <- [167 · #977: pre-converting the A scale to f32](./167-q80-a-scale-f32.md) · [Index](./index.md)

@@ -34,9 +34,10 @@
 
 ## 1. First-difference evidence
 
-The old probe asserted at the first mismatching section with no index or delta. The diagnostic test
-collects every failing section and KV region across the shape sweep and reports first index, both
-bit patterns, delta and count. On both nuc11 cards it reported **20 failures**; the first entries:
+The old probe stopped at the first mismatching section and reported no index or delta. The
+diagnostic test collects every failing section and KV region across the shape sweep, and reports
+the first index, both bit patterns, the delta and the count. On both nuc11 cards it reported
+**20 failures**; the first entries:
 
 | case | section | differing elements | first index | fused | unfused | delta |
 |---|---|---|---:|---:|---:|---:|
@@ -46,27 +47,28 @@ bit patterns, delta and count. On both nuc11 cards it reported **20 failures**; 
 | 7B f32 KV | q | 553 / 3584 | 64 (head 0, d 64) | 0.19018796 `0x3e42c0a2` | 0.19018787 `0x3e42c09c` | +8.941e-8 |
 | 7B f32 KV | k | 81 / 512 | 64 | −0.62513703 `0xbf2008fb` | −0.625137 `0xbf2008fa` | −5.960e-8 |
 
-The f16-KV cases mirrored the f32 ones; the three-separate-buffer form matched the concat form; the
-KV regions mirrored the k section exactly. A2000 and 2080 Ti produced the same first differences.
-Differences land on the second element of a RoPE pair (indices 64/65) and in q/k only; V has no RoPE
-and matched bit-for-bit.
+The f16 key-value (KV) cases mirrored the f32 ones, the three-separate-buffer form matched the
+concat form, and the KV regions mirrored the k section exactly. A2000 and 2080 Ti produced the same
+first differences. Differences land on the second element of a rotary position embedding (RoPE)
+pair (indices 64/65) and in q/k only. V has no RoPE and matched bit-for-bit.
 
 ## 2. Cause and fix
 
 - `rope_f32` / `rope_f32_interleaved` (`src/cuda/kernels/ops_elementwise.cu`) and
-  `minfer_rope_pair` (`src/cuda/kernels/kv_store.cu`) computed the rotation inline. Same source
-  expression, separate TUs: nvcc 12.8 contracted one or both products into FMA differently per TU on
-  `sm_75`/`sm_86`; CUDA 13.0 on `sm_121` happened to agree, which is why GB10 passed. This is the
-  arithmetic-order class the probe exists to catch, not an addressing error.
-- New `minfer_rope_rotate(x0, x1, cs, sn)` in `src/cuda/kernels/common.cuh` returns
+  `minfer_rope_pair` (`src/cuda/kernels/kv_store.cu`) computed the rotation inline. The source
+  expression was the same, but the translation units (TUs) were separate: nvcc 12.8 contracted one
+  or both products into fused multiply-add (FMA) differently per TU on `sm_75`/`sm_86`. CUDA 13.0
+  on `sm_121` happened to agree, which is why GB10 passed. This is the arithmetic-order class the
+  probe exists to catch, not an addressing error.
+- The new `minfer_rope_rotate(x0, x1, cs, sn)` in `src/cuda/kernels/common.cuh` returns
   `(__fmaf_rn(x0, cs, -__fmul_rn(x1, sn)), __fmaf_rn(x0, sn, __fmul_rn(x1, cs)))`. Both standalone
-  kernels and `minfer_rope_pair` call it; every fused epilogue (`attn_bias_rope_store_f32`,
+  kernels and `minfer_rope_pair` call it. Every fused epilogue (`attn_bias_rope_store_f32`,
   `attn_bias_rope_store_q8_0`, `attn_rope_store_f32`, `attn_rope_store_q8_0`) reaches it through
-  `minfer_rope_pair`, so fused and unfused RoPE have one instruction order on all supported
-  architectures/toolkits.
+  `minfer_rope_pair`, so fused and unfused RoPE now use one instruction order on all supported
+  architectures and toolkits.
 - `src/cuda/d38_probe_tests.rs`: no contract change, only diagnostics (`first_f32_diff` /
-  `check_f32` / `check_bytes`; collects all failures and asserts once with counts and first index).
-  The f16/f32 KV, both pointer forms, and both shapes remain checked.
+  `check_f32` / `check_bytes`; it collects all failures and asserts once, with counts and first
+  index). The f16/f32 KV, both pointer forms and both shapes remain checked.
 
 ## 3. Verification
 
@@ -87,18 +89,18 @@ and matched bit-for-bit.
 | 2080 Ti `sm_75` | **688 / 0 / 23** | **902 / 0 / 64** | — |
 | GB10 `sm_121` | **686 / 0 / 22** | **900 / 0 / 63** | — |
 
-A2000/2080 Ti gain #1034's pass over #1033's 687/1/23 rows; GB10 is unchanged. No test count moved
-(the probe already existed; the diagnostic changed its body, not its count), so `cuda-unit`,
-x86_64 CPU, macOS, sanitizer and real-model baselines are untouched.
+A2000/2080 Ti gain #1034's pass over #1033's 687/1/23 rows, while GB10 is unchanged. No test
+count moved (the probe already existed; the diagnostic changed its body, not its count), so
+`cuda-unit`, x86_64 CPU, macOS, sanitizer and real-model baselines are untouched.
 
 ### 3.3 Scope of the arithmetic change
 
 - Only CUDA RoPE rotation arithmetic changes: fused epilogues and standalone `rope_f32` /
-  `rope_f32_interleaved` now share the explicit FMA order. Position 0 remains the identity; the
-  scalar RoPE oracle test keeps its 1e-5 tolerance (the explicit order is a legitimate rounding
-  choice, not a model-math change).
-- CPU/Metal RoPE is untouched; Qwen3's fused `Op::FusedQkvNorm` uses the same `minfer_rope_pair`
-  and stays bit-identical between fused and unfused arms.
+  `rope_f32_interleaved` now share the explicit FMA order. Position 0 remains the identity, and
+  the scalar RoPE oracle test keeps its 1e-5 tolerance (the explicit order is a legitimate
+  rounding choice, not a model-math change).
+- CPU/Metal RoPE is untouched. Qwen3's fused `Op::FusedQkvNorm` uses the same
+  `minfer_rope_pair` and stays bit-identical between the fused and unfused arms.
 - No benchmark was required by the issue; the change replaces potentially differing contractions
   with one FMA + one mul per rotation component, the same instruction class as before.
 
@@ -106,20 +108,20 @@ x86_64 CPU, macOS, sanitizer and real-model baselines are untouched.
 
 - The diagnostic test commit on `374ea32` (and the same commit rebased on `5caafbd`) fails the
   probe with 20 entries; the fix commit makes every entry disappear. The original pre-fix failure
-  is the mutation: `14B f16=false: concat q section diverged`, now expanded to first-index/bit/delta
-  evidence.
+  is the mutation: `14B f16=false: concat q section diverged`, now expanded to first-index, bit
+  and delta evidence.
 - Reverting any of the three call sites to the inline `x0 * cs - x1 * sn` expression reopens the
-  q/k ULP gap on nvcc 12.8; the probe would report it again.
-- No tolerance was changed to make the gate pass: the probe is `bits_eq` / byte equality throughout.
+  q/k ULP gap on nvcc 12.8, and the probe would report it again.
+- No tolerance was changed to make the gate pass; the probe is `bits_eq` / byte equality throughout.
 
 ## 5. Honest scope and follow-ups
 
 - **Not fixed here**: #1039 (Q4_0 raw-NB greedy divergence on A2000). #1010 remains open for it.
 - The exact per-TU FMA contraction pattern nvcc 12.8 chose is not asserted; the fix pins one
   explicit order rather than relying on compiler behavior. Therefore CUDA RoPE results may differ
-  in the last bit from the pre-fix GB10 output (where the compiler happened to agree); real-model
-  logits/greedy gates in the full suites remain green on all three boxes, and the bitwise probe is
-  now independent of the toolkit.
+  in the last bit from the pre-fix GB10 output (where the compiler happened to agree). Real-model
+  logits/greedy gates in the full suites remain green on all three boxes, and the bitwise probe
+  is now independent of the toolkit.
 - No macOS/Metal run: only `src/cuda/**` and a CUDA-only test changed; `classify_changes.py`
   reports `metal=false`; `build-macos` compiles the unchanged shared tree.
 - Walkthrough 07 cites `ops_elementwise.cu`, so its verification pin moves to the fix commit; the

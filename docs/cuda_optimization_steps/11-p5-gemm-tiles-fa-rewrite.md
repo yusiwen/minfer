@@ -6,23 +6,25 @@
 
 ## 1. Background — where things stood
 
-After 8p (resident f16 weight cache + dequant folded into the GEMM), 7B @2K prefill
-sat at ~1435 tok/s while llama.cpp measured 3401 on the same machine — a **2.37×
-gap**. Decode had already approached parity through 8e and R2; prefill had become
-the most glaring shortcoming across the entire product line.
+After 8p (resident f16 weight cache + dequant folded into the general
+matrix-multiply (GEMM)), 7B @2K prefill sat at ~1435 tok/s while llama.cpp measured
+3401 on the same machine, a **2.37× gap**. Decode had already approached parity
+through 8e and R2. Prefill had become the most glaring shortcoming across the
+entire product line.
 
 R1 (int8 MMQ, doc 08), started on August 31, had proven the quantized route could
-reach parity but was still slow at the time (441 tok/s, and not yet profiled); 8m's
-wmma f16 GEMM was the serving prefill engine. P5's choice: **break the f16 route
-wide open first** — it was both the fastest path available today and the baseline
-the coming MMQ campaign would measure itself against. By attribution, the prefill
-wall was made of three pieces: GEMM (the biggest), FA-style tiled attention, and
-elementwise/convert odds and ends. The session fired six probes in a single day,
-each gated by the full suite plus interleaved A/B on the same binary (full-output
-diff, never prompt-echo grep), under the rule "whatever clears the bar lands;
-negative results revert on the spot with the mechanism preserved."
+reach parity but was still slow at the time (441 tok/s, and not yet profiled). 8m's
+wmma (Warp Matrix Multiply-Accumulate) f16 GEMM was the serving prefill engine.
+P5's choice: **break the f16 route wide open first**. It was both the fastest path
+available today and the baseline the coming MMQ campaign would measure itself
+against. By attribution, the prefill wall was made of three pieces: GEMM (the
+biggest), tiled flash-attention (FA), and elementwise/convert odds and ends. The
+session fired six probes in a single day, each gated by the full suite plus
+interleaved A/B on the same binary (full-output diff, never prompt-echo grep),
+under the rule "whatever clears the bar lands; negative results revert on the spot
+with the mechanism preserved."
 
-Where things stall without this step: 2.37× is not a single bug — it is the
+Where things stall without this step: 2.37× is not a single bug. It is the
 superposition of three structural wastes: tile geometry (B-panel re-reads),
 tensor-core coverage (FA's P·V was still on the scalar path), and single-element
 elementwise kernels. Fixing any one of them alone does not reach parity, so the
@@ -49,7 +51,7 @@ TM 64 → 128 means the same B bytes serve twice the mma work**:
 
 The grid organization amplifies this: `blockIdx.y` is the od tile, so
 **neighboring blocks share the same od-tile's B panel** (code comment: 64 rows ×
-id f16 ≈ 0.5 MB) — one weight panel in L2 feeds several blocks, and the f16 weight
+id f16 ≈ 0.5 MB). One weight panel in L2 feeds several blocks, and the f16 weight
 matrix streams from DRAM roughly once. Kernel time 455 → 302 ms (−34%) is the
 direct reading of that mechanism.
 
@@ -62,28 +64,29 @@ FLOP produced:    64 × TM × 32 × 2   = 262K (TM=64) / 524K (TM=128)
 smem bytes / KFLOP: ≈ 30.7 (TM=64) → ≈ 23.0 (TM=128)
 ```
 
-The bytes on both the A and B sides are amortized over 2× the output elements —
-per-FLOP smem traffic drops ~25%, barriers per FLOP halve; and the od-tile count
+The bytes on both the A and B sides are amortized over 2× the output elements:
+per-FLOP smem traffic drops ~25%, and barriers per FLOP halve. The od-tile count
 halving means the B panel's number of passes over DRAM halves too. The tensor
 core itself did not get faster; what changed is **the fraction of time spent
 feeding it**.
 
 ### 2.2 What the FA rewrite changed
 
-The FA prefill attention is the online-softmax tiled kernel landed by 8n
-(`fa_prefill_f16kv`, Q tile 64 rows × KV tile FA_TKV columns). P5 took two cuts
-at it:
+The FA prefill attention is the online-softmax tiled kernel landed by 8n:
+`fa_prefill_f16kv`, with a Q tile of 64 rows and a key-value (KV) tile of FA_TKV
+columns. P5 took two cuts at it:
 
 1. **P5·0 — put P·V on tensor cores**. QKᵀ was already wmma, but the product of
-   the score matrix P with V still went through scalar FMAs — half the FA
-   kernel's arithmetic had no tensor core. Changed to `wmma::mma_sync`: P
-   (f16, matrix_a) × V (matrix_b, row_major) accumulating into 16×16 f32
-   accumulators, 8 accumulator fragments spread over hd=128 per 16-row block.
+   the score matrix P with V still went through scalar fused multiply-add (FMA)
+   operations; half the FA kernel's arithmetic had no tensor core. Changed to
+   `wmma::mma_sync`: P (f16, matrix_a) × V (matrix_b, row_major) accumulating
+   into 16×16 f32 accumulators, 8 accumulator fragments spread over hd=128 per
+   16-row block.
    **10.06 → 4.24 ms/layer — the FA channel halved**.
 2. **P5·3 — parallelize softmax + pad smem rows**. (a) The online softmax
-   originally ran as "one 64-row-deep serial chain per warp" pressing on only 2
-   of the 8 warps; changed to warp-per-row (8 warps × 8 rows, shuffle
-   reduction, −INF seeding) — the serial chain became 8-way parallel; (b) at
+   originally ran as "one 64-row-deep serial chain per warp", pressing on only 2
+   of the 8 warps. It changed to warp-per-row (8 warps × 8 rows, shuffle
+   reduction, −INF seeding), so the serial chain became 8-way parallel. (b) At
    hd=128 the smem row width is exactly 256 B ≡ 0 (mod 32 banks), so **all 8
    rows of every `ldmatrix` land in the same bank group → 8-way conflict**;
    spacing rows +8 halves (272 B) shifts each row by 4 banks. The two cuts
@@ -96,12 +99,12 @@ at it:
 - **TM/KS/AF32 all template-parameterized** (`gemm_f16_nt_kernel_t<TM, KS, AF32>`):
   tile size is the "depth vs occupancy" trade-off axis (the three negative
   results in §3.3 are all views of it), and parameterization makes every probe a
-  compile-time specialization rather than a runtime branch — a negative result
+  compile-time specialization rather than a runtime branch. A negative result
   only needs the launch selector changed; TM=64 keeps a `MINFER_GEMM_TM=64`
   opt-out.
 - **FA's P matrix enters P·V directly as fragments**: at P5·0 P landed in smem
-  and was ldmatrix'd from there; later r48 (doc 51) moved softmax into registers
-  and converts P in-register into the matrix_a fragment — the current-tree code
+  and was ldmatrix'd from there. Later r48 (doc 51) moved softmax into registers
+  and converts P in-register into the matrix_a fragment. The current-tree code
   excerpted here is the post-evolution shape, but the tensor-core P·V structure
   itself has not changed since P5·0.
 - **Padded stride is the constant `sstr = hd + 8`**: the 272 B row spacing that
@@ -232,9 +235,9 @@ if (base + 7 < n) {
 ```
 
 The single-element kernels' waste is purely at the transaction level: an f32
-element is 4 B, so a 32 B sector uses 1/8 of itself; vectorization divides the
-transaction count over the same traffic by 4–8 — together these two kernels only
-lifted +4%, because they were never at the wall's center of gravity.
+element is 4 B, so a 32 B sector uses 1/8 of itself, and vectorization divides the
+transaction count over the same traffic by 4–8. Together these two kernels lifted
+only +4%, because they were never at the wall's center of gravity.
 
 **The survival note for the AF32 mirror mechanism** (current tree, `b254c22`'s
 mechanism kept along with its own cause of death):
@@ -257,8 +260,8 @@ mechanism kept along with its own cause of death):
 - **Silent fallback on smem overflow**. P5·3's double-buffered working set
   exceeded the 99 KB/block cap, `cudaFuncSetAttribute` failed → the kernel
   **silently** fell back to the legacy path and the whole machine dropped to
-  313 tok/s — a performance collapse hidden inside "no error reported". Fix:
-  the fallback prints a warning; the padded layout shipped single-buffered
+  313 tok/s. That was a performance collapse hidden inside "no error reported".
+  Fix: the fallback prints a warning; the padded layout shipped single-buffered
   (69 KB). "Resource limits must fail loudly" became a campaign rule from then
   on (same class as the r8 phantom and r58's fake OOM).
 - **`__syncthreads` does not order cp.async**. When the double buffer was cut,
@@ -276,12 +279,12 @@ mechanism kept along with its own cause of death):
   8 warps, TM=256 → 16 warps), and that part of the mechanism survives in the
   current tree.
 - **In-kernel f32→f16 A staging (AF32, REVERTED)**: the goal was folding the
-  separate convert pass into GEMM staging; end-to-end −8%, and while the
-  standalone kernel version had proven correct, the integrated version's parity
-  never closed — abandoned (WIP chain `a3b0dcd`/`69c3933`/`aa40ed3`).
-  r23 later measured the convert pass at only 6% of the f16 wall — **the upper
-  bound never supported this direction**; the lesson "measure the upper bound
-  before building" was booked here.
+  separate convert pass into GEMM staging. End-to-end it measured −8%; the
+  standalone kernel version had proven correct, but the integrated version's
+  parity never closed, so it was abandoned (WIP chain
+  `a3b0dcd`/`69c3933`/`aa40ed3`). r23 later measured the convert pass at only 6%
+  of the f16 wall — **the upper bound never supported this direction** — and the
+  lesson "measure the upper bound before building" was booked here.
 
 ## 4. Verification
 
@@ -323,9 +326,8 @@ That budget table then became Era C's (the MMQ campaign's) starting coordinates.
 ## 6. Lessons
 
 1. **Silent fallbacks are correctness-grade hazards**: resource limits (smem
-   caps etc.) must fail loudly and print the actual value — "performance
-   suddenly collapsed but nothing errored" always means the fallback path is
-   running.
+   caps etc.) must fail loudly and print the actual value: "performance suddenly
+   collapsed but nothing errored" always means the fallback path is running.
 2. **`__syncthreads` does not order cp.async**: ordering of async copies can
    only be established by `commit_group`/`wait_group`; the barrier is
    transparent to them.

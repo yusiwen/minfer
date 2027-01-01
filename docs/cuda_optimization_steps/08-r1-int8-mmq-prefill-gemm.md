@@ -8,24 +8,24 @@
 After R3 located the small models' fixed overhead, prefill's main contradiction returned to the
 GEMM itself. At that point the engine's prefill weight path was 8p's **resident f16 cache**: all
 quantized weights are dequantized to f16 once at load and laid flat in VRAM (the ≥2 GB gate),
-and the GEMM reads the f16 panels on wmma. This path was working on 7B — by P5's end, @2K
-2340–2370 tok/s, 1.43× vs llama-bench 3401 — but it carried two structural costs:
+and the GEMM reads the f16 panels on wmma. This path was working on 7B: by P5's end, @2K
+2340–2370 tok/s, 1.43× vs llama-bench 3401. But it carried two structural costs:
 
 1. **The weight traffic starts out multiplied**. An f16 panel costs 64 B per 32 elements; raw
-   q4_0 blocks are 18 B, q8_0 34 B, K-quants 18–34 B per 32-k block — resident f16 makes
-   weight DRAM traffic 2–4× the raw bytes, and the panel is the operand the GEMM re-reads
-   over and over.
+   q4_0 blocks are 18 B, q8_0 34 B, K-quants 18–34 B per 32-k block. Resident f16 makes weight
+   DRAM traffic 2–4× the raw bytes, and the panel is the operand the GEMM re-reads over and
+   over.
 2. **Dequant is a one-time tax, but memory is a permanent tax**. The 2–4 GB of extra resident
-   plane buys only "reads fast", while for llama.cpp this plane does not exist at all — its
-   MMQ (matrix-multiplication with quantized weights) feeds int8 straight to the tensor
-   cores: weights stay raw nibbles, activations are quantized to q8, int8×int8 accumulates
-   exactly in int32, and block scales are corrected per block outside the mma.
+   plane buys only "reads fast", while for llama.cpp this plane does not exist at all. Its MMQ
+   (matrix-multiplication with quantized weights) feeds int8 straight to the tensor cores:
+   weights stay raw nibbles, activations are quantized to q8, int8×int8 accumulates exactly in
+   int32, and block scales are corrected per block outside the mma.
 
 That llama.cpp's prefill is fast — this is a core link of it. For minfer to close the 1.43× gap
 there is no way around standing this pipeline up. But at the time llama.cpp's MMQ internals had
 not yet been dissected the way they are today (that dissection only later became
 `docs/LLAMA-CPP-MMQ-ANALYSIS.md`), so R1's shape was: **implement llama's MMQ math in a
-self-built kernel on minfer's own 8p tile skeleton** — not a line-by-line port. This step's
+self-built kernel on minfer's own 8p tile skeleton**, not a line-by-line port. This step's
 strategic significance outweighs its performance significance: nail down the **correctness** of
 "int8 pipeline + per-block rescale" behind an opt-in switch first, so the later campaign (the
 raw-byte line from r7 on) can chase speed on a parity-green foundation.
@@ -42,21 +42,21 @@ R1's workhorse instruction is `mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32`:
 warp-collective call completes an **M=16 × N=8 × K=32** matrix-multiply fragment, A/B operands
 int8, accumulator int32. Three key properties:
 
-- **Exactness**. Integer multiply-add has no rounding — Σ w·q within one 32-k block is exact and
+- **Exactness**. Integer multiply-add has no rounding: Σ w·q within one 32-k block is exact and
   associative in int32 (nibble grid |w|≤127 × activations |q|≤127; the in-block magnitude is
-  far within range). This means **all floating-point work reduces to the block-scale
-  correction multiplies**, and the parity tolerance only needs to cover the ordering
-  differences of those few f32 multiply-adds, not the dot product itself. That is the
-  mathematical basis for daring to set the later parity gate at 1e-3.
+  far within range). This means **all floating-point work reduces to the block-scale correction
+  multiplies**, and the parity tolerance only needs to cover the ordering differences of those
+  few f32 multiply-adds, not the dot product itself. That is the mathematical basis for daring
+  to set the later parity gate at 1e-3.
 - **Warp collectivity: there is profit only at M≥16**. `mma.m16n8k32`'s fragment layout is
   fixed: A's 16×32 is spread across the 32 lanes with row = groupID (lane/4) and k = the quad;
-  C is 4 int32 registers per lane. **M=16 is the instruction's hard size** — run a
-  decode-shaped nt=1 problem on it and 15/16 of the rows are padding, with the per-instruction
-  cost undiminished. This exactly explains the engine's two-tier dispatch: decode takes MMVQ
-  (dp4a per-thread dot products, the scheme 8e landed), and only prefill (large nt) takes
-  MMQ's mma pipeline. (The D series later quantified this as "MMQ-at-M=1 = 0.14-wave
-  collapse", with nt=4 the crossover where BT-MMQ pays — but the geometric reason was already
-  written into the kernel comments at R1 time.)
+  C is 4 int32 registers per lane. **M=16 is the instruction's hard size**: run a decode-shaped
+  nt=1 problem on it and 15/16 of the rows are padding, with the per-instruction cost
+  undiminished. This exactly explains the engine's two-tier dispatch: decode takes MMVQ (dp4a
+  per-thread dot products, the scheme 8e landed), and only prefill (large nt) takes MMQ's mma
+  pipeline. The D series later quantified this as "MMQ-at-M=1 = 0.14-wave collapse", with nt=4
+  the crossover where BT-MMQ pays, but the geometric reason was already written into the kernel
+  comments at R1 time.
 - **The throughput gear**. On Ampere-class and later SMs, the int8 tensor pipe's per-cycle MAC
   count is on the order of 4× f16's; stacked on "weights stay raw bytes", MMQ earns both the
   compute gear and the traffic at once.
@@ -90,8 +90,8 @@ The activation block sum the rank-1 term needs must be produced in the **same pa
 quantization (summing in passing during quantization is the cheapest). R1's q8 pipeline is an
 isomorphic implementation of llama's q8_1: activations are quantized once per launch into
 **pad40** blocks (40 B per 32-element block), and the 4 slack bytes written at offset 36 are
-exactly the block's int sum — during staging that one word travels into shared memory together
-with the quants (the kernel's `ssa[]`), zero extra reads outside the mma. This was also the
+exactly the block's int sum. During staging that one word travels into shared memory together
+with the quants (the kernel's `ssa[]`), with zero extra reads outside the mma. This was also the
 design prototype later contrasted with llama's `quantize_mmq_q8_1` in the r34 quantize-transpose
 prepass; llama's own step of folding this quantization into the GEMM prologue (the q8_1
 pipeline) remained on record as a "step-function next" all the way to the campaign's close.
@@ -105,10 +105,10 @@ respectively.
 ### 2.3 Why this shape was "destined to be slow first but worth making correct first"
 
 The bandwidth ledger: A side 40 B per chunk per token (pad40 q8), B side 16–34 B per chunk per
-row of raw weight bytes, against the f16 cache path's 64 B/row — **weight traffic cut 2–4×
-outright**. But R1's staging is synchronous (`cp.async` cannot carry quantized bytes —
+row of raw weight bytes, against the f16 cache path's 64 B/row, so **weight traffic is cut 2–4×
+outright**. But R1's staging is synchronous (`cp.async` cannot carry quantized bytes;
 quantization must happen before the move), so each chunk's load latency is exposed directly on
-the critical path — the kernel comments recorded the numbers: staging one 32-k chunk at a time
+the critical path. The kernel comments recorded the numbers: staging one 32-k chunk at a time
 gives 2.5 TMAC/s, and batching 8 chunks amortizes it 8×. This "staging depth vs exposed latency"
 contradiction is the target the whole later raw line (r12/r14/r20/r34) would shoot at; R1 stood
 the target up rather than breaking through it on the spot.
@@ -124,8 +124,8 @@ the target up rather than breaking through it on the spot.
   The reasoning: porting the math contract (per-block rescale, unsigned nibbles, q6_K dual
   accumulators) gets parity; porting the code would drag llama's launch/stream-k structure in
   with it, and that part was not yet dissected at the time.
-- **Weights stay RAW**. No dequant, no w16 cache — the B-side staging unpacks nibbles straight
-  into shared memory. This is the fundamental fork from the 8p route, and the source of the
+- **Weights stay RAW**. No dequant, no w16 cache; the B-side staging unpacks nibbles straight
+  into shared memory. This is the fundamental fork from the 8p route and the source of the
   traffic advantage.
 - **Types as templates**. Three axes, `<int TYPE, int KSPLIT, bool HAS_OFF>`: TYPE 0–7 covers
   all 8 supported quant types; KSPLIT=1 (one m16n8k32 per chunk, types 0–6) vs KSPLIT=2 (two
@@ -134,13 +134,13 @@ the target up rather than breaking through it on the spot.
 - **KD=8 vs KD=4**: ~94 KB deep staging (1 block/SM) measured faster than KD=4 (2 blocks/SM) —
   under co-tenant load, depth beat occupancy (a conclusion r5–r6 would flip once more; see
   later).
-- **Landed as opt-in**. Enabled only with `MINFER_MMQ=1`; the default stays f16 — in this state
-  MMQ is ~3.5× slower, and parity-first does not mean a default switch. `mma.m16n8k32` does
-  not exist on sm_75, so compile-time `__CUDA_ARCH__ >= 800` falls straight back to the f16
+- **Landed as opt-in**. Enabled only with `MINFER_MMQ=1`; the default stays f16, because in this
+  state MMQ is ~3.5× slower, and parity-first does not mean a default switch. `mma.m16n8k32`
+  does not exist on sm_75, so compile-time `__CUDA_ARCH__ >= 800` falls straight back to the f16
   path.
 - **q6_K does not use a per-16 loop**. The naive cut of mma per 16-element sub-block is 4×
-  slower end to end — q6_K carries 7B's ffn_down + lm_head, far too much of the wall. k32
-  staging + dual m16n8k16 preserves full throughput.
+  slower end to end; q6_K carries 7B's ffn_down + lm_head, far too much of the wall. k32 staging
+  + dual m16n8k16 preserves full throughput.
 
 ### 3.2 Key code
 
@@ -249,7 +249,7 @@ qb[r * MMQ_WS + w] = __vsubss4((int)(nib | hi), 0x20202020);  // −32/byte
 ```
 
 **The parity test's reference frame** (current tree
-`src/graph/cuda_backend.rs::cuda_prefill_mmq_parity` — this gate lives on today, still the hard
+`src/graph/cuda_backend.rs::cuda_prefill_mmq_parity`; this gate lives on today, still the hard
 gate for every MMQ change). The test comment's own words give the tolerance rationale:
 
 ```rust
@@ -286,37 +286,37 @@ The reference implementation is the CPU-side per-32-block q8_0-activation dot pr
 
 - **Synchronous staging's exposed latency**. Quantized bytes cannot ride `cp.async` (it moves
   but does not unpack), so the first version synchronized once per chunk, exposing global-load
-  latency in full on the mma critical path — 2.5 TMAC/s. Batching 8 chunks (KD=8) amortized it
-  8× to reach usable. This pitfall defined the shape of the entire campaign that followed.
+  latency in full on the mma critical path: 2.5 TMAC/s. Batching 8 chunks (KD=8) amortized it 8×
+  to reach usable. This pitfall defined the shape of the entire campaign that followed.
 - **The q6_K per-16 loop is a 4× trap**. Cutting the chunk into k16 along "the scales live on
   16-element sub-blocks" doubles the mma count and halves the staging rhythm; end to end it is
   4× slower. The correct shape is k32 staging + one m16n8k16 each for the low/high k halves,
   separate accumulators, each paired with its own (d·sc0, d·sc1).
 - **The K-quant signed domain**. Nibbles stay unsigned and min goes through the rank-1 term,
-  rather than pre-converting nibbles to signed before the mma — the former keeps `(d·s,
+  rather than pre-converting nibbles to signed before the mma. The former keeps `(d·s,
   −dmin)` in the rescale to be applied per sub-block, and q6_K needs only one `__vsubss4` SIMD
-  subtract to move the 6-bit grid into the signed domain. This "B-frag contract" was later
-  reused verbatim in r28's NB kernel.
+  subtract to move the 6-bit grid into the signed domain. This "B-frag contract" was later reused
+  verbatim in r28's NB kernel.
 - **The profiling channel was sealed**. On GB10 in that window ncu reported `ERR_NVGPUCTRPERM`
-  (device counter permission), so the ~8× performance gap had **no counter evidence at all** —
-  only TMAC/s estimates. r13's counter forensics had to wait for the channel to be repaired;
-  this is also one of the premises that made the "parity first, speed later" strategy sound:
+  (device counter permission), so the ~8× performance gap had **no counter evidence at all**,
+  only TMAC/s estimates. r13's counter forensics had to wait for the channel to be repaired.
+  This is also one of the premises that made the "parity first, speed later" strategy sound:
   while the gap is unattributed, the only certainly-correct asset is parity itself.
 
 ## 4. Verification
 
 - **`cuda_prefill_mmq_parity`**: an 8-type × 8-shape sweep (odd tile edges, 2 super-blocks, q6_K
-  in both registered layouts all covered), max diff < 1e-3. Defends against fragment-layout
-  errors (misaligned lane→(row,col) mapping) and nibble-unpacking errors — the integer dots
-  are exact on both sides, so 1e-3's entire margin belongs to the f32 rescale's ordering
+  in both registered layouts all covered), max diff < 1e-3. It defends against fragment-layout
+  errors (misaligned lane→(row,col) mapping) and nibble-unpacking errors: the integer dots are
+  exact on both sides, so 1e-3's entire margin belongs to the f32 rescale's ordering
   differences, and any "real error" fails loudly instead of hiding in noise.
 - **Greedy 7B ≡ the f16 path, token for token**: end-to-end comparison against the in-service
-  f16 path. Defends against regressions in the integration surfaces beyond the kernel —
+  f16 path. This defends against regressions in the integration surfaces beyond the kernel:
   dispatch, epilogue, type registration.
 - **Suite all green**: the existing CPU/Metal/f16-CUDA paths unbroken.
 - **Interleaved A/B measurement**: same binary, `MINFER_MMQ=1/0` alternated — 155 vs 630–880
-  under co-tenant, 412 vs 1460 on a quiet machine; the r7–r8 window re-measured **the same
-  code** at 441. Defends against "mistaking the co-tenant tax for a code tax" — this gate
+  under co-tenant, 412 vs 1460 on a quiet machine, and the r7–r8 window re-measured **the same
+  code** at 441. This defends against "mistaking the co-tenant tax for a code tax"; the gate
   later matured into r59b's "baseline behavior anchoring" rule.
 
 ## 5. Results
@@ -324,28 +324,27 @@ The reference implementation is the CPU-side per-32-block q8_0-activation dot pr
 Kernel level and wall-clock level (7B q4_k_m, DGX Spark GB10):
 
 - **Performance**: the MMQ path at 155 tok/s (sglang ~96% co-tenant) / 412 (quiet) / 441 (r7–r8
-  window re-measure); the f16 path in the same windows 630–880 / 1460. I.e. the opt-in state
-  is ~3.5× slower, ~2.9 TMAC/s vs llama ~24 on the quiet baseline — **a ~8× gap,
-  unattributable in that window** (ncu `ERR_NVGPUCTRPERM`). Fixed overhead ~0.6 ms per prefill
-  (launch + quantization).
+  window re-measure); the f16 path in the same windows 630–880 / 1460. That is, the opt-in
+  state is ~3.5× slower, ~2.9 TMAC/s vs llama ~24 on the quiet baseline: **a ~8× gap,
+  unattributable in that window** (ncu `ERR_NVGPUCTRPERM`). Fixed overhead is ~0.6 ms per
+  prefill (launch + quantization).
 - **Shape conclusions**: KD=8 (1 block/SM deep staging) beat KD=4 (2 blocks/SM) under load; the
   per-chunk latency exposure of synchronous staging was the largest single item (2.5 TMAC/s →
   KD=8 amortizes 8×).
 - **The landing**: `MINFER_MMQ=1` opt-in, the default stays f16 (a 3.5× regression cannot be the
-  default). The master table's status reads **LANDED (opt-in; superseded by raw line)** — from
-  r7 on, the raw-byte line rebuilt the kernel on this scaffold (raw-byte smem, ldmatrix, 2
+  default). The master table's status reads **LANDED (opt-in; superseded by raw line)**: from r7
+  on, the raw-byte line rebuilt the kernel on this scaffold (raw-byte smem, ldmatrix, 2
   blocks/SM, the quantize-transpose prepass … until r60 flipped it default-on).
-- **What it bought**: the parity gate has been the hard gate for every MMQ change since R1 —
-  none of the dozens of levers after r7 needed to reinvent a correctness standard; the
-  campaign arc of master-table footnote 4, **441 → 3590.8 = 8.1×**, starts at this row's 441.
-  The slow R1 is the only step in the entire campaign where "performance did not matter",
-  because what it delivered was not speed but **a foundation on which speed could be chased
-  with confidence**.
+- **What it bought**: the parity gate has been the hard gate for every MMQ change since R1; none
+  of the dozens of levers after r7 needed to reinvent a correctness standard. The campaign arc
+  of master-table footnote 4, **441 → 3590.8 = 8.1×**, starts at this row's 441. The slow R1 is
+  the only step in the entire campaign where "performance did not matter", because what it
+  delivered was not speed but **a foundation on which speed could be chased with confidence**.
 
 ## 6. Lessons
 
 1. **A parity-clean opt-in lands even when slow**: with the correctness scaffold in place first,
-   the speed campaign has a stable right/wrong standard — the raw line's 8.1× walked on this
+   the speed campaign has a stable right/wrong standard; the raw line's 8.1× walked on this
    gate the whole way.
 2. **Re-measure the same code in a quiet window before concluding**: 155 (co-tenant) → 412
    (quiet) → 441 (re-measure); judge the environment before judging the code.

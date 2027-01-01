@@ -7,39 +7,43 @@
 
 ## 1. Background — where things stood
 
-r12 had landed the 16-chain warp tile that same morning: MMQ jumped from 441–481 to 1020–1058 tok/s (≈2.3×). But the same-window f16 default path was at 2284 — still 2.2× away, and r6's parity target (≥24 TMAC/s) unmet. r10/r11 had narrowed the suspects from "math" to "instruction-level structure", and r12 executed two of the three items (chain depth, A-fragment LDSM); the next natural hypothesis was the third structural class: **traffic shape** — the A-vs-B re-read ratio in L2, staging depth and order.
+r12 had landed the 16-chain warp tile that same morning: MMQ jumped from 441–481 to 1020–1058 tok/s (≈2.3×). But the same-window f16 default path was at 2284 — still 2.2× away, and r6's parity target (≥24 TMAC/s) was unmet. r10/r11 had narrowed the suspects from "math" to "instruction-level structure", and r12 executed two of the three items (chain depth, A-fragment LDSM). The next natural hypothesis was the third structural class: **traffic shape** — the A-vs-B re-read ratio in L2, staging depth and order.
 
-The hypothesis had concrete numbers behind it. At the 128×128 baseline tile, the A side's activation re-reads already outweighed B's weight re-reads: A streams 4,480 B per token over all K (40 B/chunk × 112 chunks, id=3584), re-moved once for every y-block (od-direction tile); the weight side touches 2,016 B per row per visit (144 B/super-block × 14 super-blocks). Cumulative over the whole prefill: **A re-reads 327 MB vs B re-reads 152 MB — A is already 2× B**. Intuition says that is unbalanced: why not tune the tile shape toward "read less A"?
+The hypothesis had concrete numbers behind it. At the 128×128 baseline tile, the A side's activation re-reads already outweighed B's weight re-reads. A streams 4,480 B per token over all K (40 B/chunk × 112 chunks, id=3584), re-moved once for every y-block (od-direction tile), while the weight side touches 2,016 B per row per visit (144 B/super-block × 14 super-blocks). Cumulative over the whole prefill: **A re-reads 327 MB vs B re-reads 152 MB — A is already 2× B**. Intuition says that is unbalanced: why not tune the tile shape toward "read less A"?
 
-And r12's fresh profile handed the hypothesis a knife: the 128×128 baseline's q-proj kernel already ran Memory SOL at **75.7%** — near the ceiling; meanwhile the j-tile experiment's pre-run measured issue **0.22** and active warps per scheduler **2.00**. Together these two readings are this doc's drama: the memory subsystem is nearly saturated (high SOL) but the SM's issue rate is very low (low issue) — **byte bottleneck or latency bottleneck?** There was no criterion yet. The three experiments are a differential diagnosis of exactly this question, one from each direction.
+r12's fresh profile sharpened the question. The 128×128 baseline's q-proj kernel already ran Memory SOL at **75.7%**, near the ceiling; meanwhile the j-tile experiment's pre-run measured issue **0.22** and active warps per scheduler **2.00**. Together these two readings frame the question: the memory subsystem is nearly saturated (high SOL), but the streaming multiprocessor (SM) has a very low issue rate (low issue) — **byte bottleneck or latency bottleneck?** There was no criterion yet. The three experiments are a differential diagnosis of that question, one from each direction.
 
-So three shapes were measured in one day, each moving one axis: **x-tile** (widen the token dimension to 256, indirectly squeezing od tile to 64), **j-tile** (merge od to 256 so A moves once and is reused by both), and **cp.async-db** (keep the tile, swap synchronous staging for a cp.async double-buffered async pipeline). The three represent the two directions of "make A cheaper" and one direction of "make the waiting disappear".
+Three shapes were measured in one day, each moving one axis: **x-tile** (widen the token dimension to 256, indirectly squeezing the od tile to 64), **j-tile** (merge od to 256 so A moves once and is reused by both), and **cp.async-db** (keep the tile, swap synchronous staging for a cp.async double-buffered async pipeline). Together they cover the two directions of "make A cheaper" and one direction of "make the waiting disappear".
 
 ## 2. Principle — the GPU mechanism
 
-**Why x-tile's ledger is negative.** The block tile goes 128 tok × 128 od → 256 tok × 64 od: doubling the token dimension halves the x-block count; halving od doubles the y-block count. Two traffic streams follow:
+**Why x-tile's ledger is negative.** The block tile goes 128 tok × 128 od → 256 tok × 64 od. Doubling the token dimension halves the x-block count; halving od doubles the y-block count. Two traffic streams follow:
 
 - **A re-reads ∝ y-block count**: every block stages the whole A tile. y-blocks double → A traffic doubles: 327 MB → ~654 MB (**+327 MB**);
 - **B re-reads ∝ x-block count**: each block touches its own 64/128 weight rows. x-blocks halve → B traffic halves: 152 MB → ~76 MB (**−72 MB**).
 
-Paying +327 MB of A to buy −72 MB of B, when A is already the 2× majority — **strictly negative**. The reverse, 128 tok × 256 od (widen both to keep the product), is geometrically feasible but 512 threads/block cannot stay resident at REG 156–166 — the register wall seals that road. The ncu evidence matches the ledger: q-proj kernel 4.584 vs 3.619 ms (**+27%**), Memory SOL 73.6% vs 75.7%, Compute 22.1% vs 22.9% — utilization barely moved; the same work took 27% more time.
+Paying +327 MB of A to buy −72 MB of B, when A is already the 2× majority, is **strictly negative**. The reverse, 128 tok × 256 od (widen both to keep the product), is geometrically feasible, but 512 threads/block cannot stay resident at REG 156–166: the register wall seals that road. The ncu evidence matches the ledger: q-proj kernel 4.584 vs 3.619 ms (**+27%**), Memory SOL 73.6% vs 75.7%, Compute 22.1% vs 22.9%. Utilization barely moved; the same work took 27% more time.
 
-**j-tile: bytes saved, time not.** 128 tok × 256 od + an outer jh loop: A stages once per k-tile and is reused by both 128-od halves — A re-reads measured halved (**−163 MB L2**). Geometrically, merging block od 128 → 256 halves the y-block count and A's move count with it; inside the block, an outer loop computes od half 0 first, then half 1, the two halves sharing the same staged A and accumulator structure (`sum[2][64]`, two copies). The price is one extra round of B-stage + `__syncthreads` per k-tile. The kernel's state: **1 block/SM, 2.00 active warps per scheduler, issue 0.22** — a classic latency bottleneck: too few warps, so the saved L2 bytes have no queue pressure to relieve, while the added stage+barrier round lands directly on the critical path. Result ~1067 (+2.6%), far below the 1150 bar (ncu side: q-proj kernel 3.62 → 3.55 ms, only −2%; Memory SOL 75.7 → 74.0% — it went down, from waiting one more barrier round). One engineering trap besides: the shared `qb8`'s restage-skip is **unsound** in this shape — the previous round's stage always holds the other half's rows; partial-slot expansion (KDR/2 pairs) pushes per-block B bytes back to 2× — blocked from both ends.
+**j-tile: bytes saved, time not.** 128 tok × 256 od + an outer jh loop: A stages once per k-tile and is reused by both 128-od halves — A re-reads measured halved (**−163 MB L2**). Merging block od 128 → 256 halves the y-block count and A's move count with it. Inside the block, an outer loop computes od half 0 first, then half 1, and the two halves share the same staged A and accumulator structure (`sum[2][64]`, two copies). The price is one extra round of B-stage + `__syncthreads` per k-tile.
 
-**cp.async-db: prefetch works, but the bottleneck isn't prefetch.** Two-level staging: raw bytes go out one k-tile early via `cp.async`, expansion happens smem→smem. L2 SOL rose 75.7% → **78.2%** — async movement does work, waiting does shrink. But the kernel is **L2-throughput-bound** (bytes/s at the ceiling), not MLP-starved (insufficient concurrency): sending the same bytes to L2 earlier leaves the throughput ceiling unchanged, wall clock neutral (~1034, baseline band 1035–1050).
+The kernel's state is **1 block/SM, 2.00 active warps per scheduler, issue 0.22** — a classic latency bottleneck. Too few warps means the saved L2 bytes have no queue pressure to relieve, while the added stage+barrier round lands directly on the critical path. Result: ~1067 (+2.6%), far below the 1150 bar (ncu side: q-proj kernel 3.62 → 3.55 ms, only −2%; Memory SOL 75.7 → 74.0% — it went down, from waiting one more barrier round).
+
+One engineering trap besides: the shared `qb8`'s restage-skip is **unsound** in this shape. The previous round's stage always holds the other half's rows, and partial-slot expansion (KDR/2 pairs) pushes per-block B bytes back to 2×, so it is blocked from both ends.
+
+**cp.async-db: prefetch works, but the bottleneck isn't prefetch.** Two-level staging: raw bytes go out one k-tile early via `cp.async`, and expansion happens in shared memory (smem→smem). L2 SOL rose 75.7% → **78.2%** — async movement does work, and waiting does shrink. But the kernel is **L2-throughput-bound** (bytes/s at the ceiling), not starved of memory-level parallelism (MLP, insufficient concurrency): sending the same bytes to L2 earlier leaves the throughput ceiling unchanged, so the wall clock is neutral (~1034, baseline band 1035–1050).
 
 **The mechanism behind the family verdict.** Together the three experiments covered traffic shape's three degrees of freedom: od split ratio (x-tile, negative), A reuse (j-tile, bytes saved but not time), async depth (cp.async-db, prefetch works but no bottleneck to solve). All three roads lead to the same reading: at 1 block/SM this kernel is bound by L2 throughput and the latency structure — **rearranging the same bytes produces no time**.
 
-**How to read the counters: a two-metric cheat sheet.** Memory SOL (Speed of Light) is ncu's percentage of measured traffic over the hardware's theoretical peak — 75.7% means the memory subsystem is doing useful work three quarters of the time; high does not mean "more traffic still helps", because the bottleneck may be rotating elsewhere. issue (issued warp instructions per cycle per scheduler) is the utilization of the SM's issue ports — 0.22 means the four schedulers issue nothing most cycles, warps waiting on something (memory, barriers, dependency chains). **Reading "high SOL + low issue" together: the SM is waiting on memory, but memory is also nearly full — adding more bytes (x-tile's A, j-tile's second stage round) makes both sides worse together; making the same bytes arrive earlier (cp.async-db) improves waiting, not throughput.** That is the differential logic the three experiments' data combine into.
+**How to read the counters: a two-metric cheat sheet.** Memory SOL (Speed of Light) is ncu's percentage of measured traffic over the hardware's theoretical peak: 75.7% means the memory subsystem is doing useful work three quarters of the time, and a high number does not mean "more traffic still helps", because the bottleneck may be rotating elsewhere. issue (issued warp instructions per cycle per scheduler) is the utilization of the SM's issue ports: 0.22 means the four schedulers issue nothing most cycles, with warps waiting on something (memory, barriers, dependency chains). **Reading "high SOL + low issue" together: the SM is waiting on memory, but memory is also nearly full — adding more bytes (x-tile's A, j-tile's second stage round) makes both sides worse together; making the same bytes arrive earlier (cp.async-db) improves waiting, not throughput.** The three experiments' data combine into this differential logic.
 
 ## 3. Implementation
 
 ### 3.1 Design choices (why this shape and not another)
 
-- **All three experiments share the r12 host**: everything sits on `mmq_raw_wide_nt_kernel` (KD=4, baseline band 1035–1058), one geometry/scheduling parameter changed at a time — so the negative results corroborate each other instead of polluting each other.
-- **x-tile chose 256×64 over 128×256**: the latter's 512 threads cannot stay resident at REG 156–166 (the record rejects it explicitly); 256×64 keeps 256 threads and the per-warp structure (warp = 16 od rows × 128-token half) — the minimal testable variant.
-- **j-tile's bar pre-calibrated at 1150** (≈ baseline +9%): A halving was a profiled fact; the bar answers "is the structural complication worth it" — +2.6% misses the bar, withdraw, no feelings involved.
-- **cp.async-db leaves the tile alone**: it isolates the single "async depth" variable, same mechanism as the narrow kernel's existing cp.async double buffer (excerpt C).
+- **All three experiments share the r12 host**: everything sits on `mmq_raw_wide_nt_kernel` (KD=4, baseline band 1035–1058), with one geometry/scheduling parameter changed at a time, so the negative results corroborate each other instead of polluting each other.
+- **x-tile chose 256×64 over 128×256**: the latter's 512 threads cannot stay resident at REG 156–166 (the record rejects it explicitly). 256×64 keeps 256 threads and the per-warp structure (warp = 16 od rows × 128-token half), the minimal testable variant.
+- **j-tile's bar pre-calibrated at 1150** (≈ baseline +9%): A halving was a profiled fact, and the bar answers "is the structural complication worth it". +2.6% misses the bar, so it is withdrawn — no feelings involved.
+- **cp.async-db leaves the tile alone**: it isolates the single "async depth" variable, the same mechanism as the narrow kernel's existing cp.async double buffer (excerpt C).
 
 ### 3.2 Key code
 
@@ -74,7 +78,7 @@ if (kd <= 4) {
 }
 ```
 
-With the token dimension pulled to 256, x-tile's KD=8 smem request goes over the cap — the launcher refuses explicitly per the table above and falls back to the narrow path (record verbatim: "KD=8 refused at the launcher -> narrow fallback"). This is the rule instituted after r7's phantom actually working: **resource caps must fail loudly**.
+With the token dimension pulled to 256, x-tile's KD=8 smem request goes over the cap, so the launcher refuses explicitly per the table above and falls back to the narrow path (record verbatim: "KD=8 refused at the launcher -> narrow fallback"). This is the rule instituted after r7's phantom actually working: **resource caps must fail loudly**.
 
 **Excerpt C · the mechanism cp.async-db wanted to port (current tree narrow kernel, real code)** — the narrow kernel has had a double-buffered cp.async pipeline since r7–r8; the db experiment carried it into the wide kernel:
 
@@ -117,18 +121,18 @@ for (int kt = 0; kt < nktile; ++kt, buf ^= 1) {
 
 ### 3.3 Pitfalls
 
-- **x-tile's KD=8 over-cap did not become a phantom**: the launcher refused explicitly and fell back to narrow — r7's silent-failure lesson (the 2124 phantom) institutionalized and cashed in for the first time, with the fallback path covered by the parity gate.
-- **j-tile's restage-skip is unsound**: when the shared `qb8` is reused across jh, "the previous round's stage holds the other half's rows" voids the skip condition; partial-slot expansion pushes B bytes back to 2× — reuse and skip are mutually exclusive in this shape.
-- **cp.async-db "reverted before landing"**: the neutral result was withdrawn on the spot, never even entering the tree behind an opt-in gate — the standard treatment of negative results: into the docs, leaving no live complexity behind.
-- **All three lived in /tmp**: experiment code written, measured, and deleted the same day; only docs remain in the repo. r10's hook incident and this /tmp convention are two faces of one process rule: **the only vehicle for a negative result is the record**.
+- **x-tile's KD=8 over-cap did not become a phantom**: the launcher refused explicitly and fell back to narrow. This was r7's silent-failure lesson (the 2124 phantom) institutionalized and cashed in for the first time, with the fallback path covered by the parity gate.
+- **j-tile's restage-skip is unsound**: when the shared `qb8` is reused across jh, "the previous round's stage holds the other half's rows" voids the skip condition, and partial-slot expansion pushes B bytes back to 2×. Reuse and skip are mutually exclusive in this shape.
+- **cp.async-db "reverted before landing"**: the neutral result was withdrawn on the spot and never entered the tree behind an opt-in gate — the standard treatment of negative results: into the docs, leaving no live complexity behind.
+- **All three lived in /tmp**: experiment code was written, measured, and deleted the same day; only docs remain in the repo. r10's hook incident and this /tmp convention are two faces of one process rule: **the only vehicle for a negative result is the record**.
 
 ## 4. Verification
 
-- **Parity gate**: all three variants parity green (x-tile both paths — the main path and the narrow fallback — pass) — defends against geometry rearrangement changing outputs.
-- **Same-window interleaved A/B**: x-tile 927/953/945 interleaved three times vs the baseline band 1035–1058; j-tile median 1067 vs 1035–1050; cp.async-db ~1034 — all interleaved in the same window, defending against machine drift.
+- **Parity gate**: all three variants were parity green (x-tile passed on both paths, the main path and the narrow fallback), which defends against geometry rearrangement changing outputs.
+- **Same-window interleaved A/B**: x-tile 927/953/945 interleaved three times vs the baseline band 1035–1058; j-tile median 1067 vs 1035–1050; cp.async-db ~1034 — all were interleaved in the same window, defending against machine drift.
 - **ncu evidence**: x-tile's duration/Memory-SOL/Compute triple proves "same utilization, longer"; j-tile's issue 0.22 / 2.00 warps-per-scheduler proves the latency bottleneck; cp.async-db's L2 SOL 78.2% proves prefetch worked.
-- **Default-path isolation**: experiments sat behind opt-in env gates; the f16 default and the narrow raw path unaffected (narrow ~476 unchanged in the same window).
-- **The verification gap on the code side must be recorded honestly**: the three experiments' code existed only in that day's /tmp working tree, with no re-verifiable commit — this doc's "verification" reproduces the measurement evidence chain (parity + A/B + ncu), not the code itself. That x-tile's narrow fallback path was covered by the parity gate matters especially: the fallback was not "untested", it was a second, tested path.
+- **Default-path isolation**: the experiments sat behind opt-in env gates, so the f16 default and the narrow raw path were unaffected (narrow ~476 unchanged in the same window).
+- **The verification gap on the code side must be recorded honestly**: the three experiments' code existed only in that day's /tmp working tree, with no re-verifiable commit — this doc's "verification" reproduces the measurement evidence chain (parity + A/B + ncu), not the code itself. That x-tile's narrow fallback path was covered by the parity gate matters especially: the fallback was not "untested"; it was a second, tested path.
 
 ## 5. Results
 
@@ -140,7 +144,7 @@ for (int kt = 0; kt < nktile; ++kt, buf ^= 1) {
 
 Veto mechanisms (each worth archiving): x-tile lost on the **ledger** (A is already the 2× majority, and it added to A); j-tile lost on **bottleneck mismatch** (under a latency bottleneck, byte savings don't cash); cp.async-db lost on **bottleneck conservation** (the L2 throughput ceiling doesn't move, so sending the same bytes earlier buys nothing).
 
-**Retry conditions (STYLE rule: a REVERTED doc must state under what future conditions a retry is worthwhile).** None of this family's three vetoes is a permanent judgment — they are judgments **under the kernel's current state**; change the state and the ledger changes:
+**Retry conditions (STYLE rule: a REVERTED doc must state under what future conditions a retry is worthwhile).** None of this family's three vetoes is a permanent judgment — they are judgments **under the kernel's current state**. Change the state and the ledger changes:
 
 - **x-tile**: when A re-reads are no longer the 2× majority (e.g. after r34's quantize-transpose prepass turns A into a one-shot pre-transposed plane, or a shape where A resides in L2), the "+A buys −B" directionality inverts and the wide token dimension is worth re-measuring;
 - **j-tile**: when the kernel escapes the 1-block/SM latency bottleneck (occupancy raised enough to cover the stage+barrier rounds, like the NB kernel's 2 blocks/SM after r28), the −163 MB of A bytes get a chance to cash into time;
@@ -148,7 +152,7 @@ Veto mechanisms (each worth archiving): x-tile lost on the **ledger** (A is alre
 
 In other words: **what this family closes is "rearranging traffic on the 128×128 16-chain kernel", not traffic optimization itself**. The same mechanisms revived once the bottleneck class changed — the most important hidden thread between this doc and the Era D docs that follow.
 
-The family-closing verdict: after all three degrees of freedom (od split, A reuse, async depth) were measured, the staging-order axis formally closed. The next lever had to change "bytes per MAC" or "SM-side instruction efficiency" — and the immediately following r13 (counter forensics: 10.14 vs llama's 6.06 M warp instructions per GMAC) and r14 (B-fragment ldmatrix, +18.5%) walked exactly those two directions.
+The family-closing verdict: after all three degrees of freedom (od split, A reuse, async depth) were measured, the staging-order axis was formally closed. The next lever had to change "bytes per MAC" or "SM-side instruction efficiency" — and the immediately following r13 (counter forensics: 10.14 vs llama's 6.06 M warp instructions per GMAC) and r14 (B-fragment ldmatrix, +18.5%) walked exactly those two directions.
 
 ## 6. Lessons
 

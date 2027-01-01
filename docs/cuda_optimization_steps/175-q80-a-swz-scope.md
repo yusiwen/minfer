@@ -28,7 +28,7 @@
 | 0.6B Q8_0 `pp512` panel-off | 10 629 | 10 720 | native path, within noise |
 | 0.6B Q8_0 decode `tg128` | 190.1 | 190.8 | within noise |
 
-Parity: `cuda_prefill_mmq_parity` green at both `KDR = 4` and `KDR = 8`.
+Parity: `cuda_prefill_mmq_parity` is green at both `KDR = 4` and `KDR = 8`.
 
 ## 3. Is there value in extending the idea to other arms?
 
@@ -41,7 +41,7 @@ Parity: `cuda_prefill_mmq_parity` green at both `KDR = 4` and `KDR = 8`.
 | **B side** (weights) | the weight plane is already chunk-major; the B staging is 2 `uint4` iterations per k-tile | **none** — the B staging is not the cost (its share of the staging block is ~10 %) |
 
 **Conclusion**: the lever is home in the q8_0 panel arm (done). The default q4_K path already has the same idea in
-its prepass; the remaining arms are opt-in or a different kernel where the change is bigger and the expected
-gain smaller. No follow-up ticket is proposed from this scope check.
+its prepass. The remaining arms are opt-in, or a different kernel where the change is bigger and the expected gain
+smaller. No follow-up ticket is proposed from this scope check.
 
 <- [174 · #977 lever B: pre-swizzled activation prepass](./174-q80-a-swz-prepass.md) · [Index](./index.md)

@@ -13,23 +13,23 @@
 
 - `mmq_cp_async4` (`cp.async.ca.shared.global [dst], [src], 4`), `commit_group`, `wait_group 0`.
 - `mmq_stage_a_async`: per token row, 8× 4-byte copies for the 32-byte payload and 2 for the header
-  (the f16 scale with its pad, then the int sum). The scale plane became a raw `uint32_t` plane and the
-  mma path converts with `h2f((uint16_t)…)` at the point of use — so the bytes stay verbatim and the
+  (the f16 scale with its pad, then the int sum). The scale plane became a raw `uint32_t` plane, and the
+  mma path converts with `h2f((uint16_t)…)` at the point of use, so the bytes stay verbatim and the
   conversion moves instead of the copy.
 - The pipeline issues the next tile's copies *before* the current tile's mma and waits at the end of the
   loop body (`wait_group 0` then `__syncthreads()`), which is the overlap the change was for.
 
 ## 2. Why it does not help
 
-- **4-byte `cp.async` has no wide-load advantage.** The payload is 32 B per token; at 4-byte granularity
-  it is eight transactions, the same count as the `LDG.32`/`STS.32` pair it replaces, only without the
-  register round-trip. `cp.async` pays off at 16 B (and, on Hopper-class parts, with `cp.async.bulk` /
-  TMA), not at 4 B.
-- **The layout forbids 16 B.** `pad40` blocks are 40 bytes, so a payload starts at `blk + 4` whose address
-  alternates between `8 mod 16` and `0 mod 16` across blocks — 16-byte copies are not legal without a
-  layout change.
+- **4-byte `cp.async` has no wide-load advantage.** The payload is 32 B per token, so at 4-byte
+  granularity it is eight transactions: the same count as the `LDG.32`/`STS.32` pair it replaces, just
+  without the register round-trip. `cp.async` pays off at 16 B (and, on Hopper-class parts, with
+  `cp.async.bulk` / TMA), not at 4 B.
+- **The layout forbids 16 B.** `pad40` blocks are 40 bytes, so a payload starts at `blk + 4`, whose
+  address alternates between `8 mod 16` and `0 mod 16` across blocks. 16-byte copies are therefore not
+  legal without a layout change.
 - **The stall the change targeted is on the weight side.** The profile (record 131) attributes 49.4% of
-  issue cycles to the L1TEX scoreboard; the dominant bytes there are the weight tile (up to 34 B per row,
+  issue cycles to the L1TEX scoreboard. The dominant bytes there are the weight tile (up to 34 B per row,
   two threads per row already coalesced), not the 40 B activation block.
 
 ## 3. What would move it, and what it costs
@@ -46,7 +46,7 @@ None of these is a drop-in; each is its own measured step.
 
 The phase-2 bar was "LSU instructions down ≥ 40% and the wall ≥ 5%". The wall is flat (±0.9%), so the step
 is **reverted**; the code is not kept. What it establishes is the constraint the next attempt must respect:
-**the transport change needs 16-byte-aligned blocks, which means a layout change first** — and that is a
-separate, measurable decision rather than an optimization detail.
+**the transport change needs 16-byte-aligned blocks, which means a layout change first**. That is a
+separate, measurable decision, not an optimization detail.
 
 <- [131 · #882: the occupancy curve — four resident blocks win](./131-mmq-kd2-four-blocks.md) · [Index](./index.md)

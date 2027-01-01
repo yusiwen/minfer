@@ -19,22 +19,22 @@
 ## 1. Why the old proof was too loose
 
 Record [55](./55-r52-skip-write-mode2.md) (r52) introduced mode 2: the fused RMSNorm/SwiGLU
-producers emit only the transposed pad40_t plane and never write the f32 output; the following
+producers emit only the transposed pad40_t plane and never write the f32 output, and the following
 K-quant MatMuls read the plane through the `MmqCache`. The original safety argument said the only
-consumers are "the immediately following consecutive plain MatMul groups", and relied on the
-MmqCache clear rule plus the `dead_write` refusal as the backstop.
+consumers are "the immediately following consecutive plain MatMul groups". It relied on the MmqCache
+clear rule plus the `dead_write` refusal as the backstop.
 
 [#1013](https://github.com/yusiwen/minfer/issues/1013) found that the implemented gate did not
 actually enforce that topology:
 
 - `ComputeGraph::fused_a_is_transposed_only` uses `matmul_consumers`, which walks through up to two
   view-like nodes and reports only the MatMuls at the end of the chain. A direct `View`/`Reshape`
-  consumer is invisible to it — and that node clears the `MmqCache` entry when it executes.
-- `CudaBackend::set_fused_a_map` built `fused_a_transposed` from topology alone: it did not check
+  consumer is invisible to it, and that node clears the `MmqCache` entry when it executes.
+- `CudaBackend::set_fused_a_map` built `fused_a_transposed` from topology alone. It did not check
   the consumers' assigned backend, did not reject a producer that is itself a graph output, and did
   not require the MatMul group to be immediately following the producer.
 - `CudaState::mmq_a_fuse_mode` tested only global conditions (`nb_bt_only`, MMQ gates, window
-  readers, legacy prefill); it could not see those per-node facts.
+  readers, legacy prefill) and could not see those per-node facts.
 
 The resulting holes are the ones the backstop cannot cover: a CPU consumer (cross-backend staging
 reads the dead f32), a direct view-like consumer or an interleaved non-MatMul node (the cache was
@@ -46,7 +46,7 @@ reader). Some paths are caught loudly by `dead_write`; others are not.
 The question was whether any current model actually exercises a hole. It does not:
 
 - **Topology audit.** `--dump-graph-json` for Qwen2.5-7B Q4_K_M (full-offload prefill, 515 nodes,
-  19-token prompt) has **85** RMSNorm/SwiGLU producers (57 RMSNorm + 28 SwiGLU) and all 85 have a
+  19-token prompt) has **85** RMSNorm/SwiGLU producers (57 RMSNorm + 28 SwiGLU). All 85 have a
   direct, contiguous group of CUDA Q4_K/Q6_K MatMuls; none has a direct view-like consumer, a CPU
   consumer, an interleaved node, or is a graph output. (The JSON exporter describes a full-offload
   graph; partial offload was audited at runtime below.)
@@ -58,13 +58,13 @@ The question was whether any current model actually exercises a hole. It does no
   | all 28 layers on CUDA | 54 / 54 | 110 / 110 | 56 / 56 |
   | 14 of 28 layers on CUDA | 28 / 28 | 56 / 56 | 28 / 28 |
 
-  The mode-2 producer counts are identical in base and candidate, so the strict map accepted every
-  CUDA producer on both routes and mode 2 was not silently downgraded.
+  The mode-2 producer counts are identical in base and candidate. The strict map accepted every CUDA
+  producer on both routes, and mode 2 was not silently downgraded.
 - **Output identity.** 7B Q4_K_M, 155-token prompt, `--greedy --seed 42 -n 20 --n-ctx 512`: base and
   candidate outputs are identical modulo timing lines, for both all-on-CUDA and 14-layer offload.
   Qwen3-0.6B Q8_0, 134-token prompt / 40 tokens: identical too (q8 path untouched).
 - **Timing sanity.** A short 4-round alternating `pp512` A/B read median 4 134.1 → 4 117.7 tok/s
-  (−0.40 %), inside the per-run spread; with the mode-2 census identical this is noise, not a
+  (−0.40 %), inside the per-run spread. With the mode-2 census identical, this is noise, not a
   claimed regression. No performance bar applies to this hardening.
 
 ## 2. Design
@@ -95,7 +95,7 @@ computes both maps in `alloc_graph`, after weights are registered.
 - 1 otherwise.
 
 Both `Op::SwiGLU` and `Op::RmsNorm` dispatch through this method. A mode-2 node tries the `_nw`
-producer; if it fails (e.g. plane OOM), the existing mode-1 `*_quant` producer runs. A node rejected
+producer. If it fails (e.g. plane OOM), the existing mode-1 `*_quant` producer runs. A node rejected
 by the strict window goes directly to mode 1 and writes the f32 output. Mode 0, the q8_0 branch,
 and the fused-A mode-1 behavior are unchanged.
 
@@ -110,9 +110,9 @@ topology/backend holes, and a same-window miss that the map did not anticipate s
   CPU test count): contiguous Q4_K/Q6_K group and a direct View consumer that the loose query walks
   through while the strict query rejects.
 - `graph::cuda_backend::tests::kquant_skip::kquant_skip_map_requires_direct_contiguous_cuda_ready_consumers`:
-  good RMSNorm/SwiGLU windows; CPU consumer, direct View, producer graph output, interleaved
+  good RMSNorm/SwiGLU windows. CPU consumer, direct View, producer graph output, interleaved
   non-MatMul, Q5_K consumer, unregistered weight, and transposed-B consumer all stay in the loose
-  mode-1 set but leave the strict set; the per-node mode is 2 for the good window and 1 for every
+  mode-1 set but leave the strict set. The per-node mode is 2 for the good window and 1 for every
   rejected shape.
 - `graph::cuda_backend::tests::kquant_skip::kquant_dispatch_falls_back_to_mode1_outside_the_strict_window`:
   executes the producer with a sentinel f32 output. The good window leaves the sentinel untouched
@@ -120,7 +120,7 @@ topology/backend holes, and a same-window miss that the map did not anticipate s
   it for the good shape too.
 - `cuda::methods::tests::kquant_skip_write_hosts_record_dead_write_and_leave_f32`: the K-quant
   `rms_norm_quant_nw` / `swiglu_quant_nw` wrappers leave the f32 sentinel untouched, record
-  `dead_write=true` with the transposed plane, serve the intended consumer hit, and refuse a
+  `dead_write=true` with the transposed plane, and serve the intended consumer hit. They refuse a
   different-key miss and the native path. The existing q8_0 dead-write tests remain.
 
 Three new CUDA-gated tests; CPU/macOS counts are unchanged. Full CUDA suite:
@@ -155,9 +155,9 @@ CLI package; `cargo build --release --features cuda --examples`;
   harness. No performance bar is claimed; the mode-2 kernel census and greedy identity are the
   regression evidence.
 - While auditing, a separate gate gap was found and filed as
-  [#1017](https://github.com/yusiwen/minfer/issues/1017): with `MINFER_MMQ_RAW_KD=4` the mode-2
+  [#1017](https://github.com/yusiwen/minfer/issues/1017). With `MINFER_MMQ_RAW_KD=4` the mode-2
   global gate remained enabled while the Q4_K NB consumer path dropped to native quantize, which
   the `dead_write` guard refused loudly. It was fixed separately by gating mode 2 on
-  `mmq_raw_kd == 8` (the Q4_K NB consumer prerequisite); that fix is independent of this window.
+  `mmq_raw_kd == 8` (the Q4_K NB consumer prerequisite). That fix is independent of this window.
 
 <- [181 · #1006: the q8_0 producers skip the f32 output](./181-q80-skip-f32.md) · [Index](./index.md)

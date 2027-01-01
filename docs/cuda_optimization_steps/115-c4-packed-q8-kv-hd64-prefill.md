@@ -54,21 +54,21 @@ kernel.
 
 **Why lifting it closes the ratio, and not just the absolute number.** Both arms were on the legacy
 body at hd 64, so both paid the per-token re-read; the packed one additionally paid a per-element
-dequant, which is why its launch was **1.295x** the f16 one (32.34 / 24.98 ms). The FA body removes
-the re-read for both, and it moves the packed arm's dequant *into the tile staging* — once per
+dequant. That is why its launch was **1.295x** the f16 one (32.34 / 24.98 ms). The FA body removes
+the re-read for both, and it moves the packed arm's dequant *into the tile staging*: once per
 staged element rather than once per query-key pair. The packed launch is still **1.289x** the f16
 one (227.9 / 176.8 µs), i.e. the same relative tax, but it now applies to **2.0%** of the prompt
 instead of 78%: 24 layers x 51.2 µs = **1.23 ms of a 179 ms prompt**, 0.7%. That is why the packed
-factor falls to 1.01-1.04x while neither arm loses anything — the absolute win is the ticket's
+factor falls to 1.01-1.04x while neither arm loses anything; the absolute win is the ticket's
 real prize.
 
 **Why the shared-memory opt-in disappeared.** The pre-#845 launcher issued a
 `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, smem)` and returned `-1`
 (one printed warning, legacy fallback) when it failed. `smem` is
 `(FA_TQ + 2*FA_TKV) * (hd + 8) * 2` — **18 432 B at hd 64, 34 816 B at hd 128**, both below the
-48 KiB *default* dynamic-smem cap, so the call never did anything for either shape and the failure
-arm could not trigger. It is gone; an HD above 128 (unreachable: the backend's guard caps `hd` at
-128) would have to go back through `minfer_smem_optin` (ADR-0034).
+48 KiB *default* dynamic-smem cap. The call therefore never did anything for either shape and
+the failure arm could not trigger. It is gone; an HD above 128 (unreachable: the backend's guard
+caps `hd` at 128) would have to go back through `minfer_smem_optin` (ADR-0034).
 
 ## 3. Implementation
 
@@ -94,8 +94,8 @@ arm could not trigger. It is gone; an HD above 128 (unreachable: the backend's g
   changed shape: its graph arm now takes the FA staging, so it compares at the f16-tile class, and
   its **exact** claim (`kv4<Q8_0>` reconstructs exactly `d * q[i]`) moved to a second arm that
   drives the general layout-tagged kernel *directly* on the same bytes — that kernel is still the
-  documented fallback (`MINFER_NO_FA_PREFILL=1`, or an f32 cache) and it measured **0** difference
-  against the f32 regions.
+  documented fallback (`MINFER_NO_FA_PREFILL=1`, or an f32 cache), and it measured **0**
+  difference against the f32 regions.
 - **The verify band changes body for a packed cache at hd 64** (`1 < nt <= 16`): from
   `gqa_attn_f32<(int)2,...>` to FA. That is the behaviour hd 128 has had since #144, and no
   greedy-identity contract rests on it — a packed cache refuses speculative decoding outright
@@ -198,10 +198,10 @@ nsys medians per launch, hd 64, same 2 048-token prompt, both bodies of each lay
 | `mmq_nt_kernel` share | 17.6% / 14.7% | **65.7% / 65.8%** |
 
 The prompt is now weight-matmul bound. Attention costs 24 x 176.75 µs = **4.24 ms** of the 178.7 ms
-prompt (2.4%), and the packed arm's staging adds 24 x 51.2 µs = **1.23 ms** (0.7%) — against the
-1.0% the bench measures, the residual being the cross-arm matmul noise the shares already show.
+prompt (2.4%), and the packed arm's staging adds 24 x 51.2 µs = **1.23 ms** (0.7%), against the
+1.0% the bench measures; the residual is the cross-arm matmul noise the shares already show.
 For comparison, the same body at hd 128 costs 460.56 us/launch for f16 (record 114), so hd 64 lands
-at 38% of the hd-128 launch — the tile has half the output columns and two KV heads instead of
+at 38% of the hd-128 launch. The tile has half the output columns and two KV heads instead of
 eight, and the prediction in the pre-registration (~200 µs) was within 12%.
 
 ## 6. Lessons

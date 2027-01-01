@@ -9,9 +9,9 @@
 
 ## 1. The hypothesis
 
-`pp512` with `od = 1024` launches `ceil(512/128) · ceil(1024/128) = 4 · 8 = 32` blocks on 48 SMs — less than one
+With `od = 1024`, `pp512` launches `ceil(512/128) · ceil(1024/128) = 4 · 8 = 32` blocks on 48 SMs — less than one
 wave. A 64-row tile doubles the grid to 64 blocks. Unlike candidate 1 (record
-[153](./153-q80-tile64-negative.md)) the A-panel duplication is cheap for a small `nt`, so the trade should pay
+[153](./153-q80-tile64-negative.md)), the A-panel duplication is cheap for a small `nt`, so the trade should pay
 — but only on the shapes where the grid, not the register file, is the constraint.
 
 ## 2. Measurement
@@ -25,7 +25,7 @@ wave. A 64-row tile doubles the grid to 64 blocks. Unlike candidate 1 (record
 
 The control is the point: `pp2048` does not change tile and yet moved by the same +0.7 %, so the `pp512` delta
 is **within the noise floor** of this box (the two-binary protocol has produced ±0.7 % before). Neither reaches
-the +3 % bar; 32 blocks vs 48 SMs was not the binding constraint.
+the +3 % bar, so 32 blocks vs 48 SMs was not the binding constraint.
 
 Parity: `cuda_prefill_mmq_parity` green across the eight-shape sweep.
 
@@ -33,15 +33,15 @@ Parity: `cuda_prefill_mmq_parity` green across the eight-shape sweep.
 
 The panel kernel runs at **1 block/SM** and 19 % issue-active: a block is latency-bound internally, so a
 partly-filled machine is not idle *per block*, it is idle *per SM*. Doubling the block count to 64 on 48 SMs
-gives 1.33 waves instead of 0.67 — the second wave is short and the duplicated A panel adds traffic — so the
-two effects cancel within noise.
+gives 1.33 waves instead of 0.67. The second wave is short and the duplicated A panel adds traffic, so the two
+effects cancel within noise.
 
 ## 4. Verdict
 
-**Reverted** on its bar. #966's remaining candidate is **stream-K** (record 154's ticket comment), which is the
-last untried lever and the only one that changes *how* the K dimension is split rather than the tile or the
-transport; the evidence so far (candidates 1–3 flat or negative, the panel kernel already 53.8 % fewer cycles
-than the native path) says it should be tried only if there is a specific K-shape class where the tail waves
-are the cost.
+**Reverted** on its bar. #966's remaining candidate is **stream-K** (record 154's ticket comment): the last
+untried lever and the only one that changes *how* the K dimension is split rather than the tile or the
+transport. The evidence so far (candidates 1–3 flat or negative, the panel kernel already 53.8 % fewer cycles
+than the native path) says to try it only if there is a specific K-shape class where the tail waves are the
+cost.
 
 <- [154 · #966 candidate 2: `cp.async` for the B payload — flat 0.9964×, reverted](./154-q80-cpasync-b-negative.md) · [Index](./index.md)

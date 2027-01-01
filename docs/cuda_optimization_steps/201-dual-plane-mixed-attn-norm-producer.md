@@ -38,23 +38,24 @@
 ## 1. Background — the residual #1087 could not reach
 
 #1087 (record [200](./200-mixed-attn-norm-producer-fusion.md)) fused the mixed
-legacy+Q8_0 `attn_norm` group for the 12 mixed layers of Qwen2.5-0.5B HF
-`q4_k_m`/`q5_k_m` into a **mode-1** producer that writes f32 + `pad40_t`.
+legacy+Q8_0 `attn_norm` group for the 12 mixed layers of Qwen2.5-0.5B Hugging
+Face (HF) `q4_k_m`/`q5_k_m` into a **mode-1** producer that writes f32 + `pad40_t`.
 `quantize_q8_0_pad40_t` dropped 24 → 0, but `quantize_q8_0_a_swz` still ran for
-the Q8_0 `attn_v` panel (24 launches) and the producer still wrote the f32
+the Q8_0 `attn_v` panel (24 launches), and the producer still wrote the f32
 output read by v. The net wall gain was only 0–0.35 % (bar MISSED, accepted on
 the launch-count/low-risk basis). #1090 asked whether one **dual-plane**
-producer — writing the transposed `pad40_t` plane and the Q8_0 panel swz plane
-in the same RMSNorm pass, skipping f32 when every consumer reads a plane —
-could remove the remaining 24 `q8a_swz` launches plus the f32 write/read and
-clear 1.0 % on at least one mixed cell per box.
+producer could remove the remaining 24 `q8a_swz` launches plus the f32
+write/read and clear 1.0 % on at least one mixed cell per box. That producer
+would write the transposed `pad40_t` plane and the Q8_0 panel swz plane in the
+same RMSNorm pass, and skip f32 when every consumer reads a plane.
 
 ## 2. Principle — one pass, two layouts, a two-entry cache
 
 The two consumers want different layouts of the **same** q8_0 chunks:
 
-- legacy q/k raw-NB GEMMs read the transposed `pad40_t` plane
-  (`[ntb64][nchunk_pad][2048]` qs + `[ntb64][nchunk_pad][256]` packed d|ssum);
+- legacy q/k raw-NB general matrix-multiply (GEMM) kernels read the transposed
+  `pad40_t` plane (`[ntb64][nchunk_pad][2048]` qs + `[ntb64][nchunk_pad][256]`
+  packed d|ssum);
 - the Q8_0 panel v GEMM reads the pre-swizzled panel plane
   (`[ntb128][nktile][kdr][128][32]` qs + f32-bits scale plane).
 
@@ -62,7 +63,7 @@ Both planes quantize each 32-value chunk identically (same amax/127, same
 rounding/clamp, same q bytes); only the store swizzle and the pad40 `ssum`/half
 scale differ. The candidate therefore computes the normalized values once per
 row, quantizes each 32-value chunk once in an 8-lane group, and writes both
-layouts (plus the f32 row in mode 1), zero-filling every padded row and chunk
+layouts (plus the f32 row in mode 1). It zero-fills every padded row and chunk
 exactly like the two standalone prepasses.
 
 The single-entry `MmqCache` was extended with a dedicated swz plane
@@ -71,19 +72,19 @@ serves both q/k (transposed hit) and v (swz hit). Mode 2 (skip f32) is gated by
 the q8_0 panel skip helper (`mmq_q80_swz_skip_f32_enabled`: mode 2 requested,
 panel fusion enabled, no legacy prefill, no dump/trace/live reader) instead of
 the K-quant `nb_bt_only` proof, because the strict mixed map itself proves every
-consumer reads a plane; it does **not** require `nb_bt_only` (a mixed model
-cannot satisfy it). A mode-2 request with a reader degrades to mode 1. Panel-off
-/ missing pad48 / `MINFER_MMQ_Q80_PANEL=0` falls back to the #1087 legacy
-mode-1 producer (f32 + pad40) and the Q8_0 native path.
+consumer reads a plane. It does **not** require `nb_bt_only` (a mixed model
+cannot satisfy it). A mode-2 request with a reader degrades to mode 1.
+Panel-off, missing pad48 or `MINFER_MMQ_Q80_PANEL=0` falls back to the #1087
+legacy mode-1 producer (f32 + pad40) and the Q8_0 native path.
 
 ## 3. What was built (candidate branch, not merged)
 
 - **Kernel** (`src/cuda/kernels/mmvq_aquant.cu`): new
-  `rms_norm_quant_dual_f32_t<SKIP_F32>` — one warp per row, RMSNorm phase 1
+  `rms_norm_quant_dual_f32_t<SKIP_F32>`: one warp per row, with RMSNorm phase 1
   identical to `rms_norm_quant_swz`; phase 2 writes both planes with one
   quantization per chunk. Template instantiations mode 1 (`<false>`, f32
-  written) and mode 2 (`<true>`, f32 skipped). Zero-fills pad40 tail chunks to
-  `nchunk_pad` and swz padded chunks to `nktile*kdr`; guards pad40 writes for
+  written) and mode 2 (`<true>`, f32 skipped). It zero-fills pad40 tail chunks
+  to `nchunk_pad` and swz padded chunks to `nktile*kdr`, and guards pad40 writes for
   rows outside `ntb64*64`. New launch sites `rms_norm_quant_dual_f32_t` and
   `rms_norm_quant_dual_nw_f32_t`; launch-site fixture 180 → 182.
 - **Host / cache** (`src/cuda/methods/mmq_quant.rs`, `src/cuda/methods.rs`,
@@ -91,14 +92,14 @@ mode-1 producer (f32 + pad40) and the Q8_0 native path.
   `record_mmq_cache_dual`, two dedicated `StreamScratch` planes, and the
   `mmq_quantize_a_swz` hit path validating either the dedicated or the legacy
   `buf_qa8_t` swz buffers. Mode-2 dead-write guards are unchanged.
-- **Graph** (`src/graph/cuda_backend.rs`): new `fused_a_dual` map (RmsNorm only)
-  requiring the #1087 legacy-before-Q8_0 window plus `d % 128 == 0`, every Q8_0
-  consumer panel-ready (`in_dim % 32 == 0`, registered pad48 plane), panel
+- **Graph** (`src/graph/cuda_backend.rs`): new `fused_a_dual` map (RmsNorm only).
+  It requires the #1087 legacy-before-Q8_0 window plus `d % 128 == 0`, every
+  Q8_0 consumer panel-ready (`in_dim % 32 == 0`, registered pad48 plane), panel
   fusion enabled, and the producer not a graph output. `dual_producer_mode`
   selects 2 / 1 / 0 using the q8_0 skip gate. Host RmsNorm dispatch tries dual
   first and falls back to the mode-1 legacy producer on plane OOM. SwiGLU is
-  unchanged (no mixed SwiGLU group exists in the measured cells; no dual
-  SwiGLU kernel was written).
+  unchanged: no mixed SwiGLU group exists in the measured cells, and no dual
+  SwiGLU kernel was written.
 - **Tests/fixtures**: kernel byte-identity (896/640/512 × KDR 4/8, partial
   64/128-token tiles, both modes) vs both standalone prepasses; two-entry cache
   hit/refusal test; map strictness + reader-gate test; dual-aware dispatch
@@ -112,11 +113,11 @@ No env default, quantization format, weight-registration gate,
 
 Registered in [#1090](https://github.com/yusiwen/minfer/issues/1090) before any
 candidate build/run (2026-12-21): 10 cells, 5 strict alternating `pp2048`
-rounds, f16 KV; per-cell floor `>= 0.995`; primary target `>= 1.010` on at least
-one mixed cell per box; land only if both boxes meet the primary target with
-`bar_misses = 0`, else measured no-go with attribution and close. Fixtures encode
-the 0.995 floor; the `>= 1.010` target is checked from the summary ratios and
-this record, exactly as #1087 did.
+rounds, f16 key-value (KV). Per-cell floor `>= 0.995`; primary target `>= 1.010`
+on at least one mixed cell per box. Land only if both boxes meet the primary
+target with `bar_misses = 0`; otherwise record a measured no-go with attribution
+and close. Fixtures encode the 0.995 floor; the `>= 1.010` target is checked from
+the summary ratios and this record, exactly as #1087 did.
 
 ## 5. Measurements
 
@@ -139,7 +140,7 @@ this record, exactly as #1087 did.
 
 `bar_misses = 0` at the 0.995 floor. **Primary target MISSED**: neither mixed
 cell reaches 1.010. Q4_K_M's +0.84 % is separated (range non-overlap, and
-above the 0.9966–1.0006× same-binary noise); Q5_K_M's +0.55 % is not separated.
+above the 0.9966–1.0006× same-binary noise). Q5_K_M's +0.55 % is not separated.
 
 **GB10** (clean cells-only rerun after two host-interference-contaminated
 attempts; `/tmp/bench-1090-gb10-clean2`):
@@ -158,8 +159,8 @@ attempts; `/tmp/bench-1090-gb10-clean2`):
 | 7B Q4_0 | 4,026.8 | 4,030.4 | 1.0009× | pass |
 
 GB10's primary target is met in ratio terms by Q5_K_M (1.0137×), but the 0.995
-floor fails on two 0.5B legacy controls and the host's self-noise spans
-0.9939–1.0094× (see §6.1), so no GB10 claim is separated. The prior full run
+floor fails on two 0.5B legacy controls, and the host's self-noise spans
+0.9939–1.0094× (see §6.1). No GB10 claim is therefore separated. The prior full run
 (`/tmp/bench-1090-gb10-clean`) showed 13k–22k tok/s rounds on both arms from
 external host load; those rounds are recorded as contaminated and not used for
 the table above. The first full run was also discarded because the operator's
@@ -191,22 +192,22 @@ Kernel time (ms, two passes, same nsys runs):
 | GB10 Q5_K_M | 1.947 | 0.450 | 0.681 | **1.716 ms** |
 
 A2000 two-pass prefill is ~268 ms (Q4_K_M) / ~273 ms (Q5_K_M), so the kernel
-saving is only **0.79 % / 0.71 %** — real, but below 1.0 %. The dual kernel
-itself still costs 1.82 ms for 24 launches (~76 µs each): it reads 7.3 MB of
+saving is only **0.79 % / 0.71 %**: real, but below 1.0 %. The dual kernel
+itself still costs 1.82 ms for 24 launches (~76 µs each). It reads 7.3 MB of
 x and writes 5.2 MB of planes per layer, so even eliminating the f32 write and
 the `q8_a_swz` pass leaves a large memory-bound floor. Other A2000 kernels also
 drifted upward in the candidate nsys runs (`mmq_raw_nb_bt` +2.4 ms Q4_K_M,
 +6.9 ms Q5_K_M; `fa_prefill_kv` +0.7–1.4 ms; `q6k` +0.6–1.5 ms), which is why
 Q5_K_M's wall gain (+0.55 %) is below its kernel saving (+0.71 %). GB10's
 two-pass prefill is ~125–135 ms, so its 1.5–1.7 ms kernel saving is 1.1–1.4 %,
-consistent with the GB10 ratios; GB10's noise floor makes that unseparable.
+consistent with the GB10 ratios. GB10's noise floor makes that unseparable.
 
 This is the honest limit of the lever: **the launch-count/bytes win is exact,
 but the fused producer cannot make the remaining q8_0 panel work cheap enough
 for a ≥1 % wall gain on the clean A2000 box**. Pushing A2000 from +0.84 % to
 +1.0 % would require the dual kernel to cost ≤1.2 ms (from 1.82 ms) or another
-independent saving in the mixed group; the former is close to the memory-bound
-floor and the latter is not in this issue.
+independent saving in the mixed group. The former is close to the memory-bound
+floor, and the latter is not in this issue.
 
 ## 6. Supporting evidence
 
@@ -214,11 +215,11 @@ floor and the latter is not in this issue.
 
 - **A2000** (`/home/yusiwen/nuc11-1090/noise-1090-a2000`): 0.99656–1.00064×;
   mixed Q4_K_M 0.99988×, Q5_K_M 1.00047×; all `separation=false`. This makes
-  Q4_K_M's +0.84 % and Q5_K_M's +0.55 % real effects on A2000 and all control
+  Q4_K_M's +0.84 % and Q5_K_M's +0.55 % real effects on A2000, and all control
   deltas (0.9973–1.0001×) noise.
 - **GB10** (`/tmp/noise-1090-gb10`): 0.99387–1.00940×; mixed Q4_K_M 1.00024×,
   Q5_K_M 1.00940×; all `separation=false`. GB10's noise floor is wide enough
-  to swallow ~±1 % on controls; the primary-run Q4_0/Q5_0 dips and the
+  to swallow ~±1 % on controls. The primary-run Q4_0/Q5_0 dips and the
   Q5_K_M mixed ratio are within/at its edge and not separated.
 
 ### 6.2 Regression matrices (5 strict alternating rounds, separate fixtures)
@@ -241,9 +242,9 @@ matches its baseline on both boxes. `identity_failures = 0`.
   (13 producer/kernel functions: `rms_norm_quant_*`, `swiglu_quant_*`,
   `quantize_q8_0_pad40*`, `quantize_q8_0_a_swz`) is byte-identical between
   baseline `d7bc3639…` and candidate `8fb8e620…` on both **sm_121** and
-  **sm_86**; on sm_121 all 219 common functions are identical. On sm_86 four
-  unrelated `mmq_nt_kernel` instances differ (not touched by this change;
-  likely ptxas codegen/layout drift; no producer function differs).
+  **sm_86**. On sm_121 all 219 common functions are identical. On sm_86 four
+  unrelated `mmq_nt_kernel` instances differ (not touched by this change,
+  likely ptxas codegen/layout drift, with no producer function differing).
 - **New kernel**: `rms_norm_quant_dual_f32_t<true>` / `<false>` — sm_121
   REG 38/44, sm_86 REG 42/42; STACK 0, LOCAL 0, SHARED 0 on both; two new
   launch sites with `minfer_launch_ok` coverage (fixture 182 sites).

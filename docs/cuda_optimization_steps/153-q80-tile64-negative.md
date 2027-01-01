@@ -9,8 +9,8 @@
 
 ## 1. Why it was worth trying
 
-The panel kernel at `KDR=4` needs **73 728 B** of dynamic smem, of which the eight 48-byte B slots are
-**49 152 B**. `ncu` confirmed the shape of that limit and the opportunity behind it:
+At `KDR=4`, the panel kernel needs **73 728 B** of dynamic smem; the eight 48-byte B slots take
+**49 152 B** of that. `ncu` confirmed the shape of that limit and the opportunity behind it:
 
 | metric (tile 128) | value |
 |---|---:|
@@ -19,8 +19,8 @@ The panel kernel at `KDR=4` needs **73 728 B** of dynamic smem, of which the eig
 | `smsp__issue_active` | **18.95 %** of peak |
 | top stall | scoreboard dependency on **shared memory**, 34.2 % of stall cycles |
 
-A kernel running at 19 % issue with a shared-memory scoreboard stall is the textbook case for more resident
-warps — and the campaign's only proven lever was occupancy (records 129/131, 145). A 64-row tile would fit two
+A kernel running at 19 % issue with a shared-memory scoreboard stall is the textbook case for adding resident
+warps, and the campaign's only proven lever was occupancy (records 129/131, 145). A 64-row tile would fit two
 blocks (47 KB).
 
 ## 2. What the measurement said
@@ -34,17 +34,17 @@ blocks (47 KB).
 | ratio | — | **0.9866×** |
 
 **More warps, lower wall.** The issue-active number went *up* (the extra warps did fill the pipeline better) and
-the kernel still finished later — so the tile's cost grew faster than its latency hiding.
+the kernel still finished later. So the tile's cost grew faster than its latency hiding.
 
 ## 3. The mechanism, from the arithmetic
 
-The B tile is not the only panel. Each 128-token A panel is staged **per output-row tile**: at 128 rows, a 2 048
-token pass stages the A panel `od/128` times; at 64 rows it stages it `od/64` times — **twice as many A panel
+The B tile is not the only panel. Each 128-token A panel is staged **per output-row tile**. At 128 rows, a 2 048
+token pass stages the A panel `od/128` times; at 64 rows, it stages it `od/64` times — **twice as many A panel
 reads for the same result**. The od=1 024 classes are the worst case: 16 A stagings instead of 8.
 
 So the candidate traded **occupancy** for **duplicate activation traffic**, and at this shape the traffic is the
-more expensive side (record [144](./144-gemm-instruction-mix.md)'s bytes-per-output arithmetic says the
-activation panel is the larger term for the long-K classes).
+more expensive side. Record [144](./144-gemm-instruction-mix.md)'s bytes-per-output arithmetic says the
+activation panel is the larger term for the long-K classes.
 
 ## 4. Verdict
 
@@ -52,7 +52,7 @@ activation panel is the larger term for the long-K classes).
 on a probe branch only; the default path is unchanged.
 
 What remains from #966: **candidate 2** (the B payload's `cp.async`, which does not change the tile) and
-**candidate 3** (per-class tile selection for small `nt`, which is the one case where the tile *should* change —
-when the grid is too small to fill the GPU, not when it is too large for the register file).
+**candidate 3** (per-class tile selection for small `nt`). Candidate 3 is the one case where the tile *should*
+change: when the grid is too small to fill the GPU, not when it is too large for the register file.
 
 <- [152 · #955 P4: the padded plane + panel kernel become the default](./152-q80-panel-default.md) · [Index](./index.md)

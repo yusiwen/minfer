@@ -24,7 +24,7 @@ layer, **32** at `pp2048`.
 
 [#858](https://github.com/yusiwen/minfer/issues/858) was filed on record
 [114](./114-c4-packed-q8-kv-hd128-column.md)'s measurement of that: **+44.8%** per packed hd-128
-launch (460.56 → 666.78 µs), 18.8 ms of a 251 ms prompt — 8%, against 1.88x fewer KV bytes. It
+launch (460.56 → 666.78 µs), 18.8 ms of a 251 ms prompt (8%), against 1.88x fewer KV bytes. It
 named three shapes and put "stage once per layer, not per tile" first because its cost was already
 measured: the arms differ by exactly the conversion work.
 
@@ -46,8 +46,8 @@ the staging. If the layer's window is dequantized **once** into an f16 plane lai
 KV region (row stride `nk * hd`), the packed path can then run the *f16* instantiation unchanged:
 same cells, same strides, same math. That is what this step does. `dequant_kv_q8_0_f16` walks the
 window's rows (`bound[nt - 1] + 1`, device-side — positions are data) and writes the halves
-`kv8_q8_0` would have written into the tile, so the plane's content is *the tile's content*, and
-the two routes must be bit-identical, not merely close.
+`kv8_q8_0` would have written into the tile. The plane's content is therefore *the tile's
+content*, and the two routes must be bit-identical, not merely close.
 
 **Why one pass wins.** The per-tile route reads each packed row once per query tile and converts it
 `ceil(nt/64)` times; the plane route reads and converts it once, then the tiles read f16. The
@@ -57,16 +57,16 @@ pass costs **35.68 µs** per layer — 4.2 M elements × (1 B read + 2 B written
 memory-bound — against the **141.8 µs** the repeat cost the launch.
 
 **Why not every window mode.** A `kv_map` window resolves its cells through a run list, so a plane
-indexed by the *window* position would not be the cell the FA kernel reads; a span window's union
+indexed by the *window* position would not be the cell the FA kernel reads. A span window's union
 is not worth a second device-side scan. Both keep the per-tile staging (documented, unchanged). And
 a window of one query tile (`nt <= FA_TQ = 64`) stages once in the per-tile route too, so the plane
-would only add a write and a re-read — the verify band (`2 <= nt <= 16`) and short prompts keep the
+would only add a write and a re-read; the verify band (`2 <= nt <= 16`) and short prompts keep the
 per-tile route by design.
 
 **The memory it costs, named.** `arena_rows * nk * hd * 2` bytes per plane, two planes (K, V):
 hd 128 at `n_ctx` 4 096 → **8 MiB each, 16 MiB transient**; at `n_ctx` 32 768 → 128 MiB. That is
-exactly the size an f16 KV region would have been, it exists only while a prefill runs, and it is
-allocated lazily (`get_or_grow`, the `buf_f16_w` precedent) — a failed allocation, or a capture
+exactly the size an f16 KV region would have been, and it exists only while a prefill runs. It is
+allocated lazily (`get_or_grow`, the `buf_f16_w` precedent): a failed allocation, or a capture
 window, falls back to the per-tile route instead of erroring. **Updated by
 [117](./117-c4-packed-q8-kv-window-plane.md)**: the plane is now sized by the window (8 MiB at a 2k
 prompt, independent of `n_ctx`, with a budget guard), so the numbers above are the pre-#862 ones.

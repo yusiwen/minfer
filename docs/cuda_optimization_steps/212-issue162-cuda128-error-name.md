@@ -44,7 +44,7 @@ $ MINFER_TEST_ISSUE162=1 cargo test --release --features cuda --lib \
 ```
 
 The default suite (`MINFER_TEST_ISSUE162` unset) skips these deliberate-failure tests and was
-green; the mismatch was surfaced while validating #1124 on the A2000 host.
+green. The mismatch was surfaced while validating #1124 on the A2000 host.
 
 ## 2. Fix
 
@@ -61,7 +61,7 @@ green; the mismatch was surfaced while validating #1124 on the A2000 host.
   A2000/CUDA 12.8, and that the Rust gates accept both exact codes/names.
 
 The gate still requires a real launch rejection, its own site/tag/instantiation, the actual
-error name, and no surviving latch; it accepts two exact injected-launch error codes, never
+error name, and no surviving latch. It accepts two exact injected-launch error codes, never
 an arbitrary non-zero code. No launcher, guard logic, kernel or default path changed; the
 gate stays env-gated, so the default suite and `compute-sanitizer` are unaffected.
 

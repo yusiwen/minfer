@@ -15,20 +15,21 @@
 ## 1. Background — where the time actually is
 
 Record [117](./117-c4-packed-q8-kv-window-plane.md) left the packed prefill at one memory-bound pass
-(36.9 µs/layer) over a f16 body that costs 410-419 µs per launch at hd 128. [#865](https://github.com/yusiwen/minfer/issues/865)
-was filed with an ablation of that body (doubling a loop and reading the marginal cost): QK^T 12%,
-P·V 16%, tile staging 8%, `expf` 7%, **remainder 56%** — and `ptxas` reporting 127-131 registers and
-**0 spill**, i.e. the launch is latency-bound, not compute-bound. The first increment of the ticket
-is the cheapest latency lever: make the tile staging genuinely asynchronous (the header comment
-claimed it until [#860](https://github.com/yusiwen/minfer/issues/860) — the k-loop issues `cp.async`,
-commits, `wait_group 0` and syncs, so every tile pays the full copy latency before the maths starts).
+(36.9 µs/layer) over a f16 body that costs 410-419 µs per launch at hd 128.
+[#865](https://github.com/yusiwen/minfer/issues/865) was filed with an ablation of that body
+(doubling a loop and reading the marginal cost): QK^T 12%, P·V 16%, tile staging 8%, `expf` 7%,
+**remainder 56%** — and `ptxas` reporting 127-131 registers and **0 spill**, so the launch is
+latency-bound, not compute-bound. The first increment of the ticket is the cheapest latency lever:
+make the tile staging genuinely asynchronous. The header comment claimed it was until
+[#860](https://github.com/yusiwen/minfer/issues/860); the k-loop issues `cp.async`, commits,
+`wait_group 0` and syncs, so every tile pays the full copy latency before the maths starts.
 
 ## 2. Principle — prefetch-ahead, and the budget that decides where it fits
 
 With two K/V tile pairs, the loop issues tile `kt + FA_TKV` into the other buffer at the top of each
 iteration and retires only the group *before* it (`cp.async.wait_group 1`), so the copy of the next
-tile overlaps this tile's QK^T/softmax/P·V. The trailing `__syncthreads()` is what keeps the buffer
-the next iteration writes from being the one this iteration still reads.
+tile overlaps this tile's QK^T/softmax/P·V. The trailing `__syncthreads()` ensures the buffer the
+next iteration writes is not the one this iteration still reads.
 
 The cost is shared memory, and on this device shared memory decides the block count:
 
@@ -40,8 +41,8 @@ The cost is shared memory, and on this device shared memory decides the block co
 | hd 128, double | 34,816 | 52,224 | 1 | 3 | **1** |
 
 `cudaDeviceProp` on the GB10 answers `sharedMemPerMultiprocessor = 102,400`, `regsPerMultiprocessor =
-65,536`, 48 SMs. So at hd 64 the doubled pair is free (registers already cap the block count at 3) and
-at hd 128 it halves the resident blocks — which is exactly what the measurement shows: hd 64 −4.3%,
+65,536`, 48 SMs. So at hd 64 the doubled pair is free (registers already cap the block count at 3),
+and at hd 128 it halves the resident blocks. That is exactly what the measurement shows: hd 64 −4.3%,
 hd 128 **+14.6%**.
 
 ## 3. Implementation
@@ -59,13 +60,13 @@ hd 128 **+14.6%**.
 - `scripts/cuda_test.sh`: **868 passed / 0 failed / 62 ignored** (unchanged count — no test added).
 - Parity: `cuda_fa_prefill_attention_parity` and its packed twin read the same CPU-reference deltas
   as before (3.44e-4 / 2.78e-4 f16, 6.72e-4 / 4.80e-4 packed at hd 64/128), and the packed gate's
-  `MINFER_NO_KV_STAGE=1` arm still requires **bit identity** — the double buffer changes *when* a copy
-  lands, so the output must not move, and it does not.
+  `MINFER_NO_KV_STAGE=1` arm still requires **bit identity**. The double buffer changes *when* a copy
+  lands, so the output must not move — and it does not.
 - nsys per-launch medians, f16 arm, `pp2048`, two runs each side: hd 128 **418.6 / 413.2 → 418.4**
   (the unshipped hd-128 variant measured 479.6), hd 64 **172.9 / 170.2 → 165.6 / 165.5**.
 - `pp2048` end-to-end (3 alternating rounds, two binaries): hd 64 f16 11 547.8 → 11 761.1 and
-  11 868.9 → 11 741.1 across the two sessions — i.e. **inside the session noise**, which is the
-  honest shape of a 0.1% prompt effect.
+  11 868.9 → 11 741.1 across the two sessions. That is **inside the session noise**, the honest shape
+  of a 0.1% prompt effect.
 
 ## 5. Results
 
@@ -82,15 +83,15 @@ gate this record introduced is gone. The occupancy arithmetic below is what made
 
 ## 6. Lessons
 
-1. **A latency lever can lose to an occupancy lever.** The copy is 8% of the launch and overlapping it
-   is worth 4% — but only while the extra buffer does not cost a resident block. The budget arithmetic
-   (102,400 B/SM) predicts the sign of the result before the benchmark, and the benchmark confirmed it
-   at +14.6%.
+1. **A latency lever can lose to an occupancy lever.** The copy is 8% of the launch, and overlapping
+   it is worth 4% — but only while the extra buffer does not cost a resident block. The budget
+   arithmetic (102,400 B/SM) predicts the sign of the result before the benchmark; the benchmark
+   confirmed it at +14.6%.
 2. **Ship the shape where the arithmetic holds.** `NBUF` is a compile-time function of
-   (layout, head dim), documented with the block-count table; hd 128 keeps the old path exactly, so the
-   change cannot regress the cell that pays most.
+   (layout, head dim), documented with the block-count table. hd 128 keeps the old path exactly, so
+   the change cannot regress the cell that pays most.
 3. **The next lever must not cost shared memory.** At hd 128 the kernel is 2 blocks/SM because of its
-   smem, not its registers; anything that adds a buffer, a wider tile or a staging plane *per block*
+   smem, not its registers. Anything that adds a buffer, a wider tile or a staging plane *per block*
    trades the same currency. The directions left in #865 (two query tiles per block; fewer syncs per
    query row) have to be priced in that currency first.
 

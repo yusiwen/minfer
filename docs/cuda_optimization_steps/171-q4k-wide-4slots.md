@@ -21,16 +21,16 @@ model:
 | forced-wide `pp512` | **2 535 tok/s** |
 
 So unlike the q8_0 arm (record [169](./169-q80-b4slots.md), where the register file already allowed 2 blocks),
-the q4_K arm needed **both** the smem halving and a register cap.
+the q4_K arm needed **both** the shared-memory (smem) halving and a register cap.
 
 ## 2. What changed
 
 - `constexpr int NSLOT = (KDR == 4) ? 4 : 8;` — both arms at `KDR = 4` hold only their current k-tile's chunks.
 - The q4_K B staging now expands the current k-tile's two **pairs** (chunks `(kt·4 + 0..3)` ↔ super-block
-  halves `p0 = (kt & 1)·2`, slots 0..3) instead of the whole 8-chunk super-block — the unpack doubling the
+  halves `p0 = (kt & 1)·2`, slots 0..3) instead of the whole 8-chunk super-block. The unpack doubling the
   ticket warned about is there, but the occupancy win outweighs it.
-- `__launch_bounds__(256, KDR == 4 ? 2 : 1)` — forces ptxas to 128 registers at `KDR = 4` (the register cap that
-  was blocking 2 blocks/SM); `KDR = 8` keeps the old bound.
+- `__launch_bounds__(256, KDR == 4 ? 2 : 1)` forces ptxas to 128 registers at `KDR = 4`, the register cap that
+  was blocking 2 blocks per streaming multiprocessor (SM); `KDR = 8` keeps the old bound.
 - The launcher's smem formula takes `slots = 4` for the q4_K `KDR = 4` instantiation too (73 728 → 49 152 B).
 
 ## 3. Measurements

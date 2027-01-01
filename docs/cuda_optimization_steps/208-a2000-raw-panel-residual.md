@@ -36,7 +36,7 @@ from 0.29× to 0.8696× llama. nsys on the raw-panel master
 
 - The gap is the **matmul kernel**, not producer overhead: minfer's non-matmul
   work is already 10.9 ms faster. There is **no `quantize_q8_0_a_swz`** in the
-  profile: mode-1 producer fusion already supplies the swz plane (MmqCache hit),
+  profile. Mode-1 producer fusion already supplies the swz plane (MmqCache hit),
   so the issue's "separate f32 quantize pass" does not reproduce; only the f32
   writes remained (skip-f32, below).
 - 0.6B Q8_0 forced raw vs padded panel (`MINFER_MMQ_Q80_FORCE_RAW`, experimental):
@@ -54,17 +54,17 @@ The raw Q8_0 block is 34 bytes: scale f16 at +0, payload i8[32] at +2. When
   scale is `*(uint16_t*)blk`.
 - **even chunk**: `blk` is 4-aligned → 9 `uint32` loads cover scale + payload;
   payload words are `(w[i] >> 16) | (w[i+1] << 16)`, scale is `w[0] & 0xffff`.
-  The 9th word reads the next block's scale bytes, always in-row because `nb32`
-  is even.
+  The 9th word reads the next block's scale bytes; it is always in-row because
+  `nb32` is even.
 - `nb32` odd keeps the old `u16`-pair fallback; tail shapes (`id=288`) still
   take it.
 - The staging thread writes `sds[sg*128 + r] = make_float2(h2f(scale), 0)` with
-  the payload; the raw path no longer runs the scattered global-scale sds loop.
-  The **padded instantiation and its sds loop are unchanged** (isolated by
+  the payload, so the raw path no longer runs the scattered global-scale sds
+  loop. The **padded instantiation and its sds loop are unchanged** (isolated by
   `if constexpr`), so GB10's all-padded path keeps its codegen.
 
 A first version stored the scale in the unused `qb8` padding and let the sds loop
-read it back; that is a cross-thread dependency without a barrier and produced
+read it back. That is a cross-thread dependency without a barrier, and it produced
 garbage greedy output (`u32s` identity diff). Writing `sds` in the staging thread
 fixes it and avoids an extra barrier.
 
@@ -106,7 +106,7 @@ Bars: candidate/baseline ≥ 1.03 **pass** (1.1074×), candidate/llama ≥ 0.95
 `command_failures=0`, `provenance_failures=0`, `identity_failures=0`. Greedy
 identity (155 prompt / 20 tokens, seed 42): both `a1cacc4a…`.
 
-The candidate is 0.6B/Q4_K_M/Q5_K_M neutral because the u32 + sds changes are
+The candidate is neutral on 0.6B/Q4_K_M/Q5_K_M because the u32 + sds changes are
 inside the RAW specialization and the skip-f32 map only adds planeless
 consumers.
 
@@ -136,16 +136,16 @@ candidate this branch (sha `6f6358eb…`).
   +18 KB rawbuf drops A2000 from 2 to 1 block/SM and adds a barrier.
 - **`MINFER_MMQ_KD=8` (KDR=8):** 1,280.43 tok/s vs ~1,413–1,450 at KDR=4.
 - The runtime `wpad != nullptr` branch from #1070 was already rejected on GB10
-  (0.9724×) and is replaced by the RAW specialization; kept as record 207.
+  (0.9724×) and is replaced by the RAW specialization; it is kept as record 207.
 
 ## 6. Correctness, tests, mutation
 
 - A2000 greedy identity: byte-identical to the map-1 baseline; A2000 targeted
   `cuda_prefill_mmq_parity`: 1 passed, 0 failed, 725 filtered out (12.37 s).
-  The parity cases cover the u32 path (even `nb32`) and the u16 fallback for
+  The parity cases cover the u32 path (even `nb32`), the u16 fallback for
   `id=288`, raw vs padded vs kmajor bit-identity, and 896/288/640 tails.
 - Full CUDA suite on GB10 (`scripts/cuda_test.sh`, 2026-12-23): engine lib **700 / 0 / 23**, CLI bin 168 / 0 / 35, integration 46 / 0 / 6 — **914 / 0 / 64** all targets; `cuda_prefill_mmq_parity` and `cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch` pass. Counts match `scripts/test-baselines.toml` (existing tests extended, no new test function).
-- **Mutation evidence**: (1) setting the even-chunk raw scale `dsc = 0` makes A2000 parity fail at `mmq_w80: max diff 19.94942 at 2090 (got -2.5444467, want 17.404974)` (`/tmp/1121-raw-mut-u32.log`); (2) reverting `q80_panel_consumer_ready` to pad48-only (`true` → `false`) fails the skip tests (`the raw-panel fallback is skip-write ready` and `no_panel_raw: raw-panel fallback makes the attention consumer panel-ready`; `/tmp/1121-raw-mut-skip-map.log`). Both were reverted and the restored skip tests pass.
+- **Mutation evidence**: (1) setting the even-chunk raw scale `dsc = 0` makes A2000 parity fail at `mmq_w80: max diff 19.94942 at 2090 (got -2.5444467, want 17.404974)` (`/tmp/1121-raw-mut-u32.log`). (2) Reverting `q80_panel_consumer_ready` to pad48-only (`true` → `false`) fails the skip tests (`the raw-panel fallback is skip-write ready` and `no_panel_raw: raw-panel fallback makes the attention consumer panel-ready`; `/tmp/1121-raw-mut-skip-map.log`). Both were reverted and the restored skip tests pass.
 
 ## 7. Scope, limits, follow-ups, artifacts
 

@@ -13,7 +13,7 @@
 
 ## 1. Background — where things stood
 
-The r6 spec had just been written (step 12) and Era C's execution contract was in
+The r6 spec had just been written (step 12), and Era C's execution contract was in
 place: smem holds raw bytes only, staging is pure cp.async, dequant moves into the
 mma loop, the `MINFER_MMQ_RAW` gate keeps R1 intact, and the three-stage parity gate
 goes first. This step is the spec's first round of execution, plus three adjacent
@@ -23,94 +23,95 @@ items carried along:
   ALU + expanded words resident in smem, serialized ahead of the barrier) with
   raw-byte staging. R1's 441 tok/s trailed the f16 GEMM path's 2318 tok/s by 4.9×,
   and the spec judged the common bottleneck to be the per-32-k-chunk inner-loop
-  overhead — raw conversion is the first cut at compressing the inner loop's
+  overhead. Raw conversion is the first cut at compressing the inner loop's
   up-front cost.
 - **The quantize pass rebuild** (spec point 7 done early): `quantize_q8_0_pad40`
   runs ~129 ms per 7B @2K prefill (380 launches, ~87 GB/s). In the current MMQ wall
-  (4.7 s) that is only ~2.7%, so it was destined to measure flat — but it was
-  explicitly positioned as **groundwork**: once the raw kernel lands, the MMQ wall
-  shrinks several-fold and quantize's share surfaces. Fixing it first avoids
-  conflating two variables later.
+  (4.7 s) that is only ~2.7%, so it was destined to measure flat; it was positioned
+  as **groundwork** anyway: once the raw kernel lands, the MMQ wall shrinks
+  several-fold and quantize's share surfaces. Fixing it first avoids conflating two
+  variables later.
 - **Wide tile + FA probe**: the wide tile is the other face of the spec's
-  KD/footprint discussion (a 128-token block halves B traffic); the FA probe was a
-  free check of whether the f16 wall's FA item (1.86 ms/layer, ~6%) still had cheap
-  gains — `fa_stage_kv_async` is single-buffered, and if the stage stall comes from
-  DRAM latency, prefetching the next KV tile early should be able to hide it.
+  KD/footprint discussion (a 128-token block halves B traffic). The
+  flash-attention (FA) probe was a free check of whether the f16 wall's FA item
+  (1.86 ms/layer, ~6%) still had cheap gains: `fa_stage_kv_async` is single-buffered,
+  and if the stage stall comes from DRAM latency, prefetching the next key-value (KV)
+  tile early should be able to hide it.
 
-The campaign's position did not change qualitatively after this step — best 472 is
-still 4.9× from 2318 — but **elimination** advanced a great deal: the three
+The campaign's position did not change qualitatively after this step: best 472 is
+still 4.9× from 2318. But **elimination** advanced a great deal. The three
 hypotheses of B-traffic reduction, doubled reuse, and KV prefetch all went out with
 numbers attached, and the remaining hypothesis converged to "inner-loop instruction
-economy", leading directly to r9's reference decode.
+economy", which led directly to r9's reference decode.
 
 ## 2. Principle — the GPU mechanism
 
 **The raw-byte staging byte arithmetic.** For each (row, 32-k chunk), R1's
-word-staging must: read 144 B of Q4KB, do 4 shift/masks, write 4 expanded int words
-into smem, decode the scale — then the whole block crosses the barrier. The raw
+word-staging must read 144 B of Q4KB, do 4 shift/masks, write 4 expanded int words
+into smem and decode the scale; then the whole block crosses the barrier. The raw
 scheme's ledger is completely different:
 
 - A side (activations, pad40): 40 B per (token, chunk), and **the pad40 layout is
-  itself a raw format** — `d`(2B) + `qs`(32B @4) + `ssum`(4B @36); word w of a
+  itself a raw format**: `d`(2B) + `qs`(32B @4) + `ssum`(4B @36). Word w of a
   fragment is exactly the raw int8 lane group k∈[4w, 4w+3), with not a single byte
   of conversion needed. Five 8 B `cp.async.ca` complete one chunk's transfer.
 - B side (weights, Q4KB): 144 B per (row, 256-k super-block) = nine 16 B cp.async.
   Nibbles unexpanded, un-centered, resident in smem as-is.
 - The only "compute" done in the staging section is the per-(row, chunk) scale
-  prefetch — a synchronous global read of 3–6 B per unit, written into R1's sds/sdm
+  prefetch, a synchronous global read of 3–6 B per unit written into R1's sds/sdm
   layout. **This is deliberate**: keeping the C-fragment rescale code line-for-line
   identical to R1 leaves fragment mapping as the only parity risk surface.
 
 smem footprint: A 2×8×64×40 = 41 KB + B 2×64×144 = 18.4 KB + scales ≈ 62 KB at
-KD=8 → 1 block/SM; KD=4 ≈ 31 KB → 2–3 blocks/SM. r5's lesson (depth vs occupancy is
-a function of staging weight) applies here: once the staging section's ALU is zeroed,
-both depths are worth re-measuring.
+KD=8 → 1 block per streaming multiprocessor (SM); KD=4 ≈ 31 KB → 2–3 blocks/SM. r5's
+lesson (depth vs occupancy is a function of staging weight) applies here: once the
+staging section's ALU is zeroed, both depths are worth re-measuring.
 
 **Dequant at mma time.** Inside the mma loop, one shift/mask per 32-bit word
 unpacks the nibbles. In the gaps between `mma.m16n8k32` issue slots the INT32
 pipeline is idle, so the unpack ALU overlaps tensor-core issue instead of
-serializing. The fragment mapping is deliberately identical to R1's — the int
-accumulator and accumulation order are bit-for-bit unchanged — so the parity gate
+serializing. The fragment mapping is deliberately identical to R1's, and the int
+accumulator and accumulation order are bit-for-bit unchanged, so the parity gate
 only has to verify "did the data movement move the right bytes", not the math
 again.
 
 **The wide tile's theoretical gain and its hidden premise.** Growing the block from
-64×64 to 128×64: grid.y halves and per-output-cell B re-reads halve; meanwhile each
+64×64 to 128×64 halves grid.y and halves the per-output-cell B re-reads, while each
 fragment word feeds 2× the mma. This lever's implicit premise is **that the B
-re-reads actually happen at DRAM** — as we'll see, that premise is wrong.
+re-reads actually happen at DRAM**; as we'll see, that premise is wrong.
 
 **The FA probe's principle.** `fa_prefill_f16kv`'s KV staging is single-buffered:
-stage(kt) → compute(kt) → stage(kt+1) in series; if the stage stall comes from DRAM
+stage(kt) → compute(kt) → stage(kt+1) in series. If the stage stall comes from DRAM
 latency, issuing an L2 prefetch for the next block early could hide it inside
-compute. But Qwen2.5-7B is GQA (7 q-heads sharing 1 kv-head): the same K/V rows are
-read concurrently by 7 attention blocks, and after the first read brings a row into
-L2 the remaining 6 blocks all hit in L2 — the tile is already L2-resident, and the
-stage stall was never DRAM-bound.
+compute. But Qwen2.5-7B uses grouped-query attention (GQA) with 7 q-heads sharing 1
+kv-head: the same K/V rows are read concurrently by 7 attention blocks, and after the
+first read brings a row into L2 the remaining 6 blocks all hit in L2. The tile is
+already L2-resident, and the stage stall was never DRAM-bound.
 
 ## 3. Implementation
 
 ### 3.1 Design choices (why this shape and not another)
 
 - **Whole-super-block constraint**: raw staging moves B in whole 256-k blocks
-  (KDR=8 is exactly one super-block), with a launcher-side guard `nb32 % 8 == 0` —
+  (KDR=8 is exactly one super-block), with a launcher-side guard `nb32 % 8 == 0`:
   when the data doesn't form whole blocks the raw path is refused and we fall back
   to R1. The constraint buys zero addressing branches on the B staging side.
 - **Scale prefetch into sds/sdm, rescale code untouched**: the C-fragment rescale
   is code that R1's parity has repeatedly validated; reusing it means the raw
-  kernel's parity verification focuses on staging and the fragment mapping —
-  minimizing "new code volume" is a direct application of the r5 parity-hole
+  kernel's parity verification focuses on staging and the fragment mapping.
+  Minimizing "new code volume" is a direct application of the r5 parity-hole
   lesson.
 - **The wide tile as a clone of narrow, not a rewrite**: `mmq_raw_wide_nt_kernel`
   is cloned from the parity-proven narrow kernel, changing only the block size
   (128 tokens), the warp mapping (4×2 subs of 32×32), the B fragment count (2→4),
   and `sum[16]→[32]`. The clone strategy makes mapping errors diffable hunk by
-  hunk — in hindsight this was exactly the key to localizing the phantom.
+  hunk; in hindsight this was exactly the key to localizing the phantom.
 - **Why quantize's tree-reduce amax is bitwise-safe**: `max` is exact for any
   association order (float max has no rounding), so replacing the serial
   32-deep fmaxf chain with a 4-way tree leaves amax bit-identical; the `rintf`
   quantization pass is untouched line for line → output bit-identical. The
   performance gain (~87 GB/s → higher, 129 → 74 ms) comes entirely from the
-  shorter latency chain and wider stores; numerics untouched.
+  shorter latency chain and wider stores; the numerics are untouched.
 
 ### 3.2 Key code
 
@@ -238,9 +239,9 @@ float sum[32] = {0.0f};   // [nh][h][l]: 4 B-frags x 2 A-frags x 4 C regs
 ```
 
 **The smem-cap guard (the phantom's fix)** (`git show ef9d5b4 -- src/cuda_kernels.cu`,
-the original r8-era shape; the current tree's launcher has since been rewritten by
+the original r8-era shape). The current tree's launcher has since been rewritten by
 r14's 16-chain layout with a recomputed smem budget, but the "check attr-set, check
-launch, return 0 on refusal" structure survives to this day):
+launch, return 0 on refusal" structure survives to this day:
 
 ```cuda
 extern "C" int launch_mmq_raw_wide_nt(...) {          // void → int: refusals reportable
@@ -279,27 +280,27 @@ The Rust side correspondingly turned "launch succeeded" into an explicit protoco
 ### 3.3 Pitfalls
 
 - **The phantom 2124: a double silent failure.** The wide tile's first measurement
-  was 2124–2124 tok/s — 4.5× faster than narrow raw's 472 and nearly matching the
+  was 2124–2124 tok/s, 4.5× faster than narrow raw's 472 and nearly matching the
   f16 GEMM path's 2318 — numbers so good they were suspicious. The truth: KD=8
-  needs 135 KB of dynamic smem, over the ~99 KB opt-in cap; `cudaFuncSetAttribute`
+  needs 135 KB of dynamic smem, over the ~99 KB opt-in cap. `cudaFuncSetAttribute`
   returned an error code **that nobody checked**, and the kernel launch then failed
   on the smem oversize too, its error swallowed by the subsequent error-clearing
-  convention — the GEMM did not write a single byte. The 2124 tok/s wall clock was
+  convention, so the GEMM did not write a single byte. The 2124 tok/s wall clock was
   "the sound of no GEMMs running" (verbatim). The mmq_w4k parity failure the wide
   tile hit back at r7 (max diff 82.9, "partial-sum signature") was a fragment of
-  the same root cause — over-cap garbage, not a mapping bug: at KD=4 the same
+  the same root cause: over-cap garbage, not a mapping bug. At KD=4 the same
   mapping went parity all-green, proving the mapping itself correct.
 - **The semantic chain of silent failure**: `cudaFuncSetAttribute` unchecked → the
   launch error swallowed by the `cudaGetLastError()` clearing convention → the Rust
   side receives "success" → the A/B numbers enter the record. Each link was
   "reasonable" on its own; combined they produce a phantom that can pollute
   decisions. The fixed protocol: the C side explicitly returns 1/0, attr and launch
-  are each checked, refusals print to stderr; the Rust side falls back to narrow on
-  a 0 return.
+  are each checked, refusals print to stderr, and the Rust side falls back to narrow
+  on a 0 return.
 - **Hypothesis-cycling without ncu**: ncu was not yet available on this device
-  (GB10) — it only worked from r13 — so phantom triage had to run on parity diffs
-  and conservation reasoning. The r8 record states the risk explicitly: "further
-  MMQ work is hypothesis-cycling" — which directly pushed r9 toward reading
+  (GB10); it only worked from r13. Phantom triage therefore had to run on parity
+  diffs and conservation reasoning. The r8 record states the risk explicitly:
+  "further MMQ work is hypothesis-cycling", which directly pushed r9 toward reading
   llama.cpp's source.
 
 ## 4. Verification
@@ -311,7 +312,7 @@ The Rust side correspondingly turned "launch succeeded" into an explicit protoco
   identical (defends: accumulation-order drift amplifying into behavioral
   differences over long sequences).
 - **suite 169/0** (defends: revert/guard changes introducing a regression).
-- **Guard refusal protocol**: over-cap requests return 0 + Rust falls back to narrow
+- **Guard refusal protocol**: over-cap requests return 0, and Rust falls back to narrow
   (defends: phantom recurrence — numbers must be able to prove the kernel actually
   ran).
 - **Wide tile KD=4 parity all-green**: the evidence decoupling r7's w4k failure from
@@ -337,21 +338,22 @@ The Rust side correspondingly turned "launch succeeded" into an explicit protoco
 | R1 word-stage KD=8 | 441 |
 
 Both of the wide tile's theoretical gains were falsified: halving B traffic bought no
-time (**L2 absorbs the B re-reads** — B's DRAM traffic was never binding); feeding 2×
-mma per fragment word didn't pay either. The constraint-reranking conclusion: the
-common bottleneck is the **per-32-k-chunk inner-loop overhead** (the rescale FMA
-chain, scale smem reads, sync cadence) — no staging scheme can fix it.
+time (**L2 absorbs the B re-reads**, so B's DRAM traffic was never binding), and
+feeding 2× mma per fragment word didn't pay either. The constraint-reranking
+conclusion: the common bottleneck is the **per-32-k-chunk inner-loop overhead** (the
+rescale fused multiply-add (FMA) chain, scale smem reads, sync cadence), and no
+staging scheme can fix it.
 
 **FA KV L2-prefetch probe (REVERTED, `87bade0`)**: null (2319–2345 vs the 2345
 baseline). Veto mechanism: GQA's 7 q-heads/kv-head sharing keeps KV tiles naturally
 L2-hot, so the stage stall is not DRAM-bound; `fa_prefill_f16kv` stays at its P5
-state (1.86 ms/layer, ~6% of the prefill wall). Retry conditions: only when the KV
-tiles' L2 residency is broken (e.g. much longer contexts or less q-head sharing)
-does prefetch have latency left to hide.
+state (1.86 ms/layer, ~6% of the prefill wall). Retry conditions: prefetch has
+latency left to hide only when the KV tiles' L2 residency is broken (e.g. much
+longer contexts or less q-head sharing).
 
 **MMQ state (as of r8)**: best 472 is still **4.9×** from the f16 GEMM path's 2318;
-the default f16 path untouched (2320–2370). The next step's information gap is not
-another staging knob but "what does a fast MMQ look like" — leading to r9's
+the default f16 path is untouched (2320–2370). The next step's information gap is not
+another staging knob but "what does a fast MMQ look like", which leads to r9's
 reference decode.
 
 ## 6. Lessons
@@ -359,14 +361,14 @@ reference decode.
 1. **For a suspiciously fast wall-clock number, first prove the kernel actually
    ran**: check both attr-set and launch, report failures explicitly; guarding the
    smem cap is the launcher's duty, not the kernel's.
-2. **B-traffic reduction is a dead lever on L2-resident re-reads** — ask at which
+2. **B-traffic reduction is a dead lever on L2-resident re-reads**: ask at which
    level of the memory hierarchy the re-reads happen before paying a tile-shape
    price for them.
 3. **"No speculative changes": a null probe reverts**, even if the change looks
-   harmless; harmless ≠ beneficial, and a negative change left in the tree only
+   harmless. Harmless ≠ beneficial, and a negative change left in the tree only
    pollutes later attribution.
 4. **Do groundwork before it gets hot**: quantize was only 2.7% of the 4.7 s MMQ
-   wall, but the moment the raw kernel landed it became a visible share — and in
+   wall, but the moment the raw kernel landed it became a visible share, and in
    the r34 era it grew into one of the main levers.
 
 ---

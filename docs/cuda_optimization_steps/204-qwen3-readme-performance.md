@@ -33,8 +33,9 @@ Q8_0 and Q4_K_M). The two Qwen3 files are cached and already pinned in earlier f
 - one llama.cpp reference: `llama-bench` at **`ca3d5a3e1`** (`17a3e3ee…`, same build for all rows);
 - prefill = `pp2048` (`minfer -p 2048 -n 0`, llama-bench `-p 2048 -n 0`);
 - decode = `tg128` (`minfer -p 0 -n 128`, llama-bench `-p 0 -n 128`);
-- **f16 KV** (`MINFER_CACHE_TYPE=f16` on every minfer arm; llama-bench f16 default recorded
-  per log), `n_ctx=4096`, default env, 3 reps, 5 strict alternating rounds, median;
+- **f16 key-value (KV)** (`MINFER_CACHE_TYPE=f16` on every minfer arm; llama-bench f16
+  default recorded per log), `n_ctx=4096`, default env, 3 reps, 5 strict alternating rounds,
+  median;
 - no pass/fail bars: these cells are reported, not gated.
 
 Run from the repository root:
@@ -93,24 +94,24 @@ GB10, default env, f16 KV, `n_ctx=4096`; medians and per-round ranges; llama.cpp
 ## 3. Qwen3-0.6B observations
 
 - **Prefill is strong**: 27,690.1 tok/s (Q8_0, 1.224× llama) and 28,843.4 tok/s (Q4_K_M,
-  1.312× llama); Q4_K_M is the highest prefill ratio in the 8-row table.
+  1.312× llama). Q4_K_M is the highest prefill ratio in the 8-row table.
 - **Decode is behind**: 253.67 tok/s (Q8_0, 0.891×) and 273.35 tok/s (Q4_K_M, 0.764×).
   This is a real gap in this window, not hidden or averaged away. It is **not attributed or
-  fixed here**; Qwen3's small hidden width and per-head Q/K norm make the 0.6B decode
+  fixed here**: Qwen3's small hidden width and per-head Q/K norm make the 0.6B decode
   shape different from the 7B Qwen2.5 cells. Follow-up:
   [#1105](https://github.com/yusiwen/minfer/issues/1105).
 - Qwen3-0.6B Q8_0 keeps the canonical Qwen3 parity model in the table (QK-norm, decoupled
   head dim, tied embeddings), and its 1,903.1 MiB weights+planes is 604.1 MiB raw weights + 1,299.0 MiB
   of planes (p32 + pad48; no skip).
 - The Qwen2.5 numbers in §2 are a fresh window, so they differ slightly from record 203
-  (e.g. 7B Q4_K_M 4,128.0→4,099.1 prefill, 53.24→52.97 decode); both windows agree within
+  (e.g. 7B Q4_K_M 4,128.0→4,099.1 prefill, 53.24→52.97 decode). Both windows agree within
   their ranges and the ratio conclusions are unchanged.
 
 ## 4. Memory accounting
 
 `Weights+planes` is resident CUDA weight memory from `memory_report.weights_bytes`
 (`minfer_memory_weights_bytes` after one tiny request), excluding KV, the activation pool,
-scratch and runtime overhead; GB10 does not expose peak VRAM via `nvidia-smi`. Measured
+scratch and runtime overhead. GB10 does not expose peak VRAM via `nvidia-smi`. Measured
 with the same binary (`MINFER_CACHE_TYPE=f16`, `--n-ctx 4096`):
 
 | model | offload raw (MiB) | weights+planes (MiB) | weights+planes (GiB) | planes (MiB) |
@@ -124,7 +125,7 @@ with the same binary (`MINFER_CACHE_TYPE=f16`, `--n-ctx 4096`):
 | Qwen2.5-7B Q8_0 | 7,717.7 | 26,796.9 | 26.17 | 19,079.2 |
 | Qwen2.5-14B Q4_K_M | 8,566.0 | 20,862.5 | 20.37 | 12,296.5 |
 
-No optional-plane skip was logged on any row; Q8_0's totals are dominated by p32 + pad48
+No optional-plane skip was logged on any row. Q8_0's totals are dominated by p32 + pad48
 planes (7B 26.17 GiB; Qwen3-0.6B 1.86 GiB). Plane classes and opt-outs are in
 `MEMORY-POLICY-DESIGN.md` §1.1.
 
@@ -135,7 +136,7 @@ eight rows (Qwen2.5-0.5B, Qwen3-0.6B Q8_0, Qwen3-0.6B Q4_K_M, four Qwen2.5-7B ro
 Qwen2.5-14B), viewBox 900×602. Prefill axis 0.95–1.35 (ticks 1.00–1.30, aligned so parity
 is labelled); decode axis 0.70–1.15 (ticks 0.70–1.10). Ratio range: prefill 1.055–1.312×,
 decode 0.764–1.137×. Rendered in headless Chromium at 900×602 / 2× DPR in light and dark
-(`/tmp/readme-perf8-light.png`, `/tmp/readme-perf8-dark.png`); all eight rows, labels,
+(`/tmp/readme-perf8-light.png`, `/tmp/readme-perf8-dark.png`). All eight rows, labels,
 parity line and footers fit, and the README alt text carries the ratio range. The footer
 names record 204; record 203 remains the six-row window.
 
@@ -145,19 +146,20 @@ names record 204; record 203 remains the six-row window.
   1.194× prefill, 53.0 tok/s / 1.137× decode), SVG alt text, record 204 link.
 - Live CUDA summaries refreshed to the same window: `docs/FEATURES.md`,
   `docs/CUDA-BACKEND-DESIGN.md` (performance row + §4.7), `docs/ARCHITECTURE-ROADMAP.md`,
-  `docs/inference_e2e_walkthrough/15-cuda-backend.md`; `docs/CUDA_OPTIMIZATION.md` §1.1
-  points at record 204 (six-row window = record 203); record 203 carries an "Extended" note.
+  `docs/inference_e2e_walkthrough/15-cuda-backend.md`. `docs/CUDA_OPTIMIZATION.md` §1.1
+  points at record 204 (six-row window = record 203), and record 203 carries an "Extended"
+  note.
 - `docs/cuda_optimization_steps/index.md` and `docs/SUMMARY.md` list record 204.
 
 ## 7. Verification and scope
 
 - Preflight/run clean: models=8, 160 rounds, 0 command/provenance/identity failures, expected
-  llama commit, no bar misses; `bench_matrix.py --selftest` green.
+  llama commit, no bar misses. `bench_matrix.py --selftest` green.
 - Doc gates (`check_docs_links`, `check_doc_line_anchors`, `check_anchor_drift origin/master`,
   `check_doc_pins`, `check_doc_counts`, `check_doc_hashes`, `check_doc_code_copies`,
   `check_doc_includes`, `check_doc_citations`, `check_book_coverage`, `check_baselines --check`,
   `check_status --check`, `check_adr`, `check_agents_size`, `check_figures --strict`,
-  `git diff --check`) pass; CI reported on PR #1106.
+  `git diff --check`) pass. CI reported on PR #1106.
 - No engine code changes: this is a measurement/docs/SVG/fixture update. Only Qwen3-0.6B is
   cached on this box; Qwen3-4B/8B are not measured. A2000, Metal, CPU, long-context and
   speculative decode remain out of scope. The Qwen3 decode gap is recorded as follow-up

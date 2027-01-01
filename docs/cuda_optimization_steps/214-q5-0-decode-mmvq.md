@@ -55,8 +55,8 @@ command in §5) gives the per-token composition:
 
 The Q5_0 tensors all have **id = 896** (`ffn_gate/up` od 4864, `attn_q/output`
 od 896, `attn_k`/`attn_v` od 128). `q5_0_f32_matmul` streams their 165.1 MiB/token at
-about **152 GB/s** — below the ~200 GB/s the Q8_0 raw MMVQ kernel sustains at
-the same id — while doing f32 dequant arithmetic and no dp4a.
+about **152 GB/s**, below the ~200 GB/s the Q8_0 raw MMVQ kernel sustains at
+the same id, while doing f32 dequant arithmetic and no dp4a.
 
 ## 2. Design
 
@@ -90,7 +90,7 @@ controls gained **+13.7 % / +16.4 %**. The reason is visible in nsys: the
 one-row Q5_0 kernel took 2.214 ms/2 tokens (vs 2.273 ms f32; only 2.6 % faster)
 because at id 896 only **28 of 256 lanes** are active and the block reduction
 runs on mostly idle warps. The uniform-Q5_0 models also include `ffn_down`
-(id 4864) whose 152/256 active lanes hid the problem; 0.5B Q4_K_M's Q5_0
+(id 4864) whose 152/256 active lanes hid the problem. 0.5B Q4_K_M's Q5_0
 tensors are all id 896.
 
 The landed `q5_0_q8_mmvq_r8` maps **one warp per output row, eight rows per
@@ -106,7 +106,7 @@ selects:
 - otherwise the existing f32 kernel (and `MINFER_NO_Q50_MMVQ=1` forces f32).
 
 Q5_0 **prefill** is untouched (the `nt >= 9` GEMM branch is above this arm),
-and no producer fusion is changed: Q5_0 models clear `nb_bt_only`, so the
+and no producer fusion is changed. Q5_0 models clear `nb_bt_only`, so the
 decode inputs are f32 and `decode_quantize_native` quantizes them (the
 standalone launches it adds are counted in §5). The Q4_0/Q8_0/Q4_K/Q5_K/Q6_K
 gates and kernels are untouched; no optional plane is registered, so
@@ -189,7 +189,7 @@ All 5 bars pass, `bar_misses = []`, `--strict-bars` exit 0. The baseline
 registration (same fixture, candidate arm pointed at the baseline binary)
 recorded the baseline arm **362.4 tok/s vs llama 404.3 = 0.896×** (its
 identical-binary second arm read 363.0 = 0.898×), and the first one-row
-attempt recorded **376.7 = 0.9326×**; both are kept in the record as the
+attempt recorded **376.7 = 0.9326×**. Both are kept in the record as the
 iteration that motivated r8.
 
 The fixture header, written when the bar was pre-registered, describes the
@@ -214,8 +214,8 @@ the 168 Q5_0 launches are 84/token; 98 `rms_norm_quant_pad40` = 49/token.
 | all kernels | 5.326 ms | 5.382 ms | **4.878 ms** |
 
 Per token the Q5_0 kernel drops from ~1.137 ms (152 GB/s) to ~0.858 ms
-(**~202 GB/s** over 165.1 MiB/token), meeting the ≥180 GB/s kernel target;
-the remaining standalone activation quantize is 0.050 ms/token and is the
+(**~202 GB/s** over 165.1 MiB/token), meeting the ≥180 GB/s kernel target.
+The remaining standalone activation quantize is 0.050 ms/token and is the
 main residual optimisation candidate (see §6).
 
 ## 5. README Performance window
@@ -224,7 +224,7 @@ The README Performance table and `docs/assets/readme-performance.svg` were refre
 window of `scripts/bench_cells/readme-perf-gb10.toml` (8 models / 16 cells, `pp2048` + `tg128`,
 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx=4096`, default env, same-window llama.cpp
 `ca3d5a3e1`), using the same candidate binary as the A/B window (`43401a8e…`; llama-bench binary
-`ba18aeb9…`). The README window is report-only — its fixture has no bars — and the formal bar
+`ba18aeb9…`). The README window is report-only (its fixture has no bars), and the formal bar
 verdicts remain §4.2.
 
 - **0.5B Q4_K_M**: decode **360.0 → 396.9 tok/s** (+10.2 %) = **0.891× → 0.993×** llama (399.9);

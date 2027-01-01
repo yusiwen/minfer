@@ -36,12 +36,12 @@ Both are still individually escapable, which matters for the two fallbacks:
 ## 3. The bug the flip exposed: the plane map was keyed by a recyclable pointer
 
 The first full-suite run at the new default failed **two** parities (`mmq_w80` and `gemm_w80`, both *raw* cases
-with no plane of their own) with `1e7`-scale errors. The cause was not the kernel: `q80_pad48` was keyed by the
+with no plane of their own) with `1e7`-scale errors. The cause was not the kernel. `q80_pad48` was keyed by the
 raw weight's **device pointer** alone, and a device pointer is recycled when a model is dropped. The suite loads
 many models in one process, so a later weight landed on an address whose old padded plane was still in the map,
 and `prefill_mmq` served the wrong plane for it.
 
-Fixed by carrying the shape in the value and validating it at the lookup — `q80_pad48_plane(wptr, od, id)` returns
+The fix carries the shape in the value and validates it at the lookup: `q80_pad48_plane(wptr, od, id)` returns
 a plane only when both dimensions match the registration. Both parities pass again at the default configuration,
 and the full suite is green (see the run recorded with this PR).
 

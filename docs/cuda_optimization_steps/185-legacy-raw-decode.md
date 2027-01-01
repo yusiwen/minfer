@@ -34,16 +34,16 @@ The phase-1 Q5_K template mechanism was generalised with `LEG = 1..4` on
 
 - **Block layout**: Q4_0 18 B (`d`, 16 B nibbles), Q4_1 20 B (`d`, `m`, nibbles), Q5_0 22 B
   (`d`, 32-bit `qh`, nibbles), Q5_1 24 B (`d`, `m`, `qh`, nibbles). The B fragment takes the low
-  nibbles as k = 0..15 and the high nibbles as k = 16..31; Q5_x folds the 32-bit `qh` word into both
+  nibbles as k = 0..15 and the high nibbles as k = 16..31. Q5_x folds the 32-bit `qh` word into both
   halves (the same m16n8k32 layout the K-quant arm uses). `sds` carries the rank-1 terms: Q4_0
   `(d, −8d)`, Q4_1 `(d, +m)`, Q5_0 `(d, −16d)`, Q5_1 `(d, +m)`.
 - **Staging**: the row's whole 8-block raw k-tile (144/160/176/192 B, always a 16-B multiple) is
-  copied with coalesced `uint4` loads into shared memory; `sds` is then derived from the staged
+  copied with coalesced `uint4` loads into shared memory. `sds` is then derived from the staged
   headers. The first implementation staged per-block payloads with `u16` loads and was correct but
   sector-amplified: 7B Q4_0 read **97.1 M** global-load sectors (vs 15.5 M after the raw-tile copy)
   and took 898 µs for the first launch instead of 263 µs-scale work. Two staging variants were tried
   and rejected: extracting the header from the load register inside the copy loop (7B 3 718 → 3 175
-  tok/s, divergence/latency) and keeping the smem header read dependency; the separate sds pass
+  tok/s, divergence/latency) and keeping the smem header read dependency. The separate sds pass
   after the staging barrier is the fast form.
 - **Q5_1 occupancy**: Q5_1's dynamic smem was 51.2 KiB, so the 100 KiB SM shared-memory budget
   admitted only **1 block/SM**. Since Q5_1's `(d, m)` are exact f16 values, its sds entry is stored
@@ -55,10 +55,10 @@ The phase-1 Q5_K template mechanism was generalised with `LEG = 1..4` on
   whole 256-k rows. Otherwise the generic `mmq_nt` path remains the fallback. Legacy is single
   buffered (raw-tile smem 44–48 KiB; no extra resident weight plane).
 - **Producer fusion and mode-2 skip**: `legacy_raw_group_ready` widens the mode-1 transposed-A map
-  to producers whose consumers are all eligible legacy CUDA MatMuls, so the following GEMMs hit the
+  to producers whose consumers are all eligible legacy CUDA MatMuls. The following GEMMs then hit the
   producer-written q8_0 plane and skip their own prepass. `kquant_skip_consumer_ready` and the
   `nb_bt_only` registration rule admit the same eligible consumer groups to the existing mode-2
-  skip-write window: the strict direct/contiguous consumer map still decides per node, so mixed,
+  skip-write window. The strict direct/contiguous consumer map still decides per node, so mixed,
   non-256 or flag-off groups fall back to mode 1 (which writes the f32 output). On 7B Q4_0 this is
   visible in `nsys` as `swiglu_quant_nw_f32_t` 7.8 % and `rms_norm_quant_nw_f32_t` 2.5 %, with no
   standalone `quantize_q8_0_pad40_t` in the top kernels (it was 9.2 % before fusion).
@@ -90,7 +90,7 @@ ranges are in [record 191 §3.5](./191-legacy-raw-centered-nibbles.md).
 
 **0.5B f16-KV cross-cell**: Qwen2.5-0.5B Q4_0 with `MINFER_CACHE_TYPE=f16` reads **15 440.8 vs
 29 449.5 = 0.524×**, against the generic control **11 913.2 = 0.405×** (1.30× over generic). The
-0.5B hidden dim is 896, not a multiple of 256, so only its eligible rows take the raw-NB path; it is
+0.5B hidden dim is 896, not a multiple of 256, so only its eligible rows take the raw-NB path. It is
 recorded, not a parity bar (same limitation as Q5_K in record 184).
 
 **Regression guard** (3 alternating rounds, default binary): 0.6B Q8_0 **1.1888×** (record-183
@@ -104,7 +104,7 @@ recorded, not a parity bar (same limitation as Q5_K in record 184).
 RoPE 1.6 %. On the final default 0.6B Q5_1 pass: raw kernel **50.5 %**, FA 13.8 %, `swiglu_quant_nw`
 7.7 %, `rms_norm_f32` 7.3 %, RoPE 6.1 %, `add_f32` 5.1 %.
 
-`ncu` on the first matching raw launch (structural, not shape-matched — same caveat as records
+`ncu` on the first matching raw launch (structural, not shape-matched; same caveat as records
 183/184; the 7B Q4_0 first launch is the 3584×3584 Q4_0 shape, llama `mul_mat_q<2,128,0>`):
 
 | | duration | instructions | load sectors | SM throughput | warps active |
@@ -112,12 +112,12 @@ RoPE 1.6 %. On the final default 0.6B Q5_1 pass: raw kernel **50.5 %**, FA 13.8 
 | minfer `mmq_raw_nb_bt_kernel<8,0,0,1>` | 899.04 µs | 182 583 296 | 15 454 208 | 49.78 % | 32.17 % |
 | llama `mul_mat_q<2,128,0>` | 898.40 µs | 136 840 704 | 18 866 176 | 37.15 % | 13.73 % |
 
-The raw kernel's first launch is at parity with llama's; the total-cell gain over the pre-fusion
+The raw kernel's first launch is at parity with llama's. The total-cell gain over the pre-fusion
 3 702 tok/s comes from the mode-1/mode-2 producer path (removing the A prepass and f32 writes) and
 the coalesced raw-tile staging. Q5_1's occupancy change is recorded in §1.
 
 Correctness: `cuda_prefill_mmq_parity` now runs each legacy type through the generic arm
-(`mmq_legacy_nb=false`) and the raw-NB arm against the same host reference and asserts the
+(`mmq_legacy_nb=false`) and the raw-NB arm against the same host reference, and asserts the
 `cuda_mmq_raw_nb_bt_legacy` liveness counter. The new
 `legacy_skip_map_and_mode2_execution_match_mode1` test checks the legacy mode-1/mode-2 map, that
 mode 2 leaves the producer f32 output untouched, that the legacy raw kernel runs, that its output
@@ -130,12 +130,12 @@ was restored and made bitwise by #1039, record 191).
 - Full CUDA suite: engine lib **683 / 0 / 22**, all targets **897 / 0 / 63**; config tests 6/6;
   launch audit **165** sites; dead-code oracles (cuda/cpu), feature-matrix checks, CUDA examples,
   `cargo fmt --check`, source layout and all doc/env-var gates green.
-- Mutation 1 — make the legacy raw dispatch condition false: parity fails with
+- Mutation 1: make the legacy raw dispatch condition false. Parity fails with
   `legacy raw-NB path did not run`.
-- Mutation 2 — disable `legacy_raw_group_ready` (mode-1 fusion map): the new skip test fails at
+- Mutation 2: disable `legacy_raw_group_ready` (mode-1 fusion map). The new skip test fails at
   `legacy raw-NB consumer group is mode-1 fused`.
-- Mutation 3 — copy the low nibble into the high-nibble B fragment (`v1 = raw & 0x0F0F0F0F`):
-  parity fails with `mmq_w40_raw_nb_legacy: max diff 7.8343077 at 1347`.
+- Mutation 3: copy the low nibble into the high-nibble B fragment (`v1 = raw & 0x0F0F0F0F`).
+  Parity fails with `mmq_w40_raw_nb_legacy: max diff 7.8343077 at 1347`.
 - All three were restored before the final full suite.
 
 ## 4. Promotion, limits, follow-ups
@@ -145,13 +145,13 @@ was restored and made bitwise by #1039, record 191).
 - **No new resident plane**: Q4_0/Q4_1/Q5_0/Q5_1 decode the raw file bytes; Q5_1's compact sds lives
   only in staging shared memory.
 - **Not covered at phase 2**: shapes with `(id/32) % 8 != 0` (e.g. the 0.5B hidden dim 896) stayed
-  generic; **#1068 (record [194](./194-05b-tail-raw-nb.md))** added the tail path for whole 32-value
-  blocks (Q4_0/Q4_1/Q5_0/Q5_1); Q5_K/Q4_K/Q6_K non-256 tails remain generic;
-  cross-GPU validation is [#1010](https://github.com/yusiwen/minfer/issues/1010); phase 2 closes
+  generic. **#1068 (record [194](./194-05b-tail-raw-nb.md))** added the tail path for whole 32-value
+  blocks (Q4_0/Q4_1/Q5_0/Q5_1); Q5_K/Q4_K/Q6_K non-256 tails remain generic.
+  Cross-GPU validation is [#1010](https://github.com/yusiwen/minfer/issues/1010). Phase 2 closes
   [#1025](https://github.com/yusiwen/minfer/issues/1025) and completes the
   [#1022](https://github.com/yusiwen/minfer/issues/1022) campaign.
 - **GB10 refresh**: the post-#1039 GB10 Q4_0/Q5_0 `pp2048` cells were re-measured under
-  [#1058](https://github.com/yusiwen/minfer/issues/1058); see
+  [#1058](https://github.com/yusiwen/minfer/issues/1058). See
   [record 191 §3.5](./191-legacy-raw-centered-nibbles.md).
 
 <- [184 · #1022 phase 1: Q5_K raw-decode prefill](./184-q5k-raw-decode.md) ·

@@ -15,9 +15,9 @@
 | `pp1024` | 21 028 | **24 332** | **1.1571×** | 64 |
 | `pp2048` | 20 886 | **22 422** | **1.0735×** | 128 |
 
-The **pp256 flatness** is expected: `ceil(256/128) × (od/128) = 2 × 8 = 16` blocks do not fill 48 SMs, so the
-second resident block per SM has nothing to hide behind; the win starts where the grid exceeds the SM count
-(`pp512`: 32 blocks) and persists through `pp2048`.
+The **pp256 flatness** is expected: `ceil(256/128) × (od/128) = 2 × 8 = 16` blocks do not fill 48 streaming
+multiprocessors (SMs), so the second resident block per SM has nothing to hide behind. The win starts where the
+grid exceeds the SM count (`pp512`: 32 blocks) and persists through `pp2048`.
 
 ## 2. Other paths (unchanged by construction, measured)
 

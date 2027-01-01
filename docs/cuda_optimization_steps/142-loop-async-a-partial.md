@@ -24,7 +24,7 @@ for (kt = 0; kt < nktile; ++kt, buf ^= 1) {
 ```
 
 - The A tile is the raw 40-byte-block panel (scale and sum read from offsets 0/36, no separate planes);
-  smem 22 528 B at depth 2, so still four resident blocks.
+  shared memory (smem) is 22 528 B at depth 2, so four resident blocks still fit.
 
 ## 2. Measurement — and it is the first movement in the right direction
 
@@ -37,26 +37,26 @@ for (kt = 0; kt < nktile; ++kt, buf ^= 1) {
 
 The wall barely moves for an arithmetic reason: `ffn_down` is one of four classes in the 22.1 % group
 (record 134), i.e. ≈8 % of the wall, so a 4.6 % cut there is ≈0.4 % of the wall — exactly what was measured.
-`attn_q` (31 % of the wall) did not gain at all, and that is the informative part: for `attn_q` the A panel is
-**54 %** of the staged bytes, for `ffn_down` it is **70 %**, so the overlap only pays where the activation side
+`attn_q` (31 % of the wall) did not gain at all, and that is the informative part: the A panel is **54 %** of
+the staged bytes for `attn_q` and **70 %** for `ffn_down`, so the overlap only pays where the activation side
 dominates.
 
 ## 3. Why this is the most useful negative result in the series
 
-Records 132/133/135/139/140 all removed work and changed nothing. This one **changes time and the counters
+Records 132/133/135/139/140 all removed work and changed nothing. This one **changes time while the counters
 move the wrong way** — cycles down 4.6 % while instructions rise 37 % — which isolates the mechanism: **the win
 is the overlap, not the instruction count**, and the instruction growth is the price of the raw-block transport.
 
 It also names the next increment precisely: the **B (weight) panel** has never been async. For the wide classes
 `ffn_gate`/`ffn_up` (46.8 % of the wall) and `attn_q` (31.1 %), B is **46 %** of the staged bytes, and their
-staging is still the synchronous per-element scatter. Applying this same cross-k-tile shape to B is the
-experiment that can touch 78 % of the wall instead of 8 %.
+staging is still the synchronous per-element scatter. Applying this same cross-k-tile shape to B can touch
+78 % of the wall instead of 8 %.
 
 ## 4. The two candidates this leaves in #944
 
 1. **B-side async panel** (the identified increment): same loop shape, weight side. It needs the q8_0 weight
-   staging to become a raw copy first — q8_0's payload is plain bytes, but its scale plane and the other types'
-   nibble math do not copy — so it is scoped to `TYPE == 0` with the existing synchronous path kept for the
+   staging to become a raw copy first: q8_0's payload is plain bytes, but its scale plane and the other types'
+   nibble math do not copy. So it is scoped to `TYPE == 0`, with the existing synchronous path kept for the
    rest.
 2. **Warp specialisation** (candidate 2 in the ticket): unchanged in principle, but this result says the
    *transport* must be async before a producer warp is worth its issue-width cost.

@@ -47,15 +47,16 @@
 
 ### 1.1 Q4_0 / Q5_0 raw vs generic at the matmul level
 
-The pre-fix `cuda_prefill_mmq_parity` compared each arm to the host reference at 1e-3 but never to
-each other. Adding the bitwise check produced, on A2000 (sm_86):
+The pre-fix `cuda_prefill_mmq_parity` compared each arm to the host reference at 1e-3, but never
+compared the arms to each other. Adding the bitwise check produced, on A2000 (sm_86):
 
 ```
 mmq_w40_raw_nb_legacy differs from generic at 0: raw -3.5881357 (0xc065a404) vs generic -3.5881355 (0xc065a403)
 ```
 
-A 1-ULP difference at output element 0. Q4_1 and Q5_1 pass that check unchanged; Q5_0 behaves like
-Q4_0. Prefill top-8 logits on the 134-token prompt (0.6B, f16 KV) showed:
+A 1-ULP difference at output element 0. Q4_1 and Q5_1 pass that check unchanged, and Q5_0 behaves
+like Q4_0. For the 0.6B model with an f16 key-value (KV) cache, prefill top-8 logits on the
+134-token prompt showed:
 
 | model | raw vs generic max abs logit delta (top-8) |
 |---|---:|
@@ -66,41 +67,42 @@ Q4_0. Prefill top-8 logits on the 134-token prompt (0.6B, f16 KV) showed:
 | Q5_K_M | 0.0000 |
 
 So the difference is specific to the types whose generic arm centers nibbles (`HAS_OFF=false`):
-Q4_0/Q5_0. Q4_1/Q5_1 share the rank-1 `(d, +m)` arithmetic in both arms, and Q5_K's arm matched.
+Q4_0 and Q5_0. Q4_1 and Q5_1 share the rank-1 `(d, +m)` arithmetic in both arms, and Q5_K's arm
+matched.
 
 ### 1.2 Real-model greedy divergence
 
 - **0.5B Q4_0, f16 KV, 134-token prompt, 20 greedy tokens** (on the #1034 tree, before this fix):
-  first token difference at generated step 3 — default `330` (` "`) vs generic `24708` (` Alpha`).
-  Both arms agreed on tokens 0–2 and on top-1 token 315 (`The`: default 18.6807, generic 18.7721).
-  At step 2 the next-token logits were:
+  the first token difference came at generated step 3 — default `330` (` "`) vs generic `24708`
+  (` Alpha`). Both arms agreed on tokens 0–2 and on top-1 token 315 (`The`: default 18.6807,
+  generic 18.7721). At step 2 the next-token logits were:
   - default: 330 = **17.6390**, 24708 = 17.5884 (margin for 330 **+0.0507**)
   - generic: 24708 = **17.5930**, 330 = 17.5714 (margin for 24708 **+0.0217**)
   - raw−generic logit delta: 330 **+0.0676**, 24708 **−0.0046** (a **0.0722** swing across a 0.07-logit gap).
-  The outputs diverged after `"The sequence "`: default chose `"the quick brown fox..."`, generic
-  `Alpha, Beta, Gamma, Delta...`.
+  The outputs diverged after `"The sequence "`: default chose `"the quick brown fox..."`, and
+  generic chose `Alpha, Beta, Gamma, Delta...`.
 - **0.6B Q4_0, 134-token prompt, 20 greedy tokens**: on the pre-#1034 binary the first token
-  difference was generated step 16 (`3897` ` provided` vs `6801` ` wants`); at step 15 the
-  probabilities were default 3897=0.48774 / 6801=0.48590 versus generic 6801=0.521954 /
-  3897=0.454387. After #1034 fixed the fused/unfused RoPE contraction, the 0.6B case already
-  matched generic (both chose 6801; raw-logit margins 0.148 vs 0.015), so the remaining #1039
-  reproduction was the 0.5B f16-KV case above. The fix makes the 0.6B case bit-identical as well
-  (below), not merely lucky on the tie.
-- Q4_1/Q5_0/Q5_1/Q5_K_M 20-token outputs were identical to their generic controls before and after
-  this change (Q5_0's logits were not identical before, but its margins were wide enough not to
-  flip; it is now bit-identical too).
+  difference came at generated step 16 (`3897` ` provided` vs `6801` ` wants`). At step 15 the
+  probabilities were default 3897=0.48774 / 6801=0.48590, versus generic 6801=0.521954 /
+  3897=0.454387. After #1034 fixed the fused/unfused rotary position embedding (RoPE)
+  contraction, the 0.6B case already matched generic (both chose 6801; raw-logit margins 0.148 vs
+  0.015), so the remaining #1039 reproduction was the 0.5B f16-KV case above. The fix makes the
+  0.6B case bit-identical as well (below), not merely lucky on the tie.
+- Q4_1/Q5_0/Q5_1/Q5_K_M 20-token outputs matched their generic controls before and after this
+  change. Q5_0's logits were not identical before, but its margins were wide enough that it did
+  not flip; it is now bit-identical too.
 
 ## 2. Cause and fix
 
 - Generic `mmq_nt_kernel<TYPE=1/3>` uses `HAS_OFF=false`: `mmq_stage_b` subtracts 8/16 from each
   nibble (`__vsubss4`) and the accumulation is one `sum += da * d * dot`.
 - Raw-NB `mmq_raw_nb_bt_kernel` staged `sds=(d, -8d)` / `(d, -16d)` and accumulated
-  `sum += da * d * dot_u; sum += da * sa * (-8d or -16d)` — the same dot with a second f32 add and
-  a different rounding path. `#1022`'s parity gate only checked each arm against the reference at
-  1e-3, so this passed there.
+  `sum += da * d * dot_u; sum += da * sa * (-8d or -16d)`. That is the same dot with a second f32
+  add and a different rounding path. `#1022`'s parity gate only checked each arm against the
+  reference at 1e-3, so this passed there.
 - `src/cuda/kernels/mmq_nb.cu`: for `LEG == 1` (Q4_0) and `LEG == 3` (Q5_0), center the B fragment
   with `__vsubss4(..., 0x08080808 / 0x10101010)`, set their `sds` `m` to 0, and skip the rank-1
-  add (`if (LEG != 1 && LEG != 3)`); Q4_1/Q5_1/Q5_K/Q6_K paths are untouched.
+  add (`if (LEG != 1 && LEG != 3)`). The Q4_1/Q5_1/Q5_K/Q6_K paths are untouched.
 - `src/graph/cuda_backend/tests/prefill.rs`: `cuda_prefill_mmq_parity` now asserts the legacy
   raw-NB output is bit-identical to the generic output for every legacy type, in addition to the
   existing reference tolerance and liveness check. No new test and no baseline move.
@@ -128,7 +130,7 @@ Q4_0/Q5_0. Q4_1/Q5_1 share the rank-1 `(d, +m)` arithmetic in both arms, and Q5_
 | Qwen2.5-0.5B Q4_0 | **identical** (`The sequence Alpha, Beta, Gamma, Delta describes…`) | step 3 (` "` vs ` Alpha`; margin 0.05/0.02) |
 
 A raw-logit trace over the same two Q4_0 cases also showed every step's top-5 equal between the
-arms after the fix (before the fix they differed at prefill and at the tie).
+arms after the fix; before the fix they differed at prefill and at the tie.
 
 ### 3.3 Suites (final tree, rebased over #1033/#1034; `--no-fail-fast --lib --bins --tests`)
 
@@ -147,24 +149,24 @@ No test count or baseline moved: the assertion lives inside `cuda_prefill_mmq_pa
 | Qwen3-0.6B Q4_0 | 12 582 | **12 795** | 4 861 | **2.63×** |
 | Qwen3-0.6B Q5_0 | 11 805 | **11 696** | 4 723 | **2.48×** |
 
-The alignment replaced the extra rank-1 FMA with one `__vsubss4` per B fragment; Q4_0 is slightly
-faster and Q5_0 ~0.9 % slower, both within run-to-run spacing. The raw arm keeps its ~2.5×
-advantage over generic on A2000. Record 185's GB10 throughput numbers predate this arithmetic
-alignment; §3.5 records the GB10 refresh after the legacy Q4_0/Q5_0 cells were cached there.
-The GB10 correctness suite — including the new bitwise raw==generic assertion — is green
-(686/0/22).
+The alignment replaced the extra rank-1 fused multiply-add (FMA) with one `__vsubss4` per B
+fragment. Q4_0 is slightly faster and Q5_0 ~0.9 % slower, both within run-to-run spacing, and the
+raw arm keeps its ~2.5× advantage over generic on A2000. Record 185's GB10 throughput numbers
+predate this arithmetic alignment; §3.5 records the GB10 refresh after the legacy Q4_0/Q5_0 cells
+were cached there. The GB10 correctness suite, including the new bitwise raw==generic assertion,
+is green (686/0/22).
 
 ### 3.5 GB10 refresh (#1058, 2026-12-19)
 
 Record 185's GB10 `pp2048` numbers predated #1039. The same cells were re-run on the current
 tree (`bc6314d`, no Rust change in this refresh; CUDA 13.0, driver 580.196.07, `dgxspark`, idle;
 minfer binary SHA-256 `64a5f94f…`, llama.cpp binary SHA-256 `ba18aeb9…` with build commit
-`ca3d5a3e1`). Protocol is record 185's: 5 strict alternating rounds; llama.cpp
+`ca3d5a3e1`). The protocol is record 185's: 5 strict alternating rounds; llama.cpp
 `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`; minfer
 `bench -p 2048 -n 0 -r 3 --n-ctx 4096`. The Qwen3-0.6B Q4_0/Q5_0 cells are the record-183
-same-cell variants (SHA-256 `6f4e8cf4…` / `c1e8ed1b…`), generated on `dgxspark` from the cached
-Qwen3-0.6B-Q8_0 (`9465e63a…`) with `llama-quantize --allow-requantize`; the 0.5B cell sets
-`MINFER_CACHE_TYPE=f16` on both minfer arms. Arms: `raw` (default, no env), `generic`
+same-cell variants (SHA-256 `6f4e8cf4…` / `c1e8ed1b…`). They were generated on `dgxspark` from
+the cached Qwen3-0.6B-Q8_0 (`9465e63a…`) with `llama-quantize --allow-requantize`; the 0.5B cell
+sets `MINFER_CACHE_TYPE=f16` on both minfer arms. Arms: `raw` (default, no env), `generic`
 (`MINFER_MMQ_LEGACY_NB=0`), `llama`. Fixture: `scripts/bench_cells/1058-gb10.toml`; outputs:
 `/tmp/bench-1058` (`summary.md`, `rounds.jsonl`, logs).
 
@@ -181,15 +183,17 @@ Qwen3-0.6B-Q8_0 (`9465e63a…`) with `llama-quantize --allow-requantize`; the 0.
 | Qwen2.5-0.5B Q4_0, f16 KV | generic | 11 939.7, 12 053.5, 11 967.3, 11 968.8, 12 062.3 | 11 968.8 | 11 939.7–12 062.3 |
 
 - **Q4_0**: raw/generic **2.94×** (2.9398×), raw/llama **1.1676×**, generic/llama 0.3972×.
-  Against record 185, raw is **27 444.0 vs 27 186.0 (+0.95 %)**, llama **23 504.8 vs 23 221.7
-  (+1.22 %)**, and the ratio 1.1676× vs 1.1707× — both engines moved together, no regression.
+  Against record 185, raw is **27 444.0 vs 27 186.0 (+0.95 %)** and llama **23 504.8 vs 23 221.7
+  (+1.22 %)**, with the ratio at 1.1676× vs 1.1707×. Both engines moved together, so there is no
+  regression.
 - **Q5_0**: raw/generic **2.77×** (2.7659×), raw/llama **1.1158×**, generic/llama 0.4034×.
   Against record 185, raw is **25 597.0 vs 25 667.1 (−0.27 %)**, inside the old 25 490.9–25 701.8
-  range; llama is **22 940.8 vs 22 611.3 (+1.46 %)**, so the raw/llama ratio moved 1.1351× →
-  1.1158× because the llama baseline read faster in this session, not because the raw arm fell.
+  range, and llama is **22 940.8 vs 22 611.3 (+1.46 %)**. The raw/llama ratio therefore moved
+  1.1351× → 1.1158× because the llama baseline read faster in this session, not because the raw
+  arm fell.
 - **0.5B Q4_0 f16-KV**: raw/generic **1.29×** (1.2948×), raw/llama **0.5231×**, generic/llama
-  0.4040×; record 185 read 0.524× and 0.405×, so the cross-cell is flat. As in record 185 this
-  cell is recorded, not a parity bar (hidden dim 896 is not a multiple of 256).
+  0.4040×. Record 185 read 0.524× and 0.405×, so the cross-cell is flat. As in record 185, this
+  cell is recorded and not a parity bar (hidden dim 896 is not a multiple of 256).
 - **A2000 rows unchanged**: §3.4's post-#1039 rows stay as measured on `nuc11btmi7`; record 186
   §4.2's A2000 table is the pre-#1039 measurement and stays historical. Current master also
   contains #1034 (record 190), which landed after record 185 and before #1039.
@@ -198,10 +202,10 @@ Qwen3-0.6B-Q8_0 (`9465e63a…`) with `llama-quantize --allow-requantize`; the 0.
   `66570cd22f0f728c5970234c3d856913a193507b61ac6dcc156bcdbedad4380c` (both arms rc=0, 134 prompt
   tokens).
 
-No cell regressed beyond run-to-run spacing (A2000's Q4_0 +1.7 % / Q5_0 −0.9 % and GB10's flat
-raw medians are the same instruction mix change: `__vsubss4` per B fragment replacing the rank-1
-FMA). No Rust code, default, gate, layout or format changed; no cargo test count moved; #1058
-closes with this refresh.
+No cell regressed beyond run-to-run spacing. A2000's Q4_0 +1.7 % / Q5_0 −0.9 % and GB10's flat
+raw medians come from the same instruction-mix change: one `__vsubss4` per B fragment replacing
+the rank-1 FMA. No Rust code, default, gate, layout or format changed; no cargo test count moved;
+#1058 closes with this refresh.
 
 ## 4. Mutation evidence
 
@@ -220,9 +224,10 @@ closes with this refresh.
   open; **#1048/#1050** (audit follow-ups) are closed; **#1058** is recorded in §3.5.
 - No default or gate changed. Q4_0/Q5_0 raw-NB is still default-on via `MINFER_MMQ_LEGACY_NB`;
   only its rounding path now matches generic bit for bit.
-- Q4_0/Q5_0 raw arithmetic change is the same instruction class (centered int8 + FMA); no new memory,
-  plane or launch. The A2000 benchmark is recorded above and the GB10 refresh in §3.5 (the
-  record-183 legacy cells were generated from the cached Qwen3-0.6B-Q8_0 and hash-checked).
+- The Q4_0/Q5_0 raw arithmetic change uses the same instruction class (centered int8 + FMA) and
+  adds no new memory, plane or launch. The A2000 benchmark is recorded above and the GB10 refresh
+  in §3.5; the record-183 legacy cells were generated from the cached Qwen3-0.6B-Q8_0 and
+  hash-checked.
 - 2080 Ti (sm_75) never runs the raw-NB/MMQ path; its suite is green and the parity test skips by
   design. No macOS/Metal code touched (`classify_changes.py` `metal=false`).
 - Artifacts: `/home/yusiwen/nuc11-1010/logs/1039-*`, `/home/yusiwen/nuc11-1010/results/1039-*`,

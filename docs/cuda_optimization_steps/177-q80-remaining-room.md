@@ -19,7 +19,7 @@
 | warps / SM | 15.5 (2 blocks) | 9.0 (1 block) | — |
 | registers | 128 | 255 | — |
 
-The wall is already **0.962×** (record 174): the layer's other kernels are ahead of llama's even where this one
+The wall is already **0.962×** (record 174). The layer's other kernels are ahead of llama's even where this one
 is 2 % behind in cycles.
 
 ## 2. Where the remaining cycles are (stall shares, per warp active)
@@ -44,12 +44,12 @@ is 2 % behind in cycles.
 | prologue (2 048) | 415 | 849 920 | 4.2 % |
 | others | | 737 280 | 3.6 % |
 
-- The per-chunk 248: **192 rescale** (I2FP 64, FMUL 64, FFMA 64 — identical in llama), 16 IMMA, 12 LDS,
+- The per-chunk 248: **192 rescale** (I2FP 64, FMUL 64, FFMA 64, identical in llama), 16 IMMA, 12 LDS,
   9 LDSM, and ~19 control. The rescale needs three scalar ops per element (`sum += da·dsv·clow`): the product
-  `da·dsv` has no reuse across the 64 elements (both factors change per element), and sm_121 offers **no packed
-  FP32**: a probe with `fma.rn.f32x2` compiles but ptxas emits two scalar `FFMA`s.
-- The staging band fell from **403 instructions (24.1 %)** in record 172 to **167 (11.8 %)** — the remaining
-  part is the B-slot copy (2 × 2 `uint4` per thread per k-tile), the `sds` weight-scale loop and control.
+  `da·dsv` has no reuse across the 64 elements, because both factors change per element. sm_121 offers **no packed
+  FP32**: a probe with `fma.rn.f32x2` compiles, but ptxas emits two scalar `FFMA`s.
+- The staging band fell from **403 instructions (24.1 %)** in record 172 to **167 (11.8 %)**. The remaining
+  part is the B-slot copy (2 × 2 `uint4` per thread per k-tile), the `sds` weight-scale loop, and control.
 
 ## 4. Candidate levers and why they are blocked
 
@@ -64,9 +64,9 @@ is 2 % behind in cycles.
 
 ## 5. Verdict
 
-The GEMM kernel is **at parity**: same instructions per launch (1.8 % fewer than llama), 1.9 % more cycles from
-latency/barrier stalls that the 2-blocks/SM smem budget prevents hiding. Further gains on #977 would come from
-(a) fusing the activation prepass into its producer, or (b) the other kernels of the layer — not from the GEMM's
-arithmetic. No lever inside the GEMM kernel is proposed.
+The GEMM kernel is **at parity**: the same instructions per launch (1.8 % fewer than llama), with 1.9 % more
+cycles from latency and barrier stalls that the 2-blocks/SM smem budget prevents hiding. Further gains on #977
+would come from (a) fusing the activation prepass into its producer or (b) the other kernels of the layer, not
+from the GEMM's arithmetic. No lever inside the GEMM kernel is proposed.
 
 <- [176 · #977 lever B portability — not GB10-specific](./176-q80-a-swz-portability.md) · [Index](./index.md)

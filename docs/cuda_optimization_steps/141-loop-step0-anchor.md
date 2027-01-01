@@ -24,14 +24,14 @@ ncu --kernel-name regex:mmq_nt_kernel --launch-skip <0|6> --launch-count 1 \
 | `ffn_down` (`--launch-skip 6`) | 32×16 | 2.15 GHz | **2 487 919** | 65 667 072 | 30 670 848 |
 | ratio | | | **1.4047** | 1.48 | 1.50 |
 
-The counters reproduce record 136 exactly, which is the check that this capture is the same kernel state the
-campaign's other numbers were taken on. The clock also matched (2.15 GHz both), so cycles and µs agree here —
-but **cycles are the anchor** because they do not depend on that.
+The counters reproduce record 136 exactly, which checks that this capture is the same kernel state the
+campaign's other numbers were taken on. The clock also matched (2.15 GHz both), so cycles and µs agree here.
+**Cycles are still the anchor**, because they do not depend on the clock.
 
 ## 2. Why cycles and not µs
 
 Record 123's erratum: the same command shape reproduces **1.6–3.3×** different absolute µs on this box,
-depending on the lock. `Elapsed Cycles` is a count of device clock ticks for that launch, so a re-capture on
+depending on the lock. `Elapsed Cycles` counts device clock ticks for that launch, so a re-capture on
 another day, another lock, or another clock policy gives the same number for unchanged code. The bar is
 therefore expressible without the lock in it, which is what record 123 could not do.
 
@@ -43,16 +43,16 @@ therefore expressible without the lock in it, which is what record 123 could not
 3. **No class regresses**: `attn_q`'s cycles must not rise, and the `attn_k`/`attn_v`/`attn_o` ratios to
    `attn_q` must hold.
 
-**A step must clear (1) *and* (2).** A change that moves only counters is not admissible any more — records
+**A step must clear (1) *and* (2).** A change that moves only counters is no longer admissible; records
 132/133/139/140 are the four interventions that established that.
 
 ## 4. What the numbers say about where the loop loses
 
 Both classes run at ~2.15 GHz and issue **25.0** (`attn_q`) and **26.4** (`ffn_down`) warp instructions per
 cycle; the kernel's SM throughput is 27.5 % (record 131). So per cycle the machine is issuing *about a quarter*
-of what it could, and the sectors/instructions are not the limiting resource (four independent interventions).
-The difference between the two classes is the K depth per output — `ffn_down` has 3× the K of `attn_q` for
-half the `od` — which is exactly the axis a k-tile pipeline shortens: the same number of barrier-separated
+of what it could, and sectors/instructions are not the limiting resource (four independent interventions).
+The difference between the two classes is the K depth per output: `ffn_down` has 3× the K of `attn_q` for
+half the `od`. That is exactly the axis a k-tile pipeline shortens: the same number of barrier-separated
 stages, each waiting on its own staging.
 
 <- [140 · #894: the 48-byte-padded panel is also flat](./140-panel-pad48-neutral.md) · [Index](./index.md)

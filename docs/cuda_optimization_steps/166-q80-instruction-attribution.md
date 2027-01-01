@@ -11,8 +11,8 @@
 
 ## 1. Method
 
-`ncu --section SourceCounters -o report`, then
-`ncu -i report --page source --csv --print-source sass` → every SASS instruction's **`Instructions Executed`**
+Run `ncu --section SourceCounters -o report`, then
+`ncu -i report --page source --csv --print-source sass` to get every SASS instruction's **`Instructions Executed`**
 (warp-level) for one launch. Sums match `smsp__inst_executed.sum` (24 829 952 / 20 615 168), so the attribution
 is complete.
 
@@ -48,20 +48,21 @@ both, the mma 16 in both → our "other" is **171** against llama's **107**.
 1. **The A-scale conversion inside the inner chunk loop** — `da_q[j] = h2f(...)` from the packed
    `sda_q` (`d f16 | ssum i16`) per g (8 groups × 2 tokens = **16 HADD2 per chunk per warp** = 1.05 M total).
    llama converts its y-scale far less often (32 768 HADD2 total, 16 per warp once). Pre-converting the scale
-   plane to f32 in the staging (a small smem array) would remove ~1.06 M instructions (−4.3 % of the kernel).
+   plane to f32 in the staging, using a small shared-memory (smem) array, would remove ~1.06 M instructions
+   (−4.3 % of the kernel).
 2. **Per-chunk swizzle / loop-control arithmetic** — the hottest block is twelve instructions
-   (5 × IMAD, 4 × LOP3, IADD3, 2 × ISETP, BRA) executed **every chunk** (65 536 times each): the smem swizzle
-   address and loop bounds recomputed per k-chunk. Hoisting the chunk-invariant parts into the k-tile prologue
-   is the second reduction target.
+   (5 × IMAD, 4 × LOP3, IADD3, 2 × ISETP, BRA) executed **every chunk** (65 536 times each). That block
+   recomputes the smem swizzle address and loop bounds for each k-chunk. Hoisting the chunk-invariant parts into
+   the k-tile prologue is the second reduction target.
 3. **Our savings** are real but smaller: fewer LDS (llama reads its smem fragments through LDS), fewer LEA/IADD
-   addressing ops, fewer global loads. We use `ldmatrix` (LDSM) more, llama more scalar LDS.
+   addressing ops, and fewer global loads. We use `ldmatrix` (LDSM) more often, while llama uses more scalar LDS.
 
 ## 4. Consequence for the plan
 
 The gap is **instruction count**, not memory traffic — record [165](./165-q80-split-plane.md) already showed a
 30 % L2 cut with zero wall change. Both engines spend the same 12.6 M instructions on the numeric rescale; the
-1.15× is the **bookkeeping** the panel kernel wraps around it. The two reduction targets above are concrete and
-bit-identical (a float pre-conversion, a hoisted address computation), unlike the memory-plane experiments of
-records 157/164/165.
+1.15× gap is the **bookkeeping** the panel kernel wraps around it. The two reduction targets above are concrete
+and bit-identical (a float pre-conversion, a hoisted address computation), unlike the memory-plane experiments
+of records 157/164/165.
 
 <- [165 · #977 P2: the split weight plane — L2 −30 %, wall flat](./165-q80-split-plane.md) · [Index](./index.md)
