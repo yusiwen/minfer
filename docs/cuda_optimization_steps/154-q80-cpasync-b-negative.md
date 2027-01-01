@@ -9,8 +9,8 @@
 ## 1. What was built
 
 `mmq_raw_wide_nt_kernel`'s `Q80` B staging moved the two 16-byte granules per (row, chunk) through
-`gemm_cp16(..., live)` — the src-size operand zero-fills the tail exactly as the narrow kernel's staging does —
-plus `gemm_cp_commit(); gemm_cp_wait0();` before the tile barrier (and after `RAW_STAGE(0)`).
+`gemm_cp16(..., live)`, plus `gemm_cp_commit(); gemm_cp_wait0();` before the tile barrier (and after
+`RAW_STAGE(0)`). The src-size operand zero-fills the tail exactly as the narrow kernel's staging does.
 
 Parity: `cuda_prefill_mmq_parity` green across the eight-shape sweep.
 
@@ -26,10 +26,10 @@ Parity: `cuda_prefill_mmq_parity` green across the eight-shape sweep.
 
 ## 3. Why it is flat — the same reason the async experiments of #894 were flat
 
-The B staging was never the part of the kernel that waits alone: the **A staging is still synchronous** (plain
-`LDG`→`STS` loads with a split-phase schedule), and the tile barrier that follows is the same barrier. Moving
-half of a staging that is already overlapped with the *previous* tile's mma — at **1 block/SM**, where there is no
-second block to hide behind — changes the instruction mix, not the critical path. It is the record
+The B staging was never the only part of the kernel that waits: the **A staging is still synchronous** (plain
+`LDG`→`STS` loads with a split-phase schedule), and the tile barrier that follows is the same barrier. The
+staging is already overlapped with the *previous* tile's mma, and at **1 block/SM** there is no second block to
+hide behind; moving half of it changes the instruction mix, not the critical path. This is the record
 [142](./142-loop-async-a-partial.md)/[143](./143-loop-b-async-verdict.md) lesson one tile up: overlap buys cycles
 only where the other half is already asynchronous.
 
@@ -38,7 +38,7 @@ only where the other half is already asynchronous.
 **Reverted** on its bar. The `WBJ_T` template and the `MINFER_MMQ_Q80_TILE` knob from candidate 1 were already
 reverted (record [153](./153-q80-tile64-negative.md)); nothing from #966 lands.
 
-What remains from #966 is **candidate 3** (per-class tile selection for the small-`nt` classes), which is the one
-case where the *grid*, not the register file or the staging, is the problem: `pp512` has 32 blocks on 48 SMs.
+What remains from #966 is **candidate 3** (per-class tile selection for the small-`nt` classes). That is the one
+case where the *grid* is the problem, not the register file or the staging: `pp512` has 32 blocks on 48 SMs.
 
 <- [153 · #966 candidate 1: the 64-row B tile — two blocks/SM, wall 0.9866×, reverted](./153-q80-tile64-negative.md) · [Index](./index.md)
