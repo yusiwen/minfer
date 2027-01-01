@@ -157,6 +157,6 @@
   <text class="row" x="28" y="646">Qwen3-8B Q4_K_M</text>
   <text class="row" x="28" y="692">Qwen2.5-14B Q4_K_M</text>
   <line class="rule" x1="28" y1="726" x2="872" y2="726"/>
-  <text class="foot" x="28" y="744">Source: records 216/218/219/226/228/232/233/234/235/236/237/239/244 (see docs/PERFORMANCE.md) · same-window medians per row; absolute tok/s and weights+planes: README table.</text>
+  <text class="foot" x="28" y="744">Source: records 216/218/219/226/228/232/233/234/235/236/237/239/244/245 (see docs/PERFORMANCE.md) · same-window medians per row; absolute tok/s and weights+planes: README table.</text>
   <text class="foot" x="28" y="761">Prefill pp2048 = 2,048-token prompt, no generation; decode tg128 = 128 generated tokens from an empty KV context; default env, 5 alternating rounds × 3 reps.</text>
 </svg>

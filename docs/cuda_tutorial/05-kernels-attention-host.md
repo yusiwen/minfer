@@ -337,7 +337,7 @@ softmax treat out-of-range keys uniformly and exclude them with the one
 `gcol < kv_end` test instead of a second control path.
 
 **Which models take this path.** The host wrapper
-`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:423`) gates it:
+`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:439`) gates it:
 
 ```rust
 if nt >= 2
@@ -350,7 +350,7 @@ if nt >= 2
 }
 ```
 
-`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:423`.) Four conditions, each with a reason: `nt >= 2`
+`gqa_attn_kv_prefill` (`src/cuda/methods/attention.rs:439`.) Four conditions, each with a reason: `nt >= 2`
 (doc 86 lowered the gate from `nt >= 64`, since the kernel masks causally from the positions
 array, so verify-shaped short batches are safe); `hd` **64 or 128** — the two head dimensions the
 supported models use, and the same pair Metal's `prefill_flash_enabled` accepts. The kernel is
@@ -660,7 +660,7 @@ Three representative arms:
   kernel left the GPU idle, 48% of the 7B decode step per nsys), `2..=16` (f16/f32) →
   the batched variant (`cuda_backend.rs:`), `nt > 16` → the prefill kernels
   (`cuda_backend.rs:`), where the host wrapper `gqa_attn_kv_prefill`
-  (`src/cuda/methods/attention.rs:423`) internally routes to the FA prefill kernel.
+  (`src/cuda/methods/attention.rs:439`) internally routes to the FA prefill kernel.
 - `Op::KvcacheStore` (`cuda_backend.rs:`) — the unfused prefill store: verifies the
   output buffer *is* the K region (`cuda_backend.rs:`), derives `nt` from the element
   count, converts the boundary array device-side, and launches the layout's store

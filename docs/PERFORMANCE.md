@@ -7,14 +7,14 @@ Raw medians and commands live in the
 [optimization records](./cuda_optimization_steps/index.md). Update this page and
 the README table in the same change.
 
-## CUDA — NVIDIA GB10 (DGX Spark, sm_121), default path (2026-12-31)
+## CUDA — NVIDIA GB10 (DGX Spark, sm_121), default path (2027-01-01)
 
 ### Current results
 
 | Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
 |-------|------------------|--------------|----------------|-----------------|----------------|
 | Qwen2.5-0.5B-Instruct Q4_K_M | 31,488 tok/s | 1.129× (llama 27,878) | 430.7 tok/s | 1.099× (llama 391.8) | 0.93 GiB |
-| Qwen3-0.6B Q8_0 | 28,411 tok/s | 1.234× (llama 23,019) | 304.9 tok/s | 1.048× (llama 290.8) | 1.86 GiB |
+| Qwen3-0.6B Q8_0 | 28,411 tok/s | 1.234× (llama 23,019) | 315.7 tok/s | 1.048× (llama 301.1) | 1.86 GiB |
 | Qwen3-0.6B Q4_K_M | 29,720 tok/s | 1.324× (llama 22,449) | 413.2 tok/s | 1.134× (llama 364.5) | 1.20 GiB |
 | Qwen3-4B Q8_0 | 6,122 tok/s | 1.134× (llama 5,397) | 55.5 tok/s | 1.039× (llama 53.4) | 15.91 GiB |
 | Qwen3-4B Q4_K_M | 6,305 tok/s | 1.235× (llama 5,105) | 91.2 tok/s | 1.161× (llama 78.6) | 5.89 GiB |
@@ -72,7 +72,7 @@ geometry. At 0.6B, prefill is 1.234× / 1.324× ahead (Q8_0 / Q4_K_M) and decode
 
 ### Measurement protocol
 
-Fifteen GB10 windows supply the results and controls below. All use the same
+Sixteen GB10 windows supply the results and controls below. All use the same
 protocol:
 
 - minfer at this tree (Rust 1.100.1, CUDA 13.0) versus `llama-bench` at
@@ -94,7 +94,7 @@ and metric. The next section describes the windows and their pass/fail results.
 | Model | Prefill | Decode | Weights+planes |
 |-------|---------|--------|----------------|
 | Qwen2.5-0.5B-Instruct Q4_K_M | [record 216](cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) | [record 237](cuda_optimization_steps/237-attn-split-live-sibling.md) | [record 228](cuda_optimization_steps/228-q4k-decode-dense-split-plane.md) |
-| Qwen3-0.6B Q8_0 | [record 218](cuda_optimization_steps/218-positions-cells-i32-memo.md) | [record 239](cuda_optimization_steps/239-packed-hybrid-regime.md) | [record 216](cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) |
+| Qwen3-0.6B Q8_0 | [record 218](cuda_optimization_steps/218-positions-cells-i32-memo.md) | [record 245](cuda_optimization_steps/245-attn-split-fused-launch.md) | [record 216](cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) |
 | Qwen3-0.6B Q4_K_M | [record 218](cuda_optimization_steps/218-positions-cells-i32-memo.md) | [record 239](cuda_optimization_steps/239-packed-hybrid-regime.md) | [record 228](cuda_optimization_steps/228-q4k-decode-dense-split-plane.md) |
 | Qwen3-4B Q8_0 | [record 226](cuda_optimization_steps/226-qwen3-4b-8b-rows.md) | [record 226](cuda_optimization_steps/226-qwen3-4b-8b-rows.md) | [record 226](cuda_optimization_steps/226-qwen3-4b-8b-rows.md) |
 | Qwen3-4B Q4_K_M | [record 226](cuda_optimization_steps/226-qwen3-4b-8b-rows.md) | [record 237](cuda_optimization_steps/237-attn-split-live-sibling.md) | [record 226](cuda_optimization_steps/226-qwen3-4b-8b-rows.md) |
@@ -108,11 +108,25 @@ and metric. The next section describes the windows and their pass/fail results.
 
 ### Window notes
 
-These fifteen windows supply the results and controls above. Each note gives the
+These sixteen windows supply the results and controls above. Each note gives the
 window's candidate and base where the record lists them, its pass/fail result,
 and what it superseded. Candidate and base are the two minfer builds; a
 same-window llama entry is the llama.cpp reference measured in that session.
 
+- **[Record 245](cuda_optimization_steps/245-attn-split-fused-launch.md)** refreshed
+  the Qwen3-0.6B Q8_0 decode cell. The window had five controls, two identity
+  checks, and an nsys census; it supersedes record 239's value for that row.
+  - Candidate `7f123475` / binary `a21fba0f…`; base `904c5a83` / binary
+    `daff87f3…`; same-window llama `ca3d5a3e1` / binary `ba18aeb9…`; zero
+    optional-plane skips — 253/367/73/253/253/253 planes admitted.
+  - All nine bars pass: primary 1.0118× baseline (bar ≥1.006), 1.0078×
+    same-binary fusion (bar ≥1.004), 1.0485× llama; controls 1.0022–1.0154×.
+  - The fused arm runs the 32 split partials in shared memory and the combine
+    body in one block: nsys partial 952 → 0, combine 952 → 0, fused 0 → 952,
+    total 9,758 → 8,806 (28 fewer launches/token). Identity identical on the
+    134- and 1,912-token prompts (the latter crosses nkv = 1921 at token 9).
+    The ratio stays 1.048× while the same-window llama moved to 301.1; both
+    engines measured higher than the prior window.
 - **[Record 244](cuda_optimization_steps/244-q80-concat-p32-plane.md)** refreshed
   the Qwen3-8B Q8_0 decode cell. The window had five controls, an identity check,
   and an nsys census. It supersedes record 234's value for that row.
@@ -275,7 +289,8 @@ each current value.
   #1200.
 - **Qwen3-0.6B Q8_0 (1.048×):** up from 0.965× in record 214 and 0.990× in record
   218, after #1108/#1109/#1135/#1142/#1151/#1182/#1185/#1189 and #1200 — record
-  239's window.
+  239's window; refreshed in record 245 after #1228's fused split-attention
+  launch (1.048× on the same-window llama 301.1).
 - **Qwen3-0.6B Q4_K_M (1.134×):** up from 0.844× in record 214 after the #1108
   shape table, #1109 mixed-quant QKV epilogue, #1135 concat epilogue, #1142
   positions memo, #1151 Q4_K dense split-plane, #1185 attention-output fusion,
