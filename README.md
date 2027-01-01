@@ -158,7 +158,7 @@ It does not include the KV cache, the activation pool, or scratch memory.
 | Model | Prefill pp2048 | vs llama.cpp | Decode tg128 | vs llama.cpp | Weights+planes |
 |-------|------------------|--------------|----------------|-----------------|----------------|
 | Qwen2.5-0.5B-Instruct Q4_K_M | 31,488 tok/s | 1.129× (llama 27,878) | 430.7 tok/s | 1.099× (llama 391.8) | 0.93 GiB |
-| Qwen3-0.6B Q8_0 | 28,411 tok/s | 1.234× (llama 23,019) | 304.9 tok/s | 1.048× (llama 290.8) | 1.86 GiB |
+| Qwen3-0.6B Q8_0 | 28,411 tok/s | 1.234× (llama 23,019) | 315.7 tok/s | 1.048× (llama 301.1) | 1.86 GiB |
 | Qwen3-0.6B Q4_K_M | 29,720 tok/s | 1.324× (llama 22,449) | 413.2 tok/s | 1.134× (llama 364.5) | 1.20 GiB |
 | Qwen3-4B Q8_0 | 6,122 tok/s | 1.134× (llama 5,397) | 55.5 tok/s | 1.039× (llama 53.4) | 15.91 GiB |
 | Qwen3-4B Q4_K_M | 6,305 tok/s | 1.235× (llama 5,105) | 91.2 tok/s | 1.161× (llama 78.6) | 5.89 GiB |
@@ -183,7 +183,7 @@ Qwen2-0.5B.
 Runtime switches: `MINFER_MMQ=0`, `MINFER_MMQ_Q6K_EXP=0`, `MINFER_MMQ_Q4K_DSC=0`,
 `MINFER_Q4K_DPL=0`, `MINFER_MMVQ_V1=1`, `MINFER_NO_Q40_MMVQ=1`, `MINFER_NO_Q50_MMVQ=1`,
 `MINFER_NO_Q80_MMVQ=1`, `MINFER_NO_Q80_P32=1`, `MINFER_NO_SMALL_ID_MMVQ=1`,
-`MINFER_NO_DECODE_A_FUSE=1`, `MINFER_DEVICE_TIER=<key>`.
+`MINFER_NO_ATTN_FUSE=1`, `MINFER_NO_DECODE_A_FUSE=1`, `MINFER_DEVICE_TIER=<key>`.
 
 Their meaning, the benchmark protocol, the source of each measurement window, tolerance classes,
 long-context results, and the optimization history are in

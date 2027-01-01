@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `cffaaf5cb289bf1fedebc7db5fd853e9c1cb42df` (2026-12-30).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `06a69e0742423534587900c923e586adbb2d2707` (2027-01-01).
 
 ## 1. Background — where this stage sits
 
@@ -823,7 +823,7 @@ correctness fallbacks are not, and the code keeps the distinction visible.
 
 #### 3.2.7 Split-KV attention, the kernel
 
-The host side (`gqa_attn_split`, `src/cuda/methods/attention.rs:1014`) computes the partial-row
+The host side (`gqa_attn_split`, `src/cuda/methods/attention.rs:1030`) computes the partial-row
 stride `pstr = (4 + hd + 3) & !3` (running max, running sum, then the
 `hd`-wide output accumulator, rounded to a 16-byte boundary for the `float4`
 writes), grows the partials scratch *once* (a fixed `[32][nh][pstr]` slab —
@@ -843,7 +843,7 @@ The dispatch rejects `hd > 128` or `hd % 4 != 0` before launch. The core loop
 shown here is the `hd == 128` one-warp body — the online softmax of §2.4:
 
 ```rust
-// src/cuda/kernels/attention_decode.cu:238 (attn_split_1w_body core loop)
+// src/cuda/kernels/attention_decode.cu:239 (attn_split_1w_body core loop)
 for (int base = lo; base < hi; base += 4) {
     int nr = min(4, hi - base); // warp-uniform
     // C8b S4: resolve the batch's four cells once; a run boundary inside the
@@ -908,18 +908,24 @@ weights to zero. At `hd == 64` the four 8-lane groups run that same loop on
 disjoint quarters of the stripe's rows, and the pairwise group merge at the
 end of the body leaves group 0 owning the one partial the stripe writes.
 
-The combine kernel re-derives the whole answer:
+The combine body, shared by the standalone combine kernel and the #1228 fused
+decode launch, re-derives the whole answer:
 
 <!-- source: src/cuda/kernels/attention_decode.cu -->
 ```rust
-{{#include ../../src/cuda/kernels/attention_decode.cu:751:794}}
+{{#include ../../src/cuda/kernels/attention_decode.cu:764:822}}
 ```
 
 One thread per output dim; 32 reads of the partials slab; the §2.4 merge
 math verbatim. Since #851 each split's max and `expf` weight are computed
 once per head in shared memory instead of independently in every output
 thread; `S` and every output-dim sum keep the ascending-split order, so the
-combine output is bitwise-identical to the old per-thread form. (At hd==128
+combine output is bitwise-identical to the old per-thread form. Since
+[#1228](../cuda_optimization_steps/245-attn-split-fused-launch.md) the causal
+f16 hd-128 incumbent decode arm keeps the 32 partials in shared memory and runs
+that same body inside the partial launch (one 1024-thread block per head, one
+warp per split), so the pair's two launches become one with bitwise-identical
+`o` and pad40 q8 bytes. (At hd==128
 models at long context a second 4-warp body exists — for f16-KV since D3-4,
 and for the packed q8_0 cell since [#848](https://github.com/yusiwen/minfer/issues/848)/[record 222](../cuda_optimization_steps/222-hd128-packed-hybrid.md).
 Both kernels have static grids and self-gate on the device-side context length
@@ -1279,6 +1285,7 @@ story of §3.2.1.
   `MINFER_MMQ=0` (f16 prefill GEMM), `MINFER_NO_PREFILL_GEMM=1` (legacy
   per-type kernels), `MINFER_NO_KQ_MMVQ=1` (K-quant decode back to f32
   kernels), `MINFER_NO_DECODE_A_FUSE=1` (standalone decode quantize),
+  `MINFER_NO_ATTN_FUSE=1` (keep the split-attention partial+combine pair),
   `MINFER_NO_W16CACHE=1` (per-call f16 scratch),
   `MINFER_MMQ_Q6K_EXP=0`/`MINFER_MMQ_Q4K_DSC=0` (drop the precomputed
   planes), `MINFER_MMQ_KD=2|4|8` (force the staging depth the device would
