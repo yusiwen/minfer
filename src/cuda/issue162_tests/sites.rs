@@ -685,6 +685,23 @@ fn cuda_issue162_every_launch_site_names_itself_and_leaves_no_latch() {
             }
         );
     }
+    // #1228: the one-launch fused f16 hd-128 causal incumbent arm.
+    go!(&["launch:gqa_attn_split_f16kv_fused"], || unsafe {
+        launch_gqa_attn_split_f16kv_fused(
+            ctx.cf(0),
+            ctx.p(1),
+            ctx.p(2),
+            ctx.f(3),
+            ctx.ci32(5),
+            4,
+            2,
+            128,
+            0.125,
+            132,
+            std::ptr::null_mut(),
+            st,
+        );
+    });
     // The layout-tagged general kernel: one source site, nine instantiations
     // (the message names the instantiation). Drive one.
     go!(&["launch:gqa_attn_f32"], || unsafe {

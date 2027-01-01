@@ -145,6 +145,10 @@ pub struct EngineConfig {
     pub no_q80_p32: bool,
     /// `MINFER_NO_DECODE_A_FUSE=1`.
     pub no_decode_a_fuse: bool,
+    /// `MINFER_NO_ATTN_FUSE=1` — keep the f16 hd-128 causal incumbent decode
+    /// split attention on the partial+combine pair instead of the #1228 fused
+    /// launch (same-binary A/B control).
+    pub no_attn_fuse: bool,
     /// `MINFER_FUSED_B=1`.
     pub fused_b: bool,
     /// `MINFER_NO_W16CACHE=1` — drop the persistent f16 dequant cache.
@@ -288,6 +292,7 @@ impl Default for EngineConfig {
             no_small_id_mmvq: false,
             no_q80_p32: false,
             no_decode_a_fuse: false,
+            no_attn_fuse: false,
             fused_b: false,
             no_w16cache: false,
             no_prefill_gemm: false,
@@ -405,6 +410,7 @@ impl EngineConfig {
             no_small_id_mmvq: std::env::var("MINFER_NO_SMALL_ID_MMVQ").map_or(false, |v| v == "1"),
             no_q80_p32: std::env::var("MINFER_NO_Q80_P32").map_or(false, |v| v == "1"),
             no_decode_a_fuse: std::env::var("MINFER_NO_DECODE_A_FUSE").map_or(false, |v| v == "1"),
+            no_attn_fuse: std::env::var("MINFER_NO_ATTN_FUSE").map_or(false, |v| v == "1"),
             fused_b: std::env::var("MINFER_FUSED_B").map_or(false, |v| v == "1"),
             no_w16cache: std::env::var("MINFER_NO_W16CACHE").map_or(false, |v| v == "1"),
             no_prefill_gemm: std::env::var("MINFER_NO_PREFILL_GEMM").map_or(false, |v| v == "1"),

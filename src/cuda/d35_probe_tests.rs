@@ -735,6 +735,244 @@ fn cuda_decode_attn_output_pad40_fused_bitwise() {
     }
 }
 
+/// #1228: the fused f16 hd-128 causal incumbent decode attention (one block per
+/// head, the 32 split partials in shared memory, the shared combine body) must
+/// produce the same `o` bits and pad40 q8 bytes as the partial+combine pair.
+/// The same-binary `no_attn_fuse` opt-out must select the pair, the default must
+/// select the fused launch, and the unknown-nkv (dual) arm must stay on the pair.
+#[test]
+fn cuda_decode_attn_split_fused_bitwise() {
+    let Some(st) = device() else {
+        eprintln!("skipping: no CUDA device");
+        return;
+    };
+    let _guard = CudaState::model_load_guard();
+    let (nh, nk, hd) = (16usize, 8usize, 128usize);
+    let nkt = nk * hd;
+    let dim = nh * hd;
+    let scale = (hd as f32).sqrt().recip();
+    let row_bytes = nkt * 2;
+    let q8_bytes = (dim / 32) * 40;
+    let nkvs = [1usize, 5, 32, 33, 128, 257, 1920];
+    let hybrid_nkv = crate::cuda::H4W_MIN_NKV;
+    let max_nkv = hybrid_nkv.max(*nkvs.last().unwrap());
+    let rows = max_nkv * nkt;
+
+    let q = gen_acts(dim, 0x1228);
+    let mk_kv = |seed: f32| -> Vec<u8> {
+        let mut out = Vec::with_capacity(rows * 2);
+        for i in 0..rows {
+            let v = ((i as f32 * 0.37 + seed).sin()) * 1.5;
+            out.extend_from_slice(&half::f16::from_f32(v).to_le_bytes());
+        }
+        out
+    };
+    let k_host = mk_kv(0.1);
+    let v_host = mk_kv(0.9);
+
+    let dq = dev_alloc(dim * 4);
+    let dk = dev_alloc(row_bytes * max_nkv);
+    let dv = dev_alloc(row_bytes * max_nkv);
+    let dpos = dev_alloc(4);
+    let o_pair = dev_alloc(dim * 4);
+    let o_fused = dev_alloc(dim * 4);
+    h2d_f32(dq, &q);
+    let copy_h2d = |dst: *mut std::ffi::c_void, bytes: &[u8]| {
+        let err = unsafe {
+            cudaMemcpy(
+                dst,
+                bytes.as_ptr() as *const std::ffi::c_void,
+                bytes.len(),
+                CUDA_MEMCPY_HOST_TO_DEVICE,
+            )
+        };
+        assert_eq!(err, 0, "cudaMemcpy H2D failed");
+    };
+    copy_h2d(dk, &k_host);
+    copy_h2d(dv, &v_host);
+
+    let base_cfg = crate::config::get().clone();
+    let cfg_pair = crate::config::EngineConfig {
+        no_attn_fuse: true,
+        ..base_cfg.clone()
+    };
+    let cfg_fused = crate::config::EngineConfig {
+        no_attn_fuse: false,
+        ..base_cfg
+    };
+    let causal = AttnWindow::Causal.code();
+
+    for &nkv in &nkvs {
+        h2d_f32(dpos, &[f32::from_bits((nkv - 1) as u32)]);
+        crate::testfail::reset_checked();
+        crate::config::with_config(cfg_pair.clone(), || {
+            st.gqa_attn_split_quant(
+                dq,
+                dk,
+                dv,
+                o_pair,
+                dpos,
+                causal,
+                nh,
+                nk,
+                hd,
+                scale,
+                KV_LAYOUT_F16,
+                row_bytes,
+                ATTN_REGIME_INCUMBENT,
+            );
+        });
+        let err = unsafe { cudaStreamSynchronize(st.stream()) };
+        assert_eq!(err, 0, "nkv={nkv}: pair synchronize failed");
+        let q8_pair = read_q8(st, q8_bytes);
+        let host_pair = d2h_f32(o_pair, dim);
+        assert_eq!(
+            crate::testfail::checked("cuda_attn_split_fused"),
+            0,
+            "nkv={nkv}: the no_attn_fuse arm took the fused launch"
+        );
+
+        crate::testfail::reset_checked();
+        crate::config::with_config(cfg_fused.clone(), || {
+            st.gqa_attn_split_quant(
+                dq,
+                dk,
+                dv,
+                o_fused,
+                dpos,
+                causal,
+                nh,
+                nk,
+                hd,
+                scale,
+                KV_LAYOUT_F16,
+                row_bytes,
+                ATTN_REGIME_INCUMBENT,
+            );
+        });
+        let err = unsafe { cudaStreamSynchronize(st.stream()) };
+        assert_eq!(err, 0, "nkv={nkv}: fused synchronize failed");
+        let q8_fused = read_q8(st, q8_bytes);
+        let host_fused = d2h_f32(o_fused, dim);
+        assert!(
+            crate::testfail::checked("cuda_attn_split_fused") > 0,
+            "nkv={nkv}: the incumbent arm did not take the fused launch"
+        );
+        assert!(
+            bits_eq(&host_pair, &host_fused),
+            "nkv={nkv}: fused attention o not bit-identical to the pair"
+        );
+        assert_eq!(
+            q8_pair, q8_fused,
+            "nkv={nkv}: fused attention pad40 q8 bytes differ from the pair"
+        );
+        assert!(
+            host_pair.iter().any(|x| *x != 0.0),
+            "nkv={nkv}: the reference attention output is all zero"
+        );
+        assert!(
+            q8_pair.iter().any(|b| *b != 0),
+            "nkv={nkv}: the reference pad40 plane is all zero"
+        );
+    }
+
+    // Unknown nkv (dual) must stay on the pair even with the fused path
+    // admitted. At nkv = 5 the hybrid partial self-gates, so the dual output is
+    // the incumbent pair's output.
+    h2d_f32(dpos, &[f32::from_bits(4)]);
+    crate::testfail::reset_checked();
+    crate::config::with_config(cfg_fused.clone(), || {
+        st.gqa_attn_split_quant(
+            dq,
+            dk,
+            dv,
+            o_fused,
+            dpos,
+            causal,
+            nh,
+            nk,
+            hd,
+            scale,
+            KV_LAYOUT_F16,
+            row_bytes,
+            ATTN_REGIME_DUAL,
+        );
+    });
+    let err = unsafe { cudaStreamSynchronize(st.stream()) };
+    assert_eq!(err, 0, "dual synchronize failed");
+    assert_eq!(
+        crate::testfail::checked("cuda_attn_split_fused"),
+        0,
+        "the dual/unknown-nkv arm took the fused launch"
+    );
+    let q8_dual = read_q8(st, q8_bytes);
+    let host_dual = d2h_f32(o_fused, dim);
+
+    crate::config::with_config(cfg_pair.clone(), || {
+        st.gqa_attn_split_quant(
+            dq,
+            dk,
+            dv,
+            o_pair,
+            dpos,
+            causal,
+            nh,
+            nk,
+            hd,
+            scale,
+            KV_LAYOUT_F16,
+            row_bytes,
+            ATTN_REGIME_INCUMBENT,
+        );
+    });
+    let err = unsafe { cudaStreamSynchronize(st.stream()) };
+    assert_eq!(err, 0, "pair rerun synchronize failed");
+    let host_pair = d2h_f32(o_pair, dim);
+    assert!(
+        bits_eq(&host_pair, &host_dual),
+        "the dual launch diverged from the incumbent pair at nkv=5"
+    );
+    assert_eq!(
+        read_q8(st, q8_bytes),
+        q8_dual,
+        "the dual launch pad40 q8 bytes diverged from the incumbent pair at nkv=5"
+    );
+
+    // The hybrid regime must not take the fused launch, even with the fused
+    // path admitted. nkv = H4W_MIN_NKV is the first hybrid span.
+    h2d_f32(dpos, &[f32::from_bits((hybrid_nkv - 1) as u32)]);
+    crate::testfail::reset_checked();
+    crate::config::with_config(cfg_fused.clone(), || {
+        st.gqa_attn_split_quant(
+            dq,
+            dk,
+            dv,
+            o_fused,
+            dpos,
+            causal,
+            nh,
+            nk,
+            hd,
+            scale,
+            KV_LAYOUT_F16,
+            row_bytes,
+            ATTN_REGIME_HYBRID,
+        );
+    });
+    let err = unsafe { cudaStreamSynchronize(st.stream()) };
+    assert_eq!(err, 0, "hybrid synchronize failed");
+    assert_eq!(
+        crate::testfail::checked("cuda_attn_split_fused"),
+        0,
+        "the hybrid arm took the fused launch"
+    );
+
+    for ptr in [dq, dk, dv, dpos, o_pair, o_fused] {
+        let err = unsafe { cudaFree(ptr) };
+        assert_eq!(err, 0, "cudaFree failed");
+    }
+}
+
 /// #1189: the decode residual-add + rms_norm_quant_pad40 fusion
 /// (`add_rms_norm_quant_pad40`) must be bit-identical to the unfused pair
 /// (`add_f32` + `rms_norm_quant_pad40`) at every supported hidden size — the

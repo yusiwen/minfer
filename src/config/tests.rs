@@ -9,6 +9,10 @@ fn defaults_keep_every_optimisation_on() {
     assert!(c.kv_defrag && c.cuda_graph && c.prefill_capture && c.mmq_q4k_dsc);
     assert!(c.avx2 && c.avx512 && c.neon && c.f16_rowb && c.context_shift);
     assert!(!c.packed_kv_stage && !c.metal_sync_ops && !c.sync_copies && !c.op_profile);
+    assert!(
+        !c.no_attn_fuse,
+        "the split-attention fusion is on by default"
+    );
     assert!(c.kv_cache_type.is_none() && c.gpu_layers.is_none() && c.gpu_mem.is_none());
     assert_eq!(c.backends, crate::graph::registry::BackendFilter::all());
 }
@@ -33,6 +37,7 @@ fn from_env_maps_the_documented_spellings() {
         "MINFER_NO_CONTEXT_SHIFT",
         "MINFER_NO_NEON",
         "MINFER_NO_SMALL_ID_MMVQ",
+        "MINFER_NO_ATTN_FUSE",
     ];
     let saved: Vec<_> = names.iter().map(|n| (*n, std::env::var(n).ok())).collect();
     for (n, _) in &saved {
@@ -54,6 +59,7 @@ fn from_env_maps_the_documented_spellings() {
     std::env::set_var("MINFER_NO_CONTEXT_SHIFT", "1");
     std::env::set_var("MINFER_NO_NEON", "1");
     std::env::set_var("MINFER_NO_SMALL_ID_MMVQ", "1");
+    std::env::set_var("MINFER_NO_ATTN_FUSE", "1");
 
     let c = EngineConfig::from_env();
     assert!(!c.fuse_qkv, "NO_FUSE_QKV=1 disables the fusion");
@@ -71,6 +77,10 @@ fn from_env_maps_the_documented_spellings() {
     assert!(
         c.no_small_id_mmvq,
         "NO_SMALL_ID_MMVQ=1 forces the 256-thread launches"
+    );
+    assert!(
+        c.no_attn_fuse,
+        "NO_ATTN_FUSE=1 keeps the split-attention partial+combine pair"
     );
 
     for (name, value) in saved {
