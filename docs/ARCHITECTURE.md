@@ -1,37 +1,43 @@
 # minfer Architecture
 
-> A pure-Rust LLM inference engine written from scratch, inspired by
-> llama.cpp, with **zero ML framework dependencies**. Inference runs through a
-> **declarative compute graph** (builder → scheduler → per-backend kernels),
-> modeled on llama.cpp's `ggml_cgraph` + backend scheduler. This document
-> describes the overall design: module responsibilities, the compute graph
-> pipeline, the CPU / Metal backend layering, quantization, adding a new model
-> architecture, and adding a new backend. The pre-graph imperative forward is
-> preserved at the end as an appendix (Appendix A).
+> minfer is a pure-Rust inference engine for large language models (LLMs),
+> written from scratch and inspired by llama.cpp, with **no machine learning
+> (ML) framework dependencies**. Inference runs through a **declarative compute
+> graph**: a builder produces it, a scheduler places each operation on a
+> backend, and per-backend kernels execute it. The design follows llama.cpp's
+> `ggml_cgraph` and backend scheduler.
+>
+> This page covers the module layout, the compute-graph pipeline, how the CPU,
+> Metal and CUDA backends are layered, quantization, and how to add a new model
+> architecture or backend. The pre-graph imperative forward is kept at the end
+> as Appendix A.
 
 ---
 
 ## 1. Design Principles
 
-1. **No ML framework** — attention, RMSNorm, RoPE, SiLU, softmax are all
-   handwritten. Only 5 external crates: `rand`, `regex`, `half`,
-   `serde`/`serde_json`, `minijinja`.
-2. **Declarative compute graph, not an imperative loop** — the forward pass is
-   built as a pure `ComputeGraph` (no side effects at build time), then
-   assigned to backends, fused, allocated, and executed by the scheduler. This
-   mirrors llama.cpp (`ggml_cgraph` + `ggml_backend_sched`) and enables graph
-   reuse, per-op backend assignment, DOT export, and a clean path to new
-   backends. Design and implementation record: `docs/COMPUTE-GRAPH-DESIGN.md`.
-3. **Bytes-in / bytes-out tensors** — weight tensors are raw `&[u8]`; SIMD
-   dot-product kernels (AVX2 / Metal shaders) operate on byte slices matching
-   the exact GGML quantized block layout (`repr(C)` in `block.rs`).
-4. **Activations stay f32** — CPU matmuls quantize activations to Q8_0
-   on-the-fly; the Metal backend reads f32 activations directly for all weight
-   types (matching llama.cpp's Metal backend).
+1. **No ML framework.** Attention, RMSNorm, RoPE (rotary position embeddings),
+   SiLU and softmax are hand-written. The engine uses only 5 external crates:
+   `rand`, `regex`, `half`, `serde`/`serde_json` and `minijinja`.
+2. **Declarative compute graph, not an imperative loop.** The forward pass
+   builds a pure `ComputeGraph`, with no side effects at build time. The
+   scheduler then assigns backends, fuses operations, allocates buffers and
+   executes the graph. This mirrors llama.cpp (`ggml_cgraph` +
+   `ggml_backend_sched`) and enables graph reuse, per-op backend assignment,
+   export to Graphviz DOT and a clean path to new backends. Design and
+   implementation record:
+   `docs/COMPUTE-GRAPH-DESIGN.md`.
+3. **Bytes-in / bytes-out tensors.** Weight tensors are raw `&[u8]`. SIMD
+   (single instruction, multiple data) dot-product kernels (AVX2 / Metal
+   shaders) read byte slices laid out exactly like the GGML quantized blocks
+   (`repr(C)` in `block.rs`).
+4. **Activations stay f32.** CPU matmuls quantize activations to Q8_0 on the
+   fly. The Metal backend reads f32 activations directly for every weight type,
+   matching llama.cpp's Metal backend.
 5. **Backend assignment is a build-time decision, never a silent mid-execution
-   fallback** — `supports_op` decides which ops run where; cross-backend
-   transfers happen at split boundaries; kernel-invariant violations abort
-   (`gpu_abort` / `Err`), they never silently fall back to CPU.
+   fallback.** `supports_op` decides which operations run where. Cross-backend
+   transfers happen at split boundaries. Kernel-invariant violations abort
+   (`gpu_abort` / `Err`); they never silently fall back to the CPU.
 
 ---
 
@@ -64,7 +70,8 @@
 
 ### The backend layers — runtime, launch, kernels, executors
 
-Each device backend is organised along four layers, and **only the last one is polymorphic**:
+Each device backend is split into four layers: runtime, launch/dispatch, kernel
+sources, and graph executor. **Only the last layer is polymorphic.**
 
 | layer | CUDA | Metal | CPU |
 |---|---|---|---|
@@ -73,25 +80,32 @@ Each device backend is organised along four layers, and **only the last one is p
 | L3 kernel sources | `src/cuda/kernels/*.cu` + `common.cuh` | `src/metal/kernels/*.metal` | `src/quants/*.rs`, `src/vec_ops/*.rs` |
 | L4 graph executor | `src/graph/cuda_backend.rs` | `src/graph/metal_backend.rs` | `src/graph/cpu_backend.rs` |
 
-(The CUDA paths in that table have landed ([#262](https://github.com/yusiwen/minfer/issues/262),
-[#263](https://github.com/yusiwen/minfer/issues/263)); the Metal ones are still the target of Step 4
-([#265](https://github.com/yusiwen/minfer/issues/265), Mac-local). `docs/SOURCE-LAYOUT-PLAN.md` §8 has
-the file-by-file tree and each step updates this table as it lands.)
+The CUDA paths in the table are already in place
+([#262](https://github.com/yusiwen/minfer/issues/262),
+[#263](https://github.com/yusiwen/minfer/issues/263)). The Metal paths are still
+the target of Step 4 ([#265](https://github.com/yusiwen/minfer/issues/265),
+Mac-local); [SOURCE-LAYOUT-PLAN.md](./SOURCE-LAYOUT-PLAN.md) §8 has the
+file-by-file tree, and each step updates this table when it lands.
 
-Two rules follow, and they are why the crate keeps **one flat interface** instead of a directory per
-layer:
+Two rules explain why the crate uses **one flat interface** instead of a
+directory per layer:
 
-1. **Device is the first axis, the layer is the second.** `Backend` + `registry.rs`
-   (`src/graph/backend.rs`) are the one device seam — llama.cpp keeps `ggml-backend*.cpp/h` flat beside
-   its per-device directories for the same reason. L2 cannot leave L1: the CUDA launchers are inherent
-   methods of `CudaState`, the Metal ones methods of `MpsCommandBuffer`; splitting them out would be a
-   type refactor, not a file move.
-2. **A `common` needs a second real implementation.** A shared abstraction is added only when at least
-   two backends implement it *and* at least two callers use it with the same semantics. The one
-   candidate today is `allocplan::DeviceMemory` (CUDA answers it; the Metal half is
-   [#53](https://github.com/yusiwen/minfer/issues/53)). CPU's `quants.rs`/`vec_ops.rs` are deliberately
-   **not** a device-private layer: they are the crate's numeric kernel library, consumed by
-   `graph/kvformat.rs` and `graph/cuda_backend.rs`.
+1. **Device is the first axis, the layer is the second.** Code is grouped by
+   device before it is grouped by layer. `Backend` (in
+   `src/graph/backend.rs`) and `registry.rs` are the one device seam:
+   llama.cpp keeps `ggml-backend*.cpp/h` flat beside its per-device directories
+   for the same reason. The launch layer cannot be separated from the runtime
+   layer: the CUDA launchers are methods on `CudaState`, and the Metal launchers
+   are methods on `MpsCommandBuffer`. Splitting them out would be a type
+   refactor, not a file move.
+2. **A `common` needs a second real implementation.** A shared abstraction is
+   added only when at least two backends implement it *and* at least two
+   callers use it with the same semantics. The one candidate today is
+   `allocplan::DeviceMemory` (CUDA implements it; the Metal half is
+   [#53](https://github.com/yusiwen/minfer/issues/53)). CPU's
+   `quants.rs`/`vec_ops.rs` are deliberately **not** a device-private layer:
+   they are the crate's numeric kernel library, used by `graph/kvformat.rs` and
+   `graph/cuda_backend.rs`.
 
 ### src/graph/ — the compute graph core
 
@@ -117,12 +131,13 @@ layer:
 
 ## 3. Inference Pipeline
 
-The top-level flow lives in `crates/minfer-cli/src/main.rs`. The whole engine is a **single-pass
-prefill** followed by an **autoregressive decode loop**; both call
-`ModelDef::forward_graph_cached`, which routes through the compute graph. Every forward is
-**build → assign → fuse → alloc → execute** (the subgraph below), but the
-built graph is cached per `GraphParams` and reused — only the first call with
-new params pays the build/assign/alloc cost.
+The top-level flow lives in `crates/minfer-cli/src/main.rs`. A run does one
+**prefill** pass and then an **autoregressive decode loop** (each new token
+becomes the next input); both call `ModelDef::forward_graph_cached`, which goes
+through the compute graph. Every forward pass follows the same sequence —
+**build → assign → fuse → alloc → execute** — but the graph is cached per
+`GraphParams` and reused. Only the first call with new parameters pays the
+build, assign and allocate costs.
 
 <figure class="book-figure">{{#include figures/06-inference-pipeline.svg}}</figure>
 
@@ -131,38 +146,45 @@ new params pays the build/assign/alloc cost.
 **Generation parameters** (defaults match llama.cpp): `temp=0.8`, `top_k=40`,
 `top_p=0.95`, `repeat_penalty=1.1` (last 64 tokens), `frequency_penalty=0.0`,
 `presence_penalty=0.0`, `seed=42`, `n_ctx=4096`, `n_predict=512`. Sampling
-applies the three penalties in one pass, then top-k → top-p → temperature.
+applies the repeat, frequency and presence penalties in one pass, then top-k,
+top-p and temperature in that order.
 
-Timing is dual-caliber: `Prefill:` = prompt tokens / prefill wall time;
-`Generated:` = generated tokens / decode wall time (pure decode, matches
-llama-bench "Generation" caliber); `Total:` = blended.
+Timing is dual-caliber: `Prefill:` is prompt tokens divided by prefill wall
+time. `Generated:` is generated tokens divided by decode wall time; it measures
+pure decode and matches llama-bench's "Generation" caliber. `Total:` is
+blended.
 
 ---
 
 ## 4. Compute Graph Architecture
 
-Inference = **build a `ComputeGraph` (pure, side-effect free) → assign backends
-→ fuse → allocate → execute**. The graph is built once per distinct
-`GraphParams` and reused (decode steps reuse the same graph; the model's
-forward routes through `Qwen2Graph::forward_cached`).
+A forward pass goes through five stages: **build a `ComputeGraph` → assign
+backends → fuse → allocate → execute**. Building the graph is pure: it has no
+side effects. The graph is built once per distinct `GraphParams` and then
+reused; decode steps reuse the same graph, and the model's forward goes through
+`Qwen2Graph::forward_cached`.
 
 ### 4.1 The IR
 
-- `ComputeGraph` = topologically ordered `nodes` (builder appends sources
-  before consumers), `inputs`, `outputs`, `uid` (for CUDA-Graph-style reuse).
-- `CNode` = `op` + `src` dependencies + `out_shape`/`out_dtype` + `backend`
-  (None until assigned) + `meta` (weight names, rope/attn params).
-- `Op` carries **full payloads** (`RmsNorm{eps}`, `MatMul{transpose_b}`,
-  `KvcacheStore{layer}` …) so graphs are structurally comparable.
+The IR (intermediate representation) has three main pieces:
+
+- `ComputeGraph` holds topologically ordered `nodes` (the builder appends
+  sources before consumers), `inputs`, `outputs`, and a `uid` for
+  CUDA-Graph-style reuse.
+- `CNode` is one node: its operation (`op`), its `src` dependencies, its
+  `out_shape` and `out_dtype`, its `backend` (None until assigned), and its
+  `meta` (weight names and RoPE/attention parameters).
+- `Op` carries the full payload (`RmsNorm{eps}`, `MatMul{transpose_b}`,
+  `KvcacheStore{layer}`, …), so two graphs can be compared structurally.
 
 ### 4.2 Builder (`GraphBuilder`)
 
-Per-architecture code calls builder methods (mirroring llama.cpp's
-`llm_graph_context`): `embedding`, `rms_norm`, `qk_norm` (Qwen3 per-head Q/K
-norm), `matmul`, `get_rows`, `rope`, `silu`, `add`, `mul`, `swiglu`,
-`softmax`, `attn`, `kvcache_store`/`kvcache_load`, plus the decode-fusion
-constructors `fused_qkv`/`qkv_bias_rope_store`/`fused_ffn`. Building is pure —
-no computation happens at build time.
+Per-architecture code calls methods on the `GraphBuilder`, mirroring
+llama.cpp's `llm_graph_context`: `embedding`, `rms_norm`, `qk_norm` (Qwen3's
+per-head Q/K norm), `matmul`, `get_rows`, `rope`, `silu`, `add`, `mul`,
+`swiglu`, `softmax`, `attn`, `kvcache_store`/`kvcache_load`, and the
+decode-fusion constructors `fused_qkv`/`qkv_bias_rope_store`/`fused_ffn`.
+Building is pure: no computation happens at build time.
 
 ### 4.3 Scheduler pipeline
 
@@ -170,66 +192,70 @@ no computation happens at build time.
 assign_backends → fuse → alloc_graph → execute
 ```
 
-1. **assign_backends** — capability-driven: each node gets the highest-priority
-   backend whose `supports_op` returns true (priority Metal → CUDA → CPU).
-   Weight registration decides GPU feasibility.
-2. **fuse** — pattern matching (`Mul(Silu(X),Y) → SwiGLU`, plus since #1189 the CUDA-only
-   decode `Add → RmsNorm` in-place rewrite) gated per backend by
-   `supports_fused` (no double-fusion with hand-written kernels). The plan's
-   second rule (`RoPE(Add(X,B)) → FusedBiasRope`) was **removed**: no backend
-   ever claimed the capability, and the bias+rope work ships as the builder's
-   decode nodes (`FusedQKV`/`QkvBiasRopeStore`, whose `attn_bias_rope_store`
-   kernel subsumes the bias+rope part). `BatchMatMul` stays deferred
-   (single-output IR limitation, `COMPUTE-GRAPH-DESIGN.md` §5.4).
-3. **alloc_graph** — per-backend liveness allocator: buffers shared between
-   nodes whose live ranges don't overlap; **persistent per-layer KV regions**
-   survive rebuilds; in-place ops alias their input buffer (see §4.5).
-4. **execute** — per split (contiguous same-backend runs): sync the previous
-   backend, copy split inputs across backends (`copy_across`, a host round trip
-   via shared memory), run the nodes, then a final sync. Metal batches one
-   `MpsCommandBuffer` per split, submitted at `synchronize()`.
+1. **assign_backends.** Each node gets the highest-priority backend whose
+   `supports_op` returns true (Metal → CUDA → CPU). Weight registration decides
+   whether the GPU can run it.
+2. **fuse.** Pattern matching rewrites `Mul(Silu(X),Y) → SwiGLU`, and since
+   #1189 also performs the CUDA-only decode rewrite `Add → RmsNorm` in place.
+   Each backend enables a fusion through `supports_fused`, so hand-written
+   kernels are not fused twice. The plan's second rule
+   (`RoPE(Add(X,B)) → FusedBiasRope`) was **removed**: no backend ever claimed
+   that capability, and the bias+rope work now ships as the builder's decode
+   nodes (`FusedQKV`/`QkvBiasRopeStore`), whose `attn_bias_rope_store` kernel
+   covers the bias+rope part. `BatchMatMul` stays deferred because the IR has
+   a single output (`COMPUTE-GRAPH-DESIGN.md` §5.4).
+3. **alloc_graph.** A per-backend liveness allocator shares buffers between
+   nodes whose live ranges do not overlap. **Persistent per-layer KV regions**
+   survive rebuilds. In-place ops alias their input buffer (see §4.5).
+4. **execute.** The scheduler runs the graph in splits, where a split is a
+   contiguous run of nodes on one backend. For each split it syncs the previous
+   backend, copies the split's inputs across backends (`copy_across`, a host
+   round trip through shared memory), runs the nodes, and syncs once more.
+   Metal batches one `MpsCommandBuffer` per split and submits it at
+   `synchronize()`.
 
 ### 4.4 Reuse (`GraphCache`)
 
-**Params-only deterministic reuse** (llama.cpp `allow_reuse` invariant):
-`GraphParams` = `n_tokens` / `n_out` (tail rows) / `gtype` /
-`cparams` (`n_ctx`, `flash_attn`, `gpu`, `fuse_qkv`, `fuse_ffn`,
-`explicit_span`) / `weights_version` deterministically determines the topology —
-equal params ⇒
-identical graph.
-`n_past` is deliberately absent (it is execution data). `CParams.gpu` records
-backend participation so a backend toggle forces a rebuild. `GraphCache` owns
-the allocator (so the KV regions persist across rebuilds, e.g. the
-prefill→decode transition) and `try_reuse` compares params only; debug builds
-assert structural consistency (`Op: PartialEq`).
+**Params-only deterministic reuse** (llama.cpp's `allow_reuse` invariant) means
+the graph topology depends only on its parameters. `GraphParams` holds
+`n_tokens`, `n_out` (tail rows), `gtype`, `cparams` (`n_ctx`, `flash_attn`,
+`gpu`, `fuse_qkv`, `fuse_ffn`, `explicit_span`) and `weights_version`. Equal
+parameters produce an identical graph.
+
+`n_past` is deliberately absent: it is execution data, not topology.
+`CParams.gpu` records which backends participate, so a backend toggle forces a
+rebuild. `GraphCache` owns the allocator, so KV regions survive rebuilds such as
+the prefill→decode transition. `try_reuse` compares parameters only, and debug
+builds assert structural consistency (`Op: PartialEq`).
 
 ### 4.5 Core invariants (must not be violated)
 
 1. **KV positions are data, not structure.** `KvcacheStore/Load` carry only the
-   layer index; write positions come from the `positions` input node. Topology
-   never depends on `n_past`.
+   layer index; write positions come from the `positions` input node. The
+   topology never depends on `n_past`.
 2. **Each layer owns TWO persistent KV regions (K and V)**, resolved by
    `kv_pair(layer)` (`KvProvider`). The store node's output buffer is the K
    region; backends write the V sibling via `kv_pair`.
-3. **GGUF weight layout**: metadata `[in, out]` (ne[0] fastest), memory
-   `[out][in]` row-major → matmul `od = shape[1]`, `id = shape[0]`. Activations:
-   shape metadata `[d, nt, 1, 1]`, memory token-major `[nt][d]`. I32 inputs are
-   stored as `f32::from_bits` bit patterns (`fill_input_i32`).
-4. **In-place ops (`Silu`, `RoPE`) alias their input buffer** — the allocator
-   maps the output to the input's `BufRef` (only when the input's sole consumer
-   is this op AND it is on the same backend). **Never host-copy a GPU-pending
-   buffer**: a host `copy_in` of a producer that is encoded but not submitted
-   reads stale data (the Phase-3 KV-corruption bug). Cross-backend in-place
-   inputs get a fresh buffer (the producer completed before the split
-   boundary, so the copy is safe there).
-5. **Execution follows build order** (a valid topological order by
-   construction) — guarantees a KV store executes before the attention that
-   reads it. Nodes with no allocated buffer (dead, e.g. fusion orphans) are
-   skipped.
-6. **CPU vs GPU activation paths differ numerically**: CPU matmuls are
-   Q8_0×Q8_0 (activation-quantized), the GPU backends read f32 activations for
-   all weight types (CUDA prefill additionally offers the default-on int8 MMQ
-   path). Compare each path against its own reference, not against the other.
+3. **GGUF weight layout.** Metadata is `[in, out]` (`ne[0]` fastest), memory is
+   `[out][in]` row-major, so matmul dimensions are `od = shape[1]` and
+   `id = shape[0]`. Activations have shape metadata `[d, nt, 1, 1]` and
+   token-major memory `[nt][d]`. I32 inputs are stored as `f32::from_bits` bit
+   patterns (`fill_input_i32`).
+4. **In-place ops (`Silu`, `RoPE`) alias their input buffer.** The allocator
+   maps the output to the input's `BufRef` only when the input's sole consumer
+   is this op and both are on the same backend. **Never host-copy a GPU-pending
+   buffer:** a host `copy_in` of a producer that is encoded but not submitted
+   reads stale data. This was the Phase-3 KV-corruption bug. Cross-backend
+   in-place inputs get a fresh buffer, because the producer has completed
+   before the split boundary, so the copy is safe there.
+5. **Execution follows build order.** Build order is a valid topological order
+   by construction. That guarantees a KV store runs before the attention that
+   reads it. Nodes with no allocated buffer (dead nodes, such as fusion
+   orphans) are skipped.
+6. **CPU vs GPU activation paths differ numerically.** CPU matmuls are
+   Q8_0×Q8_0, with activations quantized. GPU backends read f32 activations for
+   all weight types, and CUDA prefill also offers a default-on int8 MMQ path.
+   Compare each path against its own reference, not against the other.
 
 ### 4.6 Per-layer computation (Qwen2) — as built by `graph.rs`
 
@@ -237,9 +263,10 @@ assert structural consistency (`Op: PartialEq`).
 
 *Figure 6.2 - one Qwen2 layer as the graph builder emits it: the attention block then the FFN block, with the two fusions and the persistent KV regions called out on the right.*
 
-GQA: each query head `h` maps to KV head `hk = h / gqa`. The KV head dimension
-is independent (`n_kv_embd` read from the K weight's `ne[1]`), so Qwen2.5-0.5B
-(n_embd=896, n_head=14, hd=64, n_kv_embd=128) strides correctly.
+GQA (grouped-query attention) maps each query head `h` to KV head
+`hk = h / gqa`. The KV head dimension is independent: `n_kv_embd` is read from
+the K weight's `ne[1]`. That lets Qwen2.5-0.5B (`n_embd=896`, `n_head=14`,
+`hd=64`, `n_kv_embd=128`) stride correctly.
 
 ### 4.7 Prefill vs decode
 
@@ -248,8 +275,8 @@ is independent (`n_kv_embd` read from the K weight's `ne[1]`), so Qwen2.5-0.5B
 | **Prefill** | > 1 | graph type `Prefill`; KV store writes all positions, attention reads the full written prefix |
 | **Decode** | 1 | graph type `Decode`; **same topology** as prefill modulo `nt` → the graph is rebuilt once (KV persists), then reused for every subsequent token |
 
-The graph path keeps K/V on the executing backend (attention and KV are on the
-same backend by construction), so there is no per-token KV drain.
+Attention and the KV regions stay on the same backend by construction, so the
+graph path needs no per-token KV drain.
 
 ---
 
@@ -257,12 +284,12 @@ same backend by construction), so there is no per-token KV drain.
 
 ### 5.1 The `Backend` trait (`graph/backend.rs`)
 
-`Backend` (the thing the IR stores on a node) is **not** this trait: since F4 it is a `Copy`
-handle — an id into `src/graph/registry.rs` — and the traits below are implemented by the pools
-(CPU, Metal, CUDA) and held by the registry entry. The name, id, priority and capability record
-live on the handle/entry, not on the trait (`Backend::name()` is `registry.rs:105`). This is the
-one place the signatures are written down, so the walkthroughs and the design docs can point here
-instead of copying them:
+The `Backend` value stored on a node in the IR is **not** the `Backend` trait below. Since F4 it
+is a `Copy` handle, an id into `src/graph/registry.rs`; the trait is implemented by the backend
+pools (CPU, Metal, CUDA) and held by the registry entry. The name, id, priority and capability
+record live on the handle and its registry entry, not on the trait (`Backend::name()` is
+`registry.rs:105`). This is the one place where the signatures are written down, so the
+walkthroughs and design docs point here instead of copying them:
 
 ```rust
 /// KV-region access: each layer owns two persistent regions (K and V).
@@ -295,76 +322,84 @@ pub trait Backend: Send + Sync {
 }
 ```
 
-The KV pair is **not** on `Backend`: it is the separate `KvProvider` trait above, which the
-executor reads to resolve a layer's sibling region. The number of methods is deliberately not
-written down here — a count in prose is one more thing to keep true, and the sketch is the list.
+The KV pair is **not** on `Backend`. It belongs to the separate `KvProvider` trait above, which
+the executor uses to resolve a layer's sibling region. The number of methods is deliberately not
+written down here: a count in prose would be one more thing to keep true, and the sketch above is
+the list.
 
-- **CPU** (`cpu_backend.rs`): `Vec<f32>` pool; executes via `kernel.rs` +
-  `vec_ops.rs`; F32 weights use a plain f32 matmul, quantized weights use
-  `cpu_quant_matmul_f32` (Q8_0-activation path).
-- **Metal** (`metal_backend.rs`, macOS): shared-memory `MTLBuffer` pool; per-op
-  dispatch to `MpsState`'s kernels (rms_norm, quant_matmul_f32_on_gpu_buf,
-  rope, silu, add, mul, swiglu, embed_tokens_gpu, store_kv, gqa_attn_f32);
-  one command buffer per split. Weights resolve by name from MpsState's
-  registry (`weight_buf(name) -> (buffer, offset)`).
+- **CPU** (`cpu_backend.rs`): a `Vec<f32>` pool. It executes through
+  `kernel.rs` + `vec_ops.rs`. F32 weights use a plain f32 matmul; quantized
+  weights use `cpu_quant_matmul_f32`, the Q8_0-activation path.
+- **Metal** (`metal_backend.rs`, macOS): a shared-memory `MTLBuffer` pool. It
+  dispatches each op to `MpsState`'s kernels (rms_norm,
+  quant_matmul_f32_on_gpu_buf, rope, silu, add, mul, swiglu, embed_tokens_gpu,
+  store_kv, gqa_attn_f32), with one command buffer per split. Weights are
+  resolved by name from `MpsState`'s registry
+  (`weight_buf(name) -> (buffer, offset)`).
 - **CUDA** (`cuda_backend.rs`, feature-gated `--features cuda`): wraps the
-  `cuda.rs` device layer — per-op dispatch with int8 MMQ prefill + MMVQ decode
-  (default-on; `MINFER_MMQ=0` reverts; the MMQ gate resolves from the
-  `device_tier.rs` device-tier table), split-KV attention, and CUDA Graph
+  `cuda.rs` device layer. It dispatches each op with int8 MMQ prefill and MMVQ
+  decode (both default-on; `MINFER_MMQ=0` reverts; the MMQ gate resolves from
+  the `device_tier.rs` device-tier table), split-KV attention, and CUDA Graph
   capture/replay keyed on the graph `uid` (`graph_replay`, decode-shaped only).
   Implementation record: `docs/CUDA-BACKEND-DESIGN.md`; per-step optimization
-  history in `docs/CUDA_OPTIMIZATION.md`.
+  history: `docs/CUDA_OPTIMIZATION.md`.
 
-The **allocator owns every backend pool** (single source of truth); the
-scheduler orchestrates assignment, cross-backend copies, and sync.
+The **allocator owns every backend pool** (the single source of truth). The
+scheduler handles assignment, cross-backend copies and synchronization.
 
 ### 5.2 Selection rules
 
-Assignment asks each node in the registry's **priority** order — Metal 300, CUDA 200, CPU 100
-(`src/graph/registry.rs:`) — for the first backend that has a pool, is not fenced off, and
-reports the op supported; the CPU is tried last and is always allowed, so the answer is total
-(`GraphAllocator::supports_for`, `src/graph/alloc.rs:403`). The fence is `--backend <name>` /
-`MINFER_BACKENDS=<csv>`, and an unknown name, a name this build does not contain and a name this
-machine cannot use are three distinct startup refusals. The two orders, the name surface and
-those refusals are `docs/BACKEND-REGISTRY-DESIGN.md`'s contract; the user-facing flags are
-`docs/USAGE.md`.
+Assignment asks the registry for the first backend in **priority** order — Metal 300, CUDA 200,
+CPU 100 (`src/graph/registry.rs:`) — that has a pool, is not fenced off, and reports the op as
+supported. CPU is tried last and is always allowed, so every op gets an answer
+(`GraphAllocator::supports_for`, `src/graph/alloc.rs:403`). The fence is `--backend <name>` or
+`MINFER_BACKENDS=<csv>`. An unknown name, a name this build does not contain, and a name this
+machine cannot use are three separate startup refusals. The two orders (identity and priority),
+the name surface (the accepted names) and those refusals are the contract in
+`docs/BACKEND-REGISTRY-DESIGN.md`; the user-facing flags are in `docs/USAGE.md`.
 
-- **Metal**: all graph weights must be GPU-registered (`Qwen2Graph::weights_on_gpu`
-  mirrors the old per-layer check). `MINFER_DISABLE_MPS=1` forces CPU.
-- **CUDA**: feature-gated (`--features cuda`), and every graph weight must be
-  GPU-registered with a device present. A node whose block the E5 offload plan left
-  on the CPU never reaches the device (`supports_for` answers `CPU` for it, so a
-  partially offloaded model cannot run a block whose weights were never registered
-  there). `MINFER_DISABLE_CUDA=1` is presence-checked and forces the CPU.
-- **CPU**: always available; AVX2 dispatch via
-  `is_x86_feature_detected!("avx2")` on x86, NEON+SDOT on aarch64, scalar
-  fallback elsewhere (`MINFER_NO_NEON=1` forces scalar; the K-quant dots also have
-  an AVX-512/VNNI path since [#56](https://github.com/yusiwen/minfer/issues/56),
-  gated by `MINFER_NO_AVX512=1` and `MINFER_NO_AVX2=1`).
+- **Metal.** All graph weights must be registered on the GPU
+  (`Qwen2Graph::weights_on_gpu` mirrors the old per-layer check).
+  `MINFER_DISABLE_MPS=1` forces the CPU.
+- **CUDA.** Feature-gated (`--features cuda`); every graph weight must be
+  registered on the GPU and a device must be present. A node whose block the E5
+  offload plan left on the CPU never reaches the device: `supports_for` answers
+  `CPU` for it, so a partially offloaded model cannot run a block whose weights
+  were never registered there. `MINFER_DISABLE_CUDA=1` is presence-checked and
+  forces the CPU.
+- **CPU.** Always available. On x86 it dispatches AVX2 through
+  `is_x86_feature_detected!("avx2")`; on aarch64 it uses NEON+SDOT; other CPUs
+  use the scalar path. `MINFER_NO_NEON=1` forces scalar. Since
+  [#56](https://github.com/yusiwen/minfer/issues/56), the K-quant dots also
+  have an AVX-512/VNNI path, gated by `MINFER_NO_AVX512=1` and
+  `MINFER_NO_AVX2=1`.
 
 ### 5.3 GPU safety
 
-All Metal submits wait bounded (10 s) and check status; no early return past a
-`threadgroup_barrier`; device limits queried at runtime, never hardcoded; guard
-failures `gpu_abort` with actual values. In the graph architecture,
-**kernel-invariant violations return `Err` from `execute_node` and must NOT be
-treated as a silent CPU fallback** — backend assignment at build time decides
-where ops run; only genuine support limitations (e.g. Raw weights) select the
-CPU backend. See `docs/GPU_SAFETY.md`.
+Every Metal submit waits with a 10 s bound and checks its status. No path may
+return early past a `threadgroup_barrier`; device limits are queried at runtime,
+never hardcoded; and guard failures call `gpu_abort` with the actual values. In
+the graph architecture, **kernel-invariant violations return `Err` from
+`execute_node` and must NOT be treated as a silent CPU fallback**. Backend
+assignment at build time decides where operations run; only genuine support
+limitations, such as raw weights, select the CPU backend. See
+[GPU_SAFETY.md](./GPU_SAFETY.md).
 
 ---
 
 ## 6. Quantization & Tensor Layout
 
-- **Weight layout** (`block.rs`): `repr(C)` blocks matching `ggml-common.h`.
-  Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 = 32-value blocks; Q4_K/Q5_K/Q6_K = 256-value
-  super-blocks. Supported: Q4_0, Q4_1, Q8_0, Q4_K, Q6_K, Q5_0, Q5_1, Q5_K
-  (CPU + Metal), F32/F16 norms & biases.
+- **Weight layout** (`block.rs`): `repr(C)` blocks that match
+  `ggml-common.h`. Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 use 32-value blocks;
+  Q4_K/Q5_K/Q6_K use 256-value super-blocks. Supported: Q4_0, Q4_1, Q8_0,
+  Q4_K, Q6_K, Q5_0, Q5_1, Q5_K (CPU, CUDA and Metal), and F32/F16 norms and
+  biases.
 - **Activation quantization**: CPU matmuls quantize f32 activations to Q8_0
-  on-the-fly (`quants.rs`); Metal reads f32 directly.
-- **GGUF parsing** (`gguf.rs`): `ggml_pad(x, n) = (x + n - 1) & !(n - 1)`
-  alignment; tensor strides computed from type block size exactly like
-  ggml; split multi-part models are merged into one tensor index.
+  as they run (`quants.rs`); Metal reads f32 directly.
+- **GGUF parsing** (`gguf.rs`): data is aligned with
+  `ggml_pad(x, n) = (x + n - 1) & !(n - 1)`; tensor strides are computed from
+  each type's block size exactly as ggml does; and split multi-part models are
+  merged into one tensor index.
 
 <figure class="book-figure">{{#include figures/06-gguf-parsing.svg}}</figure>
 
@@ -374,58 +409,62 @@ CPU backend. See `docs/GPU_SAFETY.md`.
 
 ## 7. KV Cache
 
-The graph path owns the KV cache: **two persistent regions per layer (K and
-V)**, sized `n_kv_embd × n_ctx`, allocated in the backend pool the layer runs
-on. `kv_pair(layer)` resolves them; the KV store node writes K/V at the
-positions carried by the `positions` input; attention reads the written prefix.
-The regions live inside the `GraphCache`'s allocator and **survive graph
-rebuilds** (the prefill→decode transition). `MINFER_CACHE_TYPE=f16` selects an
-f16 GPU cache where the kernels support it. The pre-graph `cache.rs` `KVCache`
-type — and the vestigial `&mut KVCache` argument of `ModelDef::forward` — was
-deleted in [#252](https://github.com/yusiwen/minfer/issues/252); these regions
-are the only KV store.
+The graph path owns the KV cache. It has **two persistent regions per layer (K
+and V)**, each sized `n_kv_embd × n_ctx` and allocated in the backend pool the
+layer runs on. `kv_pair(layer)` resolves them; the KV store node writes K and V
+at the positions carried by the `positions` input, and attention reads the
+written prefix. The regions live inside the `GraphCache`'s allocator and
+**survive graph rebuilds** (the prefill→decode transition).
+`MINFER_CACHE_TYPE=f16` selects an f16 GPU cache where the kernels support it.
+
+The pre-graph `cache.rs` `KVCache` type, and the unused `&mut KVCache` argument
+on `ModelDef::forward`, were deleted in
+[#252](https://github.com/yusiwen/minfer/issues/252). These regions are now the
+only KV store.
 
 ---
 
 ## 8. Adding a New Architecture
 
-1. Create `src/models/<name>/` with `mod.rs`, `graph.rs`, `loader.rs`.
+1. Create `src/models/<name>/` with `mod.rs`, `graph.rs` and `loader.rs`.
 2. Add a `match` branch in `src/models/mod.rs::load_model()` for the new
    `general.architecture` value.
-3. In `loader.rs`: define `HParams` (including `n_kv_embd`) and `LayerWeights`,
-   parse them from GGUF metadata (both `qwen2.*` and `llama.*` prefixes are
-   accepted).
-4. In `graph.rs`: implement `build_graph(&self, params: &GraphParams) ->
-   ComputeGraph` **deterministically in params** (the reuse invariant), using
-   `GraphBuilder` — mirror llama.cpp's `llm_graph_context` builder methods.
-5. In `mod.rs`: implement `ModelDef` (`forward`, `build_graph`,
-   `forward_graph`, `forward_graph_cached`, `as_any`,
-   `special_tokens`, `n_layer`/`n_head_kv`/`n_embd_head`/`n_kv_embd`/`n_vocab`,
-   `rope_style`). `models/qwen3/` is the worked example of a second
-   architecture (decoupled head dim + per-head Q/K norm).
+3. In `loader.rs`, define `HParams` (including `n_kv_embd`) and `LayerWeights`
+   and parse them from GGUF metadata. Both `qwen2.*` and `llama.*` prefixes are
+   accepted.
+4. In `graph.rs`, implement
+   `build_graph(&self, params: &GraphParams) -> ComputeGraph`. It must be
+   deterministic in `params` (the reuse invariant) and use `GraphBuilder`,
+   mirroring llama.cpp's `llm_graph_context` builder methods.
+5. In `mod.rs`, implement `ModelDef` (`forward`, `build_graph`, `forward_graph`,
+   `forward_graph_cached`, `as_any`, `special_tokens`,
+   `n_layer`/`n_head_kv`/`n_embd_head`/`n_kv_embd`/`n_vocab`, `rope_style`).
+   `models/qwen3/` is the worked example of a second architecture (decoupled
+   head dim and per-head Q/K norm).
 6. If needed, add a chat template format in `template.rs`.
 
 Architectures that share Qwen2's tensor naming convention (LLaMA, Mistral,
 Phi) are the easiest ports. The `RopeStyle` enum defines both Qwen2
-(non-interleaved) and Llama (interleaved) pairings; the **loader reads the
-architecture** to pick one ([#723](https://github.com/yusiwen/minfer/issues/723)),
-so a Llama file is not hard-coded to Qwen's layout, and all three backends serve
-both layouts (CUDA's used to refuse the interleaved one —
+(non-interleaved) and Llama (interleaved) pairings. The **loader reads the
+architecture** to pick one
+([#723](https://github.com/yusiwen/minfer/issues/723)), so a Llama file is not
+hard-coded to Qwen's layout. All three backends serve both layouts: CUDA used
+to refuse the interleaved one, and
 [#735](https://github.com/yusiwen/minfer/issues/735) added
 `rope_f32_interleaved`, a separate kernel so the NEOX path stays bit-identical
-to the fused epilogue). A family that needs a third layout still requires a
-loader change plus backend kernels — see `docs/MODEL-SUPPORT-ROADMAP.md`,
+to the fused epilogue. A family that needs a third layout still requires a
+loader change plus backend kernels. See `docs/MODEL-SUPPORT-ROADMAP.md`,
 "Cost model: what a port actually costs".
 
 ---
 
 ## 9. Model Download
 
-`crates/minfer-cli/src/download/mod.rs` resolves `hf:<repo>[:<quant>]` and `ollama:<model>[:<tag>]`
-URIs, downloads via curl with size-checked resume, quant-matches single or
-split files case-insensitively, and stores them under
-`~/.cache/minfer/models`. Cached filenames can be used directly as the model
-argument.
+`crates/minfer-cli/src/download/mod.rs` resolves `hf:<repo>[:<quant>]` and
+`ollama:<model>[:<tag>]` URIs. It downloads through curl, supports size-checked
+resume and matches quantizations to single or split files case-insensitively.
+Models are stored under `~/.cache/minfer/models`, and a cached filename can be
+passed directly as the model argument.
 
 ---
 
@@ -446,18 +485,19 @@ argument.
 
 # Appendix A — Legacy Imperative Architecture (removed in Phase 6)
 
-> Historical reference. The imperative per-layer forward (`models/qwen2/forward.rs`)
-> was the engine's core until the compute graph replaced it (Phase 6); it is
-> preserved here verbatim in structure so old notes, benchmarks, and kernel
-> analyses remain interpretable. **Do not treat this as the current design.**
+> Historical reference. The imperative per-layer forward
+> (`models/qwen2/forward.rs`) was the engine's core until the compute graph
+> replaced it (Phase 6). It is preserved here in the same structure so old
+> notes, benchmarks and kernel analyses remain interpretable. **Do not treat
+> this as the current design.**
 
 ## A.1 Design stance (then)
 
 The engine ran a direct per-layer forward loop instead of a compute graph:
 "simpler, easier to trace, and the whole layer can be fused onto the GPU." The
-GPU fallback was per-layer and safe: a layer that could not run on the GPU
-(e.g. unsupported weight type) submitted partial GPU work, downloaded the
-hidden state, and continued on the CPU.
+GPU fallback was per-layer and safe: a layer that could not run on the GPU (for
+example, because its weight type was unsupported) submitted partial GPU work,
+downloaded the hidden state, and continued on the CPU.
 
 ## A.2 The old forward pass
 
@@ -468,15 +508,15 @@ hidden state, and continued on the CPU.
 
 *Figure 6.4 - the deleted imperative loop: the same math, but the decode-time fusions lived in hand-written kernels instead of builder nodes.*
 
-Decode-time optimizations: fused QKV (nt==1) via a concatenated
-`blk.{il}.attn_qkv` weight, fused bias+rope+store (`attn_bias_rope_store`),
-fused SwiGLU kernel, and the last layer computed only the tail `n_out` rows
-(an `inp_out_ids`-style partial-row optimization). The `n_out` tail-row
-optimization **was subsequently carried into the graph path** as the G3 work:
-the builder inserts `GetRows(wo, tail_ids)` (and the same for the residual)
-before the last layer's FFN, so the last FFN, the final norm and `lm_head` all
-run on `n_out` rows only (`models/qwen2/graph.rs:77`, `:287-290`;
-`GraphParams.n_out` is part of the reuse identity).
+At decode time, the old code fused QKV (`nt==1`) through a concatenated
+`blk.{il}.attn_qkv` weight, fused bias+RoPE+store (`attn_bias_rope_store`) and
+used a fused SwiGLU kernel. The last layer computed only the tail `n_out` rows,
+an `inp_out_ids`-style partial-row optimization. That tail-row optimization
+**was later carried into the graph path** as G3: the builder inserts
+`GetRows(wo, tail_ids)` (and the same for the residual) before the last layer's
+FFN, so the last FFN, final norm and `lm_head` all run on only `n_out` rows
+(`models/qwen2/graph.rs:77`, `:287-290`; `GraphParams.n_out` is part of the
+reuse identity).
 
 ## A.3 Old backend layering & fallback
 
@@ -484,30 +524,31 @@ run on `n_out` rows only (`models/qwen2/graph.rs:77`, `:287-290`;
 
 *Figure 6.5 - the deleted fallback: the device decision was made once for the embedding and then re-made per layer, and the first ineligible layer handed the rest to the CPU.*
 
-Selection rules (then):
+Selection rules at the time:
 
-- **Metal**: layer 0 must have all 7 weight matrices + norms registered on the
-  GPU. Within a layer all 7 matrices must be **all Q4 group** (Q4_0/Q4_1) or
-  **all QK group** (Q4_K/Q5_0/Q6_K); Q5_1/Q5_K use the f32 path and are exempt.
-  `MINFER_DISABLE_MPS=1` forces CPU.
-- **CUDA** (`--features cuda`): requires every layer's 7 matrices to be all
-  Q4_0/Q4_1 or all Q4_K/Q6_K. Decode replays a captured CUDA Graph.
-- **CPU**: always available; AVX2 dispatch via
-  `is_x86_feature_detected!("avx2")`, scalar fallback elsewhere (plus the
-  AVX-512/VNNI K-quant dots, [#56](https://github.com/yusiwen/minfer/issues/56)).
+- **Metal**: layer 0 had to have all 7 weight matrices and norms registered on
+  the GPU. Within a layer, all 7 matrices had to be **all Q4 group**
+  (Q4_0/Q4_1) or **all QK group** (Q4_K/Q5_0/Q6_K); Q5_1/Q5_K used the f32 path
+  and were exempt. `MINFER_DISABLE_MPS=1` forced the CPU.
+- **CUDA** (`--features cuda`): every layer's 7 matrices had to be either
+  Q4_0/Q4_1 or Q4_K/Q6_K. Decode replayed a captured CUDA Graph.
+- **CPU**: always available. AVX2 dispatch went through
+  `is_x86_feature_detected!("avx2")`, with a scalar fallback elsewhere and the
+  AVX-512/VNNI K-quant dots
+  ([#56](https://github.com/yusiwen/minfer/issues/56)).
 
-The GPU path skipped the per-token CPU→GPU KV drain (no `sync_kv_to_cpu`)
-because GPU-layer failure is deterministic by weight type — the sync only
-happened in the fallback branch.
+The GPU path had no per-token CPU→GPU KV drain
+(`sync_kv_to_cpu`). GPU-layer failure is deterministic by weight type, so the
+sync only ran in the fallback branch.
 
 ## A.4 Old KV cache
 
-`cache.rs` provided an architecture-agnostic per-layer cache: `k`/`v` were
-pre-allocated `Vec<f32>` of `max_size × dim`, `size` tracked the current
-sequence length. `store_multi` wrote K/V for many positions at once (prefill);
-decode wrote one. The GPU maintained its own buffers and `sync_kv_to_cpu`
-copied them back only on the CPU-fallback path. `MINFER_CACHE_TYPE=f16`
-selected an f16 GPU cache (opt-in).
+`cache.rs` provided a per-layer cache that did not depend on the model
+architecture. `k` and `v` were pre-allocated `Vec<f32>` of `max_size × dim`, and
+`size` tracked the current sequence length. `store_multi` wrote K and V for
+many positions at once during prefill; decode wrote one. The GPU kept its own
+buffers and `sync_kv_to_cpu` copied them back only on the CPU-fallback path.
+`MINFER_CACHE_TYPE=f16` selected an f16 GPU cache as an opt-in.
 
 ## A.5 Old "Adding a New Architecture"
 
@@ -521,7 +562,8 @@ selected an f16 GPU cache (opt-in).
 
 ## Decisions governing this document
 
-This page is the *current contract*; the decisions behind it are frozen in the ADR corpus:
+This page is the *current contract*. The decisions behind it are frozen as
+Architecture Decision Records (ADRs):
 - [ADR-0001](adr/0001-inference-runs-through-one-declarative-compute-graph.md) — Inference runs through one declarative compute graph
 - [ADR-0012](adr/0012-device-first-layering-and-no-premature-common.md) — Device is the first axis, the layer the second — and no premature `common`
 - [ADR-0002](adr/0002-topology-is-a-function-of-graph-params.md) — Topology is a function of `GraphParams` alone, so `positions` cannot be structure
