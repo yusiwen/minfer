@@ -20,8 +20,8 @@ prompt has been touched: you typed `"What is 2+2?"`, and the model, so far,
 has no idea it exists.
 
 This stage closes that gap, and it has two halves. First, the **chat template**:
-a string, stored in the GGUF metadata, that describes how a conversation is
-spelled out in the exact marker format the model was trained on — your raw
+a string stored in the GGUF metadata that describes how a conversation is
+spelled out in the exact marker format the model was trained on. Your raw
 prompt is wrapped in that format before anything else happens. Second, the
 **tokenizer**: the code that turns that wrapped text into a list of integers.
 
@@ -73,8 +73,8 @@ What is 2+2?<|im_end|>
 Those `<|im_start|>` / `<|im_end|>` strings are **special tokens** — vocabulary
 entries that were reserved during training and shown to the model millions of
 times as turn boundaries. The model's chat behavior lives entirely in that
-format: during alignment training, every example was markers, a user turn,
-`<|im_start|>assistant`, then an answer — so the model learned the conditional
+format. During alignment training, every example was markers, a user turn,
+`<|im_start|>assistant`, then an answer. So the model learned the conditional
 distribution *"text that follows `<|im_start|>assistant`"*: answers, not
 continuations.
 
@@ -107,10 +107,10 @@ become tokens. It was run once, months before you ever run inference, on a huge
 training corpus:
 
 1. Start with every single byte as its own token (256 of them).
-2. Count which pair of adjacent tokens occurs most often in the corpus; merge
-   that pair into a new token; repeat. Each merge gets a **merge rank** — the
-   order number in which it was learned. Rank 0 was learned first, i.e. it was
-   the most frequent pair in the whole corpus.
+2. Count which pair of adjacent tokens occurs most often in the corpus, merge
+   that pair into a new token, and repeat. Each merge gets a **merge rank**:
+   the order number in which it was learned. Rank 0 was learned first, so it
+   was the most frequent pair in the whole corpus.
 3. Stop when the vocabulary reaches its target size — for Qwen models,
    151,936 entries (`docs/QWEN3-SUPPORT-PLAN.md:37`).
 
@@ -120,12 +120,12 @@ the token strings (`tokenizer.ggml.tokens`), the merge list in rank order
 *replaying* those merges on your text.
 
 **The order of that token array is the id space.** `tokenizer.ggml.tokens[i]` is
-the string for token `i`, so a piece's id is nothing more than the position of
-its byte-encoded string in the array — the array *is* the vocabulary, and the
+the string for token `i`, so a piece's id is just the position of its
+byte-encoded string in the array. The array *is* the vocabulary, and the
 `vocab` map §3.2.2 builds is only that array inverted, so the final lookup is a
 hash probe instead of a scan. That is also why the ids in the examples below are
-not arbitrary: 151644 is the position at which the training run happened to put
-the `<｜User｜>` string.
+not arbitrary: 151644 is the position where the training run happened to put the
+`<｜User｜>` string.
 
 A first example — byte-exact, because it comes straight from minfer's test
 suite, whose expected ids were cross-checked against llama.cpp
@@ -181,7 +181,7 @@ and every other adjacent pair ranks higher. `[i][n]` fuses first into `[in]`,
 leaving `[m][in][f][e][r]`; the scan then repeats on the five-cell list, and the
 first pass with no rule left ends it. Each surviving cell is then looked up in
 the vocabulary — `vocab.get(piece)` — and a piece with no entry is emitted **one
-token per byte** (`byte_fallback`), which is safe because `Tokenizer::load`
+token per byte** (`byte_fallback`). That is safe because `Tokenizer::load`
 refuses a vocabulary that lacks any of the 256 byte tokens, so no byte can be
 dropped silently. The real ranks live in the GGUF; the real loop is excerpted in
 §3.2.3.
@@ -198,16 +198,16 @@ for, so your text is cut exactly the way the model saw text cut during
 training. The practical payoff is compression: common words were merged
 thousands of merges ago and exist as single tokens, so `"the"` costs one
 position instead of three. That matters downstream because *every* cost in
-this engine scales with token count — prefill matmuls, KV cache size (each
-token reserves a K and V row per layer), and decode latency per generated
-token.
+this engine scales with token count — prefill matmuls, key-value (KV) cache
+size (each token reserves a K and V row per layer), and decode latency per
+generated token.
 
 **Why byte-level?** Because the alphabet is bytes, not characters. Before
 merging, every raw byte 0–255 is mapped to a printable unicode character
-(`build_byte_to_unicode`, `src/tokenizer.rs`; printable ASCII and most
-Latin-1 map to themselves, the rest get chars from code point 256 upward —
-space becomes `Ġ`, newline `Ċ`), and every vocab entry is stored in that
-mapped form. The consequence: *any* byte string round-trips — Chinese, emoji,
+(`build_byte_to_unicode`, `src/tokenizer.rs`). Printable ASCII and most
+Latin-1 map to themselves; the rest get chars from code point 256 upward —
+space becomes `Ġ`, newline `Ċ`. Every vocab entry is stored in that mapped
+form. The consequence: *any* byte string round-trips — Chinese, emoji,
 binary junk — and decode (§2.4) can always invert the mapping exactly. A
 character-level tokenizer cannot make that promise: a character the vocabulary
 never saw has no representation at all.
@@ -276,9 +276,9 @@ They get special treatment at both ends of the pipeline:
 
 Note what is *not* here: no tokenizer model file, no external vocabulary. The
 vocab ships inside the GGUF because the model file already had to describe its
-own output layer (`output.weight` is `[n_embd, 151936]` — the vocabulary size
-is baked into the weight shape), so the conversion tool writes the matching
-token table alongside it.
+own output layer: `output.weight` is `[n_embd, 151936]`, so the vocabulary size
+is baked into the weight shape. The conversion tool writes the matching token
+table alongside it.
 
 The flow is: `&str` prompt + metadata → rendered `String` → `Vec<u32>` →
 `ctx = max(--n-ctx, ids.len()).min(max_seq_len)` (`src/engine/generate.rs:116`), which sizes the persistent
@@ -301,11 +301,11 @@ out of metadata, render, encode:
 ...
 {{#include ../../crates/minfer-cli/src/main.rs:1544:1547}}
 ```
-Three branches, in priority order: `--no-template` bypasses everything and
+Three branches, in priority order. `--no-template` bypasses everything and
 tokenizes the raw prompt (useful for base models and for comparing token
-counts); otherwise `render_single_turn` picks a `--chat-template <FILE>`
+counts). Otherwise `render_single_turn` picks a `--chat-template <FILE>`
 override, else the GGUF's `tokenizer.chat_template` (a tiny re-parse of
-metadata only), else the **announced ChatML fallback** — `render_messages_opt(None, …)`
+metadata only), else the **announced ChatML fallback**: `render_messages_opt(None, …)`
 plus `CHATML_NOTICE`, returned together so the notice and the prompt cannot
 disagree ([#596](https://github.com/yusiwen/minfer/issues/596)). The literal `true` argument to `render_template` is
 `add_generation_prompt` — §2.2 explained why it must always be on for a
@@ -316,7 +316,7 @@ The renderer wraps minijinja, a small Jinja-compatible template engine, plus a
 **Python `str`-method hook** (F7/#50). That hook is what lets the *published*
 Qwen2.5/Qwen3 templates run at all: they use Python string syntax
 (`message.content.split('</think>').lstrip('\n')`), and minijinja strings expose
-no methods, so the engine registers
+no methods. So the engine registers
 `Environment::set_unknown_method_callback` and implements the methods with
 CPython semantics (`split`, `lstrip`/`rstrip`/`strip` with a *character set*,
 `replace`, `startswith`/`endswith`, `join`, `find`, …):
@@ -368,14 +368,13 @@ key-value list once per data kind. The
 token strings become the `id_to_token` vector and an inverted `vocab` map
 (`:114-118`); special-token ids and types fill `special_tokens`
 (`:135-143`) plus `bos_token` / `eos_token` / `im_end` (`:145-149`). BPE's
-data structure is built at `:120-133`: for each `tokenizer.ggml.merges`
-entry — a string like `"Ġ t"`, two space-separated halves — the code splits on
-the *first* space and inserts `merges[(first, second)] = i`, where `i` is the
-array index. That index *is* the merge rank, because converters write merges
-in the order they were learned. Splitting on the first space is enough
-because each half is one byte-encoded string with no literal spaces in it
-(spaces were mapped to `Ġ` precisely so they could never appear inside a
-half).
+data structure is built at `:120-133`. Each `tokenizer.ggml.merges` entry is a
+string like `"Ġ t"`, two space-separated halves; the code splits on the *first*
+space and inserts `merges[(first, second)] = i`, where `i` is the array index.
+That index *is* the merge rank, because converters write merges in the order
+they were learned. Splitting on the first space is enough because each half is
+one byte-encoded string with no literal spaces in it (spaces were mapped to `Ġ`
+precisely so they could never appear inside a half).
 
 Special tokens need one more data structure, and its comment explains the
 invariant:
@@ -401,9 +400,9 @@ fn special_index(special_tokens: &HashMap<String, u32>) -> HashMap<char, Vec<(St
 `tokenizer.ggml.token_type` is 2 (unknown), 3 (control) or 4 (user-defined) —
 llama.cpp's predicate — and every id a declared role names
 (`SPECIAL_ROLE_KEYS`). The old hardcoded `<|im_start|>` / `<|im_end|>` / EOS
-fallbacks are **gone**: they fabricated tokens the vocabulary does not
-contain (on `DeepSeek-R1-Distill-Qwen-1.5B` they mapped two literal strings to
-id 0 and EOS, so text tokenized as tokens the model never had). The resulting
+fallbacks are **gone**. They fabricated tokens the vocabulary does not
+contain: on `DeepSeek-R1-Distill-Qwen-1.5B` they mapped two literal strings to
+id 0 and EOS, so text tokenized as tokens the model never had. The resulting
 `special_by_first` index buckets patterns by their first character; the encode
 scan (next) will jump straight to the bucket for the character it is looking
 at instead of testing every pattern against every position.
@@ -461,7 +460,7 @@ optional leading space glued to a run of letters, a single digit, an optional
 leading space glued to punctuation, line breaks, and any other whitespace. It is
 implemented as a hand-written scan rather than a `regex` pattern because the
 Rust `regex` crate has no lookahead and the `(?!\S)` on the whitespace
-alternative is load-bearing for duplicated spaces; `PreTokenizer::split` returns
+alternative is load-bearing for duplicated spaces. `PreTokenizer::split` returns
 byte slices that tile the input exactly, pinned byte for byte against CPython
 `regex` on the model's own `tokenizer.json` pattern by the committed split
 fixtures. Each piece becomes one *piece* here: `byte_encode` (the per-byte
@@ -483,25 +482,25 @@ Then the merge loop, and the lookup that turns each surviving piece into an id:
 ```
 
 Read it as: each piece is cut into symbol ids for the characters that appear in
-a merge rule; a character in no rule cannot be merged, so it is a literal
+a merge rule. A character in no rule cannot be merged, so it is a literal
 boundary whose output is the ordinary vocabulary/fallback lookup. The merge
 replay keeps a doubly-linked symbol list and a min-heap of candidates keyed
-`(rank, left, right)`: it pops the lowest rank (leftmost on a tie) and lazily
+`(rank, left, right)`. It pops the lowest rank (leftmost on a tie) and lazily
 discards entries whose endpoints died or whose pair changed. The last range is
 the step the id comes out of: `vocab.get(piece)` is the id, and a miss takes the
 `byte_fallback` arm. `ignore_merges` (set by the `llama-bpe` family and `lfm2`) **is** a
 whole-piece shortcut: a pre-split piece that is itself a vocabulary entry is
 emitted whole before the merge ranks (`llama-vocab.cpp:626-630`). For the
 engines with the flag off, the loop starts from single characters, exactly like
-HF `tokenizers` and llama.cpp: a vocabulary entry is not necessarily reachable
+HF `tokenizers` and llama.cpp. A vocabulary entry is not necessarily reachable
 through merges — Qwen3.5 holds a Devanagari cluster as one entry with no rank
 producing it — so a global shortcut would disagree with every reference. After it, each surviving piece is looked up in the
 vocab, and a piece that is not there falls back **one token per byte**
-(`byte_fallback`), which `Tokenizer::load` guarantees is possible by refusing a
+(`byte_fallback`). `Tokenizer::load` guarantees this is possible by refusing a
 vocabulary that lacks any of the 256 byte tokens. The old tail mapped such a
 piece to id 0 (`unwrap_or(0)`) — see §3.4 for why that was a bug. Since #1092
 the replay is O(L log L) in the symbol count of a piece and allocates no
-`String` per adjacent pair per round; the old O(L²) scan made one long
+`String` per adjacent pair per round. The old O(L²) scan made one long
 pre-tokenizer piece — unpunctuated CJK, DNA, a long identifier — cost seconds
 before any prefill. Tokenization still runs once per prompt, but the quadratic
 term is gone.
@@ -527,9 +526,9 @@ than byte-mapped forms) pass through as their UTF-8 bytes (`:336-341`).
 The streaming holdback, used by the server and conversation paths, is
 `complete_utf8_prefix_len` (`src/tokenizer.rs`). Its doc comment says
 it "mirrors llama.cpp's `format_incomplete_utf8` holdback", and the mechanism
-is just the UTF-8 length grammar walked once: the lead byte of a sequence
+is just the UTF-8 length grammar walked once. The lead byte of a sequence
 determines its length (1 for ASCII, 2–4 for multi-byte, judged by the
-`0xC0`/`0xE0`/`0xF0` masks on the top bits), so the function scans forward
+`0xC0`/`0xE0`/`0xF0` masks on the top bits). The function scans forward
 until the next character would run past the end of the buffer, and returns the
 offset where the complete prefix ends — everything from there onward waits for
 the next token. The callers wire it into per-step emission: `crates/minfer-cli/src/server/chat.rs:179`
@@ -561,7 +560,7 @@ for the penalty window (`generated.push` / `prev_tokens.push`,
 `is_stop_token` wrapper survives only in the server
 (`crates/minfer-cli/src/server/chat.rs:44`).
 Note the byte-accumulation pattern: decoded bytes go into `full` *before*
-emission (the rest of the loop, `src/engine/generate.rs:230-234`, flushes newly completed bytes), so
+emission (the rest of the loop, `src/engine/generate.rs:230-234`, flushes newly completed bytes). That way,
 a stop string (`--stop "Let me think"`) that straddles two tokens is caught in
 the accumulated stream — the same byte-first philosophy as §2.4. The tokens
 handed to `prev_tokens` also feed the sampler's repeat-penalty window (doc

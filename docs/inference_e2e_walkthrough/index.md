@@ -1,9 +1,9 @@
 # minfer Inference E2E Walkthrough — one run, stage by stage
 
 This series follows **one real inference run** through the minfer engine, from
-the moment you type a prompt to the moment generated text streams out — one
-document per pipeline stage, each with the actual code, the data shapes at that
-point, and the reasoning behind every design choice. One extra page,
+the moment you type a prompt to the moment generated text streams out. Each
+document covers one pipeline stage, with the actual code, the data shapes at
+that point, and the reasoning behind every design choice. One extra page,
 [00 · One run by the numbers](00-one-run-by-the-numbers.md), runs all the stages
 at once on a model small enough to compute with a pen.
 
@@ -21,8 +21,8 @@ at once on a model small enough to compute with a pen.
 
 ## The run in one paragraph
 
-Numbers in parentheses are chapter numbers of this series — each one below is
-a link to its chapter; the [master table](#master-table--stage--document--code)
+Numbers in parentheses are chapter numbers of this series. Each one below is a
+link to its chapter; the [master table](#master-table--stage--document--code)
 lists them with descriptions.
 
 You type `./target/release/minfer model.gguf "Hello"`. minfer resolves the
@@ -30,14 +30,15 @@ model name to a GGUF file, memory-maps it, and parses its metadata and
 quantized weight tensors
 ([01](01-cli-args-model-resolution.md)–[02](02-gguf-load.md)). Metadata
 dispatches the file to a model
-implementation (Qwen2/Qwen2.5, Qwen3, or Llama 3.x) whose weights register into the compute-graph
+implementation (Qwen2/Qwen2.5, Qwen3, or Llama 3.x), and that implementation's
+weights register into the compute-graph
 allocator and, when eligible, into the GPU backend
 ([03](03-model-dispatch-weights.md)). Your prompt is
 rendered through the model's chat template and tokenized into integer ids
 ([04](04-tokenizer-template.md)). For those ids the engine **builds a
-declarative compute graph** — a pure
-data structure describing every math op of the transformer — assigns each node
-to a backend, fuses op patterns, and allocates buffers by liveness with
+declarative compute graph**, a pure
+data structure describing every math op of the transformer. It assigns each
+node to a backend, fuses op patterns, and allocates buffers by liveness with
 persistent per-layer KV regions
 ([05](05-graph-builder-ir.md)–[08](08-scheduler-execute.md)). The prefill
 forward executes the
@@ -56,7 +57,7 @@ NVIDIA GPUs with int8 MMQ prefill and CUDA Graph replay
 ([15](15-cuda-backend.md)).
 
 The same run with pen-and-paper numbers — three tokens, eight dimensions, one layer — is
-[00 · One run by the numbers](00-one-run-by-the-numbers.md); read it first if the shapes
+[00 · One run by the numbers](00-one-run-by-the-numbers.md). Read it first if the shapes
 below are still abstract.
 
 <figure class="book-figure">{{#include ../figures/14-walkthrough-acts.svg}}</figure>

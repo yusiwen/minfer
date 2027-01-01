@@ -20,7 +20,7 @@ You type:
 ```
 
 and, roughly a second later, text starts streaming out. Everything that
-happens *before* the model file is even opened is this stage. The binary
+happens *before* the model file is opened belongs to this stage. The binary
 starts with three raw ingredients: the process arguments (the strings after
 the program name), the environment variables, and whatever is in the local
 model cache. It must end the stage holding exactly the things every later
@@ -47,32 +47,31 @@ fits in ~350 MB instead of ~2 GB; doc 02 reads the format, doc 10 reads the
 compressed numbers). Doc 02 is what *opens* that file; this stage's whole
 job is to guarantee it has a valid path to hand over.
 
-The reason a whole stage exists for this is that "the model" is not a path —
-it is a *reference*. minfer accepts four spellings of the same idea: a local
-path, a Hugging Face repo (`hf:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q4_0`), an
-Ollama model (`ollama:qwen2.5:0.5b`), or a bare cached name
+A whole stage exists for this because "the model" is not a path — it is a
+*reference*. minfer accepts four spellings of the same idea: a local path, a
+Hugging Face repo (`hf:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q4_0`), an Ollama
+model (`ollama:qwen2.5:0.5b`), or a bare cached name
 (`qwen2.5-0.5b-instruct-q4_0`). The next stage (the GGUF parser, the model
 dispatcher, the tokenizer) should not know any of that. Resolution is a
-small name-service layer in front of them: it translates any of the four
-forms into one `PathBuf`, downloading if it must, and returns an error with
+small name-service layer in front of them. It translates any of the four
+forms into one `PathBuf`, downloads if it must, and returns an error with
 actionable hints when it cannot.
 
 What would break without it? If the GGUF loader had to handle `hf:` URIs,
-every later stage would drag network code, cache-layout knowledge, and
-retry logic around with it. If the flags were parsed ad hoc in each mode,
-`--temp 0.7` would mean different things in single-shot and conversation
-mode. This stage is also where minfer's promise of *comparable* behavior
-lives: the generation defaults are copied from llama.cpp on purpose, so
-that the same command produces the same distribution of output as the
-reference implementation — which is what makes the benchmark comparisons
-throughout this series meaningful.
+every later stage would drag network code, cache-layout knowledge, and retry
+logic around with it. If each mode parsed flags ad hoc, `--temp 0.7` would
+mean different things in single-shot and conversation mode. This stage also
+carries minfer's promise of *comparable* behavior: the generation defaults
+are copied from llama.cpp on purpose, so the same command produces the same
+output distribution as the reference implementation. That is what makes the
+benchmark comparisons throughout this series meaningful.
 
 ## 2. Principle — how it works and why
 
 ### 2.1 Two independent decisions
 
-`main()` makes two decisions that are easy to confuse because they both read
-the same argument list:
+`main()` makes two decisions that are easy to confuse because both read the
+same argument list:
 
 - **Parse** — classify each argument as a flag (starts with `-`), a flag
   value, or a positional argument. Positionals assemble into
@@ -90,20 +89,19 @@ the same argument list:
 
 The order of the checks inside `resolve` matters. A path-like reference
 (starts with `/`, `.`, or `~`) is taken literally and must exist — no
-downloads, no name search. The `hf:` and `ollama:` prefixes are next. Only
-if the argument matched none of those forms does minfer try it as a relative
-path, and then as a cached model name. Trying the cache *first* would mean a
-file called `model.gguf` in the current directory loses to a cached file
-with the same name; trying the path first makes local files always win,
-which matches the reader's intuition: *the most specific thing you wrote
-wins*.
+downloads, no name search. The `hf:` and `ollama:` prefixes come next. Only
+if the argument matches none of those forms does minfer try it as a relative
+path, then as a cached model name. Trying the cache *first* would let a
+cached file beat a file called `model.gguf` in the current directory. Trying
+the path first makes local files always win, which matches the reader's
+intuition: *the most specific thing you wrote wins*.
 
 ### 2.2 What each parameter controls (intuition only)
 
 Sampling — choosing the next token from the model's output scores — is a
-weighted lottery over the vocabulary (a "token" is one piece of text, a word
-or word-fragment, represented as an integer id). `GenParams` collects the
-lottery's rules. The full math is doc 12; here is what each knob *means*:
+weighted lottery over the vocabulary. (A "token" is one piece of text, a word
+or word-fragment, represented as an integer id.) `GenParams` collects the
+lottery's rules. Doc 12 has the full math; here is what each knob *means*:
 
 | Parameter | Default | What it controls, in one sentence |
 |---|---|---|
@@ -123,22 +121,22 @@ lottery's rules. The full math is doc 12; here is what each knob *means*:
 Three reasons, in order of importance.
 
 **Comparability.** minfer's development loop constantly compares itself to
-llama.cpp — greedy output verified token-for-token, throughput measured
+llama.cpp: greedy output verified token-for-token, throughput measured
 against llama-bench (see `docs/PERF-QWEN3-4B-VS-LLAMACPP.md`, and docs 14/15
 in this series). If `temp` or `repeat_penalty` defaulted to something else,
 every "minfer matches llama.cpp" claim would need an asterisk listing
 different knobs. Copying the defaults means *identical commands, comparable
-results*: `minfer -n 256 --seed 1 model.gguf "prompt"` and the equivalent
+results*. `minfer -n 256 --seed 1 model.gguf "prompt"` and the equivalent
 llama.cpp invocation draw from the same sampling distribution, so
-differences in output are attributable to the engine (kernels, backends),
-not to the lottery rules. `ARCHITECTURE.md` §3 states this as policy:
-"Generation parameters (defaults match llama.cpp)".
+differences in output come from the engine (kernels, backends), not from the
+lottery rules. `ARCHITECTURE.md` §3 states this as policy: "Generation
+parameters (defaults match llama.cpp)".
 
-**Less invention risk.** Each default above is a tuned compromise —
-`repeat_penalty 1.1`, for instance, is strong enough that small models stop
+**Less invention risk.** Each default above is a tuned compromise.
+`repeat_penalty 1.1`, for instance, is strong enough to stop small models
 looping ("the the the") yet weak enough that code generation, which *wants*
-repeated spaces and braces, still works. Re-tuning that by hand is a
-research project with no payoff for the reader.
+repeated spaces and braces, still works. Re-tuning that by hand is a research
+project with no payoff for the reader.
 
 **Convention transfer.** Anyone who has used llama.cpp, Ollama, or OpenAI's
 API recognizes these names and value ranges (`--temp`, `--top-k`,
@@ -147,19 +145,20 @@ tutorial.
 
 Two deliberate deviations, both visible in the code comments:
 
-- `n_predict: 512` is a **finite** cap, so a command-line run always ends —
-  convenient for benchmarking and for tests that pipe stdin and wait for
-  the process to exit (llama.cpp's CLI generates until the context is full).
+- `n_predict: 512` is a **finite** cap, so a command-line run always ends.
+  That is convenient for benchmarking and for tests that pipe stdin and wait
+  for the process to exit (llama.cpp's CLI generates until the context is
+  full).
 - `seed: 42` is **fixed**, while llama.cpp defaults to a random seed. A
-  fixed default makes every run with the same flags bit-identical — which
-  is what lets the conversation tests in `tests/conversation_cli.rs` pipe
+  fixed default makes every run with the same flags bit-identical, which is
+  what lets the conversation tests in `tests/conversation_cli.rs` pipe
   scripted stdin and assert on the output. Determinism by default is worth
   more to a from-scratch engine than lottery variety; `--seed` is one flag
   away when you want variety.
 
 ### 2.4 What `--n-ctx` means *here* (vs what it will mean later)
 
-At this stage, `n_ctx` is just an integer sitting in a struct — the
+At this stage, `n_ctx` is just an integer sitting in a struct. The
 transformer has not run, so nothing has consumed it yet. Its meaning
 arrives in two steps:
 
@@ -167,22 +166,22 @@ arrives in two steps:
   model's notepad of intermediate attention states, one K (key) and one V
   (value) vector pair per token per layer (docs 07 and 11 explain fully) —
   is allocated with room for `n_ctx` tokens. `n_ctx` therefore decides a
-  *memory* number: for Qwen3-4B (36 layers, KV width 1024, f32) each token
+  *memory* number. For Qwen3-4B (36 layers, KV width 1024, f32), each token
   of headroom costs 36 × 2 × 1024 × 4 B = **288 KB**, so the default 4096
   reserves ≈ 1.2 GB while the model's maximum (40960 tokens) would reserve
   ≈ 11.8 GB — the "12 GB+" the code comment warns about
   (`src/engine/generate.rs:108-116`, citing `docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2).
 - **And it is clamped once, in the engine.** `src/engine/generate.rs:116`
-  computes `p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`: the `max`
-  keeps a long prompt from overflowing the notepad, the `min` caps the request
-  at the model's own positional limit, and the one result sizes both prefill
-  and decode. The CLI flag only *requests*.
+  computes `p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`. The `max`
+  keeps a long prompt from overflowing the notepad; the `min` caps the
+  request at the model's own positional limit; and the one result sizes both
+  prefill and decode. The CLI flag only *requests*.
 
-So: at the command line `--n-ctx` is "how much room to reserve"; after doc
+So at the command line, `--n-ctx` is "how much room to reserve". After doc
 07 it is "the size of the persistent KV regions the allocator carved out
 once, for both prefill and decode". The clamp chain (`max` with prompt
-length → `min` with model max) is the contract that keeps that single
-number consistent for the whole run.
+length → `min` with model max) is the contract that keeps that one number
+consistent for the whole run.
 
 ### 2.5 Modes: where the same parsed data goes
 
@@ -190,12 +189,12 @@ The parsed state fans out into mode-specific structs, and each mode takes a
 different subset. In `run_conversation` (`crates/minfer-cli/src/main.rs:1995`), the
 conversation gets a `ConversationSpec` (template, special tokens, `seed`,
 `n_ctx`, system prompt) plus a `TurnParams` (all the sampling knobs *plus*
-`stop_strings`) — every field is copied out of `GenParams`, so the
+`stop_strings`). Every field is copied out of `GenParams`, so the
 conversation REPL and the single-shot loop sample identically given the
 same flags. The server instead receives `n_ctx` as the **total across all
 slots** (each slot's conversation gets a slice of it — usage text,
-`crates/minfer-cli/src/main.rs:`), because the server holds several independent KV
-sets at once.
+`crates/minfer-cli/src/main.rs:`), because the server holds several
+independent KV sets at once.
 
 ## 3. Implementation
 
@@ -222,7 +221,7 @@ covers. Everything above it in `main()` is this stage.
 
 #### The parameter struct and its llama.cpp defaults
 
-`crates/minfer-cli/src/main.rs:` — 26 fields. The excerpt keeps the ten this chapter works with; the sampler
+`crates/minfer-cli/src/main.rs:` — 26 fields. The excerpt keeps the ten this chapter works with. The sampler
 additions (min-p, typical, XTC, DRY, mirostat, logit bias, and the F2 grammar source) are
 `12-sampler.md`'s subject:
 
@@ -258,12 +257,12 @@ impl Default for GenParams {
 }
 ```
 
-Read the comments as the design record: the four sampling values that
+Read the comments as the design record. The four sampling values that
 llama.cpp tunes (`temp`, `top_p`, `repeat_penalty`, and the two penalties'
 off-state) are copied verbatim, and the two "engine convenience" values
 (`n_predict`, `seed`) are minfer's own choice for the reasons in §2.3.
 `stop_strings` starts empty because a default stop string would silently
-truncate someone's output — it is opt-in per run (`--stop "USER:"`,
+truncate someone's output; it is opt-in per run (`--stop "USER:"`,
 repeatable).
 
 #### Subcommand dispatch: `bench` and `specverify` leave early
@@ -292,12 +291,13 @@ fn main() {
 ```
 
 Why the separate parse? The global parser (below) **rejects unknown flags
-with an error** — a safety feature. But `bench` legitimately uses `-p` /
-`-n` with *different meanings* (`bench -p 512` = 512 *prompt tokens* for
-the prefill test, per `crates/minfer-cli/src/bench.rs:`) that collide with nothing in
-the inference flag set yet would still be rejected there, and `--n-ctx`
-means something different again (bench sizes KV as pp+tg+16 unless
-overridden, `crates/minfer-cli/src/bench.rs:248`). Giving bench the raw tail
+with an error**, which is a safety feature. But `bench` legitimately uses
+`-p` / `-n` with *different meanings*: `bench -p 512` means 512 *prompt
+tokens* for the prefill test (per `crates/minfer-cli/src/bench.rs:`). Those
+flags collide with nothing in the inference flag set, yet the global parser
+would still reject them, and `--n-ctx` means something different again
+(bench sizes KV as pp+tg+16 unless overridden,
+`crates/minfer-cli/src/bench.rs:248`). Giving bench the raw tail
 `&raw_args[2..]` and its own hand-rolled loop (`crates/minfer-cli/src/bench.rs:62`:
 "Parse (hand-rolled, bench-local flags)") keeps each flag space
 self-consistent: bench flags stay llama-bench-shaped, inference flags stay
@@ -306,7 +306,7 @@ process::exit(code)` then means the two paths never share state.
 
 #### The parse loop: flags, values, and the unknown-flag rejection
 
-The loop is ~220 lines of one `match` (`crates/minfer-cli/src/main.rs:`); the shapes
+The loop is ~220 lines of one `match` (`crates/minfer-cli/src/main.rs:`). The shapes
 worth seeing are the value-taking flag, the seed/greedy pair, and the
 fallback:
 
@@ -347,16 +347,17 @@ fallback:
 
 - **`next_val`** (`crates/minfer-cli/src/main.rs:505`) is a closure that peeks at
   `raw_args[i+1]` and records `parse_err = Some("missing value for …")` if
-  it is absent — the error is *remembered* and reported after the whole
-  parse, so the user sees one clean message, not an early exit mid-list.
+  the value is absent. The error is *remembered* and reported after the
+  whole parse, so the user sees one clean message instead of an early exit
+  mid-list.
 - **A bad value degrades, never crashes:** on a failed `.parse()` the arm
   sets `parse_err` but still writes a placeholder (e.g. seed 0), so the
   rest of the parse continues over well-typed data.
 - **Unknown flags are rejected loudly.** This is the other half of the
   `bench` design: because the global parser refuses anything starting with
   `-` that it does not know, a typo like `--tem 0.7` cannot silently become
-  the model path. (Note the `a.len() > 1` guard — a lone `-` is treated as
-  a positional, e.g. a file named `-`.)
+  the model path. (Note the `a.len() > 1` guard: a lone `-` is treated as a
+  positional, e.g. a file named `-`.)
 
 #### Subcommands that stay: `download`, `list`, `info`, `serve`, `viz`
 
@@ -379,15 +380,15 @@ so they never reach this match:
     let model_path = &positional[0];
 ```
 
-The split is by *side effects*: `download`, `list`, `info` finish and
-`return` — they never load the model into the graph. `serve` and `viz`
-only *set a mode flag and remove their own token*, so positional[0] becomes
-the model and the normal load path continues — the model must be loaded
-before a server can serve it. The branches themselves are far down the same
-`main` (server: `crates/minfer-cli/src/main.rs:`, viz: `688-696`, conversation:
-`698-713`), each taking the already-loaded `model` + `tokenizer`. This is
-why a wrong flag in `serve` mode is still caught by the same global parser
-— only `bench`/`specverify` opted out.
+The split is by *side effects*: `download`, `list`, and `info` finish and
+`return`; they never load the model into the graph. `serve` and `viz` only
+*set a mode flag and remove their own token*, so positional[0] becomes the
+model and the normal load path continues. The model must be loaded before a
+server can serve it. The branches themselves are far down the same `main`
+(server: `crates/minfer-cli/src/main.rs:`, viz: `688-696`, conversation:
+`698-713`), each taking the already-loaded `model` + `tokenizer`. That is why
+a wrong flag in `serve` mode is still caught by the same global parser: only
+`bench`/`specverify` opted out.
 
 #### Resolution call site in `main`
 
@@ -415,13 +416,13 @@ why a wrong flag in `serve` mode is still caught by the same global parser
 ```
 
 The `is_uri` predicate re-derives "was this a non-path reference?" so the
-progress line prints only when resolution might have done work — a local
-path loads silently, while `hf:`/`ollama:`/bare names get a
+progress line prints only when resolution might have done work. A local path
+loads silently, while `hf:`/`ollama:`/bare names get a
 `Model ready: /home/you/.cache/minfer/models/…` line confirming *where* the
-reference landed. Note the same predicate is true for a bare relative
-filename like `model.gguf` (no leading `/`/`.`/`~`), so it gets the
-"Model ready" line too — harmless, and consistent: anything that went
-through the name-lookup path announces its result.
+reference landed. The same predicate is true for a bare relative filename
+like `model.gguf` (no leading `/`/`.`/`~`), so it gets the "Model ready"
+line too. That is harmless, and consistent: anything that went through the
+name-lookup path announces its result.
 
 #### `resolve`: the four sources
 
@@ -463,12 +464,12 @@ pub fn resolve(uri: &str) -> Result<PathBuf, String> {
 }
 ```
 
-Source (a) local path: `~` is expanded by hand (minfer has no `shellexpand`
-crate) and existence is the only check — note it is `exists()`, not
-`is_file()`, so a directory passes here and fails later with a *better*
-error (§3.2 "Error UX"). Sources (b) and (c) delegate to the downloaders.
-Source (d) is the fallback chain: relative path first, then cache lookup.
-The cache dir itself honors an env override
+Source (a), the local path: `~` is expanded by hand (minfer has no
+`shellexpand` crate), and existence is the only check. Note that it is
+`exists()`, not `is_file()`, so a directory passes here and fails later with
+a *better* error (§3.2 "Error UX"). Sources (b) and (c) delegate to the
+downloaders. Source (d) is the fallback chain: relative path first, then
+cache lookup. The cache dir itself honors an env override
 (`src/download/mod.rs:`): `MINFER_MODEL_DIR` if set, else
 `~/.cache/minfer/models`.
 
@@ -514,14 +515,14 @@ fn resolve_cached_name(name: &str, cache_dir: &Path) -> Result<PathBuf, String> 
 }
 ```
 
-Three ordered outcomes: **exactly one candidate** (exact matches preferred
-over prefix matches — `qwen2.5-0.5b` prefix-matches every Qwen2.5-0.5B
-quant file, exact matches only the whole name), **none** (an error whose
-text tells you the two escape hatches: `minfer list`, or a URI), and
-**many** — where the split-aware rescue applies. A 7B model downloaded from
-HF lands as `…-00001-of-00002.gguf` / `…-00002-of-00002.gguf` (`gguf.rs:
+Three ordered outcomes. **Exactly one candidate:** exact matches win over
+prefix matches (`qwen2.5-0.5b` prefix-matches every Qwen2.5-0.5B quant file,
+while an exact match names only the whole name). **None:** an error whose
+text tells you the two escape hatches, `minfer list` or a URI. **Many:** the
+split-aware rescue applies. A 7B model downloaded from HF lands as
+`…-00001-of-00002.gguf` / `…-00002-of-00002.gguf` (`gguf.rs:
 1958` parses that pattern into prefix/index/count). Without the rescue, the
-bare name would always be "ambiguous" for split models; with it, the parts
+bare name would always be "ambiguous" for split models. With it, the parts
 of one model collapse to part 0 — the correct entry point, because doc 02's
 loader reads part 0's `split.count` metadata and finds the siblings itself.
 Only genuinely different models remain ambiguous, and the error lists every
@@ -561,16 +562,16 @@ candidate path so you can copy-paste one.
 ```
 
 The interesting decision is the idempotency check. "File exists" is not
-enough — a Ctrl-C'd download leaves a truncated file that would parse as
+enough: a Ctrl-C'd download leaves a truncated file that would parse as
 garbage in doc 02. So "complete" means *exists and byte-length equals the
 remote size* (from the API listing, or a HEAD request when the repo omits
 it). The transfer itself is a curl subprocess
-(`src/download/mod.rs:`) with `-C -` — curl's own resume flag, which
-appends from the current file length — plus `-L` for HF's redirect chain
-and `--progress-bar`. Delegating to curl buys HTTP/2, TLS, retries, and
-resume without an HTTP-client crate; it is the same trade as the Ollama
-path (`src/download/mod.rs:`), which shells out to `ollama pull` and
-then symlinks the largest blob from Ollama's own store into
+(`src/download/mod.rs:`) with `-C -`, curl's own resume flag, which appends
+from the current file length, plus `-L` for HF's redirect chain and
+`--progress-bar`. Delegating to curl buys HTTP/2, TLS, retries, and resume
+without an HTTP-client crate. It is the same trade as the Ollama path
+(`src/download/mod.rs:`), which shells out to `ollama pull` and then
+symlinks the largest blob from Ollama's own store into
 `~/.cache/minfer/models/ollama/<model>/model.gguf` so both sources share
 one cache layout.
 
@@ -593,8 +594,8 @@ those branches (`src/download/tests.rs:`).
 ```
 
 `list_local` (`crates/minfer-cli/src/download/mod.rs:524`) prints this tree with human
-sizes ("412.3 MB"), grouped under `Hugging Face:` and `Ollama:` headers —
-and because resolution reads exactly these files, every name it prints is
+sizes ("412.3 MB"), grouped under `Hugging Face:` and `Ollama:` headers.
+Because resolution reads exactly these files, every name it prints is
 directly usable as the model argument. That is the whole point of source
 (d): the listing *is* the autocomplete.
 
@@ -627,16 +628,16 @@ failure — the decisive check is the first read, which is the GGUF loader.
         }
 ```
 
-Why the directory case gets its own branch: `resolve` deliberately accepts
-any existing path, so a slipped argument — `minfer ./models "hi"`, or the
-cache directory itself — survives resolution and surfaces here. The branch
-assumes the common case (a cache directory) and answers with the files you
-probably meant, each rendered as a ready-to-run command, instead of a bare
-parse panic. Missing-vs-unparsable keeps the two failure families apart:
-*"you typed a wrong name"* (fixable with `list`) vs *"the file is there but
-not a GGUF"* (wrong download, truncated file, corrupt split part) — the
-latter is exactly the truncated-download scenario the size check in §3.2
-exists to prevent.
+Why does the directory case get its own branch? `resolve` deliberately
+accepts any existing path, so a slipped argument — `minfer ./models "hi"`, or
+the cache directory itself — survives resolution and surfaces here. The
+branch assumes the common case (a cache directory) and answers with the
+files you probably meant, each rendered as a ready-to-run command, instead
+of a bare parse panic. Keeping missing and unparsable apart separates the
+two failure families: *"you typed a wrong name"* (fixable with `list`) vs
+*"the file is there but not a GGUF"* (wrong download, truncated file,
+corrupt split part). The latter is exactly the truncated-download scenario
+the size check in §3.2 exists to prevent.
 
 #### Where the prompt comes from
 
@@ -667,8 +668,8 @@ exists to prevent.
 
 Because parsing collects *all* non-flag words, quoting is optional:
 `minfer m.gguf why is the sky blue` joins into one prompt. The stdin
-fallback makes the classic Unix pipe work (`echo "hi" | minfer m.gguf`),
-while the server-like modes explicitly take an *empty* prompt — they would
+fallback makes the classic Unix pipe work (`echo "hi" | minfer m.gguf`).
+The server-like modes explicitly take an *empty* prompt, because they would
 otherwise hang waiting on a stdin that nobody will write. Conversation mode
 splits the difference: an optional positional becomes the first turn, and
 further turns come from the REPL's own reader (`read_user_input`,
@@ -688,60 +689,58 @@ The first consumer of `params.n_ctx` after load (`src/engine/generate.rs:104-118
     let ctx = p.n_ctx.max(p.tokens.len()).min(model.max_seq_len());
 ```
 
-The comment is the invariant in words: one number, computed once, clamped
-from below by the prompt and from above by the model's own context length,
-used for *both* the prefill forward and every decode step — because the KV
-regions are allocated once and reused (docs 07/13). A single-shot run and
-its own decode loop must agree, or the second forward would rebuild a
-graph with different KV geometry mid-generation.
+The comment states the invariant in words: one number, computed once,
+clamped from below by the prompt and from above by the model's own context
+length, and used for *both* the prefill forward and every decode step. It
+works because the KV regions are allocated once and reused (docs 07/13). A
+single-shot run and its own decode loop must agree, or the second forward
+would rebuild a graph with different KV geometry mid-generation.
 
 ### 3.3 Design choices (why this shape and not another)
 
 **Hand-rolled parsing instead of `clap`.** The core engine pins itself to 5
 crates (`rand`, `regex`, `half`, `serde`/`serde_json`, `minijinja` —
-`Cargo.toml`). A parser crate would be the least painful dependency, but
-the flag set is small enough that the loop is shorter than the
-`clap` derive boilerplate, and total control over the error text is worth
-real money in a teaching tool: every error above ends in a hint
-(`minfer list`, candidates, usage). The cost — hand-maintaining
-`i += 2` bookkeeping and `parse_err` plumbing — is contained in one
-function.
+`Cargo.toml`). A parser crate would be the least painful dependency, but the
+flag set is small enough that the loop is shorter than the `clap` derive
+boilerplate. Total control over the error text is also worth real money in a
+teaching tool: every error above ends in a hint (`minfer list`, candidates,
+usage). The cost — hand-maintaining `i += 2` bookkeeping and `parse_err`
+plumbing — is contained in one function.
 
 **Separate parsers for `bench`/`specverify`, shared parse for everything
-else.** The alternative designs each fail: (1) teach the global parser the
-bench flags — then `-p` means two things depending on position, and the
-unknown-flag safety net needs exceptions; (2) make bench a separate binary
-— duplicating model loading and build wiring for ~500 lines of code. The
-chosen shape — `bench::run(&prog, &raw_args[2..])` with its own loop and
-its own exit — gives each flag space exactly one meaning, keeps
-llama-bench-style flag letters (`-p`, `-n`, `-r`, `-o`) for people
-comparing tools, and shares all the loading code through the library
-modules.
+else.** Each alternative design fails. (1) Teaching the global parser the
+bench flags would make `-p` mean two things depending on position and force
+exceptions into the unknown-flag safety net. (2) Making bench a separate
+binary would duplicate model loading and build wiring for ~500 lines of
+code. The chosen shape — `bench::run(&prog, &raw_args[2..])` with its own
+loop and its own exit — gives each flag space exactly one meaning, keeps
+llama-bench-style flag letters (`-p`, `-n`, `-r`, `-o`) for people comparing
+tools, and shares all the loading code through the library modules.
 
 **Resolve cached names at all.** The alternative is "always pass a full
 path", which pushes cache-layout knowledge onto every user and every shell
 alias. With name resolution, `minfer list` is self-documenting: what it
-prints, you can run. The prefix matching (typing `qwen2.5-0.5b` instead of
-the full 43-character filename) and the split-part collapse are the two
-places where the cache's *shape* (quant variants, multi-part files) would
-otherwise leak into the command line. The cost is one ambiguity class —
-prefix matches can hit several files — handled by refusing to guess and
+prints, you can run. Prefix matching (typing `qwen2.5-0.5b` instead of the
+full 43-character filename) and split-part collapse are the two places where
+the cache's *shape* (quant variants, multi-part files) would otherwise leak
+into the command line. The cost is one ambiguity class: prefix matches can
+hit several files, which the resolver handles by refusing to guess and
 listing candidates instead.
 
 **curl subprocess instead of an HTTP crate.** Resume (`-C -`), redirects
-(`-L`), progress, and TLS come free, at the price of requiring curl on
-PATH and giving up programmatic retry loops. For a download that happens
-once per model, the dependency saving wins — the same reasoning as the
+(`-L`), progress, and TLS come free, at the price of requiring curl on PATH
+and giving up programmatic retry loops. For a download that happens once
+per model, the dependency saving wins. The same reasoning applies to the
 `ollama pull` delegation, which also inherits Ollama's own manifest/digest
 handling instead of reimplementing it.
 
 **`exists()` instead of `is_file()` in `resolve`.** Strictness here would
-duplicate the "what is wrong" logic before the file is ever read; instead,
-resolution stays a one-line existence check and the richer diagnostics live
-where the file is opened, where the three-way directory/missing/corrupt
-branch (§3.2) has the path in hand. The invariant to preserve: *one layer
-owns each diagnosis* — resolve owns "not found / not downloaded / not
-unambiguous", the loader's error branch owns "found but unusable".
+duplicate the "what is wrong" logic before the file is ever read. Instead,
+resolution stays a one-line existence check, and the richer diagnostics live
+where the file is opened: the three-way directory/missing/corrupt branch
+(§3.2) has the path in hand. The invariant to preserve is *one layer owns
+each diagnosis* — resolve owns "not found / not downloaded / not
+unambiguous", and the loader's error branch owns "found but unusable".
 
 **Defaults copied, deviations explicit.** Every llama.cpp-matching default
 carries a comment saying so; the two deviations (`n_predict` 512, `seed` 42)
@@ -754,53 +753,51 @@ because the seed is stable.
 
 - **`n_ctx` is consumed once, consistently.** `src/engine/generate.rs:116` computes
   `ctx = max(n_ctx, prompt_len).min(max_seq_len)` once and uses it for both
-  prefill and every decode forward. Letting any
-  call site pass a different value would change KV geometry mid-run — the
-  graph-reuse identity (doc 13) treats KV size as a rebuild trigger, so a
-  mismatched `n_ctx` would silently reallocate and discard accumulated KV.
+  prefill and every decode forward. Letting any call site pass a different
+  value would change KV geometry mid-run. The graph-reuse identity (doc 13)
+  treats KV size as a rebuild trigger, so a mismatched `n_ctx` would silently
+  reallocate and discard accumulated KV.
 - **`--cnv` rejects `--no-template` up front** (`crates/minfer-cli/src/main.rs:1123-1129`),
   before resolution: conversation history is rendered through the chat
   template, so a template-less conversation would corrupt the KV with
-  un-formatted turns. Failing at parse time (not first-turn time) keeps
-  the error message adjacent to the mistake.
+  unformatted turns. Failing at parse time, not at first-turn time, keeps the
+  error message adjacent to the mistake.
 - **Unknown flags die loudly; flag words never become the model path.** The
   `starts_with('-')` rejection (`crates/minfer-cli/src/main.rs:`) protects the
-  positional contract. A flag missing its value is remembered in
-  `parse_err` and reported after the full parse — one error, at the end,
-  with usage.
+  positional contract. A flag missing its value is remembered in `parse_err`
+  and reported after the full parse: one error, at the end, with usage.
 - **Downloads must be size-checked before they are skipped.** Existence
-  alone would treat a Ctrl-C'd partial file as cached (the truncated file
-  becomes doc 02's "corrupt" error, and worse, is *not* resumed because the
-  code believed it was complete). The `exists && len == remote` rule
-  (`src/download/mod.rs:`) is what makes repeated `hf:` runs
-  idempotent.
+  alone would treat a Ctrl-C'd partial file as cached. The truncated file
+  would become doc 02's "corrupt" error and, worse, would *not* be resumed,
+  because the code believed it was complete. The `exists && len == remote`
+  rule (`src/download/mod.rs:`) is what makes repeated `hf:` runs idempotent.
 - **Ambiguity must refuse to guess.** Both ambiguity sites — cached-name
-  prefix matches and repo quant matches — enumerate candidates in the
-  error rather than picking one. Guessing wrong here downloads or runs the
-  wrong model silently, which is the worst failure class a resolver can
-  have.
+  prefix matches and repo quant matches — enumerate candidates in the error
+  rather than picking one. Guessing wrong here downloads or runs the wrong
+  model silently, which is the worst failure class a resolver can have.
 - **Split models enter through part 0.** Both resolution paths (cached-name
-  collapse, `match_model` group expansion) guarantee the returned path is
-  `…-00001-of-0000N.gguf`, because `gguf::resolve_splits` (`gguf.rs:1735`)
-  refuses to act as the entry when handed a later part. The resolver and
-  the loader co-own that convention.
+  collapse, `match_model` group expansion) guarantee that the returned path
+  is `…-00001-of-0000N.gguf`, because `gguf::resolve_splits` (`gguf.rs:1735`)
+  refuses to act as the entry when handed a later part. The resolver and the
+  loader co-own that convention.
 - **Server-like modes never consume stdin.** `serve`/`viz`/`--cnv` read
-  prompts from requests or the REPL; the single-shot stdin read
-  (`crates/minfer-cli/src/main.rs:1202-1208`) would otherwise block startup on an empty pipe —
-  the exact hang the code comment describes for `minfer viz model`.
+  prompts from requests or the REPL. The single-shot stdin read
+  (`crates/minfer-cli/src/main.rs:1202-1208`) would otherwise block startup on
+  an empty pipe: the exact hang the code comment describes for
+  `minfer viz model`.
 
 ## 4. Observe & verify
 
 - **`minfer --help`** — prints the usage block (`print_usage`,
   `crates/minfer-cli/src/main.rs:`): the four MODEL forms and every option with its
-  default, which is this stage's contract in readable form.
-- **`minfer list`** — runs `list_local`: the cache tree with sizes; every
+  default. That block is this stage's contract in readable form.
+- **`minfer list`** — runs `list_local`: the cache tree with sizes. Every
   printed name is directly runnable as the model argument. With an empty
   cache it says so and points at `minfer download`.
 - **`minfer info <model>`** — resolves the model argument through the same
   `download::resolve` (including `hf:`/cached names, printing
   `Model ready: …`), then dumps metadata and key tensors without running
-  inference — a dry run of stages 01+02.
+  inference. It is a dry run of stages 01+02.
 - **`--meta`** — with single-shot inference, replaces the one-line GGUF
   summary with the full metadata dump and still continues to generate
   (`crates/minfer-cli/src/main.rs:`).
@@ -808,14 +805,15 @@ because the seed is stable.
   whole download path: API listing, quant match, curl progress bar, and on
   a second run the `Already cached: …` line proving the size check passed.
 - **Unit tests** — `src/download/tests.rs:` covers quant matching
-  (single/split, case-insensitivity, ambiguity, exact-filename expansion)
-  and `src/gguf/tests.rs:6` covers split-filename parsing — the two pieces of
-  logic the resolver leans on.
+  (single/split, case-insensitivity, ambiguity, exact-filename expansion),
+  and `src/gguf/tests.rs:6` covers split-filename parsing. Those are the two
+  pieces of logic the resolver leans on.
 - **Integration tests** — `tests/conversation_cli.rs` spawns the real
-  binary with piped stdin: it asserts `--cnv --no-template` errors before
-  any model load, that invalid `--color` values are rejected, that `--help`
-  lists the conversation flags, and (against a cached model) that a piped
-  prompt works — the determinism that makes this possible is `seed: 42`.
+  binary with piped stdin. It asserts that `--cnv --no-template` errors
+  before any model load, that invalid `--color` values are rejected, that
+  `--help` lists the conversation flags, and (against a cached model) that a
+  piped prompt works. The determinism that makes the last check possible is
+  `seed: 42`.
 
 What you should see for the doc-02 handoff on a real run:
 
@@ -842,7 +840,7 @@ Prompt: 35 tokens
   consumed by `run_conversation`.
 - [`docs/OPENAI-CHAT-API-PLAN.md`](../OPENAI-CHAT-API-PLAN.md) — the `serve`
   design: how `--n-ctx`/`--n-slots` divide the context across concurrent
-  requests. The division is an *initial, elastic* partition — a request that
+  requests. The division is an *initial, elastic* partition: a request that
   needs more than its share reclaims idle capacity from the other slots
   (`ARCHITECTURE-EXECUTION-PLAN.md` §5, C7/C7b).
 - [`docs/PERF-QWEN3-4B-VS-LLAMACPP.md`](../PERF-QWEN3-4B-VS-LLAMACPP.md) §2

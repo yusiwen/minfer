@@ -15,15 +15,15 @@
 
 ## 1. Background — where this stage sits
 
-After doc 04 the engine holds two things: a `Vec<u32>` of token ids — one
-integer per piece of your prompt, as produced by the byte-pair-encoding
-tokenizer — and a loaded model whose weight tensors (the quantized matrices
-from the GGUF file) are registered by name in the graph allocator. A forward
-pass must now turn those ids into **logits**: one floating-point score per
-vocabulary entry, from which the sampler will pick the next token. That takes
-hundreds of math operations — normalizations, matrix multiplies, rotations,
-attention — arranged in a very specific order, repeated for each of the
-model's transformer layers.
+After doc 04 the engine holds two things: a `Vec<u32>` of token ids and a
+loaded model. The ids are one integer per piece of your prompt, as produced by
+the byte-pair-encoding tokenizer. The model's weight tensors (the quantized
+matrices from the GGUF file) are registered by name in the graph allocator. A
+forward pass must now turn those ids into **logits**: one floating-point score
+per vocabulary entry, from which the sampler will pick the next token. That
+takes hundreds of math operations — normalizations, matrix multiplies,
+rotations, attention — arranged in a very specific order, repeated for each of
+the model's transformer layers.
 
 The engine does **not** run those operations as a hand-written loop, at least
 not any more. Instead it first *describes* the whole computation as a data
@@ -89,9 +89,10 @@ Some terms we will use constantly:
   consumers" is one sentence, and it buys an enormous amount: no sort is ever
   needed, and executing nodes in list order (doc 08) is automatically
   correct.
-- **Backend** — one compute device and its kernels: `CPU` (AVX2/NEON SIMD),
-  `Metal` (Apple GPU), `Cuda` (NVIDIA GPU). Each node gets *assigned* one,
-  but that happens after this stage.
+- **Backend** — one compute device and its kernels: `CPU` (AVX2/NEON single
+  instruction, multiple data (SIMD) kernels), `Metal` (Apple GPU), `Cuda`
+  (NVIDIA GPU). Each node gets *assigned* one, but that happens after this
+  stage.
 - **Buffer** — a chunk of memory holding one node's output; a `BufRef` is
   just a handle (which backend's pool, which slot). Allocated in doc 07; the
   graph only records shapes.
@@ -99,12 +100,12 @@ Some terms we will use constantly:
 ### 2.2 The three data structures
 
 The whole IR lives in `src/graph/mod.rs` (289 lines including tests). You
-have met the `CNode` fields in §2.1; what `ComputeGraph` itself adds is the
-node list plus two id sets — `inputs` (the leaves filled with external data
-each step) and `outputs` (the logits) — and a `uid`, a monotonic id assigned
-when the graph is cached, which the CUDA backend keys its replay cache on.
-A `BufRef { backend, id }` is just a handle for "buffer `id` in that
-backend's pool" — created only in doc 07.
+have met the `CNode` fields in §2.1. What `ComputeGraph` itself adds is the
+node list, two id sets, and a `uid`. The sets are `inputs` (the leaves filled
+with external data each step) and `outputs` (the logits); the `uid` is a
+monotonic id assigned when the graph is cached, which the CUDA backend keys
+its replay cache on. A `BufRef { backend, id }` is just a handle for "buffer
+`id` in that backend's pool" — created only in doc 07.
 
 ### 2.3 Operations carry full payloads
 
@@ -203,12 +204,12 @@ take away is the *shape* of a transformer layer, which the IR makes
 unmistakable:
 
 - **An attention block**: normalize, then three matrix multiplies produce
-  Q (query), K (key), V (value) — attention's three roles; the positions are
+  Q (query), K (key), V (value) — attention's three roles. The positions are
   mixed in by RoPE (Rotary Position Embedding, which rotates Q and K so that
-  attention scores depend on token distance); the fresh K and V are written
+  attention scores depend on token distance). The fresh K and V are written
   into the layer's **KV cache** region (persistent memory holding every past
-  token's keys and values — the thing that makes decoding cheap, doc 11);
-  then one attention operation reads Q plus the whole KV region, and one
+  token's keys and values — the thing that makes decoding cheap, doc 11).
+  Then one attention operation reads Q plus the whole KV region, and one
   final matrix multiply projects the result back to the hidden width.
 - **An FFN block** (feed-forward network): normalize, two wide matrix
   multiplies (gate, up), the SwiGLU activation — `silu(gate) * up`, where
@@ -284,7 +285,7 @@ Mixed-quantizer layers (e.g. Q6_K attention-V among Q4_K q/k) cannot share a
 concat weight at all; for those, a second class (`qkv_bias_rope_store`) keeps
 three separate matmuls and fuses only the epilogue. Qwen3 has its own variant,
 `FusedQkvNorm`, which additionally folds the per-head Q/K RMSNorm that Qwen3
-requires: on CUDA f32/f16 KV (#1135) the concat arm is one matmul + one
+requires. On CUDA f32/f16 KV (#1135) the concat arm is one matmul + one
 `attn_norm_rope_store` epilogue (2 launches); the mixed arm (4) and Metal's
 concat arm (4) keep their own chains, and the packed q8_0 KV concat arm keeps
 two `rms_norm` launches + `attn_rope_store_q8_0`.
@@ -314,11 +315,11 @@ are data, not structure — the one invariant everything else protects
 (`ops.rs:` states it; §3.3 Q5 asks "what breaks without it").
 
 Given that invariant, reuse is a five-field comparison: `GraphCache::try_reuse`
-compares the new `GraphParams` against the cached one; equal means the graph —
-and the allocator, with its persistent KV regions — are reused as-is, and only
-the input data is refreshed. During a 500-token generation the prefill graph
-is built once, the decode graph is built once (the first decode step, because
-`nt` changed 30 → 1), and the remaining ~500 steps replay it.
+compares the new `GraphParams` against the cached one. When they match, the
+graph — and the allocator, with its persistent KV regions — are reused as-is,
+and only the input data is refreshed. During a 500-token generation the prefill
+graph is built once, the decode graph is built once (the first decode step,
+because `nt` changed 30 → 1), and the remaining ~500 steps replay it.
 
 ### 2.8 The n_out tail: shrink the graph to the rows you sample
 
@@ -327,7 +328,7 @@ samples the **last** token (single sequence). Computing lm_head — the final
 `[896 → 151936]` matmul — for all 30 prompt tokens costs
 30 × 896 × 151936 ≈ **4.1 × 10⁹** multiply-accumulates; for the last token
 only, ≈ **1.4 × 10⁸**. minfer, like llama.cpp's `inp_out_ids`, draws the line
-further up: after the **last** layer's attention output projection, two
+further up. After the **last** layer's attention output projection, two
 `GetRows` nodes select the tail `n_out` rows — of the attention output *and*
 of the residual — so the last FFN block, both final residual adds, the final
 norm, and lm_head all run on `n_out` rows instead of `nt`. That is nodes
@@ -493,7 +494,7 @@ GGUF names.
 
 The builder's only real primitives are `node(name, op, src, out_shape,
 out_dtype, meta)` — which appends a `CNode` with `id = graph.nodes.len()` and
-`backend: None`, and returns that id — and `input(name, shape, dtype)`, which
+`backend: None`, and returns that id. The other primitive is `input(name, shape, dtype)`. It
 creates an `Op::Input` leaf with no sources, records its id in
 `graph.inputs`, and is otherwise an ordinary node (its doc comment already
 names the payoff: *"so `n_past`/positions changes never force a graph
@@ -687,12 +688,13 @@ exactly reproducible.
 After the loop, two lines finish the pass: `rms_norm(h, output_norm)` then
 `matmul` against `model.output` (lm_head), marked with `b.output(logits)`,
 and `b.build()` hands back the finished `ComputeGraph`. Two details deserve a
-pause: the attention node takes **four sources** — `[q, kv, pos, span]`.
+pause. First, the attention node takes **four sources** — `[q, kv, pos, span]`.
 `positions` stays at index 2 (the Metal and CUDA arms still read it there),
-and the span at index 3 is the window E1 makes explicit (one `[lo, hi)` range,
-or a list of cell runs under `kv_map`); builder comment at `builder.rs:`) — and on the last
-layer the *residual* is also narrowed by a second `get_rows`, because both
-sides of the add must shrink or the shapes would disagree.
+and the span at index 3 is the window E1 makes explicit: one `[lo, hi)` range,
+or a list of cell runs under `kv_map` (builder comment at `builder.rs:`).
+Second, on the last layer the *residual* is also narrowed by a second
+`get_rows`, because both sides of the add must shrink or the shapes would
+disagree.
 
 #### The reuse check (`src/graph/cache.rs:`)
 
@@ -839,7 +841,7 @@ comment — and asserted by the unit test `kv_nodes_carry_layer_only`
    first-class, A/B-able via environment variables, and bit-identical in
    output (asserted by `fused_qkv_matches_unfused_decode`). One recorded
    lesson (plan §17.26): when comparing fused vs unfused, the *unfused* path
-   must still run the FusionPass — an unfused graph executed without it
+   must still run the FusionPass. An unfused graph executed without it
    computes silu+mul as two kernels, differing from the single SwiGLU kernel
    by ~1e-6 float noise that amplifies at large magnitudes.
 5. **Fusion orphans stay in the node list.** After `Mul→SwiGLU` rewrites, the

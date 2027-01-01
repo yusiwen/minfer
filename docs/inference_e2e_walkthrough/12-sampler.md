@@ -17,21 +17,21 @@
 ## 1. Background — where this stage sits
 
 Doc 11 ended with attention producing each layer's hidden states, and doc 09
-ended with the final projection: for the **last** token of the sequence, the
+ended with the final projection. For the **last** token of the sequence, the
 engine computes one score per vocabulary entry. Those scores are called
-**logits**. A *logit* is a raw, unnormalized score — a plain `f32` that says
+**logits**. A *logit* is a raw, unnormalized score: a plain `f32` that says
 "how much the model likes this token as the next one". Higher means more
-likely, but the numbers are not probabilities: they can be negative, they do
+likely, but the numbers are not probabilities. They can be negative, they do
 not sum to anything in particular, and their absolute scale is arbitrary (it
 depends on the model, the quantization, even the layer's final RMSNorm gain).
-For the Qwen family the vocabulary has **151,936** entries, so what this
-stage receives is a `Vec<f32>` with 151,936 elements — 151,936 × 4 bytes =
+For the Qwen family the vocabulary has **151,936** entries, so this
+stage receives a `Vec<f32>` with 151,936 elements: 151,936 × 4 bytes =
 607,744 bytes ≈ **0.6 MB** of scores (the `607 KB` the code comment at
 `crates/minfer-cli/src/main.rs:925-926` refers to).
 
 The sampler's whole job is to turn that list into one `u32` token id. That
 sounds trivially small next to the transformer's billions of multiplies, and
-in CPU time it is — microseconds against milliseconds. But it is where the
+in CPU time it is: microseconds against milliseconds. But this is where the
 model's character lives. The same weights produce a careful, repetitive
 assistant or a creative, rambling one depending entirely on how this stage
 picks. Every knob doc 01 collected — `--temp`, `--top-k`, `--top-p`,
@@ -45,8 +45,8 @@ Three quiet facts shape the design:
    ones. Sampling decides which of those voices gets heard.
 2. **Sampling needs memory of the past.** The repeat/frequency/presence
    penalties need to know which tokens appeared recently. That means the
-   decode loop keeps a sliding window of the last 64 token ids — seeded from
-   the prompt's tail — and passes it in alongside the logits
+   decode loop keeps a sliding window of the last 64 token ids, seeded from
+   the prompt's tail, and passes it in alongside the logits
    (`crates/minfer-cli/src/main.rs:843-848`).
 3. **"Stop generating" is a sampling-adjacent concern.** After a token is
    chosen, three gates decide whether generation ends: the token is the
@@ -56,9 +56,9 @@ Three quiet facts shape the design:
    sampling call, and one of them (`match_stop_suffix`) is implemented in
    `sampler.rs`.
 
-What would break without this stage? Literally everything downstream: the
+What would break without this stage? Everything downstream: the
 decode loop has nothing to append, the tokenizer has nothing to decode, and
-the terminal stays silent. But the subtler failure is a *wrong* sampler: the
+the terminal stays silent. But the subtler failure is a *wrong* sampler. The
 engine's claims of matching llama.cpp rest on producing the same output for
 the same parameters, and the sampler is half of that contract (the other
 half is bit-close kernels). That is why minfer copies llama.cpp's default
@@ -78,9 +78,9 @@ buffer to the next stage:
 *Figure 26.1 - the sampler: the stages between raw logits and one token, the optional ones marked, and the greedy shortcut that skips the rest of the chain.*
 
 Everything before the last box is deterministic arithmetic on the logits.
-The single random element is one uniform number per generated token (XTC's
+The only random element is one uniform number per generated token (XTC's
 keep/discard coin is drawn from the same stream). Fix that number stream (the
-seed) and the entire run becomes reproducible.
+seed), and the entire run becomes reproducible.
 
 Only the penalty pass, top-k, top-p and temperature are on by default. The
 full order — the one the code implements — is:
@@ -101,9 +101,9 @@ greedy shortcut, so `--greedy` still honours a constraint.
 ### 2.2 From logits to a probability distribution: softmax
 
 A **probability distribution** over the vocabulary is a list of numbers, one
-per token, that are all ≥ 0 and sum to exactly 1 — think of a pie cut into
+per token, that are all ≥ 0 and sum to exactly 1. Think of a pie cut into
 151,936 slices, one slice per token, sized by "how likely is this token
-next". Raw logits are not that (they can be negative and don't sum to 1), so
+next". Raw logits are not that: they can be negative and don't sum to 1. So
 the engine converts them with **softmax**, the standard score→probability
 converter:
 
@@ -112,16 +112,16 @@ softmax(z)_i = exp(z_i) / Σ_j exp(z_j)
 ```
 
 In words: raise *e* (≈ 2.718, a mathematical constant) to the power of each
-logit — this makes every score positive while *preserving order* (bigger
-logit ⇒ bigger exp) — then divide each by the total, so everything sums to
-1. The exponential's superpower is *contrast amplification*: a logit
+logit, then divide each result by the total, so everything sums to
+1. Exponentiating makes every score positive while *preserving order* (bigger
+logit ⇒ bigger exp). The exponential's superpower is *contrast amplification*: a logit
 difference of 2 becomes a probability ratio of e² ≈ 7.4. Small score gaps
 turn into lopsided probabilities.
 
 One implementation detail you will see in the code: before exponentiating,
 every logit has the maximum subtracted (`exp(v - max)`). This changes
-nothing mathematically — the max appears in numerator and denominator and
-cancels — but it prevents overflow. `exp(30)` is already ~10¹³ and logits
+nothing mathematically, because the max appears in numerator and denominator and
+cancels, but it prevents overflow. `exp(30)` is already ~10¹³ and logits
 can reach the tens; `exp(large)` in `f32` overflows to infinity. After the
 shift the biggest exponent is exactly `exp(0) = 1`, which cannot overflow.
 You will see this "subtract the max" pattern in every softmax in this
@@ -140,16 +140,16 @@ benchmarking and correctness gates — minfer's own `bench` uses it
 
 So why not always greedy? Because text generated purely by "what is most
 likely next" has a failure mode every LLM user has seen: **loops**.
-"The cat sat on the mat. The cat sat on the mat." A greedy decoder, once it
-steers into a rut, has no way out — the most likely continuation of a
+"The cat sat on the mat. The cat sat on the mat." A greedy decoder that
+steers into a rut has no way out, because the most likely continuation of a
 repetition is more repetition. **Multinomial sampling** is the alternative:
 treat the probability distribution as a weighted lottery and draw one token
 at random, with each token's win chance equal to its probability. Now a
-0.7-likely token wins ~70% of the time — and, crucially, a 0.2-likely token
-sometimes wins, which is exactly the escape hatch that breaks loops and
+0.7-likely token wins ~70% of the time, and, crucially, a 0.2-likely token
+sometimes wins. That is exactly the escape hatch that breaks loops and
 gives the model its range of phrasing. The trade is coherence for diversity;
 **temperature** (§2.6) is the dial between the two, and the dial's zero stop
-is greedy itself — `--greedy` in the CLI is literally `--temp 0`
+is greedy itself. `--greedy` in the CLI is literally `--temp 0`
 (`crates/minfer-cli/src/main.rs:`), and `sample_temperature` returns the argmax when
 `temp < 1e-6` (`src/sampler.rs:`). Greedy is not a different
 algorithm here; it is a degenerate temperature.
@@ -200,43 +200,43 @@ times and `"a"` once, and the model's raw logits for five candidates are:
 | `said`| −0.5 | no | −0.5 (untouched) |
 
 Before the penalty, `the` (8.5) beats `cat` (7.9) and greedy would emit
-`the` — possibly the third `the` in a row. After the penalty, `cat` wins
+`the`, possibly the third `the` in a row. After the penalty, `cat` wins
 (7.900 > 7.727) and the loop is broken. Note what did *not* happen: `dog`
-and `said`, which are not in the window, were not touched; the penalty never
-invents new preferences, it only taxes recency. (If the window had contained
-`dog`, its negative logit would become −2.0 × 1.1 = −2.2 — pushed *further
+and `said`, which are not in the window, were not touched. The penalty never
+invents new preferences; it only taxes recency. (If the window had contained
+`dog`, its negative logit would become −2.0 × 1.1 = −2.2, pushed *further
 down*, not up; §3.3 covers why.)
 
 With the OpenAI-style penalties on (`frequency = 0.5, presence = 0.3`), the
-order inside one pass matters and the code applies subtraction *first*, then
-the repeat rule — llama.cpp's order. For `the` (count 3):
+order inside one pass matters: the code applies subtraction *first*, then
+the repeat rule, which is llama.cpp's order. For `the` (count 3):
 8.5 − 3 × 0.5 − 0.3 = 6.7, then ÷ 1.1 = **6.09**. For `a` (count 1):
 4.0 − 0 − 0.3 = 3.7, then ÷ 1.1 = **3.36**.
 
 The counting itself is a `HashMap<u32, u32>` built by one loop over the
-window, then one mutation per *distinct* token — at most 64 hash entries and
+window, followed by one mutation per *distinct* token: at most 64 hash entries and
 64 logit writes per generated token, i.e. microseconds against the
 milliseconds the forward pass costs.
 
 ### 2.5 Top-k and top-p: pruning the long tail
 
 After penalties, the distribution still spans the whole vocabulary. Most of
-those 151,936 candidates are nonsense — misspellings, lone bytes from the
+those 151,936 candidates are nonsense: misspellings, lone bytes from the
 middle of a CJK character, whitespace runs. Individually each is unlikely,
-but *collectively* the long tail is where sampling goes to produce garbage,
-and two standard filters chop it.
+but *collectively* the long tail is where sampling goes to produce garbage.
+Two standard filters chop it.
 
 **Top-k** (default **k = 40**) keeps only the 40 highest logits and masks
-every other entry to −∞ (negative infinity — the float value that loses
-every comparison and maps to probability 0 in softmax). After this, the
-lottery has at most 40 tickets, and they are by construction the strongest
+every other entry to −∞ (negative infinity, the float value that loses
+every comparison and maps to probability 0 in softmax). After this the
+lottery has at most 40 tickets, and by construction they are the strongest
 ones. That is the entire point: *kill the tail of absurd tokens in one
 stroke*, regardless of how flat or peaked the distribution currently is.
 
 **Top-p** (default **p = 0.95**), also called **nucleus sampling**, is
 adaptive where top-k is fixed. It computes the softmax probabilities, sorts
 them from most to least likely, and keeps the **smallest set of top tokens
-whose probabilities sum to at least p** — the "nucleus" of the distribution.
+whose probabilities sum to at least p**, the "nucleus" of the distribution.
 On a confident step (one token at 0.98), the nucleus is that one token. On a
 genuinely uncertain step (ten tokens at ~0.1 each), the nucleus stretches to
 ten. The cutoff tracks the *shape* of the distribution instead of a fixed
@@ -261,10 +261,10 @@ is never smaller than the first token that gets you to p.
 One subtlety of minfer's implementation matters enough that the code
 documents it (`src/sampler.rs:`): top-p does **not** rewrite the
 kept entries with their probabilities. It computes probabilities only
-*internally*, to decide who stays; then it masks the losers' **raw logits**
-to −∞ and leaves the winners' raw logits untouched. Why that distinction is
-load-bearing is §3.3's third design question — short version: the final
-softmax has not happened yet, and it still needs the real logits.
+*internally*, to decide who stays, then masks the losers' **raw logits**
+to −∞ and leaves the winners' raw logits untouched. §3.3's third design
+question explains why that distinction is load-bearing. The short version:
+the final softmax has not happened yet, and it still needs the real logits.
 
 ### 2.6 Temperature, the final softmax, and the draw
 
@@ -292,10 +292,10 @@ picks one. Three sub-steps, all in `sample_temperature`
    survives this step, because dividing by a positive constant never
    changes which logits are bigger — only *how much* bigger.
 
-2. **Softmax.** The real one this time — subtract-max, exp, normalize —
+2. **Softmax.** The real one this time (subtract-max, exp, normalize),
    exactly §2.2. Two implementation details: the running sum accumulates in
-   `f64` (152k exp values summed in `f32` would lose low-order bits), and
-   entries already masked to −∞ are *skipped* rather than exponentiated —
+   `f64`, because 152k exp values summed in `f32` would lose low-order bits;
+   and entries already masked to −∞ are *skipped* rather than exponentiated.
    `exp(−∞)` is exactly `+0.0`, so skipping is bit-identical and saves ~150k
    transcendental calls per token when top-k/top-p have pruned hard
    (`src/sampler.rs:`).
@@ -311,15 +311,15 @@ picks one. Three sub-steps, all in `sample_temperature`
               dart r = 0.85 ────────────────┘ lands in D's segment
    ```
 
-   The code walks the tokens in index order accumulating a running total
+   The code walks the tokens in index order, accumulating a running total,
    and returns the first token whose cumulative sum reaches the dart
-   (`src/sampler.rs:`). The dart comes from `rng.gen()` — one
-   uniform `f32` in [0, 1) per generated token — from a **seeded** random
+   (`src/sampler.rs:`). The dart comes from `rng.gen()`, one
+   uniform `f32` in [0, 1) per generated token, from a **seeded** random
    number generator: `StdRng::seed_from_u64(params.seed)`, default seed 42
    (`crates/minfer-cli/src/main.rs:1706`). A *seed* is the starting state of a pseudo-random
-   generator: same seed in, same sequence of "random" numbers out — which
-   is why the same command produces the same text even while sampling
-   (§3.3's fourth design question covers why minfer wants that).
+   generator: same seed in, same sequence of "random" numbers out. That
+   is why the same command produces the same text even while sampling.
+   (§3.3's fourth design question covers why minfer wants that.)
 
 ### 2.7 Stopping: when does generation end?
 
@@ -423,10 +423,10 @@ pub fn sample_with_config_grammar<R: Rng>(
 `src/sampler/tests.rs:92` — test-only, per its own `#239` note.)
 
 Read the greedy early-return carefully: in greedy mode the **penalties still
-apply** (a repeated token can lose the argmax to a non-repeated one — that
+apply**. A repeated token can lose the argmax to a non-repeated one, which
 is the whole point of the default repeat penalty, and the unit test
-`test_sample_pipeline_greedy_applies_penalty` pins it), but top-k and top-p
-are *skipped* — correctly, because masking logits to −∞ can never remove the
+`test_sample_pipeline_greedy_applies_penalty` pins it. Top-k and top-p,
+however, are *skipped* — correctly, because masking logits to −∞ can never remove the
 maximum, so those stages cannot change greedy's choice. Fewer operations,
 identical result.
 
@@ -441,8 +441,8 @@ the counting — note the early-out when every penalty is at its "off" value:
 ```
 
 The `HashMap` gives two things at once: distinct tokens (iterate the map,
-not the window — a token repeated 10 times is taxed once per its *count*,
-not 10 times) and the counts for frequency penalty. Then the combined
+not the window, so a token repeated 10 times is taxed once per its *count*,
+not 10 times) and the counts for frequency penalty. Then comes the combined
 mutation per distinct token:
 
 ```rust
@@ -503,9 +503,9 @@ choreography in `src/engine/generate.rs`:
 The comment at `src/engine/generate.rs:164-166` carries the design point: the window is initialized
 from the *prompt's* last 64 tokens "so the first generated tokens are
 penalized too". Without that, step 1 of the generation would have an empty
-window and a prompt that says "translate: the the the" could immediately
+window, and a prompt that says "translate: the the the" could immediately
 sample `the`. The window is a fixed-capacity sliding window: push, then
-drain from the front to 64 — the prompt tail ages out as generation
+drain from the front to 64. The prompt tail ages out as generation
 proceeds, and by token 65 of output the penalties look only at generated
 text.
 
@@ -518,16 +518,16 @@ text.
 {{#include ../../src/sampler.rs:141:153}}
 ```
 
-The trick is `select_nth_unstable_by`: Rust's partial-selection primitive
+The trick is `select_nth_unstable_by`, Rust's partial-selection primitive
 that partitions a slice so the element that *would* be k-th in sorted order
 lands at index k−1, in O(n) average time instead of the O(n log n) of a full
 sort (for n = 151,936: roughly 300k comparisons vs ~2.6M). It runs **on a
-copy** — `select_nth_unstable_by` *reorders* whatever slice it is given,
-which would destroy the index↔token mapping in the caller's buffer; the
+copy**: `select_nth_unstable_by` *reorders* whatever slice it is given,
+which would destroy the index↔token mapping in the caller's buffer. The
 original is only *read* to extract the threshold and *masked*, never moved
 (the doc comment :121-127 records exactly this). After the mask, ties are
-kept: `*v < threshold` is strict, so tokens exactly at the threshold survive
-— top-k keeps *at least* k candidates.
+kept: `*v < threshold` is strict, so tokens exactly at the threshold survive,
+and top-k keeps *at least* k candidates.
 
 The `k == 0` guard doubles as the off switch: `--top-k 0` disables filtering
 entirely and hands the full vocabulary to top-p (which then takes its
@@ -579,10 +579,10 @@ already −∞, and `exp(−∞) = +0.0` *exactly* in IEEE floats — adding exa
 zeros to an `f64` running sum changes nothing, so the survivor-only sum is
 **bit-identical** to the full-array sum. That is the claim in the comment at
 :170-172, and it is what makes the ≤1024-candidate fast path a pure
-optimization rather than an approximation. When top-k is disabled (or the
-distribution is pathologically flat), more than 1024 entries survive and the
-code falls back to `apply_top_p_full` (:206-226) — the original
-softmax-over-everything + full sort, kept so `--top-k 0` never silently
+optimization rather than an approximation. When top-k is disabled, or the
+distribution is pathologically flat, more than 1024 entries survive and the
+code falls back to `apply_top_p_full` (:206-226). That is the original
+softmax-over-everything plus full sort, kept so `--top-k 0` never silently
 changes semantics.
 
 The final loop is the part §2.5 promised: losers get −∞ in **logit space**;
@@ -642,10 +642,10 @@ draw one uniform `f32` via `rng.gen()`, and walk the buffer accumulating:
 ```
 
 The `v <= 0.0` skip is why the walk is cheap after pruning (≤ 40 real
-entries after top-k) — and the trailing fallback return is the float-safety
+entries after top-k). The trailing fallback return is the float-safety
 net: if rounding leaves the cumulative total at 0.9999… while the dart drew
-0.99995, the last finite entry wins instead of nobody. Note the buffer is
-destroyed by this function (it now holds probabilities, not logits) — which
+0.99995, the last finite entry wins instead of nobody. Note that this
+function destroys the buffer: it now holds probabilities, not logits. That
 is fine, because the caller never reads it again; the next forward returns a
 fresh `Vec` (§3.1).
 
@@ -676,7 +676,7 @@ if special.is_stop(next_token) {
 ```
 
 `special.is_stop` is the sentinel (`src/models/mod.rs:350`): it matches `eos`
-plus the optional `im_end` / `eot` / `eom` roles — the llama-family stop set
+plus the optional `im_end` / `eot` / `eom` roles. The llama-family stop set
 is not just two ids. The free `is_stop_token` wrapper survives only in the
 server (`crates/minfer-cli/src/server/chat.rs:44`).
 
@@ -700,8 +700,8 @@ pub fn match_stop_suffix(buf: &[u8], stops: &[&[u8]]) -> Option<usize> {
 ```
 
 "Earliest start wins" means the *longest* applicable stop string decides
-where to cut (a later start truncates less text). The bytes already flushed
-to the terminal before the match completed are not un-printed — that is the
+where to cut, because a later start truncates less text. Bytes already flushed
+to the terminal before the match completed are not un-printed. That is the
 llama.cpp antiprompt behavior the comment at `crates/minfer-cli/src/main.rs:850-854` describes,
 and it is why `full` (everything generated) and `emitted` (everything
 streamed) are tracked as separate cursors.
@@ -710,46 +710,48 @@ streamed) are tracked as separate cursors.
 
 **1. Why sample at all instead of always taking the max?** §2.3 explained
 the failure mode: greedy steps are locally optimal, but locally optimal
-steps compound into globally degenerate sequences — the model repeating
-"the the the" does nothing wrong per step, it has simply fallen into a
+steps compound into globally degenerate sequences. The model repeating
+"the the the" does nothing wrong per step; it has simply fallen into a
 self-reinforcing basin where the most likely token after a repetition is
 the same repetition. Multinomial sampling injects exactly enough noise to
 escape those basins while staying biased toward good tokens (a 0.73-likely
-token still wins 73% of the time); temperature is the coherence-vs-diversity
-dial and greedy its zero point (`--greedy`, `crates/minfer-cli/src/main.rs:`). The
+token still wins 73% of the time). Temperature is the coherence-vs-diversity
+dial, and greedy is its zero point (`--greedy`, `crates/minfer-cli/src/main.rs:`). The
 composition minfer chose matters as much as the mechanism: penalties apply
 in *both* modes (a repeated token can lose the argmax), so even greedy
-output is loop-resistant — the default 1.1 penalty does real work in every
+output is loop-resistant. The default 1.1 penalty does real work in every
 verification run in this repo.
 
 **2. Why penalize repeats in logit space, with the asymmetric ÷/× rule —
 and why a 64-token window?** Work backwards from what the downstream
-consumer needs. Softmax only cares about logit *differences*; "make token t
+consumer needs. Softmax only cares about logit *differences*, so "make token t
 less likely" always means "move t's logit down relative to everyone else".
 The penalties therefore edit logits directly, where one small, composable
-step does the whole job — no re-normalization, no separate probability
-pass. The multiplicative form (`÷1.1` / `×1.1`) rather than subtracting a
-constant is a scale choice: logit magnitudes vary across models, quants, and
+step does the whole job: no re-normalization, no separate probability
+pass.
+
+The multiplicative form (`÷1.1` / `×1.1`) rather than a fixed subtraction
+is a scale choice. Logit magnitudes vary across models, quants, and
 positions, and a *ratio* taxes a confident repeat (logit 12) harder than a
-hesitant one (logit 2) in exactly the proportion that matters — while one
+hesitant one (logit 2), in exactly the proportion that matters. One
 fixed subtraction would be negligible for the first and absurd for the
 second. The asymmetry is then forced by the sign: dividing a *negative*
 logit by 1.1 would move it toward zero, i.e. make an unlikely repeated
-token *more* likely — the opposite of the feature. Multiplying instead
+token *more* likely, the opposite of the feature. Multiplying instead
 pushes it further from the pack. Either way the rule means "this token got
 less likely", which is the only contract softmax cares about. (An additive
 design could also be made sign-aware, but it would need a scale-calibrated
-constant per model; the ratio needs none, which is why llama.cpp ships one
+constant per model. The ratio needs none, which is why llama.cpp ships one
 default that works everywhere.)
 
-The window is 64 for a bent-cost curve: a degenerate loop repeats within a
+The 64-token window is a bent-cost curve. A degenerate loop repeats within a
 handful of tokens, and phrase-level echoes ("as I said above") live within
-tens — 64 covers both, so anything the model *is* stuck on gets taxed every
+tens, so 64 covers both: anything the model *is* stuck on gets taxed every
 step. Meanwhile the topical words a document genuinely needs — names, terms
-of art — recur over spans of hundreds of tokens; a window of 64 has already
+of art — recur over spans of hundreds of tokens, and a window of 64 has already
 forgotten them by the time they are legitimately needed again. Longer
 windows start punishing correctness (a code generator needs its brackets
-and whitespace back after 70 tokens), shorter ones let loops survive past
+and whitespace back after 70 tokens); shorter ones let loops survive past
 the horizon. 64 is llama.cpp's tuned compromise, and minfer copies it
 instead of re-tuning (doc 01 §2.3's "less invention risk").
 
@@ -762,59 +764,63 @@ and temperature divides logits by `1/temp` and re-softmaxes. If top-p had
 overwritten the survivors' entries with their temp-1 probabilities, the
 temperature stage would then scale *probabilities* (multiply by `1/temp`
 and exponentiate *them*), producing a different distribution than
-"nucleus-filter, then temperature" — e.g. flattening p = 0.9 → p⁰·⁸-style
-distortions instead of a clean renormalized subset. Keeping raw logits
+"nucleus-filter, then temperature". For example, it would flatten p = 0.9 → p⁰·⁸-style
+distortions instead of giving a clean renormalized subset. Keeping raw logits
 makes the two stages commute cleanly: filtering is a set operation
-(remove, don't rewrite), temperature is a shape operation on whatever set
+(remove, don't rewrite), and temperature is a shape operation on whatever set
 remains. It also matches llama.cpp, whose sampler chain passes logits
-through link by link with each link mutating in place — top-p sees
-untempered logits, temp runs after — so parity of *semantics*, not just of
-defaults, is preserved. And there is a numerical dividend: masking −∞
+through link by link with each link mutating in place: top-p sees
+untempered logits, and temp runs after. Parity of *semantics*, not just of
+defaults, is preserved. There is also a numerical dividend: masking −∞
 survivors is exact (`exp(−∞) = +0.0`), so the fast path that softmaxes only
 the ≤1024 (in practice ≤40) survivors is bit-identical to the full-vocab
-computation (:147-152, :170-172) — no epsilon drift between code paths.
+computation (:147-152, :170-172), with no epsilon drift between code paths.
 
 **4. Why a fixed seed (42) by default instead of entropy?** Because in this
-repo, determinism is infrastructure. Doc 01 §2.3 records the decision; the
-consumers are everywhere: the conversation tests (`tests/conversation_cli.rs`)
-pipe scripted stdin and assert on the output — impossible if every run
-rolls new dice; the CUDA optimization campaign's verification gate runs
+repo, determinism is infrastructure. Doc 01 §2.3 records the decision, and
+the consumers are everywhere. The conversation tests (`tests/conversation_cli.rs`)
+pipe scripted stdin and assert on the output, which is impossible if every run
+rolls new dice. The CUDA optimization campaign's verification gate runs
 `-n 32 --greedy --seed 42` before and after every kernel change and
 requires byte-identical token streams
-(`docs/cuda_optimization_steps/77-verification-methodology.md` §2.2) — and
-when the greedy stream is the gate, you want the *seeded sampling* path
-audited by the same machinery (the campaign's gate chain explicitly pairs
-greedy identity with the `rp=1.0` seeded stream, §2.3/§2.4 there); and a
+(`docs/cuda_optimization_steps/77-verification-methodology.md` §2.2). When
+the greedy stream is the gate, you want the *seeded sampling* path
+audited by the same machinery: the campaign's gate chain explicitly pairs
+greedy identity with the `rp=1.0` seeded stream (§2.3/§2.4 there). And a
 support report that says "same model, same flags, same output" turns a
 heisenbug into a reproduction recipe. Entropy by default would buy lottery
 variety nobody asked for and cost every one of those properties. One seed
 value is one flag away (`--seed N`), so users who want fresh rolls per run
-can have them — opt-in, not default. Note the subtlety that makes seeded
-sampling a *usable* gate: the single `StdRng` is constructed once before
+can have them: opt-in, not default.
+
+Note the subtlety that makes seeded sampling a *usable* gate: the single
+`StdRng` is constructed once before
 the loop (:845), so the whole generation consumes one deterministic stream
-of draws; identical model + flags + seed ⇒ identical tokens even at temp
+of draws. Identical model + flags + seed ⇒ identical tokens even at temp
 0.8, because minfer's forwards are themselves deterministic. (One honest
 limit of the gate: GPU kernels must also be deterministic for the equality
-to hold — which is exactly why the campaign pairs greedy identity with the
+to hold, which is exactly why the campaign pairs greedy identity with the
 parity tests rather than trusting either alone.)
 
 **5. Why does the sampler mutate the logits buffer in place?** Because the
 obvious alternative — `let probs = sampler::sample(logits.clone(), …)` or
 returning a new `Vec` — buys a full-vocab copy per token for zero benefit.
-The arithmetic: 151,936 × 4 B = 607,744 B ≈ 0.6 MB per generated token,
-which is precisely the copy the call-site comment at `crates/minfer-cli/src/main.rs:925-926`
+The arithmetic: 151,936 × 4 B = 607,744 B ≈ 0.6 MB per generated token. That
+is precisely the copy the call-site comment at
+`crates/minfer-cli/src/main.rs:925-926`
 brags about not making ("move the Vec in place instead of copying 607
-KB/token") for the *forward* boundary — the sampler boundary gets the same
+KB/token") for the *forward* boundary; the sampler boundary gets the same
 treatment. The ownership dance that makes it work: `logits` starts as the
-prefill output; each iteration passes `&mut logits` into the sampler (which
-consumes and destroys it — after `sample_temperature` it holds
+prefill output; each iteration passes `&mut logits` into the sampler, which
+consumes and destroys it (after `sample_temperature` it holds
 probabilities); then `logits = model.forward(&[sampled.token_id], …)`
 (:932) rebinds the variable to the fresh `Vec` the forward allocated. One
-buffer alive at a time, no `.clone()`, no caller-visible aliasing (the
+buffer is alive at a time, with no `.clone()` and no caller-visible aliasing:
+the
 sampler takes `&mut [f32]`, so the borrow checker guarantees nobody reads
-the half-transformed buffer mid-pipeline). The one internal copy that
+the half-transformed buffer mid-pipeline. The one internal copy that
 remains — `apply_top_k`'s `to_vec()` for the selection pass — is a
-deliberate, short-lived temp: `select_nth_unstable_by` reorders what it
+deliberate, short-lived temp. `select_nth_unstable_by` reorders what it
 sorts, and reordering the caller's buffer would scramble the index→token
 mapping (:121-127). Copy-then-select keeps the mutation mask-only at the
 cost of one temp that dies at the end of the function.
