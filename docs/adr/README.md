@@ -1,13 +1,13 @@
 # Architecture Decision Records — index
 
-An ADR records **a decision, the alternatives it beat, and what it cost** — and then stops
-changing. This directory answers "why is it this way?", a question the design docs cannot answer
-because they describe the *current* contract, which is allowed to move.
+An ADR records **a decision, the alternatives it beat, and what it cost**. Then it stops changing.
+This directory answers "why is it this way?". The design docs cannot answer that question because
+they describe the *current* contract, which is allowed to move.
 
 ## The boundary rule
 
-This is what keeps the corpus from becoming a fourth copy of the documentation. Each kind of fact
-has exactly one home:
+The boundary rule keeps the corpus from becoming a fourth copy of the documentation. Each kind of
+fact has exactly one home:
 
 | Content | One home | Mutable? |
 |---|---|---|
@@ -20,9 +20,9 @@ has exactly one home:
 
 ## When an ADR is required
 
-The corpus cannot enforce its own use — `scripts/check_adr.py` can force a shape, not a
-habit — so the trigger is written here, and the `changes`/`check-pr-body` jobs ask the
-question at PR time. The test is **not** "is this change important?":
+The corpus cannot enforce its own use: `scripts/check_adr.py` can force a shape, not a habit.
+The trigger is therefore written here, and the `changes`/`check-pr-body` jobs ask the question at
+PR time. The test is **not** "is this change important?":
 
 | Write an ADR when the change… | Do **not** when it… |
 |---|---|
@@ -30,9 +30,10 @@ question at PR time. The test is **not** "is this change important?":
 | chooses between alternatives a reader would otherwise re-litigate | fixes a bug, a typo, a count or a broken citation |
 | makes a mechanism's contract that a design document will then describe | measures something (that is a record, not a decision) |
 
-`scripts/adr-governs.toml` carries the mechanical half — the binding from each ADR to the
-surfaces it governs (a file, or an identifier's *definition sites*, so the binding survives a move) —
-and a PR touching one of them, or adding a `docs/*-DESIGN.md`, must answer on one line, in the body:
+`scripts/adr-governs.toml` carries the mechanical half: the binding from each ADR to the
+surfaces it governs. A surface is a file, or an identifier's *definition sites*, so the binding
+survives a move. A PR that touches one of them, or adds a `docs/*-DESIGN.md`, must answer on one
+line, in the body:
 
 ```
 ADR: 0011                                          # this implements that decision
@@ -41,20 +42,20 @@ ADR: none — a comment-only edit to the gate table  # not a decision, and here 
 ```
 
 `check_pr_body.py` enforces the *presence* of that line and the shape of its answer, never
-its truth — the same limit every other prose gate has. The failure quotes the binding, so it reads
-*"`src/graph/registry.rs` is governed by ADR-0011 …"* rather than asking whether an ADR is involved
-(ADR-0040). The trigger list is deliberately
-short (ADR-0023: a gate earns its keep), because a question asked on routine work is
-answered with a reflex, and a reflex is not a decision.
+its truth. That is the same limit every other prose gate has. The failure quotes the binding, so
+it reads *"`src/graph/registry.rs` is governed by ADR-0011 …"* rather than asking whether an ADR is
+involved (ADR-0040). The trigger list is deliberately short (ADR-0023: a gate earns its keep),
+because a question asked on routine work is answered with a reflex, and a reflex is not a decision.
 
-**What a map lists.** A design document ends with `## Decisions governing this document` — its
-**map**. It lists the ADRs whose decision that document's current contract **depends on** (states
-it, or requires it); naming another document's decision is a cross-reference, which belongs in the
-prose and *not* in the map, so a document may legitimately mention an ADR its map omits
+**What a map lists.** A design document ends with `## Decisions governing this document`, its
+**map**. The map lists the ADRs whose decision the document's current contract **depends on**:
+the contract states that decision, or requires it. Naming another document's decision is a
+cross-reference, which belongs in the prose and *not* in the map. A document may therefore
+legitimately mention an ADR that its map omits
 ([ADR-0028](./0028-a-map-lists-what-the-contract-depends-on.md)).
 
-**Three kinds of page carry no map, and that is not an omission** — each is a place a fact *about* a
-decision lives, not a document whose contract depends on one:
+**Three kinds of page carry no map, and that is not an omission.** Each is a place where a fact
+*about* a decision lives, not a document whose contract depends on one:
 
 - a **record** page: the plan and its per-ticket history (`docs/ARCHITECTURE-EXECUTION-PLAN.md`), the
   optimization records (`docs/CUDA_OPTIMIZATION.md`, `docs/METAL_OPTIMIZATIONS.md`), and a plan's own
@@ -63,8 +64,8 @@ decision lives, not a document whose contract depends on one:
   `scripts/test-baselines.toml`;
 - an **upstream comparison**: `docs/LLAMA-COMPUTE-GRAPH.md`, which is not this repository's contract.
 
-**And a map may omit an ADR that names the page, in two cases** — both are references *about* a document
-rather than a dependency of it:
+**And a map may omit an ADR that names the page, in two cases.** Both are references *about* a
+document rather than a dependency of it:
 
 - a **correction reference**: ADR-0022 names the documents whose citations it fixes (ADR-0029 records the
   class);
@@ -74,49 +75,55 @@ rather than a dependency of it:
 Three rules keep it that way. All three are about **kind**, not about banning a form:
 
 - **A capability is a dated consequence, never a present-tense claim.** "At the `Date:` above, #310
-  enabled X" is allowed; "X is now true" is not — that is the sentence that rots. The authority for
-  what is true *today* is the design doc and `docs/SUPPORT-MATRIX.md`, which are mutable.
-- **A citation is dated — a path, a symbol and a count, not only a capability.** An ADR may say *"the
+  enabled X" is allowed; "X is now true" is not: that is the sentence that rots. The authority for
+  what is true *today* is the design doc and `docs/SUPPORT-MATRIX.md`, both of which are mutable.
+- **A citation is dated: a path, a symbol and a count, not only a capability.** An ADR may say *"the
   ledgers then lived under `docs/`"*; it may not say *"the ledgers live under `docs/`"*. Cite the *kind*
   of home (the machine ledger, the design doc) or date the reference. An unresolvable path citation is
-  either **pinned with a reason** in `scripts/adr-citations.toml` or it fails `check_adr.py`; telling
-  history from staleness is that ledger's whole purpose
+  either **pinned with a reason** in `scripts/adr-citations.toml` or it fails `check_adr.py`.
+  Telling history from staleness is that ledger's whole purpose
   ([ADR-0027](./0027-a-citation-is-dated-too.md)).
-- **A number may be evidence, never a baseline.** A count that is part of an argument — the rejected
-  alternative's failures, a named boundary — is frozen with the ADR and belongs in it. A *current*
+- **A number may be evidence, never a baseline.** A count that is part of an argument (the rejected
+  alternative's failures, a named boundary) is frozen with the ADR and belongs in it. A *current*
   suite baseline belongs in `docs/TEST-BASELINES.md` and its ledger
-  `scripts/test-baselines.toml`, which are
-  machine-checked. An ADR that quotes today's suite result is a bug.
+  `scripts/test-baselines.toml`, which are machine-checked. An ADR that quotes today's suite
+  result is a bug.
 
 Three consequences worth stating outright:
 
 - **Superseding is additive.** Correcting a decision means writing a new ADR and setting the old
-  one's `Status` to `Superseded by ADR-NNNN`. The old text is never edited — the record of what we
+  one's `Status` to `Superseded by ADR-NNNN`. The old text is never edited; the record of what we
   believed, and why, is the useful part.
 - **Corrections are additive too.** A defect in a frozen ADR's *text* is corrected by a new ADR
-  carrying `- Corrects: ADR-NNNN`, and the corrected ADR's row below names the corrector — both ends,
-  enforced by `check_adr.py`. The old text is never edited. See
+  carrying `- Corrects: ADR-NNNN`, and the corrected ADR's row below names the corrector. Both ends
+  are enforced by `check_adr.py`. The old text is never edited. See
   [ADR-0022](./0022-a-defect-in-a-frozen-adr-is-corrected-by-a-new-adr.md) (three citations at once) and
   [ADR-0026](./0026-the-classifier-carries-no-docs-path-exception.md) (a path a follow-through had moved).
 - **Numbers are citations.** They are dense from `0001`, never reused, never renumbered. A number
-  is assigned once, in the order decisions are established when their ADR is written, and the
+  is assigned once, in the order decisions are established when each ADR is written, and the
   `Date:` field carries the date the decision was actually *taken*. Because most of this corpus is
   backfilled from existing records, a decision discovered later keeps its true (possibly earlier)
-  `Date:` and takes the next free number — so the sequence is *approximately* chronological, and
-  `Date:` is always the authority. That is the cost of keeping numbers stable; stability is worth
+  `Date:` and takes the next free number. The sequence is therefore *approximately* chronological,
+  and `Date:` is always the authority. That is the cost of keeping numbers stable; stability is worth
   more here than a perfect chronology.
 
-`scripts/check_adr.py` (CI job `check-docs`) enforces the mechanically checkable half: filename and
-heading agree, dense numbering, one of four `Status` values, a `YYYY-MM-DD` date, the required
-sections, every ADR listed below, `Superseded by` written from *both* ends, a `Corrects:` target
-that exists, is lower-numbered and is named on its own index row, and every path citation either
-resolving or pinned in `scripts/adr-citations.toml`.
+`scripts/check_adr.py` (CI job `check-docs`) enforces the mechanically checkable half:
+
+- the filename and heading agree;
+- the numbering is dense;
+- `Status` is one of four values;
+- the date is `YYYY-MM-DD`;
+- the required sections are present;
+- every ADR is listed below;
+- `Superseded by` is written from *both* ends;
+- a `Corrects:` target exists, is lower-numbered and is named on its own index row;
+- every path citation either resolves or is pinned in `scripts/adr-citations.toml`.
 
 ## Index
 
 **Ordered by `Date:`**, because a number is a citation and a date is the chronology. Backfilled
 ADRs are numbered in the order they were written, so a lower number does not imply an earlier
-decision — see the numbering rule above. Within one date, the order is by number.
+decision. See the numbering rule above. Within one date, the order is by number.
 
 | # | Date | Decision | Status |
 |---|---|---|---|
