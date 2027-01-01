@@ -17,8 +17,10 @@
 > boxes; zero skipped planes on GB10. Verdict: **14/14 bars MET** — GB10 primary 1.0118× / 1.0078×
 > / 1.0485×, controls 1.0022–1.0154×; A2000 primary 1.0159× / 1.0155×, controls 0.9994–0.9999×;
 > identity identical; nsys `expect=PASS` on both boxes.
-> **Commit**: code + fixtures `7f123475`, model-level test `06a69e07`, docs this commit; PR
-> [#1229](https://github.com/yusiwen/minfer/pull/1229) (rebase). **ADR**: none — a launch fusion of
+> **Commit**: code + fixtures `b5b260ed`, model-level test `9cf8a0d7`, docs `f46a772e` + anchor
+> repoints `2af4c593`; PR [#1229](https://github.com/yusiwen/minfer/pull/1229) merged as
+> `2af4c593` (rebase); the Repoint-pins bot repointed the walkthrough pins at `e54e6521`.
+> **ADR**: none — a launch fusion of
 > the existing split-attention arithmetic plus a config-only same-binary switch; no new op,
 > format, tolerance class, default or capture state.
 > **Date**: 2027-01-01. **Boxes**: `dgxspark` (aarch64, GB10 sm_121, CUDA 13.0, driver

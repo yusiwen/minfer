@@ -116,7 +116,7 @@ same-window llama entry is the llama.cpp reference measured in that session.
 - **[Record 245](cuda_optimization_steps/245-attn-split-fused-launch.md)** refreshed
   the Qwen3-0.6B Q8_0 decode cell. The window had five controls, two identity
   checks, and an nsys census; it supersedes record 239's value for that row.
-  - Candidate `7f123475` / binary `a21fba0f…`; base `904c5a83` / binary
+  - Candidate `b5b260ed` / binary `a21fba0f…`; base `904c5a83` / binary
     `daff87f3…`; same-window llama `ca3d5a3e1` / binary `ba18aeb9…`; zero
     optional-plane skips — 253/367/73/253/253/253 planes admitted.
   - All nine bars pass: primary 1.0118× baseline (bar ≥1.006), 1.0078×
