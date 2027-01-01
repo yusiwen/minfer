@@ -498,6 +498,133 @@ fn fused_qkv_norm_matches_unfused_decode_on_cuda() {
     }
 }
 
+/// #1228: Qwen3-0.6B Q8_0 f16 KV, default fused decode attention versus
+/// `MINFER_NO_ATTN_FUSE=1`: prefill + decode logits are bit-identical.
+///
+/// The same-binary opt-out is read at dispatch time (`gqa_attn_split`), and
+/// `forward_cached` executes the graph directly, so the two arms really run the
+/// fused launch and the partial+combine pair. The launch counters prove the
+/// default arm took the fused path and the opt-out did not.
+#[test]
+fn fused_decode_attn_split_matches_unfused_logits_on_cuda() {
+    use crate::graph::kvformat::KvFormat;
+    use crate::models::{Device, ModelDef};
+
+    let Some(path) = cached_model_path() else {
+        eprintln!("Qwen3-0.6B q8_0 not cached; skipping the #1228 gate");
+        return;
+    };
+    let gguf = crate::gguf::load_gguf_model(&path).expect("parse GGUF");
+    let tok = crate::tokenizer::Tokenizer::load(&gguf.parts[0].ctx).expect("tokenizer load");
+    let ids = tok.encode("The capital of France is");
+    assert!(!ids.is_empty());
+    let positions: Vec<usize> = (0..ids.len()).collect();
+    let nt = ids.len();
+    let n_decode = 4usize;
+    let n_ctx = 64usize;
+    assert!(nt + n_decode <= n_ctx);
+
+    let model = crate::models::load_model_configured(
+        &gguf,
+        "",
+        crate::graph::offload::OffloadRequest::Default,
+        Some("f16"),
+    )
+    .expect("load a #1228 gate engine");
+    assert_eq!(
+        model.device(),
+        Device::Cuda,
+        "the #1228 gate needs the CUDA path; a device-gate fallback would \
+         report a CPU number as a device one"
+    );
+    let q3: &Qwen3Model = model
+        .as_any()
+        .downcast_ref::<Qwen3Model>()
+        .expect("qwen3 model");
+    assert_eq!(
+        q3.kv_format,
+        KvFormat::F16,
+        "the #1228 gate is the f16 KV arm"
+    );
+
+    let base = crate::config::get().clone();
+    let cfg_fused = crate::config::EngineConfig {
+        no_attn_fuse: false,
+        ..base.clone()
+    };
+    let cfg_pair = crate::config::EngineConfig {
+        no_attn_fuse: true,
+        ..base
+    };
+
+    let mut fused_cache = GraphCache::new();
+    crate::testfail::reset_checked();
+    let (fused_logits, fused_tokens): (Vec<Vec<f32>>, Vec<u32>) =
+        crate::config::with_config(cfg_fused, || {
+            let p = Qwen3Graph::forward_cached(q3, &ids, &positions, 1, n_ctx, &mut fused_cache);
+            let mut logits = vec![p];
+            let mut tokens = Vec::with_capacity(n_decode);
+            for step in 0..n_decode {
+                let next = argmax(logits.last().unwrap());
+                tokens.push(next);
+                logits.push(Qwen3Graph::forward_cached(
+                    q3,
+                    &[next],
+                    &[nt + step],
+                    1,
+                    n_ctx,
+                    &mut fused_cache,
+                ));
+            }
+            (logits, tokens)
+        });
+    assert!(
+        crate::testfail::checked("cuda_attn_split_fused") > 0,
+        "the default decode arm did not take the fused attention launch"
+    );
+
+    let mut pair_cache = GraphCache::new();
+    crate::testfail::reset_checked();
+    let pair_logits: Vec<Vec<f32>> = crate::config::with_config(cfg_pair, || {
+        let p = Qwen3Graph::forward_cached(q3, &ids, &positions, 1, n_ctx, &mut pair_cache);
+        let mut logits = vec![p];
+        for (step, tok) in fused_tokens.iter().enumerate() {
+            logits.push(Qwen3Graph::forward_cached(
+                q3,
+                &[*tok],
+                &[nt + step],
+                1,
+                n_ctx,
+                &mut pair_cache,
+            ));
+        }
+        logits
+    });
+    assert_eq!(
+        crate::testfail::checked("cuda_attn_split_fused"),
+        0,
+        "the MINFER_NO_ATTN_FUSE=1 arm took the fused launch"
+    );
+
+    assert_eq!(fused_logits.len(), pair_logits.len());
+    for (step, (a, b)) in fused_logits.iter().zip(&pair_logits).enumerate() {
+        let what = if step == 0 {
+            "prefill".to_string()
+        } else {
+            format!("decode step {}", step - 1)
+        };
+        assert_eq!(argmax(a), argmax(b), "#1228 {what}: greedy token differs");
+        assert_eq!(
+            a, b,
+            "#1228 {what}: fused vs unfused logits must be bit-identical on CUDA"
+        );
+    }
+    eprintln!(
+        "[#1228] prefill + {n_decode} greedy decode steps: bit-identical logits \
+         (fused default vs MINFER_NO_ATTN_FUSE=1)"
+    );
+}
+
 /// #1109 + #1135: Qwen3-0.6B Q4_K_M decode QKV spine (mixed and concat).
 ///
 /// The mixed `Op::FusedQkvNorm` runs three separate matmuls into the q|k|v
