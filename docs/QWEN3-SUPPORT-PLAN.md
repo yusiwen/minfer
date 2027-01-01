@@ -10,7 +10,7 @@ only dispatched on `"qwen2"`, and a `general.architecture = "qwen3"` GGUF
 failed with `Unsupported architecture: 'qwen3'`.
 
 This document analyzes the Qwen3 dense architecture against minfer's existing
-Qwen2 support (which already implements all the primitives Qwen3 needs) and
+Qwen2 support, which already implements all the primitives Qwen3 needs, and
 gives a phased implementation plan. Reference: llama.cpp's upstream Qwen3
 implementation.
 
@@ -62,10 +62,10 @@ blk.{i}.ffn_gate/up/down    q8_0  [1024,3072] / [1024,3072] / [3072,1024]
 
 ## 2. Architecture deltas vs Qwen2.5 (the entire difference)
 
-Everything else — RMSNorm pre-norm, SwiGLU FFN with `ffn_norm`, no biases,
-GQA attention, NeoX (non-interleaved) RoPE, tied lm_head — is byte-identical
-in structure to Qwen2.5 and already implemented in minfer. Only two things
-differ:
+Everything else is byte-identical in structure to Qwen2.5 and already
+implemented in minfer: RMSNorm pre-norm, SwiGLU FFN with `ffn_norm`, no
+biases, GQA attention, NeoX (non-interleaved) RoPE, tied lm_head. Only two
+things differ:
 
 ### 2.1 Decoupled head dimension (`n_embd_head = 128`, not `n_embd/n_head = 64`)
 
@@ -90,8 +90,8 @@ ml.get_key(LLM_KV_ATTENTION_VALUE_LENGTH, hparams.n_embd_head_v_full, false); //
 hparams.n_rot_full = hparams.n_embd_head_k_full;                              // no "qwen3.rope.dimension_count" → n_rot = 128
 ```
 
-minfer's Qwen2 `HParams::n_embd_head()` computes `n_embd / n_head` and the
-loader only overrides `n_kv_embd` from the K weight — for Qwen3 we must also
+minfer's Qwen2 `HParams::n_embd_head()` computes `n_embd / n_head`, and the
+loader only overrides `n_kv_embd` from the K weight. For Qwen3 we must also
 carry an explicit `n_embd_head` read from `qwen3.attention.key_length` (and
 `value_length`, same value here).
 
@@ -118,9 +118,9 @@ llama.cpp reference (`src/models/qwen3.cpp` graph):
   (`qwen3.cpp:78-100`).
 
 In minfer's flat token-major activation layout this is a **contiguous
-`[nt·n_head][hd]` matrix**, so it is exactly the existing RMSNorm kernel with
-`d = hd`, `n = nt·n_head`, weight length `hd` — no new math, just a new op that
-encodes the row grouping (`n_heads` instead of 1).
+`[nt·n_head][hd]` matrix**. It is therefore exactly the existing RMSNorm
+kernel with `d = hd`, `n = nt·n_head`, weight length `hd`: no new math, just a
+new op that encodes the row grouping (`n_heads` instead of 1).
 
 The rest of `qwen3.cpp` (FFN, output) is a standard
 `rms_norm → swiglu(gate,up) → down → add` + `output_norm → lm_head`,
@@ -158,9 +158,9 @@ run-able.
      register on Metal/CUDA like other weights (f32 registration already
      exists in `load_tensor`).
    - Resolve `n_kv_embd` from `blk.0.attn_k.weight` `ne[1]` (= 1024) and call
-     `set_kv_cache_type(n_layer, 1024)` **after** that (28×1024 = 28672 ≥ 8192
-     → f16 KV auto-pick; using the naive default 8×64 = 512 would still give
-     f16, but be correct).
+     `set_kv_cache_type(n_layer, 1024)` **after** that. 28×1024 = 28672 ≥ 8192
+     → f16 KV is auto-picked; the naive default 8×64 = 512 would still give
+     f16, but the real value is the correct input.
    - Keep the QKV concat (`blk.{i}.attn_qkv`) and FFN concat
      (`blk.{i}.ffn_gu`) GPU registration from qwen2 — FFN fusion is reused
      as-is; QKV fusion is gated off in Phase C.
@@ -220,14 +220,14 @@ let attn = b.attn(q, kv, inp_pos, Gqa, AttnMeta { n_head: nh, n_head_kv: nk, hd,
 - **Do NOT use the fused decode QKV path (`FusedQKV`) for Qwen3 initially**:
   the `attn_bias_rope_store` Metal kernel does bias+rope+store in one pass and
   cannot express the per-head norm between projection and rope. Gate
-  `fuse_qkv = false` for Qwen3 (the env toggle `MINFER_NO_FUSE_QKV` already
-  exists for A/B; make it the default for this arch until Phase E). The
-  unfused 3-matmul path is correct on both backends.
+  `fuse_qkv = false` for Qwen3. The env toggle `MINFER_NO_FUSE_QKV` already
+  exists for A/B; make it the default for this arch until Phase E. The unfused
+  3-matmul path is correct on both backends.
 - **FFN unchanged**: gate/up/down + `ffn_norm`; the fused FFN decode path
   (`blk.{i}.ffn_gu` concat, `nf = 3072 ≤ 16384`) is reused as-is.
 - G3 tail-row reduction (`get_rows` on the last layer + logits), KV-in-allocator
-  persistent regions, params-only reuse, `weights_on_gpu`,
-  `register_graph_weights` (add `q_norm`/`k_norm` to the lists) — all carried
+  persistent regions, params-only reuse, `weights_on_gpu` and
+  `register_graph_weights` (add `q_norm`/`k_norm` to the lists) are all carried
   over unchanged.
 
 ### Phase D — verification
@@ -237,20 +237,20 @@ let attn = b.attn(q, kv, inp_pos, Gqa, AttnMeta { n_head: nh, n_head_kv: nk, hd,
 2. **Self-consistency**: prefill + decode produce a sensible greedy
    continuation; prefill logits are deterministic across runs.
 3. **CPU vs Metal**: with `MINFER_GRAPH_DUMP=/tmp/d`, compare prefill/decode
-   logits — greedy tokens must agree, logits may differ ~1e1 (CPU quantizes
-   activations to Q8_0, Metal reads f32 — known path difference, see
-   AGENTS.md §9).
+   logits. Greedy tokens must agree, while logits may differ ~1e1 (CPU
+   quantizes activations to Q8_0, Metal reads f32; this is a known path
+   difference, see AGENTS.md §9).
 4. **Cross-check vs llama.cpp** (the authoritative reference for this arch):
    run the same Q8_0 GGUF in `llama-cli` (or `llama-server`) with `temp 0`,
-   same prompt, and compare greedy token sequences — they must match; compare
+   same prompt, and compare greedy token sequences; they must match. Compare
    raw logits (`--logits-all` / server `logprobs`) to the minfer **Metal**
    graph path (f32 activations on both sides): expect ~1e-2 max abs diff
    (reduction-order noise), which also validates the per-head norm math.
 5. **Tokenizer/template smoke**: `minfer <model> "hello"` without
-   `--no-template` — the GGUF chat template renders via minijinja (since F7
-   [#50] the Python `str` methods are provided, `tools` is `none` like
-   transformers passes, and `enable_thinking` stays undefined → falsy; an
-   unrenderable template is now a loud refusal, not a ChatML fallback).
+   `--no-template`; the GGUF chat template renders via minijinja. Since F7
+   [#50], the Python `str` methods are provided, `tools` is `none` as
+   transformers passes it, and `enable_thinking` stays undefined → falsy. An
+   unrenderable template is now a loud refusal, not a ChatML fallback.
 6. Add hermetic tests in `qwen3/graph.rs` modeled on the qwen2 tests
    (`graph_logits_match_forward_real_model`, `forward_cached_isolates_kv_between_caches`)
    using the cached Qwen3 GGUF; update the model matrix in `AGENTS.md` /
@@ -294,22 +294,23 @@ let attn = b.attn(q, kv, inp_pos, Gqa, AttnMeta { n_head: nh, n_head_kv: nk, hd,
 
 1. **Head dim trap**: if `n_embd_head` falls back to `n_embd/n_head = 64`, the
    Q/K projections are misinterpreted, RoPE rotates the wrong dims, the
-   attention scale is wrong, and the KV row stride mismatches — silent garbage.
+   attention scale is wrong, and the KV row stride mismatches; the result is
+   silent garbage.
    Read `qwen3.attention.key_length` and assert `n_kv_embd == n_head_kv ·
    key_length` (1024 = 8 × 128) and `ne[1](attn_q) == n_head · key_length`.
 2. **Truncated tensor listing**: `minfer info` and naive metadata dumps hide
    `attn_q_norm`/`attn_k_norm`; the loader must load them by name regardless.
-3. **Fused decode QKV cannot express qk-norm** — keep `fuse_qkv` off for Qwen3
+3. **Fused decode QKV cannot express qk-norm**: keep `fuse_qkv` off for Qwen3,
    or decode logits will silently skip the norm (bitwise different from llama).
 4. **RoPE**: `freq_base = 1e6`, `freq_scale = 1.0`, `n_rot = hd = 128`,
    NeoX/NonInterleaved — minfer's `cpu_rope`/Metal `rope_f32` already rotate
    the full head dim given `hd`, so only the `hd` value changes.
 5. **KV f16 auto-pick** uses `n_layer × n_kv_embd`; pass the real 1024.
-6. **ChatML template** — **fixed in F7** ([#50](https://github.com/yusiwen/minfer/issues/50),
-   2026-09-24): it used to fall back to ChatML because the Qwen3
+6. **ChatML template**: **fixed in F7** ([#50](https://github.com/yusiwen/minfer/issues/50),
+   2026-09-24). It used to fall back to ChatML because the Qwen3
    `chat_template` uses Python string-method syntax that minijinja 2.21.0 cannot
-   run; gotcha #9 below records the root cause, and the F7 record
-   (`docs/CHAT-TEMPLATE-AND-TOKENIZER-DESIGN.md`) records the fix — the Python
+   run. Gotcha #9 below records the root cause, and the F7 record
+   (`docs/CHAT-TEMPLATE-AND-TOKENIZER-DESIGN.md`) records the fix: the Python
    `str` methods are supplied through minijinja's own extension point, so the
    template's think-block extraction, tool-call formatting and
    `enable_thinking` handling are live, and an unrenderable template is a
@@ -317,8 +318,8 @@ let attn = b.attn(q, kv, inp_pos, Gqa, AttnMeta { n_head: nh, n_head_kv: nk, hd,
 7. **No biases anywhere** in Qwen3 — `bq/bk/bv/output_b` stay `None`; the
    loader's optional-bias paths already handle that.
 8. **Context 40960**: `n_ctx` defaults from `qwen3.context_length`; KV region
-   sizing is `n_kv_embd × n_ctx` = 1024 × 40960 ≈ 40 MB/layer → ~1.1 GB f16 —
-   fine, but keep the f16 KV path (auto-selected).
+   sizing is `n_kv_embd × n_ctx` = 1024 × 40960 ≈ 40 MB/layer → ~1.1 GB f16.
+   That is fine, but keep the f16 KV path (auto-selected).
 9. **Qwen3 chat_template is NOT rendered by minijinja** (2026-08-27) — **FIXED
    2026-09-24 in F7** ([#50](https://github.com/yusiwen/minfer/issues/50)). The
    historical record: the engine logged

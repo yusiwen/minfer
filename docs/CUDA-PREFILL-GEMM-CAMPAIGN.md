@@ -20,8 +20,8 @@
 ## 1. Where the gap is
 
 Record [122](./cuda_optimization_steps/122-c4-vs-llama-same-cell.md) compared the engine against llama.cpp
-at **our** cell for the first time: `pp2048`, Qwen3-0.6B Q8_0, hd 128, llama's `ca3d5a3e1` build,
-interleaved runs, same-session `nsys` pairs.
+at **our** cell for the first time. The cell was `pp2048`, Qwen3-0.6B Q8_0, hd 128, with llama's
+`ca3d5a3e1` build; the runs were interleaved, with same-session `nsys` pairs.
 
 | slice (f16 KV, one pass) | llama.cpp | minfer | |
 |---|---:|---:|---|
@@ -40,7 +40,7 @@ interleaved runs, same-session `nsys` pairs.
 
 The gap is therefore **one kernel family**: `mmq_nt_kernel`, the int8 tensor-core GEMM that reads Q8_0
 weights. Everything else on that pass is at parity or better. Record
-[123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) split it per class (layer 0): minfer
+[123](./cuda_optimization_steps/123-q80-gemm-decomposition.md) split the gap per class (layer 0): minfer
 246.8 / 271.9 / 271.9 / 249.1 / 240.6 / 240.6 / 248.4 µs against llama 60.7 / 60.3 / 65.0 / 52.2 / 51.2 /
 51.6 / 45.6 — **4.07×–5.44× per launch**, 4.68× per layer.
 
@@ -48,9 +48,10 @@ weights. Everything else on that pass is at parity or better. Record
 [127](./cuda_optimization_steps/127-q80-gemm-a-chunk-major.md),
 [128](./cuda_optimization_steps/128-q80-gemm-fuse-policy.md),
 [129](./cuda_optimization_steps/129-mmq-kd4-occupancy.md),
-[131](./cuda_optimization_steps/131-mmq-kd2-four-blocks.md)): the wall went **8 448.8 → 10 677.7 tok/s**
-on this cell, **+26.4 %**, all bit-identical — ≈13 % from moving fewer bytes (the two chunk-major planes)
-and ≈12 % from occupancy (one → two → four resident blocks). That is real, and it is not close to the 4–5×.
+[131](./cuda_optimization_steps/131-mmq-kd2-four-blocks.md)): on this cell the wall went
+**8 448.8 → 10 677.7 tok/s**, **+26.4 %**, all bit-identical. Of that, ≈13 % came from moving fewer bytes
+(the two chunk-major planes) and ≈12 % from occupancy (one → two → four resident blocks). The gain is
+real, and it is not close to the 4–5×.
 
 ## 2. The counter baseline — and why it is not the answer
 
@@ -77,8 +78,8 @@ the same protocol (same `ncu` flags, same cell, the campaign anchor built locall
 | instructions, largest class | 20 615 168 | 44 302 336 | 2.15× |
 | **instructions per sector** | **4.25** | **2.17** | we are 2× tighter |
 
-So the instruction deficit is **not** a deficit — llama.cpp simply moves four times fewer sectors. That is
-the whole gap in one line: **bytes per output tile**.
+So the instruction deficit is **not** a deficit: llama.cpp simply moves four times fewer sectors. The whole
+gap is one line: **bytes per output tile**.
 
 ## 3. The three models this campaign held, and how each died
 
@@ -99,9 +100,8 @@ model 2: its counts stand, its inference does not. The honest state after these 
 
 *Figure 150.2 - the three interventions, side by side: each moved the quantity its model named, and none of them moved the wall.*
 
-The surviving candidate — argued in §4.4 and implied by record 139 — is that the kernel is
-**latency-bound at its current geometry**, and that the missing piece is a *validated* model, not another
-counter.
+The surviving candidate (argued in §4.4, implied by record 139) is that the kernel is
+**latency-bound at its current geometry**. The missing piece is a *validated* model, not another counter.
 
 ## 4. The principles
 
@@ -121,12 +121,11 @@ token**. For K = 1 024:
 | 64 × 128 | 10 B | 17 B | **27 B** (−27 %) |
 | 128 × 64 | 20 B | 8.5 B | 28.5 B (−23 %) |
 
-This is the arithmetic of record 137's 4.22×. **Two different tiles can halve different halves of the
+This is the arithmetic behind record 137's 4.22×. **Two different tiles can halve different halves of the
 traffic**: growing `N_t` amortises the *activation* panel, growing `M_t` amortises the *weight* panel. Which
-half dominates depends on the shape:
-`ffn_down` (K = 3 072) reads **491 KB of A against 209 KB of B per block**, so its activation panel is
-already the larger term — and that is exactly why record 135's `M_t → 128` (which grows the A panel) lost
-39 %, while the *untested* direction is `N_t → 128`.
+half dominates depends on the shape. `ffn_down` (K = 3 072) reads **491 KB of A against 209 KB of B per
+block**, so its activation panel is already the larger term. That is exactly why record 135's `M_t → 128`
+(which grows the A panel) lost 39 %, while the *untested* direction is `N_t → 128`.
 
 <figure class="book-figure">{{#include figures/150-cpg-tile-bytes-per-output.svg}}</figure>
 
@@ -135,16 +134,16 @@ already the larger term — and that is exactly why record 135's `M_t → 128` (
 **Arithmetic intensity** is the reciprocal view: `2·M_t·N_t·K` int8 MACs over those bytes. At
 K = 1 024, our 37 B/output means **~17 MAC/B**; llama's 128-row panel shape is closer to 27 B/output, i.e.
 ~23 MAC/B. On a machine whose balance point (peak MAC/s ÷ peak B/s) is far above both numbers, **both
-kernels are memory-side, and the smaller-tile one is more so** — that is the 4.22× in one sentence.
+kernels are memory-side, and the smaller-tile one is more so**. That is the 4.22× in one sentence.
 
 ### 4.2 Why the sector granularity matters: 34-byte and 40-byte blocks are sector-hostile
 
 The memory system moves in **32-byte sectors**. A Q8_0 weight block is 34 B and a pad40 activation block is
-40 B; neither is a multiple of 32, so **a block cannot be one sector** — read one block per 32-element
-chunk and you pay **two** sectors for 34–40 useful bytes (≈60–80 % efficiency), and the second sector's
-tail belongs to the *next* row, which a per-row gather cannot use.
+40 B; neither is a multiple of 32, so **a block cannot be one sector**. Read one block per 32-element chunk
+and you pay **two** sectors for 34–40 useful bytes (≈60–80 % efficiency). The second sector's tail belongs
+to the *next* row, which a per-row gather cannot use.
 
-That is why the two chunk-major planes (records 126, 127) paid: they did not change the block size, they
+That is why the two chunk-major planes (records 126, 127) paid: they did not change the block size; they
 made **one chunk's blocks contiguous**, so consecutive rows' blocks share sectors and the request pattern
 becomes sequential instead of strided. Measured: **−10.9 % sectors per launch on every class** for the
 weight plane, the same for the activation plane, and **+12.9 % wall** in total.
@@ -155,8 +154,7 @@ weight plane, the same for the activation plane, and **+12.9 % wall** in total.
 
 Coalescing has the same granularity. A warp that reads 32 consecutive 4-byte words covers 128 B = 4 sectors
 in one transaction; a warp that reads 4 bytes per row across 32 rows covers 32 sectors for 128 useful bytes.
-The second form is what a per-row gather does, and it is what panel-wide loads (llama's `mmq-load-tiles`)
-avoid.
+The second form is what a per-row gather does; panel-wide loads (llama's `mmq-load-tiles`) avoid it.
 
 ### 4.3 Shared memory → occupancy → latency hiding
 
@@ -179,9 +177,9 @@ with `WS = 9` words (8 payload + one bank-conflict padding word). Measured value
 
 Why more blocks is worth up to 8.5 %: staging a tile means issuing global loads and then *waiting* for
 them. A warp can only wait; a **different warp** can issue. With one block per SM there are 8 warps to hide
-a ~500-cycle global latency; with four there are 32. Little's law in its practical form: the bytes in flight
-needed to cover latency `L` at bandwidth `B` is `L·B`; with a fixed per-block staging size, more resident
-blocks is the only way to keep that many bytes in flight.
+a ~500-cycle global latency; with four there are 32. Little's law in its practical form says the bytes in
+flight needed to cover latency `L` at bandwidth `B` is `L·B`. With a fixed per-block staging size, more
+resident blocks is the only way to keep that many bytes in flight.
 
 <figure class="book-figure">{{#include figures/150-cpg-occupancy-staircase.svg}}</figure>
 
@@ -216,11 +214,11 @@ Our profile (`ffn_down`, `KD=2`, record 131 and 133):
 Two readings follow, and they are the heart of this page:
 
 1. **"Memory throughput 76.9 %" is not DRAM saturation.** It is the L1TEX/L2 path's utilization
-   *while only 3.88 warps of 12 are resident and 0.19 are eligible* — a queue that is busy because so few
+   *while only 3.88 warps of 12 are resident and 0.19 are eligible*. The queue is busy because so few
    warps feed it slowly, not because the DRAM is out of bandwidth.
 2. **A 33 % sector cut with a flat wall is the signature of latency** (record 139). If the kernel were
-   bandwidth-bound the sectors would have translated directly into time; if it were instruction-bound the
-   −20 % shared-load cut would have (record 133). Neither did.
+   bandwidth-bound, the sectors would have translated directly into time; if it were instruction-bound,
+   the −20 % shared-load cut would have too (record 133). Neither did.
 
 The consequence for the whole campaign: **cutting work is not the lever; adding concurrency or shortening
 the wait is.** That is why occupancy (records 129, 131) is the only intervention with a repeatable win, and
@@ -240,7 +238,7 @@ distinct banks; a conflict serialises. For the mma fragment reads, a warp touche
 
 So `WS = 9` is not arbitrary: it is the smallest odd stride that keeps eight rows on distinct banks. Record
 139's raw panel kept the payload's 40-byte stride and thereby **reintroduced a 2-way conflict** exactly where
-the old layout avoided it — the most likely reason its 33 % sector win did not reach the wall.
+the old layout avoided it. That is the most likely reason its 33 % sector win did not reach the wall.
 
 <figure class="book-figure">{{#include figures/150-cpg-bank-strides.svg}}</figure>
 
@@ -284,11 +282,11 @@ against by testing the *other* axis.
 
 - **Tile**: 128 output rows per block (`mul_mat_q<8,128>`), i.e. the amortise-the-activation-panel direction
   of §4.1.
-- **Staging**: panel-wide loads (`mmq-load-tiles.cuh`) — whole 32-element blocks per lane group, coalesced,
-  instead of a per-row gather, which is the §4.2 arithmetic.
-- **Schedule**: per-arch tile/occupancy configuration tables (`mmq-config-*.cuh`), chosen at runtime — the
-  same "ask the device" idea minfer adopted in record 130, but with the tile *and* the occupancy target as
-  the knobs, not just the staging depth.
+- **Staging**: panel-wide loads (`mmq-load-tiles.cuh`): whole 32-element blocks per lane group, coalesced,
+  instead of a per-row gather. That is the §4.2 arithmetic.
+- **Schedule**: per-arch tile/occupancy configuration tables (`mmq-config-*.cuh`), chosen at runtime. That is
+  the same "ask the device" idea minfer adopted in record 130, but with the tile *and* the occupancy target
+  as the knobs, not just the staging depth.
 
 Its own structure, numerics and SASS census are in
 [LLAMA-CPP-MMQ-ANALYSIS.md](./LLAMA-CPP-MMQ-ANALYSIS.md); note that its §9–§10 contrast refers to minfer's
@@ -298,12 +296,12 @@ Its own structure, numerics and SASS census are in
 
 The raw-panel kernel wins on q4_K/q6_K because their **144-byte super-block is 16-byte aligned and 16-byte
 granular**: a super-block moves wholesale through `cp.async`, and a fragment is a `uint32` read. Q8_0's block is
-**34 bytes with the payload at offset 2** — `34·j` is 2-mod-4 for odd `j`, so no `cp.async` size is legal for
-half the rows, and a 32-bit shared-memory read at `2 + 4w` is illegal, forcing two 16-bit loads and a shift in
+**34 bytes with the payload at offset 2**: `34·j` is 2-mod-4 for odd `j`, so no `cp.async` size is legal for
+half the rows. A 32-bit shared-memory read at `2 + 4w` is also illegal, forcing two 16-bit loads and a shift in
 the hot loop. Record [147](./cuda_optimization_steps/147-q80-raw-arm-geometry.md) implemented that arm anyway:
 correct (parity green) and **2× slower**, unchanged by occupancy. The only aligned transport left is the whole
 chunk-major panel, which record [143](./cuda_optimization_steps/143-loop-b-async-verdict.md) already measured as
-neutral — and the padded-plane alternative costs +20–41 % weight bytes.
+neutral. The padded-plane alternative costs +20–41 % weight bytes.
 
 The lesson generalises: a layout change is only worth its bytes if it makes the **transport** cheaper, and the
 transport's unit is the alignment the block already has.
@@ -358,8 +356,8 @@ schedule (records 158/159).*
 
 **The three cheap levers after that were measured and none paid**: the 64-row B tile reaches two blocks/SM and
 loses 1.3 % (record [153](./cuda_optimization_steps/153-q80-tile64-negative.md)), `cp.async` for the B payload is
-flat (record [154](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)), per-class tile selection for small
-`nt` is flat (record [155](./cuda_optimization_steps/155-q80-tile-select-negative.md)), stream-K was judged "not
+flat (record [154](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)), and per-class tile selection for small
+`nt` is flat (record [155](./cuda_optimization_steps/155-q80-tile-select-negative.md)). Stream-K was judged "not
 indicated" on *our* grid (record [156](./cuda_optimization_steps/156-panel-kernel-counters.md)), and reading the
 raw 34-byte blocks in the panel arm is slower (record [157](./cuda_optimization_steps/157-q80-raw-arm-read.md)).
 

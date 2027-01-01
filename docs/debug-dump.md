@@ -5,9 +5,9 @@
 
 ## Overview
 
-The `debug_dump` feature writes raw f32 binary files of hidden states and logits at specific points during inference. Combined with the `scripts/compare_layers.py` tool (which compares against llama.cpp reference dumps), this enables precise layer-by-layer numerical debugging.
+The `debug_dump` feature writes raw f32 binary files of hidden states and logits at selected points during inference. Paired with `scripts/compare_layers.py`, which compares them against llama.cpp reference dumps, it enables precise layer-by-layer numerical debugging.
 
-**Performance**: When not enabled (`cargo build --release`), all dump code is eliminated at compile time — zero instructions, zero branches. When enabled, overhead is one `OnceLock` env var read + file write per dump point.
+**Performance**: In a build without the feature (`cargo build --release`), all dump code is eliminated at compile time: zero instructions, zero branches. With the feature enabled, each dump point costs one `OnceLock` env var read and one file write.
 
 ---
 
@@ -115,11 +115,11 @@ pub fn maybe_dump(name: &str, data: &[f32])
 pub fn maybe_dump_text(name: &str, text: &str)
 ```
 
-- Both controlled by `MINFER_DUMP_DIR` env var
-- If not set → no-op (returns immediately)
-- If set → `maybe_dump` writes raw f32 bytes to `{MINFER_DUMP_DIR}/{name}.f32`
-- If set → `maybe_dump_text` writes UTF-8 string to `{MINFER_DUMP_DIR}/{name}.txt`
-- Uses `OnceLock` to cache the env var check (read once, reused)
+- Both are controlled by the `MINFER_DUMP_DIR` env var.
+- If it is not set, both are no-ops and return immediately.
+- If it is set, `maybe_dump` writes raw f32 bytes to `{MINFER_DUMP_DIR}/{name}.f32`.
+- If it is set, `maybe_dump_text` writes a UTF-8 string to `{MINFER_DUMP_DIR}/{name}.txt`.
+- A `OnceLock` caches the env var check: it is read once and reused.
 
 ### Build & run
 
@@ -166,9 +166,9 @@ uv run python -m scripts.dump_llama_ref \
 | `token_ids.npy` | [seq_len] | Input token IDs |
 | `prompt.txt` | — | Rendered prompt text (for validation against minfer's `minfer_dump_prompt.txt`) |
 
-**How it works**: Uses the "truncated model" technique — creates a fake GGUF with `block_count=N` (metadata only, zero-copy weights), runs `llama.eval()`, and extracts the embedding output via `llama_get_embeddings()`. Since a decoder-only transformer is feed-forward, the first N layers produce identical outputs to a full model.
+**How it works**: The script uses the "truncated model" technique. It creates a fake GGUF with `block_count=N` (metadata only, zero-copy weights), runs `llama.eval()`, and extracts the embedding output via `llama_get_embeddings()`. A decoder-only transformer is feed-forward, so the first N layers produce the same outputs as a full model.
 
-When `--chat` is specified, the script reads `tokenizer.chat_template` from GGUF metadata, renders it with Jinja2 using `messages=[{"role":"user", "content": prompt}]` and `add_generation_prompt=True`, producing a prompt identical to minfer's chat template rendering.
+With `--chat`, the script reads `tokenizer.chat_template` from GGUF metadata and renders it with Jinja2 using `messages=[{"role":"user", "content": prompt}]` and `add_generation_prompt=True`. The result is the same prompt as minfer's chat template rendering.
 
 ### `scripts/compare_layers.py`
 
@@ -223,7 +223,7 @@ uv run python -m scripts.compare_layers \
 
 ## Diagnostic Logic
 
-Given `compare_layers.py` output showing first divergence at some layer, use the sequence below to isolate the bug:
+When `compare_layers.py` shows the first divergence at some layer, use the patterns below to isolate the bug:
 
 | Divergence pattern | Llama ref | Minfer dump | Diagnosis |
 |---|---|---|---|
@@ -304,11 +304,11 @@ gguf.quants.dequantize() ── GGUF file ──→ Python reference values
 minfer's own computation  ── forward pass ──→ minfer dump (.f32 / .txt)
 ```
 
-The Python side uses `gguf.quants.dequantize()` from `gguf-py`, which is
-the same implementation validated in llama.cpp's `test_quants.py` (quantize +
-dequant must be bit-exact against the C reference). This eliminates the
-"Python formula might be wrong" concern — the verification chain traces
-back to llama.cpp's C implementation.
+The Python side uses `gguf.quants.dequantize()` from `gguf-py`, the same
+implementation validated in llama.cpp's `test_quants.py` (quantize and dequant
+must be bit-exact against the C reference). That removes the "Python formula
+might be wrong" concern: the verification chain ends at llama.cpp's C
+implementation.
 
 ### Row Stride Verification (2026-07-28)
 
@@ -322,7 +322,7 @@ diverges from the GGUF physical row stride was tested and disproven:
 | blk.0.ffn_gate | Q5_0 | [896,4864] | 616 | 616 | ✅ |
 | blk.0.attn_q | Q5_0 | [896,896] | 616 | 616 | ✅ |
 
-The formulas are inherently consistent: both derive from `(ne[0]/blck_size)*type_size`.
+The formulas agree by construction: both derive from `(ne[0]/blck_size)*type_size`.
 
 ### Matmul Output Verification (2026-07-28)
 
@@ -340,11 +340,11 @@ garbled output. Remaining unverified: RoPE, GQA attention, SwiGLU, KV cache, res
 
 ### Verification Scripts
 
-The verification scripts in `scripts/verify_*.py` provide standalone Python
-reference implementations for independent validation of minfer's computation.
-All dequantization uses `gguf.quants.dequantize()` — the **same Python
+The verification scripts in `scripts/verify_*.py` are standalone Python
+reference implementations for independently validating minfer's computation.
+All dequantization uses `gguf.quants.dequantize()`, the **same Python
 implementation validated against llama.cpp's C reference** in
-`gguf-py/tests/test_quants.py` (quantize + dequant must be bit-exact).
+`gguf-py/tests/test_quants.py` (quantize and dequant must be bit-exact).
 
 | Script | Verifies | Usage |
 |--------|---------|-------|

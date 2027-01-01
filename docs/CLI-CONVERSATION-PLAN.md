@@ -97,11 +97,11 @@ minfer's CLI (`crates/minfer-cli/src/main.rs`) is **single-shot** today: one pro
 message → prefill → decode → exit. The server path (`crates/minfer-cli/src/server/`) already
 supports multi-message rendering and the full decode loop, but the CLI cannot hold a conversation.
 
-This document designs conversation mode for the minfer CLI, using llama.cpp's two generations of CLI
+This document designs conversation mode for the minfer CLI, using two generations of the llama.cpp CLI
 as references. The core strategy is **append-only KV + incremental template rendering** (the legacy
 llama.cpp route): the whole conversation accumulates in the KV cache, and each turn prefills and
-decodes only the new message, rather than re-sending the entire history every turn the way the
-current llama.cpp CLI does.
+decodes only the new message. The current llama.cpp CLI instead re-sends the entire history every
+turn.
 
 ---
 
@@ -132,8 +132,8 @@ current llama.cpp CLI does.
 
 ### Non-goals (MVP)
 
-- KV context shifting (llama.cpp's `seq_rm`/`seq_add`) — see the §5.7 future item
-- Session persistence `--session` (serializing KV state) — llama.cpp has it; minfer lists it as an
+- KV context shifting (llama.cpp's `seq_rm`/`seq_add`), see the §5.7 future item
+- Session persistence `--session` (serializing KV state): llama.cpp has it; minfer lists it as an
   optional Phase 3
 - Raw interactive mode (`--in-prefix`/`--in-suffix`/`-r` reverse-prompt without a template) — an
   optional Phase 4
@@ -173,14 +173,14 @@ if add_ass && fmt_past ends with '\n': delta = "\n" + delta   // trailing-newlin
 The points that matter:
 
 - **A diff instead of the whole text**: what the assistant already generated sits in the `fmt_past`
-  prefix, so after the diff it is never fed back to the model. Each turn appends only "the new user
+  prefix, so the diff never feeds it back to the model. Each turn appends only "the new user
   message + the generation prompt" to the KV.
-- **Trailing-newline compensation**: templates emit `\n` after every message, it belongs to the
-  prefix's tail, and the diff eats it — but the canonical text needs it (after the EOG, before the
-  next `<|im_start|>`), so it is added back by hand. Note that the EOG the model generates (say
-  `<|im_end|>`) is **not** followed by that `\n` by itself.
-- **The prefix assumption**: `fmt_new` must start with `fmt_past` — always true for a deterministic
-  template (no `now`, no randomness).
+- **Trailing-newline compensation**: templates emit `\n` after every message. That newline belongs
+  to the prefix's tail, so the diff eats it, but the canonical text needs it (after the EOG, before
+  the next `<|im_start|>`), so the code adds it back by hand. The EOG the model generates (say
+  `<|im_end|>`) does **not** carry that `\n` by itself.
+- **The prefix assumption**: `fmt_new` must start with `fmt_past`. That always holds for a
+  deterministic template (no `now`, no randomness).
 
 ### 3.3 The turn loop (the legacy main.cpp state machine)
 
@@ -197,13 +197,13 @@ input:  user_inp = chat_add_and_format("user", buffer)   // returns the delta
 overflow: n_past + embd.size() >= n_ctx -> seq_rm + seq_add shift (keep n_keep, drop half)
 ```
 
-The key detail (`need_insert_eot`, main.cpp:42/70/910): it is set when the user presses Ctrl+C in the
-middle of generation; before the next turn's input, the EOT (or EOS if the template has no EOT) is
-written into the KV, keeping the history equal to the template's output.
+The key detail (`need_insert_eot`, main.cpp:42/70/910): the flag is set when the user presses Ctrl+C
+in the middle of generation. Before the next turn's input, the EOT (or EOS if the template has no
+EOT) is written into the KV, so the history stays equal to the template's output.
 
 ### 3.4 What the current client-server CLI is worth borrowing
 
-`cli-context.cpp`'s `messages` array and turn loop are simple; what is worth borrowing is the **UX
+`cli-context.cpp`'s `messages` array and turn loop are simple. What is worth borrowing is the **UX
 layer**:
 
 - slash commands: `/exit`, `/regen` (delete the last assistant message and send again), `/clear`
@@ -262,10 +262,10 @@ rendering"; the decode loop itself is reusable as it stands.
 The reasons for the choice:
 
 1. minfer's graph path keeps KV regions **addressed by position and persistent across graph
-   rebuilds** (`forward_cached`), so appending holds naturally and needs no graph change at all
+   rebuilds** (`forward_cached`), so appending works naturally and needs no graph change at all
    (legacy llama.cpp's free `n_past` is isomorphic to minfer's "positions are data").
 2. Each turn computes only the increment: a long session costs O(turn delta) rather than O(the whole
-   history) of re-prefill every turn.
+   history) to re-prefill every turn.
 3. minfer's CLI is a standalone single process (no server layer), the same architecture as legacy
    `main.cpp`, whereas the current llama.cpp CLI re-sends everything because it is a server client
    by design.
@@ -352,9 +352,10 @@ How it is achieved:
    (`forward([eot], [current_pos])`), so the assistant message ends with the template's
    `<|im_end|>` in the KV;
 3. Known deviation: BPE merges across a boundary can make
-   `tokenize(fmt_past) + tokenize(delta) != tokenize(fmt_new)` (the same limitation llama.cpp has).
-   In practice it holds for the ChatML / Llama3 templates; the tests assert it, production tolerates
-   it (the model is robust to a changed boundary token, as in llama.cpp);
+   `tokenize(fmt_past) + tokenize(delta) != tokenize(fmt_new)`, the same limitation llama.cpp has.
+   In practice the equality holds for the ChatML / Llama3 templates: the tests assert it, and
+   production tolerates a violation because the model is robust to a changed boundary token, as in
+   llama.cpp;
 4. Fallback: if `format_single` fails the prefix assumption or a `debug_assert` on consistency
    breaks → a full reload (reset the cache → render the whole history → prefill it all). Nothing is
    lost but one prefill's worth of time.
@@ -392,10 +393,10 @@ UX (aligned with llama.cpp):
 
 - the `> ` prompt (an assistant turn ends by printing `\n> `);
 - three colours: assistant output / user input / prompt, with `--color auto` (tty detection);
-- Qwen3 `<think>…</think>` reasoning blocks highlighted in grey (`ThinkHighlighter`, streaming-safe:
-  the marker can be split across tokens): grey on entry (`\x1b[90m`), the assistant colour on exit
-  (green in conversation mode; the default colour in normal mode, enabled on a tty or with
-  `MINFER_COLOR=1`, no ANSI at all on a pipe);
+- Qwen3 `<think>…</think>` reasoning blocks highlighted in grey (`ThinkHighlighter`, streaming-safe
+  because the marker can be split across tokens): grey on entry (`\x1b[90m`), and the assistant
+  colour on exit (green in conversation mode; the default colour in normal mode, enabled on a tty
+  or with `MINFER_COLOR=1`; no ANSI at all on a pipe);
 - Ctrl+C: the first during generation → interrupt (`need_insert_eot = true`); while idle → exit
   (code 130);
 - `-mli/--multiline-input`: multi-line input (the MVP may simply submit on a blank line; `\`
@@ -419,16 +420,16 @@ UX (aligned with llama.cpp):
 Cost: one O(remaining history) prefill (seconds on the 0.5B at `n_ctx=4096`), acceptable for the MVP.
 
 **Landed (2026-09-16, Phase C / C2): KV context shifting (llama.cpp's `seq_rm`/`seq_add`)**
-In minfer a position is data and a KV region is a contiguous f32 array per layer, so a shift is a
-`memmove` of each layer's region plus redoing RoPE and adjusting `current_pos`, **with no graph
-change** (`GraphAllocator::kv_rm(start, len, &rope)`; `start > 0` means "keep the system message and
-drop a middle section", exactly this section's case). An overflowing turn no longer reloads the
-retained history; it prefills only its own delta: 0.5B Q4_0 / `n_ctx=192` measured 185 → 14 tokens
-(≈13×).
-The retained rows keep the values they were written with (they saw the dropped context), which is an
-inherent approximation recorded as a named tolerance class, see the C2 record in
-`ARCHITECTURE-EXECUTION-PLAN.md` §5; `MINFER_NO_CONTEXT_SHIFT=1` restores the exact "truncate + full
-reload" path (and an unverifiable boundary falls back to it automatically, printing the reason).
+In minfer a position is data and a KV region is a contiguous f32 array per layer. A shift is
+therefore a `memmove` of each layer's region, plus redoing RoPE and adjusting `current_pos`, **with
+no graph change** (`GraphAllocator::kv_rm(start, len, &rope)`; `start > 0` means "keep the system
+message and drop a middle section", exactly this section's case). An overflowing turn no longer
+reloads the retained history; it prefills only its own delta: 0.5B Q4_0 / `n_ctx=192` measured 185 →
+14 tokens (≈13×).
+The retained rows keep the values they were written with, so they still reflect the dropped context.
+That is an inherent approximation, recorded as a named tolerance class in the C2 record in
+`ARCHITECTURE-EXECUTION-PLAN.md` §5. `MINFER_NO_CONTEXT_SHIFT=1` restores the exact "truncate + full
+reload" path, and an unverifiable boundary falls back to it automatically, printing the reason.
 
 **Fallback**: still does not fit after truncation (a single message too long) → report an error and
 exit.
@@ -437,9 +438,9 @@ exit.
 
 - `--session <file>`: `messages` written as JSON (`serde_json`, already a dependency; the format is
   compatible with the server's `ChatMessage`: `[{"role": ..., "content": ...}, ...]`);
-- after loading, a **full reload** (no KV state is serialized — llama.cpp stores the token stream plus
-  the KV state and restores in a second; minfer's MVP does not; thanks to the §5.4 invariant the
-  reloaded session is identical to the continued one, at the cost of one extra prefill);
+- after loading, a **full reload** (no KV state is serialized: llama.cpp stores the token stream plus
+  the KV state and restores in a second, while minfer's MVP does not. Thanks to the §5.4 invariant,
+  the reloaded session is identical to the continued one, at the cost of one extra prefill);
 - legacy llama.cpp's "load a session, match the token prefix and skip the recompute" is a future item.
 
 ### 5.9 CLI arguments (new)
@@ -457,9 +458,9 @@ exit.
 - `--cnv` and `--no-template` are mutually exclusive: conversation mode needs a template or the
   ChatML fallback; `--cnv --no-template` → an error (raw interactive mode is Phase 4).
 - Default decision: llama.cpp turns conversation mode on automatically when a template exists
-  (`COMMON_CONVERSATION_MODE_AUTO`); minfer **keeps an explicit `--cnv`**, so the README's
-  `minfer <model> "hello"` single-shot contract is not broken (auto remains an alternative decision
-  point, see §9).
+  (`COMMON_CONVERSATION_MODE_AUTO`). minfer **keeps an explicit `--cnv`**, so the README's
+  `minfer <model> "hello"` single-shot contract is not broken. Auto remains an alternative decision
+  point; see §9.
 - While at it (an optional Phase 0 cleanup): switch the single-shot path to
   `forward_cached(..., params.n_ctx, ...)` as well, dropping the KV memory from `max_seq_len` to
   `n_ctx` (0.5B: ~3 GB → ~0.4 GB); logits are unchanged while the position stays below n_ctx, so it
@@ -615,7 +616,7 @@ The unit tests inject a programmable mock (constructed from a sequence of logits
 | the `/regen` scenario | `turn_pos` rollback + `stream_tokens` truncation + replaying the same user delta |
 | the `/clear` scenario | state back to zero, a fresh KV |
 
-Every step asserts how `stream_tokens` / `current_pos` / `turn_pos` / `messages` change — **the whole
+Every step asserts how `stream_tokens` / `current_pos` / `turn_pos` / `messages` change. **The whole
 state machine is covered without a real model**, and this directly verifies the §5.4 invariant
 (`stream_tokens` is the host-side mirror of the KV's content).
 
@@ -640,8 +641,8 @@ let mut child = Command::new(env!("CARGO_BIN_EXE_minfer"))
 The points that matter:
 
 - **Determinism**: `--greedy --seed 42` (temp=0 → argmax, deterministic). **The backend must be
-  pinned** — CPU and Metal logits differ by ~1e1 (recorded in AGENTS.md), so greedy can pick a
-  different token; golden runs are generated on the CPU path by default (`MINFER_DISABLE_MPS=1`) and
+  pinned**: CPU and Metal logits differ by ~1e1 (recorded in AGENTS.md), so greedy can pick a
+  different token. Golden runs are generated on the CPU path by default (`MINFER_DISABLE_MPS=1`), and
   Metal runs only the non-golden smoke (non-empty, no U+FFFD).
 - **Golden snapshots**: `tests/fixtures/conversation/*.stdout`, compared byte for byte; the bless
   script (`UPDATE_SNAPSHOTS=1 cargo test --test conversation_cli`) updates them deliberately. Golden
@@ -665,13 +666,13 @@ in-module test reading them through the allocator, or the `kv0_prefill.f32` that
 computed by the prefill graph and by the decode graph, and the structural differences between them
 (fused QKV and friends) are already shown not to change the values (AGENTS.md: fused and unfused
 decode are bit-identical). **This is the direct way to turn the §5.4 invariant into an executable
-assertion** — far stronger than comparing the final text.
+assertion**, far stronger than comparing the final text.
 
 **The incrementality assertion (against an O(n²) regression)**: conversation mode prints the number
-of tokens it prefilled to stderr each turn ("Prefill: N tokens"); the test asserts that turn K's N
-equals that turn's delta token count and is ≪ the whole history — which pins "each turn computes
-only the increment" and stops a future change from turning it into a full re-render (correct
-behaviour, regressed performance).
+of tokens it prefilled to stderr each turn ("Prefill: N tokens"). The test asserts that turn K's N
+equals that turn's delta token count and is ≪ the whole history. That pins "each turn computes only
+the increment" and stops a future change from turning it into a full re-render (correct behaviour,
+regressed performance).
 
 **Cross-validation against the server**: the same two-turn history, CLI (append-only) vs server (full
 re-render, `/v1/chat/completions`), asserting under greedy that the finish_reason agrees, the output

@@ -249,7 +249,7 @@ Concrete shapes help (Qwen2.5-0.5B: `n_embd = 896`, vocab 151936, f32 = 4 B).
 A hidden-state buffer for one decode token is 896 × 4 = 3,584 B (~3.5 KB),
 and for a 512-token prefill it is ~1.8 MB. The logits buffer is
 151936 × 4 B ≈ 608 KB, the size
-`docs/cuda_optimization_steps/07-r3-small-model-overhead.md` L79 works with.
+`docs/cuda_optimization_steps/07-r3-small-model-overhead.md` L80 works with.
 Cross-backend copies move buffers of exactly these sizes, which is why "how
 many splits exist" is a performance question, not just a correctness one.
 

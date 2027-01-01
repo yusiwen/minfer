@@ -1,7 +1,7 @@
 # llama.cpp Compute Graph Design Analysis
 
-This document analyzes the compute graph architecture design of llama.cpp and its role in end-to-end inference.
-Based on llama.cpp source code (2026-08 version).
+This document analyzes the compute graph architecture of llama.cpp and its role in end-to-end inference.
+It is based on the llama.cpp source code (2026-08 version).
 
 ---
 
@@ -27,7 +27,7 @@ struct ggml_cgraph {
 };
 ```
 
-**Key design**: `nodes` is a **topologically ordered** operator sequence. Each `ggml_tensor` node's `src[]` array points to predecessor nodes, forming a DAG. During execution, forward computation proceeds in `nodes[0..n_nodes-1]` order. `uid` is a graph identifier for recognizing identical graph topologies across calls — e.g. the CUDA backend keys its CUDA Graph cache on `uid` (0 means unset/ignored).
+**Key design**: `nodes` is a **topologically ordered** operator sequence. Each `ggml_tensor` node's `src[]` array points to predecessor nodes, forming a DAG. During execution, forward computation proceeds in `nodes[0..n_nodes-1]` order. `uid` is a graph identifier for recognizing identical graph topologies across calls; the CUDA backend, for example, keys its CUDA Graph cache on `uid` (0 means unset/ignored).
 
 ### 1.2 `llm_graph_context` — Graph Builder Base Class
 
@@ -84,7 +84,7 @@ class llm_graph_result {
 };
 ```
 
-**Graph reuse detection**: `llm_graph_result::can_reuse(params)` (declared at `src/llama-graph.h:888`; the comparison logic is in `llm_graph_params::allow_reuse()`, `src/llama-graph.h:738`) compares whether the new params are topologically equivalent to the previous step's params: `arch`, `gtype`, `cvec`, `loras`, `cparams` flag bits (`embeddings`/`causal_attn`/`nextn_layer_offset`), ubatch structure (`n_tokens`/`n_seq_tokens`/`n_seqs`/`equal_seqs`, and the seq id set when `equal_seqs` is split), `n_outputs`, sampler set (including its output tensor bindings). **Key invariant: the graph topology is a deterministic function of these params** —— if the params are equivalent, the topology is necessarily identical. Therefore, on reuse, the graph is not rebuilt and `ggml_backend_sched_alloc_graph()` is not called, only the input tensor data is updated (`res->set_inputs(&ubatch)`). Note that `n_past` **does not participate** in the comparison: the KV cache position is data (the idx/position input tensors filled at each step), not graph structure.
+**Graph reuse detection**: `llm_graph_result::can_reuse(params)` (declared at `src/llama-graph.h:888`; the comparison logic is in `llm_graph_params::allow_reuse()`, `src/llama-graph.h:738`) checks whether the new params are topologically equivalent to the previous step's params. It compares `arch`, `gtype`, `cvec`, `loras`, the `cparams` flag bits (`embeddings`/`causal_attn`/`nextn_layer_offset`), the ubatch structure (`n_tokens`/`n_seq_tokens`/`n_seqs`/`equal_seqs`, and the seq id set when `equal_seqs` is split), `n_outputs`, and the sampler set (including its output tensor bindings). **Key invariant: the graph topology is a deterministic function of these params**; if the params are equivalent, the topology is necessarily identical. On reuse, therefore, the graph is not rebuilt and `ggml_backend_sched_alloc_graph()` is not called; only the input tensor data is updated (`res->set_inputs(&ubatch)`). Note that `n_past` **does not participate** in the comparison: the KV cache position is data (the idx/position input tensors filled at each step), not graph structure.
 
 ---
 
@@ -159,7 +159,7 @@ ggml_build_forward_expand(gf, cur);       // register into graph
 res->t_logits = cur;
 ```
 
-Each `build_xxx()` call creates a ggml tensor node on `ctx0`, automatically establishing `src[]` dependency relationships. Finally, `ggml_build_forward_expand()` recursively adds the result node and all its predecessors into `gf->nodes[]`.
+Each `build_xxx()` call creates a ggml tensor node on `ctx0` and automatically establishes `src[]` dependency relationships. Finally, `ggml_build_forward_expand()` recursively adds the result node and all its predecessors into `gf->nodes[]`.
 
 ### 2.3 Backend Scheduler Execution
 
@@ -184,19 +184,19 @@ ggml_backend_sched_graph_compute_async(sched, gf)
 
 Defined in `ggml/src/ggml-backend.cpp:1055`.
 
-**Core idea**: Split the entire `ggml_cgraph` into several contiguous subgraphs (splits) by backend assignment, with each split executed on the same backend.
+**Core idea**: split the entire `ggml_cgraph` into contiguous subgraphs (splits) by backend assignment, and execute each split on the same backend.
 
-The actual algorithm is **5 passes** (not a simple "three-pass scan"):
+The actual algorithm runs **5 passes**, not a simple "three-pass scan":
 
-1. **Pass 1 — Initial assignment**: iterate all leaves and nodes; for tensors without an explicit backend, assign by `backend_id_from_cur()` (i.e. the backend of the buffer holding the data, typically the GPU where weights live), without overriding user-specified assignments.
+1. **Pass 1 — Initial assignment**: iterate all leaves and nodes. For tensors without an explicit backend, assign by `backend_id_from_cur()`, i.e. the backend of the buffer holding the data, typically the GPU where weights live. User-specified assignments are never overridden.
 
-2. **Pass 2 — Assignment expansion**: a total of **4 sub-passes** (in order: expand GPU down → expand GPU up → expand rest down → expand rest up). The first two only expand non-CPU GPU backends (cleared and skipped when `cur_backend_id == n_backends - 1`, i.e. CPU); the last two expand the remaining unassigned nodes to the current backend (including CPU). Result: **CPU is used only when weights are on CPU, or there is a CPU-only op between GPUs**; unsupported ops are left empty for later handling.
+2. **Pass 2 — Assignment expansion**: a total of **4 sub-passes**, in order: expand GPU down → expand GPU up → expand rest down → expand rest up. The first two expand only non-CPU GPU backends; they are cleared and skipped when `cur_backend_id == n_backends - 1`, i.e. CPU. The last two expand the remaining unassigned nodes to the current backend, including CPU. The result: **CPU is used only when weights are on CPU, or there is a CPU-only op between GPUs**. Unsupported ops are left empty for later handling.
 
-3. **Pass 3 — Upgrade + fallback**: for already-assigned nodes, if a backend with the "same buffer type and higher priority" supports the op and all srcs are compatible, upgrade (e.g. when BLAS/CPU share the host buffer type, a CPU node can be upgraded to BLAS); for still-unassigned nodes, choose the backend that "supports the most already-assigned inputs".
+3. **Pass 3 — Upgrade + fallback**: for already-assigned nodes, upgrade when a backend with the "same buffer type and higher priority" supports the op and all srcs are compatible. For example, when BLAS and CPU share the host buffer type, a CPU node can be upgraded to BLAS. For still-unassigned nodes, choose the backend that "supports the most already-assigned inputs".
 
-4. **Pass 4 — src/view completion**: a view node shares its backend with its view_src; remaining unassigned srcs inherit the dst's backend; if still empty, choose the first supporting backend (`GGML_ASSERT` guarantees one exists —— therefore a CPU fallback must exist).
+4. **Pass 4 — src/view completion**: a view node shares its backend with its view_src. Remaining unassigned srcs inherit the dst's backend; if still empty, choose the first supporting backend (`GGML_ASSERT` guarantees one exists, so a CPU fallback must exist).
 
-5. **Pass 5 — Splitting**: iterate `nodes[]`; apart from "adjacent nodes' backend changes", **the following cases also start a new split**: the current node's weight src (`GGML_BACKEND_BUFFER_USAGE_WEIGHTS`) is on a different and incompatible backend (in which case the previous split's GPU memory can be reused); a split's input/output tensor count exceeds the limit. This produces the `splits[]` sequence, and records the input/output tensors each split needs to copy across backends.
+5. **Pass 5 — Splitting**: iterate `nodes[]`. A new split starts when adjacent nodes change backend, and also in two further cases: the current node's weight src (`GGML_BACKEND_BUFFER_USAGE_WEIGHTS`) is on a different and incompatible backend (in which case the previous split's GPU memory can be reused), or a split's input/output tensor count exceeds the limit. This produces the `splits[]` sequence and records the input/output tensors each split needs to copy across backends.
 
 ### 3.2 `graph_compute()` — Per-Split Execution
 
@@ -226,7 +226,7 @@ Implementation details (`ggml_backend_sched_compute_splits()`, `ggml-backend.cpp
 
 - Synchronization with the previous split is done via `ggml_backend_event` (`event_synchronize`/`event_wait`), degrading to `ggml_backend_synchronize` only when no event exists.
 - User input tensors (`GGML_TENSOR_FLAG_INPUT`) must be copied **immediately and synchronously**, to prevent the user from modifying data before the copy completes.
-- **MoE weight optimization**: when the split's first node is `MUL_MAT_ID` (MoE expert matmul) and the input weights are in a host buffer, it reads the expert id tensor and copies only the contiguous expert blocks used this time to the GPU (including trailing padding to prevent NaN), significantly reducing cross-backend copy volume.
+- **MoE weight optimization**: when the split's first node is a Mixture-of-Experts (MoE) expert matmul, `MUL_MAT_ID`, and the input weights are in a host buffer, it reads the expert id tensor and copies only the contiguous expert blocks used this time to the GPU (including trailing padding to prevent NaN). This significantly reduces cross-backend copy volume.
 
 ### 3.3 Multi-Backend Scenario Example
 
@@ -258,7 +258,7 @@ The reuse decision is implemented by `llm_graph_params::allow_reuse()` (`src/lla
 - `n_outputs` — the number of output tokens
 - `samplers` — sampler set (and the `output[i]`/`seq_id[i][0]` bindings when a sampler is present)
 
-**`n_past` (the KV cache position) does not participate in the comparison** —— it only affects the input data (the values of the idx/position tensors), not the graph topology.
+**`n_past` (the KV cache position) does not participate in the comparison**: it only affects the input data (the values of the idx/position tensors), not the graph topology.
 
 ### 4.2 Reuse Benefits
 
@@ -312,7 +312,7 @@ ggml_tensor * build_lora_mm(ggml_tensor * w, ggml_tensor * cur,
 }
 ```
 
-LoRA adapters are statically unrolled during graph construction, adding no runtime branching. Note: whether LoRA is unrolled affects the `loras` param and thus the `allow_reuse()` reuse decision (switching a LoRA adapter changes the graph topology and triggers a rebuild).
+Low-Rank Adaptation (LoRA) adapters are statically unrolled during graph construction, adding no runtime branching. Note that whether LoRA is unrolled affects the `loras` param and therefore the `allow_reuse()` reuse decision: switching a LoRA adapter changes the graph topology and triggers a rebuild.
 
 ### 5.5 `build_attn()` — Attention
 
@@ -336,7 +336,7 @@ cur = build_attn(inp_attn, wo, ..., Qcur, Kcur, Vcur, kq_scale, il)
         └─ build_attn_mha(q, k, v, kq_mask, ...)       // attention
 ```
 
-Note: **the `inp_attn->set_input_kv()` interface does not exist**. The KV write is a graph node done inside `build_attn()` via `mctx_cur->cpy_k()` (the write indices come from `llm_graph_input_attn_kv::self_k_idxs`, filled each step by `set_input(ubatch)`); the K/V read is a view of the KV cache tensor (`get_k()`), so **the graph topology is independent of `n_past`** —— the position exists only in the values of the input tensors, which is exactly why graph reuse works at every decode step.
+Note: **the `inp_attn->set_input_kv()` interface does not exist**. The KV write is a graph node done inside `build_attn()` via `mctx_cur->cpy_k()`; the write indices come from `llm_graph_input_attn_kv::self_k_idxs`, filled each step by `set_input(ubatch)`. The K/V read is a view of the KV cache tensor (`get_k()`), so **the graph topology is independent of `n_past`**. The position exists only in the values of the input tensors, which is exactly why graph reuse works at every decode step.
 
 KV cache memory management is abstracted by the `llama_memory_context_i` interface, supporting multiple implementations (standard cache, ISWA, DSA, MTP, etc.).
 

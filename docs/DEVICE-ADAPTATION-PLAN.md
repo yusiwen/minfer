@@ -15,11 +15,11 @@ implementation records starts at `docs/cuda_optimization_steps/105-*` (T1).
 
 ## 1. Motivation
 
-Every dispatch constant that the CUDA optimization campaign measured — the
-MMVQ batch bound (nt ≤ 8), the small-shape floors (id ≥ 2048), the q5_K/q6_K
-shape crossovers (od·id ≥ 24M / 4M), the 8c int8-GEMM gate (id ≤ 8192), the
-auto-ksplit M-starve formula (nt ≤ 64) — is a **GB10 measurement written as an
-unconditional constant**. On this device they are load-bearing and verified;
+Every dispatch constant that the CUDA optimization campaign measured is a
+**GB10 measurement written as an unconditional constant**: the MMVQ batch bound
+(nt ≤ 8), the small-shape floors (id ≥ 2048), the q5_K/q6_K shape crossovers
+(od·id ≥ 24M / 4M), the 8c int8-GEMM gate (id ≤ 8192), and the auto-ksplit
+M-starve formula (nt ≤ 64). On this device they are load-bearing and verified;
 on any other GPU they are guesses. llama.cpp solves the same problem with a
 four-layer, community-calibrated tier system. This plan gives minfer the same
 capability while preserving its measured assets and its bitwise-identity
@@ -143,17 +143,17 @@ CUDA-semantic until a second backend actually populates rows.
 ### 5.2 Tier table contents
 
 **Adoption principle** (ruled 2026-09-14): on devices where minfer has been
-measured at parity or better vs llama.cpp, minfer's own values win; on devices
+measured at parity or better vs llama.cpp, minfer's own values win. On devices
 minfer has never been measured on, llama.cpp's community-calibrated values are
-adopted. The principle applies **per knob, not just per device**: knobs that
-exist on both sides (batch thresholds) get adopted; knobs tied to kernel
+adopted. The principle applies **per knob, not just per device**. Knobs that
+exist on both sides (batch thresholds) get adopted. Knobs tied to kernel
 internals that differ structurally (launch configs — their nwarps tables
 cannot drive minfer kernels) keep minfer values and lean on the
-correctness-first property (every kernel choice is correct everywhere; only
-performance varies). Note the principle never has to adjudicate on GB10: the
-§8 cross-check showed the directly comparable values already agree there — its
-real job is protecting minfer-only knobs (p32 planes, 8c branch, shape floors)
-that llama.cpp cannot express.
+correctness-first property: every kernel choice is correct everywhere, and only
+performance varies. The principle never has to adjudicate on GB10: the §8
+cross-check showed the directly comparable values already agree there.
+Its real job is protecting minfer-only knobs (p32 planes, 8c branch, shape
+floors) that llama.cpp cannot express.
 
 | key | name | mmvq_batch | mmq | provenance | source |
 |---|---|---|---|---|---|
@@ -167,10 +167,10 @@ that llama.cpp cannot express.
 
 Scope notes from the source audit: llama.cpp's NVIDIA batch specializations in
 `should_use_mmvq` are Ada, Blackwell, DGX Spark (which we own), and Jetson
-Orin (included per owner device availability — an Orin Nano is on hand;
-previously ruled out as OQ3, re-included 2026-09-14). Ampere/Turing have no
-batch specializations and fall through to the generic ≤ 8. Q2_K / Q3_K / IQ*
-rows are dropped (unsupported types), which is why the Ada tier carries no
+Orin. Orin is included per owner device availability — an Orin Nano is on hand;
+it was previously ruled out as OQ3 and re-included 2026-09-14. Ampere and Turing
+have no batch specializations and fall through to the generic ≤ 8. Q2_K / Q3_K /
+IQ* rows are dropped (unsupported types), which is why the Ada tier carries no
 overrides for minfer's types. License note: llama.cpp is MIT; every adopted
 row carries an attribution comment.
 
@@ -208,12 +208,12 @@ when a formula basis exists (T2 for ksplit).
 1. **ksplit parameterization**: the M-starve test (today `nt ≤ 64`) becomes
    `device_tier::ksplit_target(sm_count, nt)`; `sm_count` is already queried
    at init (currently print-only).
-2. **BT smem feasibility**: init stores `smem_per_sm` / `smem_per_block`
-   (wiring the dormant `cuda_shared_per_sm` externs); dispatch validates the
-   tile config's dynamic-smem demand (exposed via a new
-   `cuda_mmq_smem_bytes(tile_id)` extern — the formula stays in the .cu,
-   owned by the kernel) and degrades (deeper ksplit → f16 GEMM) instead of
-   failing launches on 100 KB-class devices.
+2. **BT smem feasibility**: init stores `smem_per_sm` / `smem_per_block`, which
+   wires the dormant `cuda_shared_per_sm` externs. Dispatch validates the tile
+   config's dynamic-smem demand, exposed via a new
+   `cuda_mmq_smem_bytes(tile_id)` extern; the formula stays in the .cu, owned by
+   the kernel. When validation fails, dispatch degrades (deeper ksplit → f16
+   GEMM) instead of failing launches on 100 KB-class devices.
    *Fix on the way*: `cuda_shared_per_sm()` hardcodes device 0 — must query
    the selected device (review finding R2).
 3. **Plane VRAM budget**: `register_weight_q80_p32` / q4k_dsc entry checks
@@ -234,12 +234,12 @@ if prewarm is skipped, the tier table stands (calibration is best-effort).
 choose among variants proven bitwise-identical by a byte-equal harness gate.**
 The one documented pair today is p32 vs the raw q8_0 MMVQ kernel (doc 104:39,
 :68 — byte-equal on all five verified shapes). Claims without such a gate
-(e.g. hypothetical thread-count variants) do not qualify — when in doubt, a
-variant is treated as tolerance-class. Anything that changes accumulation
-order — tile shapes, ksplit depth — is tolerance-class and must
-remain pinned by tables/formulas, never by timing; otherwise cross-run greedy
-reproducibility on the same device breaks. Non-bitwise knobs get one-time,
-version-boundary changes with a full gate rerun instead.
+(e.g. hypothetical thread-count variants) do not qualify; when in doubt, treat
+a variant as tolerance-class. Anything that changes accumulation order — tile
+shapes, ksplit depth — is tolerance-class and must remain pinned by
+tables/formulas, never by timing. Otherwise cross-run greedy reproducibility on
+the same device breaks. Non-bitwise knobs get one-time, version-boundary changes
+with a full gate rerun instead.
 
 Calibration results freeze into a per-process `CalibTable` (`OnceLock` in
 `CudaState`); dispatch order: calibration override → tier table → GENERIC.
@@ -266,15 +266,15 @@ agree exactly on dgxspark; the only true data disagreement is #4.
 - **#4 sm_75 MMQ**: keep minfer's conservative `cc ≥ 800` — the ruling is **final**
   as of the 2026-12-29 closure (record
   [227](./cuda_optimization_steps/227-a2000-turing-closure.md) §6–§9). The RTX 2080 Ti field
-  history: f16 fallback prefill **0.0295–0.0947×** (record
+  history is f16 fallback prefill **0.0295–0.0947×** (record
   [186](./cuda_optimization_steps/186-cross-gpu-matrix.md)), 7B default **Q4_K_M 0.2269×, Q5_K_M
   0.2374×, Q4_0 0.2184×, Q8_0 0.1913×** (record
   [187](./cuda_optimization_steps/187-memory-accounting-and-7b-default.md)), and the current-master
   control **0.0958×/0.0483×/0.0295×** (0.6B pp512/1024/2048), **0.1918–0.2387×** (7B pp512),
   **tg128 0.8888×** (record 227). The decomposition shows the prefill gap is dominated by the
   non-FA attention fallback (`gqa_attn_f32_f16kv`: 96.1 % of the 0.6B pp2048 kernel time), not by
-  the f16 GEMM, so neither (a) a Turing int8/MMA prefill port nor (b) a cuBLAS fallback could reach
-  the pre-registered prefill targets as scoped; **decision (c): accept the f16 fallback** —
+  the f16 GEMM. Neither (a) a Turing int8/MMA prefill port nor (b) a cuBLAS fallback could reach
+  the pre-registered prefill targets as scoped, so **decision (c): accept the f16 fallback** —
   Turing is correctness-supported, performance-not-committed. The 75 tier row is now provenance
   **Measured** (batch 8 generic; `mmq_available = false` confirmed by the tier log and by nsys).
   A future Turing performance campaign, if ever committed, must start from attention prefill.
@@ -327,13 +327,13 @@ Turing capability-gating gaps: #1037), so "everything passes" and a provenance
 promotion are not yet warranted. After #1036/#1038 the 2080 Ti engine lib is **676 / 10 / 23**
 (all targets 890/10/64): the three Qwen3 OOMs are gone, leaving #1033, #1034 and the eight
 #1037 gates. The tier resolved Turing (`mmq=false`; no KDR line; batch 8 is the tier-table value,
-not independently logged); step 2 measured **pp512 0.0947×, pp1024 0.0480×, pp2048 0.0295×**, and
-**tg128 0.4304×** (150.8 vs 350.4 tok/s). The prefill gap is therefore large; default 7B is now
+not independently logged). Step 2 measured **pp512 0.0947×, pp1024 0.0480×, pp2048 0.0295×**, and
+**tg128 0.4304×** (150.8 vs 350.4 tok/s). The prefill gap is therefore large. Default 7B is now
 measured after #1038: **Q4_K_M 650.1 vs 2 864.8 = 0.2269×** (peak 18 648 MiB), Q5_K_M 658.2
-(0.2374×), Q4_0 694.1 (0.2184×), Q8_0 576.1 (0.1913×, peak 18 654 MiB) — better than the
-record-186 fallback-only cells, still far behind llama; the 0.6B pp2048 control is 648.6 vs
-record 186's 649.1. Phase B's remedy choice (Turing MMA vs cuBLAS fallback) and any 75-row
-provenance flip are left to the owner once the correctness blockers are resolved. `nsys`
+(0.2374×), Q4_0 694.1 (0.2184×), Q8_0 576.1 (0.1913×, peak 18 654 MiB). These cells are better
+than the record-186 fallback-only cells, but still far behind llama; the 0.6B pp2048 control is
+648.6 vs record 186's 649.1. Phase B's remedy choice (Turing MMA vs cuBLAS fallback) and any
+75-row provenance flip are left to the owner once the correctness blockers are resolved. `nsys`
 confirmed no q8_0 panel, no #1002 fusion and no FA prefill on `sm_75`; fallback is
 `gemm_f16_nt_kernel_t<128,32,false>` with separate norm/SwiGLU/attention kernels.
 
@@ -425,13 +425,13 @@ T1 (half day) → T2 (one day; item 4 optional/last) → T3 (later, independent)
 Each phase = one doc (`105-…`, `106-…`, `107-…`) + the full gate set.
 
 **Actual outcome (2026-09-16)**: T1 + T2 landed as `7793419` (doc 105) and
-`0b2258c` (doc 106). T2 item 4 (tile candidates) NOT built — same deferral
-rationale as the batch-cap activation (§14 R8): both wait on the Orin Nano
+`0b2258c` (doc 106). T2 item 4 (tile candidates) was NOT built, for the same
+deferral reason as the batch-cap activation (§14 R8): both wait on the Orin Nano
 field A/B that decides whether a small-nt BT destination is worth building.
-T3 untouched (its value materializes only on devices minfer has not
-measured; on the one measured device it can only reproduce the table).
+T3 is untouched: its value materializes only on devices minfer has not
+measured, and on the one measured device it can only reproduce the table.
 R9 (build.rs nvcc candidates "87"/"88") was ruled to land EARLY at campaign
-close (2026-09-16) — it is the Orin Nano build prerequisite, and with it on
+close (2026-09-16). It is the Orin Nano build prerequisite, and with it on
 the branch a GB10-built binary carries Orin SASS ready for the §9.2 field
 campaign (BUILD.md documents the native-SASS-per-target requirement). All acceptance
 gates passed at close: suite 196/0/3; forced-tier soaks 890/870/750/610 all
@@ -444,11 +444,12 @@ dead even — zero GB10 impact, empirically confirmed.
 
 **cuBLAS fallback integration** — replacing the hand-written f32/f16-GEMM
 fallback tier with `dequant_f16 + cuBLAS` (chain-tail position, llama.cpp
-style) was analyzed separately: feasible at roughly neutral net LOC, buys
-all-type coverage and foreign-arch shape handling, but changes the numeric
-class of fallback shapes (breaks 0.6B greedy parity vs llama.cpp) and adds
-capture-window workspace discipline. Keep as a follow-up campaign; the tier
-layer here is a prerequisite consumer of its decisions.
+style) — was analyzed separately. It is feasible at roughly neutral net LOC,
+and it buys all-type coverage and foreign-arch shape handling. However, it
+changes the numeric class of fallback shapes (breaks 0.6B greedy parity vs
+llama.cpp) and adds capture-window workspace discipline. Keep it as a
+follow-up campaign; the tier layer here is a prerequisite consumer of its
+decisions.
 
 ## 14. Review findings incorporated (second pass)
 

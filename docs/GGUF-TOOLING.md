@@ -115,7 +115,7 @@ it does not add row padding. A tensor of type `T` with row length `ne[0]`:
 
 The writer validates that `ne[0] % blck_size == 0`, that every dimension is
 ≥ 1, that names are unique and < 64 bytes, and that the provider hands it
-exactly `nbytes` — a short or long payload is a loud error, never a file whose
+exactly `nbytes`. A short or long payload is a loud error, never a file whose
 later tensors are shifted.
 
 ### 1.6 The multi-part convention
@@ -210,12 +210,15 @@ Metadata written (marked **strict** = read by `Tokenizer::load` /
   `tokenizer.ggml.add_bos_token`
 - **strict** `tokenizer.chat_template` (required; absent is a refusal)
 
-`tokenizer.ggml.token_type` follows llama.cpp's `get_vocab_base`: type 1
-(NORMAL) for the base vocabulary, type 3 (CONTROL) for an added token that is
-flagged special **or** shaped `<|…|>`, type 4 (USER_DEFINED) for the other added
-tokens, and type 5 (UNUSED) for ids in `[|vocab|, vocab_size)` with the
-`[PAD{id}]` placeholder. `tokenizer.ggml.scores` is **not** written (llama.cpp
-does not either; the strict loader defaults missing scores to 0).
+`tokenizer.ggml.token_type` follows llama.cpp's `get_vocab_base`:
+
+- type 1 (NORMAL) for the base vocabulary;
+- type 3 (CONTROL) for an added token that is flagged special **or** shaped `<|…|>`;
+- type 4 (USER_DEFINED) for the other added tokens;
+- type 5 (UNUSED) for ids in `[|vocab|, vocab_size)` with the `[PAD{id}]` placeholder.
+
+`tokenizer.ggml.scores` is **not** written (llama.cpp does not either; the strict
+loader defaults missing scores to 0).
 
 `--outtype f16` writes 2-D tensors as f16 and **1-D tensors (norms, biases) as
 f32** — llama.cpp's "except 1d tensors" rule, and what the engine's f32
@@ -236,34 +239,35 @@ Targets with an implemented and byte-verified encoder:
   biases) keep their source type, and the CLI prints the list — llama.cpp's rule, not
   a silent choice.
 - **Two families of K-quant target, and the bare spelling is the uniform one.**
-  `--type q4_K` / `q5_K` put **every** encodable 2-D tensor at that type — exactly
-  what `llama-quantize --pure` writes, and the reference the byte-parity gate
+  `--type q4_K` / `q5_K` put **every** encodable 2-D tensor at that type. That is
+  exactly what `llama-quantize --pure` writes, and it is the reference the byte-parity gate
   uses. `--type q4_K_M` / `q5_K_M` are llama.cpp's *mixtures*
   (`LLAMA_FTYPE_MOSTLY_Q4_K_M`/`_Q5_K_M`): the file `llama-quantize … q4_K` (no
   `--pure`) writes, selected tensor by tensor by
   `llama_tensor_get_type_impl` ([ADR-0060](adr/0060-a-mixture-is-a-per-tensor-policy-and-the-output-branch-runs-for-every-ftype.md)).
   llama.cpp's CLI aliases the *bare* `q4_K` to the mixture, so the two CLIs spell
-  the same file differently — deliberately: a spelling that produced a uniform file
-  before #203 still does. Both spellings record the ftype number
+  the same file differently. That is deliberate: a spelling that produced a uniform
+  file before #203 still does. Both spellings record the ftype number
   (`general.file_type` 15/17, as `--pure` does), so the metadata cannot tell them
   apart and nothing may infer "uniform" from it.
 - **The mixture's selection order is llama.cpp's, and it is the load-bearing
-  part.** Per 2-D tensor: the `OUTPUT`/tied-embedding branch first (below), then
-  `use_more_bits(i, n)` — `i < n/8 || i >= 7n/8 || (i - n/8) % 3 == 2` — which
-  bumps `attn_v` and `ffn_down` to `Q6_K`, and the fused-`qkv` category, which
-  goes to `Q5_K` under `q4_K_M` and `Q6_K` under `q5_K_M`; everything else is the
-  base type. The row-length demotion then runs on the type each tensor was
+  part.** For each 2-D tensor, the `OUTPUT`/tied-embedding branch comes first
+  (below). Then `use_more_bits(i, n)` — `i < n/8 || i >= 7n/8 || (i - n/8) % 3 == 2` —
+  bumps `attn_v` and `ffn_down` to `Q6_K`, and the fused-`qkv` category goes to
+  `Q5_K` under `q4_K_M` and `Q6_K` under `q5_K_M`. Everything else is the base
+  type. The row-length demotion then runs on the type each tensor was
   **asked** for, which is why the selection and the demotion cannot be reordered.
   Measured 2026-10-19 on `dgxspark` against the recorded references: on the 0.5B
   (hidden 896) `q4_K_M` is **12 `q4_K` + 12 `q6_K` + 13 `q8_0` + 132 `q5_0`**
-  (plus the 121 1-D tensors at f32) — the 12 bumped `attn_v` asked for `Q6_K` are
-  demoted to `q8_0`, the 12 un-bumped ones asked for `q4_K` to `q5_0`, and the
-  13th `q8_0` is the tied embedding the branch itself answers `q8_0`; on the 0.6B
-  (hidden 1024, every row 256-divisible) it is **168 `q4_K` + 29 `q6_K`** with
-  **no demotion** (the 29 are 14 `ffn_down` + 14 `attn_v` + the tied embedding).
+  (plus the 121 1-D tensors at f32). The 12 bumped `attn_v` asked for `Q6_K` are
+  demoted to `q8_0`, the 12 un-bumped ones asked for `q4_K` and are demoted to
+  `q5_0`, and the 13th `q8_0` is the tied embedding the branch itself answers
+  `q8_0`. On the 0.6B (hidden 1024, every row 256-divisible) it is
+  **168 `q4_K` + 29 `q6_K`** with **no demotion** (the 29 are 14 `ffn_down` +
+  14 `attn_v` + the tied embedding).
 - **A row that cannot take the target's block is demoted, never copied.** A 2-D
   tensor whose `ne[0]` is not a multiple of the target's block size cannot be
-  encoded at the requested type, and minfer **demotes** it exactly the way
+  encoded at the requested type. minfer **demotes** it exactly the way
   llama.cpp's `tensor_type_fallback` does ([ADR-0041](adr/0041-a-row-that-cannot-take-the-targets-block-is-demoted.md)):
 
   | requested (block) | demoted to |
@@ -271,16 +275,16 @@ Targets with an implemented and byte-verified encoder:
   | `q4_K`, `q5_K`, `q6_K` (256) | `q5_0`, `q5_1`, `q8_0` |
   | `q4_0`, `q4_1`, `q5_0`, `q5_1`, `q8_0` (32) | `f16` |
 
-  and to `f16` either way when even a 32-element block does not divide the row. A
-  demotion is never a copy of the source type: an f32 or bf16 source with such a row
-  comes back `f16`. The rule is applied to the type the tensor is *asked* for, so a
-  tied model's shared `token_embd.weight` takes the `OUTPUT` branch first (the last
-  bullet below: `q8_0` or `q6_K`, by row length) and the row rule then demotes *that*
-  if it cannot take the row — llama.cpp resolves its mixture first and applies the
-  row-length rule second. The CLI prints the demoted list
+  Either way the fallback is `f16` when even a 32-element block does not divide the
+  row. A demotion is never a copy of the source type: an f32 or bf16 source with such
+  a row comes back `f16`. The rule is applied to the type the tensor is *asked* for.
+  So a tied model's shared `token_embd.weight` takes the `OUTPUT` branch first (the
+  last bullet below: `q8_0` or `q6_K`, by row length), and the row rule then demotes
+  *that* if it cannot take the row. llama.cpp resolves its mixture first and applies
+  the row-length rule second. The CLI prints the demoted list
   (`quantize: N tensor(s) demoted to a type their row can take (llama.cpp's
-  tensor_type_fallback): …`, naming the type each tensor was asked for). This is not
-  cosmetic: the 0.5B's hidden size
+  tensor_type_fallback): …`, naming the type each tensor was asked for). That list is
+  not cosmetic: the 0.5B's hidden size
   is 896 = 3.5 × 256, so **145 of its 290 tensors take the K-quant demotion** and only
   the 24 `ffn_down` tensors (`ne[0] = 4864 = 19 × 256`) reach the `q4_K`/`q5_K`/`q6_K`
   encoder. §4.2 gates a second source (hidden 1024) where every 2-D tensor does. No
@@ -296,8 +300,8 @@ Targets with an implemented and byte-verified encoder:
 - The `f32` cast is the one target that converts **every** tensor, 1-D included,
   to f32.
 - **`output.weight` and a tied `token_embd.weight` take llama.cpp's `OUTPUT`
-  branch, for every quantizing target** — the five legacy types and the two
-  mixtures; the uniform K-quants are `--pure` and skip it, as `llama-quantize
+  branch, for every quantizing target**: the five legacy types and the two
+  mixtures. The uniform K-quants are `--pure` and skip it, as `llama-quantize
   --pure` does. The branch is a row-length question: when the requested type's
   block cannot divide the row it answers **`q8_0`**, and when it can it answers
   **`q6_K`**. The row rule then runs on that answer, so the 0.5B's tied embedding
@@ -409,10 +413,10 @@ checkpoint (bf16 safetensors at
    `~/.cache/minfer/f6-src/ref/qwen2.5-0.5b-converter-f16.gguf`.
    **All 290 tensor payloads are byte-identical** to minfer's output
    (`sha256` per tensor, compared by name). Metadata is equivalent for every
-   value the loader reads. The differences are the **three keys only the
-   converter writes** — `general.basename`, `general.finetune` and the cosmetic
-   `general.size_label` — one differing value, `general.name`
-   (`'Qwen2.5 0.5B Instruct'` against minfer's `'Qwen2.5 0.5b Instruct'`), and
+   value the loader reads. The differences are: the **three keys only the
+   converter writes** (`general.basename`, `general.finetune` and the cosmetic
+   `general.size_label`); one differing value, `general.name`
+   (`'Qwen2.5 0.5B Instruct'` against minfer's `'Qwen2.5 0.5b Instruct'`); and
    key order. Measured 2026-10-11 against the file the manifest records; the
    earlier wording here named `general.size_label` as the only extra key, which
    the measurement does not support.
@@ -423,15 +427,15 @@ checkpoint (bf16 safetensors at
 
 Because the source is bf16 and the output f16, "bit-exact" here is the
 **bf16 → f16** row above: exact in the mantissa. It is *not* a claim that no
-information was lost. The mantissa half is true — bf16 has 7 stored mantissa
+information was lost. The mantissa half is true: bf16 has 7 stored mantissa
 bits (8 with the implicit one) and f16 has 10, so no bf16 mantissa is rounded by
-f16 — but the **exponent range is not**: f16's smallest normal is 2^-14 and its
+f16. The **exponent range is not**: f16's smallest normal is 2^-14 and its
 smallest subnormal is 2^-24, so a bf16 value below 2^-14 lands on f16's subnormal
 grid (and is rounded there), and one below 2^-24 flushes to zero. On this
 checkpoint that is **123 024 values in the 169 2-D tensors** (measured
 2026-09-27, `f142_bf16_output_runs_within_the_stated_bound`); every one of them
 is an f16 subnormal. This was found while checking #142's premise that "every
-bf16 value is exactly representable in f16" — it is not, and that is why the
+bf16 value is exactly representable in f16": it is not. That is why the
 bf16-vs-f16 file comparison is a stated bound, not a bitwise claim (§4.3).
 
 ### 4.1.1 The bf16 writer (#142)
@@ -470,7 +474,7 @@ convert_hf_to_gguf.py ~/.cache/minfer/f6-src/hf/Qwen2.5-0.5B-Instruct --outtype 
 Result
 (measured 2026-10-11, `dgxspark`): **290/290 tensor payloads byte-identical** to
 minfer's `--outtype bf16` output (169 BF16 2-D, 121 F32 1-D), with the metadata
-relationship §4.1 records. The claim is gated, not just recorded:
+relationship §4.1 records. The claim is gated, not just recorded.
 `f142_bf16_conversion_is_byte_identical_to_the_reference` asserts both references
 (`MINFER_F142_LLAMACPP_BF16` for the cast and `MINFER_F142_CONVERTER_BF16` for
 this one), and `f6_hf_conversion_matches_the_llamacpp_reference` resolves the f16
@@ -486,7 +490,7 @@ reference's own code rather than assumed:
   that expression plus a NaN→quiet branch (`ggml-impl.h:611-623`). minfer's
   `block::f32_to_bf16_bits` (`src/block.rs:43`, whose comment reads
   *"exactly `ggml_compute_fp32_to_bf16` (ggml-impl.h)"*) is that function by name
-  and by bit pattern. So the cast and the converter share one rule; what the direct
+  and by bit pattern. So the cast and the converter share one rule. What the direct
   run adds is an independent **implementation** of it (numpy against Rust) and
   the whole converter path — naming, the 1-D/norm branch, metadata — not a
   different policy. A rounding-policy difference is not something this reference
@@ -498,11 +502,11 @@ reference's own code rather than assumed:
   the byte identity above is what confirms minfer's writer agrees with it.
 
 **Why not the f16 source.** #142's Source B (`llama-quantize --pure <f16>.gguf …
-BF16`) was tried first and is **not** byte-identical here: casting the f16 file
+BF16`) was tried first and is **not** byte-identical here. Casting the f16 file
 cannot recover the 123 024 subnormal values that the f16 conversion already
 rounded, so 126 575 bytes across all 169 2-D tensors differ (measured
 2026-09-27, per-tensor byte diff). That is the reference's input, not minfer's
-writer — which is exactly what the f32-source reference isolates. Both references
+writer. The f32-source reference isolates exactly that. Both references
 are kept: the f32-source cast is the cheapest one to re-run, and the direct
 converter run is the one that also covers the converter's own path.
 
@@ -510,28 +514,27 @@ converter run is the one that also covers the converter's own path.
 
 `llama-quantize ref-f16.gguf ref-<type>.gguf <type>` on the same f16 source.
 For **each** of q4_0, q4_1, q5_0, q5_1, q8_0, all **290/290 tensors are
-byte-identical — against the recorded `dgxspark` build: `gcc 13.3.0`,
+byte-identical** against the recorded `dgxspark` build: `gcc 13.3.0`,
 `-ffp-contract=fast`, llama.cpp revision unrecorded (`tests/fixtures/f6-fixtures.json`
-records it per content, §4.2.2)** (measured 2026-09-27,
+records it per content, §4.2.2). Measured 2026-09-27,
 `dgxspark (aarch64, GB10 sm_121)`,
 `MINFER_F6_F16_GGUF=… cargo test --release --bin minfer
 f6_quantize_encoder_is_byte_identical_to_llamacpp -- --ignored`; the `env_path`
-convention and the per-type command are below). **The claim is conditional on all
+convention and the per-type command are below. **The claim is conditional on all
 three of those** — the compiler, the effective `-ffp-contract`, and the llama.cpp
 revision — because a `llama-quantize` binary *is* a (compiler, flags, revision)
 triple and the reference is that binary's output.
-That qualifier is not decoration, and this section records it because the number
-is otherwise a statement about **one build** of `llama-quantize`: measured
-2026-10-07, **the same llama.cpp source built with the one flag changed does not
-match**, and a differently-built reference made the same gate red on a platform
-this project ships on ([#334](https://github.com/yusiwen/minfer/issues/334)). The
+That qualifier is not decoration: without it the number is a statement about
+**one build** of `llama-quantize`. Measured 2026-10-07, **the same llama.cpp source
+built with the one flag changed does not match**, and a differently-built reference
+made the same gate red on a platform this project ships on ([#334](https://github.com/yusiwen/minfer/issues/334)). The
 K-quant half of the claim is compiler-sensitive as well as flag-sensitive, which
 §4.2.1 records ([#349](https://github.com/yusiwen/minfer/issues/349)).
 
 **Which build, and how it was identified.** The `dgxspark` producer is a GCC
 13.3.0 `-O3 -DNDEBUG` build with no explicit `-ffp-contract` (so GCC's default
 `fast`). It is identified by reproduction rather than by a recorded version
-string — nothing recorded the binary's own source revision, which is part of what
+string: nothing recorded the binary's own source revision, which is part of what
 [#205](https://github.com/yusiwen/minfer/issues/205) still owes. Measured
 2026-10-07 on `dgxspark`, one variable at a time, from `~/git/reading/llama.cpp`
 HEAD `050dde50c` and the cached f16 source:
@@ -545,8 +548,8 @@ HEAD `050dde50c` and the cached f16 source:
 The Mac's reference (`macbook (macOS 27.0.1, Apple M4 Pro)`, 2026-10-07; the
 binary built 2026-09-01 from `458681e1d`, `CMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG`,
 no `-ffp-contract=fast`) is sha256 `51c2b000…` and **disagrees with minfer in 168
-of 290 q4_0 tensors** — every difference a single data nibble, zero scale bytes
-(`blk.0.attn_k.weight`: exactly **12 of 64512** bytes).
+of 290 q4_0 tensors**. Every difference is a single data nibble, and no scale
+byte differs (`blk.0.attn_k.weight`: exactly **12 of 64512** bytes).
 
 **Why.** llama.cpp computes `x*id + c` in `quantize_row_q4_0_ref`, and whether
 the compiler contracts that across statements is a *rounding decision*: under
@@ -556,24 +559,24 @@ the two pick a different quant at an exact rounding boundary. The Mac's
 GCC contracts by default and Apple clang does not without the flag, so **both
 sides are right about their own build**; minfer's encoder uses `f32::mul_add`
 unconditionally, i.e. it reproduces the contracting one. This is the mirror of
-the experiment this section used to record alone — minfer *without* `mul_add`
+the experiment this section used to record alone: minfer *without* `mul_add`
 against the `dgxspark` reference differs in **12 of 64512** bytes on the same
-tensor, the same count — which is what makes "the reference's build" the whole
+tensor, the same count. That is what makes "the reference's build" the whole
 content of the claim. Q8_0 uses a single multiply and matched without it.
 
 **What the gate does about it.** `f6_quantize_encoder_is_byte_identical_to_llamacpp`
-prints the reference's path, size and the recorded build it established it matched
-(`build -ffp-contract=fast, recorded reference gcc 13.3.0 …` on a pass). On a
-mismatch it does **not** report an encoder defect first: it re-encodes the whole
-source with the uncontracted arithmetic — `quantize::FmaContract::Off` through
-`quantize_row_with`, which is **exact** for the legacy quants and a *model* of the
-K-quants' per-expression fusion (§4.2.1) — and then it asks the manifest which
-recorded content the file is, because re-encoding alone cannot tell a different
-compiler from a corrupted file: both match neither model. The three byte
-comparisons — `Fast` against the reference, the uncontracted model against it, and
-the file's digest against `tests/fixtures/f6-fixtures.json` (§4.2.2) — plus the entry the
-digest matched give five named outcomes, and the classifier that decides them is
-pure and unit-tested (`the_f6_parity_verdict_names_the_recorded_build`):
+prints the reference's path, its size, and the recorded build the gate established
+it matched (`build -ffp-contract=fast, recorded reference gcc 13.3.0 …` on a pass).
+On a mismatch it does **not** report an encoder defect first. Instead it re-encodes
+the whole source with the uncontracted arithmetic — `quantize::FmaContract::Off`
+through `quantize_row_with`, which is **exact** for the legacy quants and a *model*
+of the K-quants' per-expression fusion (§4.2.1) — and then asks the manifest which
+recorded content the file is. Re-encoding alone cannot tell a different compiler
+from a corrupted file: both match neither model. The three byte comparisons
+(`Fast` against the reference, the uncontracted model against it, and the file's
+digest against `tests/fixtures/f6-fixtures.json` (§4.2.2)), plus the entry the
+digest matched, give five named outcomes. The classifier that decides them is pure
+and unit-tested (`the_f6_parity_verdict_names_the_recorded_build`):
 
 | outcome | when | what the gate does |
 |---|---|---|
@@ -659,7 +662,7 @@ probe, not a second encoder).
 
 **Reference procedure (mixtures, [#203](https://github.com/yusiwen/minfer/issues/203)).**
 A mixture's reference is the bare spelling **without** `--pure`, and it has to come
-from the same recorded build: the K-quant tensors it contains are the same
+from the same recorded build. The K-quant tensors it contains are the same
 compiler-sensitive encoders, so a Mac build's file is a foreign build and the gate
 skips it loudly (§4.2.2's rule).
 
@@ -692,10 +695,10 @@ references are recorded in `tests/fixtures/f6-fixtures.json` with their producer
 Measured 2026-10-07 on `macbook (macOS 27.0.1, Apple M4 Pro)`: after rebuilding
 `llama-quantize` from `c479922ac` with
 `-DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG -ffp-contract=fast"` (the flag confirmed by
-disassembly — `fmul` + `fadd` → `fmadd`/`fmla`, Apple clang 21.0.0), the five
+disassembly — `fmul` + `fadd` → `fmadd`/`fmla`, Apple clang 21.0.0). The five
 legacy quads pass **290/290** and **every K-quant fails**: `tensor
 blk.0.ffn_down.weight payload differs (2285 of 2451456 bytes) … build unmatched`
-for `q4_K`, `97 of 2996224` for `q5_K`, `269 of 3575040` for `q6_K` — the
+for `q4_K`, `97 of 2996224` for `q5_K`, `269 of 3575040` for `q6_K`. The
 reference matches neither minfer's `FmaContract::Fast` nor its uncontracted `Off`
 model. `git log 050dde50c..c479922ac -- ggml/src/ggml-quants.c` touches only the
 q3_K/i-quant encoders, so the residual is **Apple-clang-vs-GCC codegen of the
@@ -706,9 +709,9 @@ search quantizers above**, not `-ffp-contract`.
 for every `ref/…` path exactly one, the `dgxspark` `gcc 13.3.0`
 `-ffp-contract=fast` build. A reference whose digest *is* recorded but is not that
 entry is a different compiler's build of the same source: the gate names the file's
-build, the authoritative one and the reason and **skips loudly**, because a
-permanently red gate on a supported platform is the failure mode the project has
-already filed once (`docs/ARCHITECTURE-EXECUTION-PLAN.md` §14 row 6). A mismatch
+build, the authoritative one and the reason, then **skips loudly**. A permanently
+red gate on a supported platform is the failure mode the project has already filed
+once (`docs/ARCHITECTURE-EXECUTION-PLAN.md` §14 row 6). A mismatch
 against the authoritative entry, or against a file no entry records, still
 **fails**: the skip is never available to the claim's own reference, and a
 corrupted or unrecorded file cannot be excused as a compiler difference.
@@ -743,29 +746,30 @@ done; done
 The f16 sources and the `llama-quantize` references are inputs the gates do not
 produce, so until #205 nothing noticed when the cache held *something else*: a
 stale or replaced reference was compared against silently and the gate stayed
-green. `tests/fixtures/f6-fixtures.json` is the record — one entry per artifact **content
-identity**, carrying `path`, `bytes`, `sha256` (or a `sha256_prefix` where the
-2026-10-07 table truncated it), the exact `producer` command, the producer's
-identity (`minfer_commit` for a minfer-produced file; `llamacpp_commit` +
-`compiler` + `ffp_contract` + `cflags` for a `llama-quantize` one; `llamacpp_commit`
-+ `torch` + `transformers` for a `convert_hf_to_gguf.py` one, whose bf16 step is
-an integer bit operation and so turns on no compiler flag), `date` and an
-**absolute** box label (gate contract rule 5). Two entries for one path are a
-*recorded divergence*, and each of them carries a `divergence_notes` entry
-explaining it: the f16 source and its bf16 cast differ by **minfer producer
-version** (`dgxspark`, 2026-09-27, commit unrecorded — a Mac regeneration at
-master `ab34a72` produced other bytes, and `bf16-from-f32`, whose input *is*
-identical on both boxes, is identical too), while the `ref/qwen2.5-0.5b-*`
-references differ by the reference **build** (§4.2: the two boxes'
-`llama-quantize`s — `dgxspark` `gcc 13.3.0` and the Mac's Apple clang 21.0.0).
+green. `tests/fixtures/f6-fixtures.json` is the record: one entry per artifact
+**content identity**. Each entry carries `path`, `bytes`, `sha256` (or a
+`sha256_prefix` where the 2026-10-07 table truncated it), the exact `producer`
+command, the producer's identity (`minfer_commit` for a minfer-produced file;
+`llamacpp_commit` + `compiler` + `ffp_contract` + `cflags` for a `llama-quantize`
+one; `llamacpp_commit` + `torch` + `transformers` for a `convert_hf_to_gguf.py`
+one, whose bf16 step is an integer bit operation and so turns on no compiler
+flag), `date` and an **absolute** box label (gate contract rule 5). Two entries
+for one path are a *recorded divergence*, and each of them carries a
+`divergence_notes` entry explaining it. The f16 source and its bf16 cast differ
+by **minfer producer version** (`dgxspark`, 2026-09-27, commit unrecorded — a Mac
+regeneration at master `ab34a72` produced other bytes, and `bf16-from-f32`, whose
+input *is* identical on both boxes, is identical too), while the
+`ref/qwen2.5-0.5b-*` references differ by the reference **build** (§4.2: the two
+boxes' `llama-quantize`s — `dgxspark` `gcc 13.3.0` and the Mac's Apple clang
+21.0.0).
 
 Exactly one of a `ref/…` path's entries carries `authoritative_reference: true`
 ([#349](https://github.com/yusiwen/minfer/issues/349)): **the content the
 byte-parity claim is asserted against**, which for every path today is the
 `dgxspark` `gcc 13.3.0` `-ffp-contract=fast` build. The mark is what lets the
-parity gate's verdict say *which* recorded build it is looking at, and therefore
-whether a mismatch against both encoder models may be excused as a different
-compiler (§4.2.1) or must be reported as an encoder defect. `--check` enforces it
+parity gate's verdict say *which* recorded build it is looking at. It therefore
+decides whether a mismatch against both encoder models may be excused as a
+different compiler (§4.2.1) or must be reported as an encoder defect. `--check` enforces it
 as **S6**: a path with a `llama-quantize` record has exactly one marked entry, the
 mark is on a `llama-quantize` entry built with `-ffp-contract=fast`, and it
 appears nowhere else.
@@ -778,7 +782,7 @@ python3 scripts/check_f6_fixtures.py --file /tmp/copy.gguf   # one file
 ```
 
 `--verify` names the file, every recorded digest and the actual one when they
-disagree, and reports a file no entry names; `--check` additionally requires that
+disagree, and reports a file no entry names. `--check` additionally requires that
 every `~/.cache/minfer/f6-src/…` fixture the source tree spells is an entry, that
 every `.gguf` a recorded `producer` command names is too, and (**S7**) that the
 command runs the program its `producer_kind` names and writes the entry's own
@@ -786,13 +790,13 @@ path. The other half runs inside the gates: the shared fixture resolver verifies
 path it hands back (`env_path` → `src/tooling/tests/f6_fixtures.rs`), so the
 documented `cargo test … --ignored` invocation refuses a tampered cache by name and
 digest rather than comparing against it. `MINFER_F6_CACHE` relocates the cache root
-for an experiment — which is how the refusal is demonstrated without touching
-`~/.cache/minfer/f6-src/` — and a *deliberate* reference belongs outside the
-cache root, where a path the manifest does not name is not a fixture at all.
+for an experiment, which is how the refusal is demonstrated without touching
+`~/.cache/minfer/f6-src/`. A *deliberate* reference belongs outside the cache root,
+where a path the manifest does not name is not a fixture at all.
 
 The **record itself** is relocatable too, with `MINFER_F6_MANIFEST`
-([#354](https://github.com/yusiwen/minfer/issues/354)): the manifest-side twin of
-`MINFER_F6_CACHE`, honoured by both halves — the gate's reader
+([#354](https://github.com/yusiwen/minfer/issues/354)). It is the manifest-side
+twin of `MINFER_F6_CACHE`, honoured by both halves — the gate's reader
 (`src/tooling/tests/f6_fixtures.rs`) and the checker (`--manifest` still wins over
 it) — so a test can point the gate at a `/tmp` record instead of editing a tracked
 file:
@@ -805,13 +809,13 @@ MINFER_F6_MANIFEST=/tmp/f6-fixtures.json python3 scripts/check_f6_fixtures.py --
 
 Both halves honour it **loudly**: a value that is set but empty, or a record that
 is missing, unreadable or malformed, refuses by name and never falls back to
-`tests/fixtures/f6-fixtures.json` — the empty case is a usage error (exit 2) in the checker.
+`tests/fixtures/f6-fixtures.json`. The empty case is a usage error (exit 2) in the checker.
 The checker's `--regenerate` (§4.2.3) **refuses** the variable outright, because
 re-recording into a manifest chosen by the environment is the accident the
 override must not create; `--manifest <path>` is that mode's auditable spelling.
-The override is what makes the parity gate's fifth verdict testable: with a
+The override is what makes the parity gate's fifth verdict testable. With a
 fabricated record that names a reference's content as a non-authoritative build,
-`ParityVerdict::RecordedForeignBuild` — the loud `[f6 parity] SKIP` — is exercised
+`ParityVerdict::RecordedForeignBuild` (the loud `[f6 parity] SKIP`) is exercised
 end-to-end from a unit test and from a real gate run, instead of by editing the
 tracked manifest under a `cp` backup ([#349](https://github.com/yusiwen/minfer/issues/349)).
 
@@ -820,7 +824,7 @@ recorded those bytes, so a wrong digest in the record is accepted. Every entry
 carries a full `sha256` since [PR
 #350](https://github.com/yusiwen/minfer/pull/350) re-captured the eleven Mac
 references (the 2026-10-07 table had kept 8 hex characters), so
-`--strict-digests` passes with no `WEAK` line; the reader still accepts a
+`--strict-digests` passes with no `WEAK` line. The reader still accepts a
 `sha256_prefix` entry weakly, for a digest that has to be re-captured again. The
 `hf/` checkpoint's revision and `f164/minfer-f16.gguf`'s producer are recorded
 (they were the other two gaps that PR closed), but a `llama-quantize` reference
@@ -843,14 +847,14 @@ recorded divergence's contents); `--box` selects every entry recorded against th
 box label. The mode is a **verification gate first**:
 
 - **It runs the producer the record names, or refuses.** The command's program is
-  resolved *before* anything runs — `minfer` on `PATH` and then
+  resolved *before* anything runs: `minfer` on `PATH` and then
   `./target/release/minfer`, `curl` for an `hf-download` entry, and the entry's own
   `llamacpp_binary` for a `llama-quantize` one. There is **no fallback between
   producers**: a missing `llama-quantize` is a refusal naming the path it looked
   for, never a reason to run `minfer` instead.
 - **Regenerating a `llama-quantize` reference is out of scope.** The byte-parity
-  claim of §4.2 is about one compiler's build, so the mode refuses such an entry —
-  naming the `llamacpp_binary` it records and whether that binary exists here — and
+  claim of §4.2 is about one compiler's build, so the mode refuses such an entry,
+  naming the `llamacpp_binary` it records and whether that binary exists here, and
   says to re-run it on the box that records it. Even a box that *has* the build
   takes the refusal: a half-implemented compiler-identity check would be worse than
   not running it.
@@ -859,14 +863,13 @@ box label. The mode is a **verification gate first**:
   `date` of the reproducing run (`sha256` is equal by construction) and prints
   every change; a second run the same day writes nothing, so the mode is
   idempotent. A digest that matches **no** recorded content for the path is a
-  **finding** (exit 1), not an update — the record's producer no longer reproduces
-  the record — and the message names both digests, the bytes and the commit that
-  ran.
+  **finding** (exit 1), not an update: the record's producer no longer reproduces
+  the record. The message names both digests, the bytes and the commit that ran.
 - **The producer identity is checked before the run.** A `minfer` entry whose
   `minfer_commit` differs from what runs here (`MINFER_F6_COMMIT`, else the tree's
   `HEAD`) is **refused** (exit 3) naming both commits: that run is not the producer
   the entry names, so its bytes cannot be recorded against it. An `unrecorded`
-  identity may run — there is no claim to contradict — but a differing digest is
+  identity may run (there is no claim to contradict), but a differing digest is
   then a finding like any other, never a "producer version" excuse.
 - **It writes only `sha256`/`bytes`/`date`.** `authoritative_reference`, the
   producer command and every identity field are left exactly as they were, so the
@@ -890,7 +893,7 @@ into a failure for a box that is expected to hold every producer.
 **Measured (`dgxspark (aarch64, GB10 sm_121)`, 2026-10-07).**
 `--regenerate --only qwen2.5-0.5b-instruct-f32.gguf` re-ran `minfer convert … --outtype
 f32` and the file came back **byte-identical** — `6894f9ea3eb79e29…`, 1 982 078 784 B,
-the recorded digest and size — so the only manifest change was the `date`
+the recorded digest and size. So the only manifest change was the `date`
 (`2026-09-27` → `2026-10-07`); running it again the same day wrote nothing at all.
 The eleven `ref/…` entries refuse by name: the Mac's `build-fpc` binary is not on
 this box, and the `dgxspark` one is refused as out of scope even though it is.
@@ -904,11 +907,11 @@ a second 1.9 GB copy of it:
 
 - parent: `qwen2.5-0.5b-instruct-f32.gguf` (`6894f9ea3eb79e29…`, 1 982 078 784 B
   — the recorded fixture of §4.2.2);
-- edit: `blk.0.ffn_down.weight`'s `ne[0]` 4864 → 4863 — a multiple of neither
-  256 nor 32 — with every later tensor's data offset shifted down by the same
+- edit: `blk.0.ffn_down.weight`'s `ne[0]` 4864 → 4863 (a multiple of neither
+  256 nor 32) with every later tensor's data offset shifted down by the same
   3584 B so the data section stays contiguous. Both loaders refuse a gap
-  (`tensor '…' has offset N, expected M`), which is how the first attempt — a
-  rewrite of `ne[0]` alone — failed in **both** tools;
+  (`tensor '…' has offset N, expected M`), which is how the first attempt (a
+  rewrite of `ne[0]` alone) failed in **both** tools;
 - the derived file's sha256 (`fbd63b28d16347fe…`) is pinned in the gate, so a
   derivation that drifts is named as a changed *input*, not attributed to the
   encoder;
@@ -960,7 +963,7 @@ reason the q5_K row gives.
 
 ## 5. The download size gate
 
-`download::http_download` used to ignore the expected size it was handed:
+`download::http_download` used to ignore the expected size it was handed.
 `curl -C -` could exit 0 with a file of the wrong length, which the "already
 cached" check (a size comparison) would then never see, because it was never
 populated. F6 adds `download::check_downloaded_size(path, expected)`:
@@ -972,7 +975,7 @@ populated. F6 adds `download::check_downloaded_size(path, expected)`:
   so the next attempt cannot resume onto it.
 
 The gate is unit-tested at the pure level and end-to-end against a local
-`TcpListener` HTTP server, with two modes: a correct `206 Partial Content`
+`TcpListener` HTTP server. The end-to-end test has two modes: a correct `206 Partial Content`
 resume (accepted, bytes equal), and a server that answers with a correct-looking
 `206` header for the requested range but ships the whole object (curl appends,
 exits 0, the file is larger than expected → rejected and removed). No external
@@ -999,8 +1002,8 @@ network is used.
   runnable: `--regenerate` (§4.2.3) re-runs a recorded producer and re-records the
   content it produces, idempotently, and refuses a target it cannot verify. What
   remains by hand: a `llama-quantize` reference (deliberately out of scope, §4.2.3)
-  and any digest whose run is at a `minfer` commit the entry does not name — which
-  is also why the cross-box f16 divergence below is *explained* (a producer-version
+  and any digest whose run is at a `minfer` commit the entry does not name. That is
+  also why the cross-box f16 divergence below is *explained* (a producer-version
   difference) but not *settled* (one side's minfer commit is unrecorded).
 - **`qwen2.5-0.5b-instruct-f16.gguf` is not byte-identical across boxes.**
   `dgxspark`'s copy is `aef12ad44a60d2dd…` (2026-09-27) and the Mac's is
@@ -1015,20 +1018,20 @@ network is used.
 - **f16 weights run on CPU, CUDA and Metal for both architectures (Qwen2/Qwen2.5
   and Qwen3).**
   `Op::MatMul`/`Op::GetRows` dispatch f16 on the CPU (one weight row at a time,
-  never an f32 copy of the weights) and the dot is **vectorized** — AVX2 `F16C`
-  / aarch64 baseline NEON `FCVTL`, an f64 scalar oracle, `MINFER_NO_NEON=1`
+  never an f32 copy of the weights), and the dot is **vectorized**: AVX2 `F16C`
+  / aarch64 baseline NEON `FCVTL`, with an f64 scalar oracle, `MINFER_NO_NEON=1`
   forcing scalar, and the multi-token prefill decoding each row once and
-  threading the row loop through the shared CPU pool: measured on the 0.5B at a
-  34-token prefill **3.2 → 217 tok/s** (10.71s → 0.16s; 25.0 tok/s with the
+  threading the row loop through the shared CPU pool. Measured on the 0.5B at a
+  34-token prefill: **3.2 → 217 tok/s** (10.71s → 0.16s; 25.0 tok/s with the
   vectorized dot alone). CUDA registers the raw 2 B/element weights and converts
   in-register (`f16_f32_matmul_vec` / `_scalar`, `embed_rows_f16`), so the f16
   file keeps its memory advantage (0.5B: 948 MiB of device weights vs ~1.9 GiB
-  dequantized); an f16 prefill does not enter the int8 MMQ GEMM (which streams
-  quantized bytes) and runs the f32-activation kernel instead. **Metal gained the
+  dequantized). An f16 prefill does not enter the int8 MMQ GEMM (which streams
+  quantized bytes); it runs the f32-activation kernel instead. **Metal gained the
   same pair in [#164](https://github.com/yusiwen/minfer/issues/164)**
   (`kernel_f16_f32_matmul` + `kernel_get_rows_f16`, `src/metal/kernels/f16.metal`;
   both loaders' Metal arm registers F32/F16/BF16), so an f16 GGUF no longer falls
-  to the CPU there — and its prefill runs the same f32-activation kernel, not a
+  to the CPU there. Its prefill runs the same f32-activation kernel, not a
   simdgroup GEMM. Completed by
   [#141](https://github.com/yusiwen/minfer/issues/141) (qwen2) and
   [#167](https://github.com/yusiwen/minfer/issues/167) (qwen3's loader *and* its

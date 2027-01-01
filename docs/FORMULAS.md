@@ -2,9 +2,9 @@
 
 This is the arithmetic spine of the corpus: one entry per equation, the document
 and section that derives or states it, and one line on what the equation decides.
-It exists because the equations arrive in build order — RoPE in the walkthrough's
+It exists because the equations arrive in build order: RoPE in the walkthrough's
 attention stage, the Q8_0 scale in a matmul doc, the KV row width in the CUDA
-tutorial — which is the wrong order for looking one up.
+tutorial. That is the wrong order for looking one up.
 
 **Boundary with the [Glossary](GLOSSARY.md).** The glossary is vocabulary for the
 CUDA campaign corpus: terms, coinages, and the campaign's own ratios, one line
@@ -14,15 +14,15 @@ When a formula and a glossary term are the same idea, the glossary has the name
 and this page has the equation.
 
 **There is no MathJax in this book, on purpose.** Every formula below is an inline
-code span — `scale = 1/√hd` rather than a typeset fraction — because a book whose
-figures are build-time SVG and whose site loads nothing remote must also survive a
-reader with no JavaScript. The cost is notation; the benefit is that a formula
-renders in a diff, in a terminal, and in the print route.
+code span — `scale = 1/√hd` rather than a typeset fraction. The book's figures are
+build-time SVG and its site loads nothing remote, so it must also work for a reader
+with no JavaScript. The cost is notation; the benefit is that a formula renders in a
+diff, in a terminal, and in the print route.
 
 ## How to read this page
 
-- **Symbols are the docs' own** and they are not perfectly consistent across
-  documents: `hd`, `n_embd_head` and `d` all appear for the head dimension;
+- **Symbols are the docs' own**, and they are not perfectly consistent across
+  documents: `hd`, `n_embd_head` and `d` all appear for the head dimension, and
   `n_head_kv` and `nk` both appear for the KV-head count. The name each document
   uses is the name in its row.
 - **`Owner`** is where the equation is stated or derived, as `document · section`.
@@ -118,7 +118,7 @@ renders in a diff, in a terminal, and in the print route.
 
 ## By document
 
-The reverse direction — what each document contributes to this page. Documents not
+The reverse direction: what each document contributes to this page. Documents not
 listed here carry no equation that is not already owned above.
 
 | Document | Formulas it owns |
@@ -144,7 +144,7 @@ listed here carry no equation that is not already owned above.
 ## What this page is not
 
 - **Not a derivation.** The documents derive; this page states. Where the algebra
-  matters — the online-softmax correction, the GGUF offset identity — the owner
+  matters (the online-softmax correction, the GGUF offset identity), the owner
   column points at the section that does the work.
 - **Not a measurements table.** Every number here is a symbol or a unit. The
   measured values live in the campaign records (`cuda_optimization_steps/`), in

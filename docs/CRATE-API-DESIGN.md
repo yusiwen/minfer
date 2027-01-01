@@ -26,7 +26,7 @@ tier (`src/server/**` reaches these types only through `crate::advanced`).
   the tokenizer and the **validated** chat template. `Engine::load` / `load_with` are the only
   constructors; a load failure is an `EngineError` naming the GGUF, model, tokenizer or template step.
 - A `Session` borrows the engine and owns one conversation: its `Conversation` (messages, positions)
-  and its `GraphEngine` (the KV cache). Two sessions on one engine share nothing.
+  and its `GraphEngine`, the key-value (KV) cache. Two sessions on one engine share nothing.
 - The model owns the mapping it reads (ADR-0076). Dropping an `Engine` releases the mapping, the
   device registrations (ADR-0077/0078) and the KV arena; a process may then load another model. The
   reload gate is `src/gguf/tests.rs`.
@@ -43,8 +43,8 @@ tier (`src/server/**` reaches these types only through `crate::advanced`).
 `EngineConfig` (`src/config.rs`) is the process configuration: the CLI reads `MINFER_*` through
 `EngineConfig::from_env()` and installs it once, before any device or graph exists. The engine reads
 `config::get()`; a consumer that installs nothing gets the built-in defaults, never the host's
-environment. Since [#769](https://github.com/yusiwen/minfer/issues/769) that covers the device
-backends and the model graph builders too: CUDA's and Metal's kernel-policy knobs (`mmq_*`,
+environment. Since [#769](https://github.com/yusiwen/minfer/issues/769), the device backends and
+the model graph builders follow the same rule: CUDA's and Metal's kernel-policy knobs (`mmq_*`,
 `flash_attn`, `gemm`, `mv_mma*`, `packed_kv_stage`, …) are `EngineConfig` fields, and no file under
 `src/cuda/`, `src/metal/`, `src/cuda.rs`, `src/metal.rs`, `src/graph/metal_backend.rs` or
 `src/models/*/graph.rs` reads `MINFER_*` outside `from_env`. The residual readers are the observation
@@ -71,8 +71,8 @@ Everything that can differ between engines — the backend fence, the KV format,
 offload plan — is per engine, and the fence can be scoped (`registry::with_filter`).
 
 **The graph cache is per engine too** ([#799](https://github.com/yusiwen/minfer/issues/799)). A
-`GraphCache` owns the persistent KV regions, sized once by `n_ctx` and the model's KV format, so two
-owners that share one is the bug the allocator refuses at run time. The owner is therefore an
+`GraphCache` owns the persistent KV regions, sized once by `n_ctx` and the model's KV format; two
+owners sharing one is the bug the allocator refuses at run time. The owner is therefore an
 argument, never a global: `Engine::generate` keeps one per engine and rebuilds it when `n_ctx`
 changes, a `Session` owns one through `GraphEngine`, a server slot owns one, and `ModelDef`'s single
 forward entry (`forward_graph_cached`) takes it.
@@ -84,8 +84,8 @@ forward entry (`forward_graph_cached`) takes it.
   `ConvError` implements `std::error::Error`, so a host can use `?` on a turn.
 - The load and generation paths never call `process::exit`, never panic on malformed input and never
   write to the host's stderr; the CLI renders what the engine returns.
-- A generation that hits a limit (tokens, EOG, stop string, grammar refusal) returns a
-  `GenerateOutcome` that says so; it is not an `Err` unless the request itself was refused.
+- A generation that hits a limit — tokens, end-of-generation (EOG), stop string, grammar refusal —
+  returns a `GenerateOutcome` that says so; it is not an `Err` unless the request itself was refused.
 - A caller can stop a run between tokens: `GenerateParams.cancel` carries a `CancelToken`, checked
   once per decoded token and once per speculative round, and the outcome then reports `cancelled`
   (never `hit_n_predict`). The check **cannot** interrupt a forward pass — a single call into the

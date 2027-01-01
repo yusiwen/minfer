@@ -1,9 +1,9 @@
 # minfer Compute Graph Design
 
 How minfer turns one forward pass into a declarative graph and executes it across CPU, Metal and
-CUDA. This is the authoritative design and implementation record for `src/graph/`: the IR, the
-builder, the allocator, the scheduler, the fusion rules, graph reuse, and the per-backend execution
-mapping.
+CUDA. This is the authoritative design and implementation record for `src/graph/`: the intermediate
+representation (IR), the builder, the allocator, the scheduler, the fusion rules, graph reuse, and
+the per-backend execution mapping.
 
 > **Status.** Landed. Every mechanism described here is implemented in the tree; the phase ledger and
 > the deviations from the original plan are in [§17](#17-implementation-record).
@@ -29,13 +29,14 @@ mapping.
 
 ### 1.1 The problem
 
-The pre-rewrite engine computed a forward pass imperatively, and that shape had four structural
+Before the rewrite, the engine computed a forward pass imperatively. That shape had four structural
 costs: no reuse across decode steps, fusion hard-wired and invisible, a backend chosen **inside**
 the loop (so a support limitation could silently change the execution path mid-run), and ~620 lines
 of per-architecture loop to rewrite for a new model.
 
-Those costs, and the decision they forced, are [ADR-0001](adr/0001-inference-runs-through-one-declarative-compute-graph.md);
-this page assumes it and states what was built instead.
+Those costs forced the decision recorded in
+[ADR-0001](adr/0001-inference-runs-through-one-declarative-compute-graph.md). This page assumes that
+decision and states what was built instead.
 
 ### 1.2 Goals and outcome
 
@@ -51,15 +52,15 @@ this page assumes it and states what was built instead.
 ### 1.3 Non-goals
 
 - **Multi-sequence batching on CPU.** The IR, the allocator and the attention kernels are
-  sequence-aware (E1/E1b/E2: `seq_ids`, `attn_span`, per-sequence KV reservations, `Batch`), and the
-  server composes a batch — but the default follows the **device** (E6: batches on CUDA and Metal,
-  since #44 part (b); off on CPU — `MINFER_BATCH=0/1` forces either way), because batching
-  measures **0.49x** the serial path on CPU while it is **1.9x** on the GB10 (E2's acceptance is
-  device-dependent; see `ARCHITECTURE-EXECUTION-PLAN.md` §7 and the E6 record).
+  sequence-aware (E1/E1b/E2: `seq_ids`, `attn_span`, per-sequence key-value (KV) reservations,
+  `Batch`), and the server composes a batch. The default still follows the **device** (E6): batches
+  run on CUDA and Metal since #44 part (b), and are off on CPU. `MINFER_BATCH=0/1` forces either
+  way. Batching measures **0.49x** the serial path on CPU but **1.9x** on the GB10 (E2's acceptance
+  is device-dependent; see `ARCHITECTURE-EXECUTION-PLAN.md` §7 and the E6 record).
 - **A generic ggml operator set.** `Scale`, `Softmax`, `View`, `Reshape`, `Permute`, `AttnMode::Mha`
-  and `FusedOp::BatchMatMul` are present in the vocabulary but no supported architecture emits
+  and `FusedOp::BatchMatMul` are present in the vocabulary, but no supported architecture emits
   them; they are kept for parity and future use. `Op::FusedBiasRope` and its fusion rule were
-  *removed* outright (the capability was never claimed — see §5.2).
+  *removed* outright because no backend ever claimed the capability (see §5.2).
 - **Cross-vendor graph transpilation.** Each backend implements its own `execute_node`; there is no
   lowering pass.
 
@@ -68,11 +69,11 @@ this page assumes it and states what was built instead.
 These are the rules the rest of the document elaborates. Breaking one is a bug, not a tuning choice.
 
 1. **KV positions are data, not structure.** `KvcacheStore`/`KvcacheLoad` carry only the layer index;
-   the write row arrives through the `cells` input node (C6: `positions` is the token's index *within
-   its sequence* and drives RoPE and the causal bound, while the allocator resolves `cells` — the
-   arena row — from the run table; the two coincide only while a run starts at cell 0). The topology
-   never depends on `n_past` — this is the precondition for decode reuse (llama.cpp `allow_reuse`
-   behaves the same).
+   the write row arrives through the `cells` input node. `positions` is the token's index *within
+   its sequence*, and it drives rotary position embedding (RoPE) and the causal bound. The allocator
+   resolves `cells`, the arena row, from the run table; the two coincide only while a run starts at
+   cell 0 (C6). The topology never depends on `n_past`. This is the precondition for decode reuse
+   (llama.cpp `allow_reuse` behaves the same).
 2. **Topology is a deterministic function of `GraphParams`.** Equal params ⇒ identical node sequence
    ⇒ the graph may be reused without rebuilding. The debug build asserts this structurally.
 3. **Weights are named, not copied.** A node references its weight by name (`MatMulMeta.weight_name`);
@@ -111,7 +112,7 @@ These are the rules the rest of the document elaborates. Breaking one is a bug, 
         └── CudaBackend   (cuda.rs + cuda/kernels/*.cu)
 ```
 
-`GraphCache` owns the graph, the allocator and the last `GraphParams`; a decode step that reuses the
+`GraphCache` owns the graph, the allocator and the last `GraphParams`. A decode step that reuses the
 cached graph skips the first three stages and only refills inputs.
 
 ### 2.2 Module map
@@ -136,7 +137,7 @@ cached graph skips the first three stages and only refills inputs.
 
 ### 2.3 Scheduler policies
 
-The original plan stated three policies; all three are landed, with two nuances.
+The original plan stated three policies. All three landed, with two nuances.
 
 1. **Attention and its KV regions share a backend.** A layer's two KV regions are created on the
    backend that first uses the layer (`GraphAllocator::ensure_kv`), and the layer's attention node
@@ -147,12 +148,12 @@ The original plan stated three policies; all three are landed, with two nuances.
    be replayed as a single captured CUDA Graph launch (§9.4).
    *Nuance:* the whole-layer `layer_gpu()` fast path the plan proposed keeping was **not** kept.
    Per-op execution through `MetalBackend`/`CudaBackend` is the only inference path; the legacy
-   `cuda.rs::layer_gpu` survives as dead code, and the plan's "whole-layer fast path" fallback is
+   `cuda.rs::layer_gpu` survives as dead code. The plan's "whole-layer fast path" fallback is
    unnecessary because assignment is decided at build time.
 3. **Fusion is capability-driven, not forced.** `FusionPass` consults `supports_fused` per node, and
    the decode fusions are gated in `CParams` so they can be A/B-tested.
-   *Nuance:* two rules are accepted by a backend today — the SwiGLU rewrite (CPU/Metal/CUDA) and the
-   #1189 decode residual-add rewrite (CUDA only); see §5.2.
+   *Nuance:* two rules are accepted by a backend today: the SwiGLU rewrite (CPU/Metal/CUDA) and the
+   #1189 decode residual-add rewrite (CUDA only). See §5.2.
 
 ### 2.4 Execution order and the correctness contract
 
@@ -160,10 +161,10 @@ The original plan stated three policies; all three are landed, with two nuances.
 This is the same contract ggml uses (`nodes[0..n_nodes]`): the builder guarantees that a producer
 precedes its consumers, so a KV store runs before the attention that reads the KV view.
 
-The allocator's liveness analysis deliberately uses the **same** order rather than the Kahn order
-returned by `topo_order()`. `topo_order()` may move source-less nodes (e.g. `kv_load`) ahead of nodes
-built before them; liveness computed on that order can consider an input dead while the scheduler has
-not read it yet, and reuse its buffer — the G3 regression, recorded as deviation 22 in §17.
+The allocator's liveness analysis deliberately uses the **same** order, not the Kahn order returned
+by `topo_order()`. `topo_order()` may move source-less nodes (e.g. `kv_load`) ahead of nodes built
+before them. Liveness computed on that order can consider an input dead while the scheduler has not
+read it yet, and then reuse its buffer. This is the G3 regression, recorded as deviation 22 in §17.
 
 ---
 
@@ -213,7 +214,7 @@ fastest, tokens in dim 1), and a weight tensor carries GGUF metadata `[in, out]`
 `[out][in]` row-major. `MatMulMeta` therefore records `in_dim = shape[0]`, `out_dim = shape[1]`.
 
 `DType::size()` is defined for all four variants, but only F32 activations and I32 inputs are
-constructed by the supported models; F16 KV storage is a backend-internal concern, not an IR dtype.
+constructed by the supported models. F16 KV storage is a backend-internal concern, not an IR dtype.
 
 #### The `Op` vocabulary
 
@@ -246,8 +247,8 @@ pub enum Op {
 }
 ```
 
-`Op` derives a **full** `PartialEq` (payloads included). The production reuse decision does not use
-it — it compares `GraphParams` only — but the debug structural check compares op payloads, shapes and
+`Op` derives a **full** `PartialEq`, payloads included. The production reuse decision does not use
+it (it compares `GraphParams` only). The debug structural check does compare op payloads, shapes and
 dependencies, so a payload that silently changed is caught.
 
 The variants marked "vocabulary only" (`Scale`, `Softmax`, `View`, `Reshape`, `Permute`,
@@ -257,7 +258,7 @@ them (§5.5). The KV rule from invariant 1 is visible directly in the payloads:
 
 #### Node metadata
 
-`meta` uses a concrete enum rather than the plan's `Box<dyn Any + Send + Sync>` — it is `PartialEq`
+`meta` uses a concrete enum rather than the plan's `Box<dyn Any + Send + Sync>`. It is `PartialEq`
 (needed by the structural check), cannot panic on downcast, and keeps `CNode` `Clone`:
 
 ```rust
@@ -333,13 +334,13 @@ impl GraphBuilder {
 }
 ```
 
-Two shape rules are worth calling out because the fused nodes depend on them:
+Two shape rules matter because the fused nodes depend on them:
 
 - `attn()` takes its output shape from `AttnMeta` (`n_head * hd`) rather than from the `q` input,
   because a fused QKV node's `q` handle actually points at a larger `q|k|v` concat buffer.
 - `fused_qkv` / `fused_qkv_norm` output `[nqt + 2*nkt, nt]`; `fused_ffn` outputs `[2*nf, nt]`; the
-  downstream matmul reads the rows it needs (`0..nqt` q for attention, `0..nf` for the FFN down
-  projection).
+  downstream matmul reads the rows it needs (`0..nqt` q for attention, `0..nf` for the feed-forward
+  network (FFN) down projection).
 
 ### 3.3 Allocator (`graph/alloc.rs`)
 
@@ -360,7 +361,7 @@ pub struct GraphAllocator {
 
 1. **Release the previous graph's liveness buffers** into their pools (`buf_alive` and `node_to_buf`
    are cleared; the `cross` staging buffers are freed and re-materialized on the next execute).
-   Persistent regions are *not* touched — they are the KV cache.
+   Persistent regions are *not* touched: they are the KV cache.
 2. **Validate acyclicity** with `topo_order()`, then keep **build order** for everything else.
 3. **Compute liveness.** `last_use[node]` starts at its exec index and is extended to the largest
    index of any consumer. `graph.outputs` get `last_use = order.len()`. **Inputs get the same
@@ -376,9 +377,9 @@ pub struct GraphAllocator {
      consumer** is this node and both are on the same backend; otherwise they get a fresh buffer;
    - every other node gets a pooled buffer sized by `n_elements()`.
 
-The in-place alias rule is what makes kernel-order execution correct without a host copy: a pending
-GPU producer and this kernel read/write the same physical buffer. A cross-backend input is never
-aliased (the producer already completed at the split boundary, so the staging copy is safe).
+The in-place alias rule is what makes kernel-order execution correct without a host copy: the
+pending GPU producer and this kernel read and write the same physical buffer. A cross-backend input
+is never aliased; the producer already completed at the split boundary, so the staging copy is safe.
 
 Host access and transfer helpers:
 
@@ -394,18 +395,18 @@ pub fn cross_buffer(&self, node_id) -> Option<BufRef>;
 pub fn alloc_persistent(&mut self, name, backend, size) -> BufRef;
 ```
 
-I32 inputs (token ids, positions, tail ids) are stored as `f32::from_bits` bit patterns — exact for
+I32 inputs (token ids, positions, tail ids) are stored as `f32::from_bits` bit patterns, exact for
 `|v| < 2^24`, which covers every supported model's vocab and context. CPU and Metal read them back
-with `to_bits()`; CUDA converts each buffer to a real `i32` plane on device (one scratch per source
-input, memoized per execution window).
+with `to_bits()`. CUDA converts each buffer to a real `i32` plane on device, with one scratch per
+source input memoized per execution window.
 
 Cross-backend staging is deliberately **not** an overwrite of the node's canonical buffer.
 `copy_across` allocates a staging buffer on the consumer's backend (once per graph, then rewritten on
-each execute) and records it in `cross`; consumers on the producer's own backend keep reading the
+each execute) and records it in `cross`. Consumers on the producer's own backend keep reading the
 canonical buffer. This is what keeps a reused graph re-executable.
 
 `GraphAllocator` implements `KvProvider`, so `kv_pair(layer)` is the only way any executor reaches
-the persistent regions — the V half in particular has no dedicated node and is reachable only
+the persistent regions: the V half in particular has no dedicated node and is reachable only
 through this pair.
 
 ### 3.4 Scheduler (`graph/scheduler.rs`)
@@ -430,24 +431,24 @@ impl BackendScheduler {
   (`feature = "cuda"`), then CPU. Nodes with an explicit backend keep it.
 - **`split_graph`** scans nodes in order and cuts whenever the assigned backend changes, then derives
   cross-split edges: a `src` living in another split becomes an `input` of this split and an `output`
-  of the producer's split. The result is a contiguous partition — there is no split-merging pass.
+  of the producer's split. The result is a contiguous partition; there is no split-merging pass.
 - **`execute`** retires the previous backend, copies the new split's inputs across, then runs its
   nodes. Cross-backend inputs are resolved through `cross_buffer(src)` filtered to the executing
   backend, falling back to the canonical `node_buffer(src)`; this filtering matters when one value
   feeds two backends and only one staging copy exists.
 - **The boundary is two phases (F5, [#58](https://github.com/yusiwen/minfer/issues/58); the wait is
   deferred since [#138](https://github.com/yusiwen/minfer/issues/138)).** At a backend change,
-  `execute` first **enqueues** one staging copy per entry of `Split::inputs`
-  (`GraphAllocator::copy_across` — a no-op if that entry is already in flight, because it is the same
-  transfer into the same staging buffer), then runs the consuming split. Each staged entry's single
-  **wait** (`GraphAllocator::await_cross`) is issued at the consumer's first read of that buffer
-  (`GraphAllocator::cross_input_ready`); whatever nothing downstream reads is drained once after the
+  `execute` first **enqueues** one staging copy per entry of `Split::inputs`, then runs the consuming
+  split. `GraphAllocator::copy_across` is a no-op if that entry is already in flight, because it is
+  the same transfer into the same staging buffer. Each staged entry gets a single **wait**
+  (`GraphAllocator::await_cross`), issued at the consumer's first read of that buffer
+  (`GraphAllocator::cross_input_ready`). Anything nothing downstream reads is drained once after the
   last split. The transfer itself is the source backend's registered hook (`BackendEntry::copy_cross`),
-  so a device source can make it an `cudaMemcpyAsync` plus a recorded event instead of the pre-F5
-  blocking stream-sync + `cudaMemcpy` host round trip. The wait is the backend's `await_cross`:
-  `cudaEventSynchronize` for a device→host copy (host memory is about to be read — the invariant that
+  so a device source can turn it into an `cudaMemcpyAsync` plus a recorded event. That replaces the
+  pre-F5 blocking stream-sync + `cudaMemcpy` host round trip. The wait is the backend's `await_cross`:
+  `cudaEventSynchronize` for a device→host copy (host memory is about to be read, the invariant that
   makes it necessary), a no-op for a CPU source (there is no device transfer to wait for), and
-  `cudaStreamWaitEvent` for a device consumer. One wait per copy is the contract; the checked
+  `cudaStreamWaitEvent` for a device consumer. One wait per copy is the contract. The checked
   `GraphAllocator::cross_input` **refuses** a staged entry whose wait has not been issued rather than
   consuming a transfer that may still be in flight. The boundary's own `sync_backend` is gone for a
   backend that can order its close on its own stream (`Backend::retire`), since the copies are
@@ -463,18 +464,18 @@ impl BackendScheduler {
 
 Diagnostics: `MINFER_GRAPH_TRACE=1` prints the split list and a per-op/per-backend node count.
 
-The scheduler is also where the optional per-node data capture for the visualizer hooks in (§8.3) and
-where CUDA Graph replay short-circuits a split's node loop (§9.4).
+The scheduler is also where two optional paths hook in: per-node data capture for the visualizer
+(§8.3) and CUDA Graph replay, which short-circuits a split's node loop (§9.4).
 
 ### 3.5 The backend seam (`graph/backend.rs`)
 
 Two traits make the seam. `KvProvider` declares one method — `kv_pair(layer) -> Option<(k_id,
 v_id)>` — which the executor uses to find a layer's sibling K/V region; `Backend` is the executor
-itself, and its methods are capability queries, pool management, `execute_node`, the KV row moves,
-host read/write and `synchronize`. The signatures are declared in exactly one place, the
-"`Backend` trait" section of [`ARCHITECTURE.md`](./ARCHITECTURE.md) §5.1, and are deliberately not
-copied here: a second copy is a second thing to drift. What belongs in *this* document is why the
-seam has the shape it has.
+itself; its methods are capability queries, pool management, `execute_node`, the KV row moves, host
+read/write and `synchronize`. The signatures are declared in exactly one place: the "`Backend` trait"
+section of [`ARCHITECTURE.md`](./ARCHITECTURE.md) §5.1. They are deliberately not copied here,
+because a second copy is a second thing to drift. What belongs in *this* document is why the seam
+has the shape it has.
 
 Three deviations from the original design sketch are worth stating explicitly:
 
@@ -485,7 +486,7 @@ Three deviations from the original design sketch are worth stating explicitly:
   execute: the free list can hold ids whose physical contents are still referenced by `node_to_buf`
   and read later in the same pass. Fresh buffers re-enter the free list on the next `alloc_graph`.
 
-`read_host` is a borrowed view, which CUDA cannot provide; CUDA returns `None` and exposes the real
+`read_host` is a borrowed view, which CUDA cannot provide. CUDA returns `None` and exposes the real
 device→host path through the allocator's `copy_to_cpu` (§9.5).
 
 `graph_replay` is CUDA-only. Returning `false` may still have armed or entered capture mode as a side
@@ -495,14 +496,14 @@ effect (backend-internal warmup bookkeeping); the captured window is closed at t
 ### 3.6 Backend registry (`graph/registry.rs`)
 
 The set of backends is a **registry**, not a compile-time enum. `Backend` is a `Copy`/`Hash`/`Eq`/`Ord`
-handle over a fixed id space (`cpu = 0`, `metal = 1`, `cuda = 2`) — the ids are a KV-session
+handle over a fixed id space (`cpu = 0`, `metal = 1`, `cuda = 2`). The ids are a KV-session
 file-format contract, so they are appended, never renumbered. Each backend module registers one
 `BackendEntry` at startup: its name, its **assignment priority**, its capability matrix
 (`supports_op` / `supports_fused` / `supports_attn_span` / `reads_packed_kv`) and the hooks that reach
 its pool (`pool`/`pool_mut`, `host_read`, `kv_format`, lazy `enable`, `unavailable`) plus the split
-boundary's two phases (F5: `copy_cross` / `await_cross`, §3.4). The capability
-matrices are module-level functions and the trait methods forward to them, so the registry's answer
-and the trait's answer cannot diverge.
+boundary's two phases (F5: `copy_cross` / `await_cross`, §3.4). The capability matrices are
+module-level functions, and the trait methods forward to them, so the registry's answer and the
+trait's answer cannot diverge.
 
 Three things follow for this document:
 
@@ -511,16 +512,16 @@ Three things follow for this document:
   number because the assignment is topology (§6.1). Nothing here may depend on `HashMap` iteration
   order.
 - the allocator's dispatch (allocation, free, sync, `copy_cells`, host I/O, the KV element format,
-  the session `enable`) is a trait call on the entry's pool hook — the twelve `match backend { … }`
+  the session `enable`) is a trait call on the entry's pool hook; the twelve `match backend { … }`
   sites are gone, together with their `#[cfg]` fallback arms.
-- a **fence** by name (`--backend` / `MINFER_BACKENDS`) removes a backend from participation, read by
-  the graph builders' `Device` and by `supports_for` from one filter; and a name that is unknown,
-  not compiled into this build, or not usable on this machine is a **loud startup refusal** that
-  names which of the three it is.
+- a **fence** by name (`--backend` / `MINFER_BACKENDS`) removes a backend from participation. The
+  graph builders' `Device` and `supports_for` read the same filter. A name that is unknown, not
+  compiled into this build, or not usable on this machine is a **loud startup refusal** that names
+  which of the three it is.
 
-The full contract — the two orders, the determinism rule, the name surface, the exact refusal
-messages and the per-configuration feature-gate table — is
-[`BACKEND-REGISTRY-DESIGN.md`](./BACKEND-REGISTRY-DESIGN.md).
+The full contract is in [`BACKEND-REGISTRY-DESIGN.md`](./BACKEND-REGISTRY-DESIGN.md): the two orders,
+the determinism rule, the name surface, the exact refusal messages and the per-configuration
+feature-gate table.
 
 ### 3.7 Parameters and the reuse cache (`graph/params.rs`, `graph/cache.rs`)
 
@@ -550,15 +551,16 @@ pub struct GraphCache {
 }
 ```
 
-`GraphCache::try_reuse` compares `params_match` — `n_tokens`, `n_out`, `gtype`, `cparams`
+`GraphCache::try_reuse` compares `params_match`: `n_tokens`, `n_out`, `gtype`, `cparams`
 (all of it, including `gpu`/`fuse_qkv`/`fuse_ffn`/`explicit_span`) and `weights_version`. It never
-inspects the node sequence. A batch's *sequence count* is deliberately absent: it is data (A7/E2), and
-a 1-sequence and a 2-sequence batch of the same shape share one graph. `replace_graph` assigns a fresh monotonic `uid` for CUDA Graph caching and leaves the
-allocator in place. See §6 for the full reuse story.
+inspects the node sequence. A batch's *sequence count* is deliberately absent because it is data
+(A7/E2): a 1-sequence and a 2-sequence batch of the same shape share one graph. `replace_graph`
+assigns a fresh monotonic `uid` for CUDA Graph caching and leaves the allocator in place. See §6 for
+the full reuse story.
 
-`weights_version` is currently a constant `1` at both model call sites: there is no LoRA or weight
-reload path yet, and no `weights_version()` trait method. The field and the `next_weights_version()`
-counter exist so a future reload can break reuse by bumping it.
+`weights_version` is currently a constant `1` at both model call sites: there is no LoRA (Low-Rank
+Adaptation) or weight reload path yet, and no `weights_version()` trait method. The field and the
+`next_weights_version()` counter exist so a future reload can break reuse by bumping it.
 
 ---
 
@@ -594,8 +596,8 @@ For `nt > 1` the QKV and FFN blocks are always the unfused chains, because every
 
 ### 4.2 The decode fusion branches
 
-The Q/K/V construction is where topology differs materially between prefill and decode. For decode
-(`nt == 1`) with a GPU participating and `CParams.fuse_qkv` on, and provided all three biases exist:
+Q/K/V construction is where topology differs materially between prefill and decode. For decode
+(`nt == 1`) with a GPU participating, `CParams.fuse_qkv` on, and all three biases present:
 
 | Class | Condition | Graph |
 |---|---|---|
@@ -604,19 +606,19 @@ The Q/K/V construction is where topology differs materially between prefill and 
 | Unfused | any gate off (or a backend that refuses the mixed-quant epilogue) | `matmul`×3 (+bias) → `rope`×2 → `kvcache_store` → `kvcache_load` |
 
 Class 2 asks the backend, not the build: the builder's `mixed_quant_epilogue_ok` calls
-`registry::supports_op(backend, Op::QkvBiasRopeStore, F32)`, so CUDA and Metal (since [#844]) take the
-epilogue and the CPU keeps the unfused chain, bitwise-neutral against the pre-D3-8 behaviour. The FFN branch: for
-decode with `CParams.fuse_ffn`, `gu_concat_available(ffn_gate, ffn_up)` and `nf <= 16384`, the
-builder emits one `fused_ffn(normed, ...)` followed by the down matmul; otherwise it emits
-`matmul(gate)`, `matmul(up)`, `silu`, `mul` and lets `FusionPass` fold the last two.
+`registry::supports_op(backend, Op::QkvBiasRopeStore, F32)`. So CUDA and Metal (since [#844]) take
+the epilogue, and the CPU keeps the unfused chain, bitwise-neutral against the pre-D3-8 behaviour.
+The FFN branch: for decode with `CParams.fuse_ffn`, `gu_concat_available(ffn_gate, ffn_up)` and
+`nf <= 16384`, the builder emits one `fused_ffn(normed, ...)` followed by the down matmul; otherwise
+it emits `matmul(gate)`, `matmul(up)`, `silu`, `mul` and lets `FusionPass` fold the last two.
 
 Two gates are measured decisions, not correctness ones:
 
 - **`nf <= 16384`.** On the 7B class the concat matmul (`od = 2*nf ≈ 37888`) is slower than two
   separate matmuls with the decode `nt == 1` kernel, while on 0.5B the fusion is worth ~3%.
 - **`concat_rows_feasible` on the CUDA Qwen2 path.** The probe is metadata-only because rebuilding
-  the concat rows during graph construction cost ~920 ms per decode graph build (a ~1.9 GB probe);
-  the loader has already built the concatenated weight, so the builder only needs to confirm it is
+  the concat rows during graph construction cost ~920 ms per decode graph build (a ~1.9 GB probe).
+  The loader has already built the concatenated weight, so the builder only needs to confirm it is
   feasible.
 
 Both gates live in the builder, and `CParams.fuse_qkv` / `fuse_ffn` keep the A/B honest across graph
@@ -643,26 +645,26 @@ extraction path does not clone a full-vocabulary row set.
 
 ### 4.4 Qwen3 differences
 
-Qwen3 shares the skeleton and adds a per-head RMSNorm on Q and K (`attn_q_norm` / `attn_k_norm`) and
+Qwen3 shares the skeleton, adds a per-head RMSNorm on Q and K (`attn_q_norm` / `attn_k_norm`), and
 has no attention biases. Its head dim is decoupled from `n_embd / n_head` (128 vs 64 on 0.6B),
 which drives the Q/K/V/wo widths, the RoPE dims, the attention scale and the KV row stride.
 
 - Unfused: `qk_norm(q, q_norm, hd, nh, eps)` and `qk_norm(k, k_norm, hd, nk, eps)` after the three
   bias-less matmuls and before the rope. `QkNorm` treats the flat token-major buffer as a contiguous
   `[nt*nh, hd]` matrix and reuses the RMSNorm kernels with `d = hd`, `n = nt*nh`.
-- Decode fused: `fused_qkv_norm(normed, positions, il, ...)` — one concat matmul for a homogeneous
-  Q/K/V triple, or (since #1109) three separate matmuls for a mixed-quant triple (Qwen3-0.6B Q4_K_M
-  is q4_K q/k + q6_K v), then per-head q/k norm + a no-bias rope + K/V store. It exists as a
-  separate op because the Qwen2 `attn_bias_rope_store` kernel cannot express the per-head norm; the
-  Qwen2 path is untouched. Metal runs the homogeneous concat class; CUDA runs both classes — the
-  homogeneous one since #200 and the mixed one since #1109. On CUDA f32/f16 KV the homogeneous
-  concat class has folded its per-head norm, rope and store into the same `attn_norm_rope_store`
-  epilogue since #1135 (one concat matmul + one epilogue = 2 launches; 5 → 2 on MMVQ tiers, 4 → 2
-  on the f32-kernel tier; bitwise), while its packed q8_0 KV arm keeps two in-place `rms_norm`
-  launches + `attn_rope_store_q8_0` (4, or 5 with a standalone quantize on MMVQ). The mixed arm is
-  three matmuls + one epilogue (9 → 4; f32/f16 KV and hd 128 only, so a packed q8_0 cache keeps the
-  unfused chain). Metal runs the homogeneous concat class with two `rms_norm` + `attn_rope_store`
-  (9 dispatches → 4). Prefill never fuses.
+- Decode fused: `fused_qkv_norm(normed, positions, il, ...)`. It runs one concat matmul for a
+  homogeneous Q/K/V triple, or (since #1109) three separate matmuls for a mixed-quant triple
+  (Qwen3-0.6B Q4_K_M is q4_K q/k + q6_K v), then per-head q/k norm + a no-bias rope + K/V store. It
+  exists as a separate op because the Qwen2 `attn_bias_rope_store` kernel cannot express the per-head
+  norm; the Qwen2 path is untouched. Metal runs the homogeneous concat class; CUDA runs both
+  classes, the homogeneous one since #200 and the mixed one since #1109. On CUDA f32/f16 KV, the
+  homogeneous concat class has folded its per-head norm, rope and store into the same
+  `attn_norm_rope_store` epilogue since #1135 (one concat matmul + one epilogue = 2 launches; 5 → 2
+  on MMVQ tiers, 4 → 2 on the f32-kernel tier; bitwise). Its packed q8_0 KV arm keeps two in-place
+  `rms_norm` launches + `attn_rope_store_q8_0` (4, or 5 with a standalone quantize on MMVQ). The
+  mixed arm is three matmuls + one epilogue (9 → 4; f32/f16 KV and hd 128 only, so a packed q8_0
+  cache keeps the unfused chain). Metal's homogeneous concat class runs with two `rms_norm` +
+  `attn_rope_store` (9 dispatches → 4). Prefill never fuses.
 - No `QkvBiasRopeStore` class exists for Qwen3 (there are no attention biases to fold).
 - Qwen3 uses the same G3 tail reduction and the same `FusedFFN` gate.
 
@@ -694,7 +696,7 @@ minfer fuses in two distinct ways, and the distinction matters when reading the 
 
 Build-time fusion is preferred where the pattern spans weight registration (concat weights) or where
 the fused node needs extra metadata (layer index, biases, rope parameters). The peephole pass covers
-patterns that are cheap to recognize and safe to leave unfused — the unfused form is still correct,
+patterns that are cheap to recognize and safe to leave unfused: the unfused form is still correct,
 just slower.
 
 ### 5.2 `FusionPass` rules
@@ -710,19 +712,20 @@ impl FusionPass {
   mul node's backend reports `supports_fused(FusedOp::SwiGLU)` — true for CPU, Metal and CUDA.
 - **Add + RMSNorm (#1189, CUDA decode only)**: rewrite a decode residual boundary in place. The
   `Op::Add` slot becomes the fused two-input `Op::RmsNorm` (`[2*d, 1, 1, 1]`: `y` at offset 0,
-  `h` at offset `d`), keeping the norm's weight metadata and `eps`; the `Op::RmsNorm` slot becomes
-  the residual window — an `Op::View` at offset `d` (or a zero-offset `y` view when the residual
-  has no other reader, the output norm); `y` readers are rewired to the fused node, residual
-  readers to the window. Gate: the CUDA backend reports `supports_fused(FusedOp::AddRmsNorm)`,
+  `h` at offset `d`), keeping the norm's weight metadata and `eps`. The `Op::RmsNorm` slot becomes
+  the residual window: an `Op::View` at offset `d` (or a zero-offset `y` view when the residual has
+  no other reader, the output norm). `y` readers are rewired to the fused node, and residual readers
+  to the window. Gate: the CUDA backend reports `supports_fused(FusedOp::AddRmsNorm)`,
   every non-input node is assigned CUDA (full-GPU), every layer-tagged node has one token row (so
   the G3-tail prefill graph is excluded), the norm's consumers are only the matmul-group nodes
   (`MatMul`/`FusedFFN`/`FusedQKV`/`FusedQkvNorm`), and the add's other consumers are candidate adds
   (the residual chain). Anything else leaves the graph unfused. Node ids, count and order are
-  unchanged (both slots are reused, so no dead nodes are produced), and the CUDA backend preserves
-  the `MmqCache` across the no-op `Op::View` — a zero-offset view keeps the producer's pointer and
-  hits the recorded pad40 plane; a non-zero offset misses and quantizes from its own address. The
-  rule lives in `graph/add_rms.rs`; the model builders are untouched, which keeps a CUDA-only
-  change out of the Metal-path trigger list (`src/models/*/graph.rs`, #678; model-graph test files are not triggers since #1179). See record 234.
+  unchanged (both slots are reused, so no dead nodes are produced). The CUDA backend preserves the
+  `MmqCache` across the no-op `Op::View`: a zero-offset view keeps the producer's pointer and hits
+  the recorded pad40 plane; a non-zero offset misses and quantizes from its own address. The rule
+  lives in `graph/add_rms.rs`. The model builders are untouched, which keeps a CUDA-only change out
+  of the Metal-path trigger list (`src/models/*/graph.rs`, #678; model-graph test files are not
+  triggers since #1179). See record 234.
 - **FusedBiasRope (removed)**: the plan's `RoPE(Add(x, b), pos)` → `FusedBiasRope(x, b, pos)` rule
   was implemented but **no backend ever advertised `FusedOp::BiasRope`**, so the rewrite was
   unreachable and `Op::FusedBiasRope` could never be constructed. Rule, op and capability tag were
@@ -742,7 +745,7 @@ the `vec_silu_f32` + `vec_mul_f32` pair it replaced (same formula, same per-elem
 not allocate the full-size intermediate buffer that pair needed.
 
 Because fusion rewrites the IR, an unfused-vs-fused comparison must run `FusionPass` on the unfused
-side too; otherwise `silu` + `mul` execute as two kernels and differ from the single swiglu kernel by
+side too. Otherwise `silu` + `mul` execute as two kernels and differ from the single swiglu kernel by
 float noise (~1e-6, amplified at large values). The real forward path always runs the pass.
 
 ### 5.3 Build-time fused ops
@@ -766,13 +769,13 @@ to quantize the activation once on the CPU path. It is **not implemented**: the 
 exactly one output buffer, and `BatchMatMul` is inherently multi-output. Expressing it needs either a
 multi-output node kind or a concat-plus-view encoding, and both are larger IR changes than the
 measured CPU prefill gain justifies today. The `Op::BatchMatMul` variant remains in the IR with a
-comment recording the reason; the corresponding `FusedOp::BatchMatMul` capability tag was removed
+comment recording the reason. The corresponding `FusedOp::BatchMatMul` capability tag was removed
 (no rule ever probed it).
 
 ### 5.5 Operator vocabulary not emitted
 
 `Scale`, `Softmax`, `View`, `Reshape`, `Permute`, `AttnMode::Mha` and `BatchMatMul`
-are represented in the IR for ggml parity but no supported architecture builds them: attention
+are represented in the IR for ggml parity, but no supported architecture builds them: attention
 kernels fuse their own softmax, the Qwen2/Qwen3 graphs need no view/reshape node, and the bias+rope
 rewrite was removed (§5.2). `Scale` and `Softmax` are additionally unsupported by Metal and CUDA
 at execution time.
@@ -833,7 +836,7 @@ pub fn replace_graph(&mut self, mut graph: ComputeGraph, params: GraphParams) {
 
 A caller that gets `false` from `try_reuse` builds a new graph, assigns backends, runs `FusionPass`,
 calls `alloc_graph`, and stores it. The allocator object is never replaced, so the persistent KV
-regions survive a prefill→decode rebuild — the transition that changes `n_tokens`/`gtype` and
+regions survive a prefill→decode rebuild: the transition that changes `n_tokens`/`gtype` and
 therefore necessarily rebuilds.
 
 ### 6.3 What forces a rebuild
@@ -883,8 +886,8 @@ skipped, and that skip is load-bearing: `Tensor` owns its bytes, so the model ca
 would deep-copy ~4.4 GB on 7B at every graph rebuild (~635 ms measured).
 
 `supports_op` gates on `dtype == DType::F32` for **every** op, including `Input`. I32 input nodes are
-therefore not "supported" by CPU in the capability sense and land on CPU only through the scheduler's
-`or(Some(Backend::CPU))` default. `supports_fused` accepts only `SwiGLU`.
+therefore not "supported" by CPU in the capability sense; they land on CPU only through the
+scheduler's `or(Some(Backend::CPU))` default. `supports_fused` accepts only `SwiGLU`.
 
 | Op | CPU execution |
 |---|---|
@@ -907,17 +910,17 @@ therefore not "supported" by CPU in the capability sense and land on CPU only th
 Aliased inputs (`Silu`, `RoPE`) are snapshotted into a local `Vec` before the pool is split, so the
 kernel reads the producer's values even though output and input are the same buffer. A recorded
 regression (8a②) is that an F32-weight matmul with `nt > 1` must produce token-major `[nt][od]`
-output; the earlier `[od][nt]` layout was silently wrong for prefill only.
+output. The earlier `[od][nt]` layout was silently wrong for prefill only.
 
 ### 7.2 Metal (`graph/metal_backend.rs`)
 
 `MetalBackend` holds `{ state: &'static MpsState, pool, free, staging, free_staging, cb_ptr }`. Its
 pool buffers are shared-mode f32 MTLBuffers, so `read_host`/`write_host` are direct memory views.
 `staging`/`free_staging` are capture-only buffers used by `capture_split`. The backend holds **no
-weight map**: every op resolves `state.weight_buf(name) -> (MetalBuffer, byte offset)` — weights are
+weight map**: every op resolves `state.weight_buf(name) -> (MetalBuffer, byte offset)`. Weights are
 registered in `MpsState` as zero-copy `newBufferWithBytesNoCopy` slices over the mmap'd GGUF parts
 (`MINFER_WEIGHT_COPY=1` forces a copy). One `MpsCommandBuffer` per split is submitted by
-`synchronize()`; `Drop` flushes a pending buffer.
+`synchronize()`. `Drop` flushes a pending buffer.
 
 `supports_op` accepts `Input` at any dtype and F32 for the element-wise, norm, matmul, rope,
 attention, KV, `GetRows` and decode-fused ops; `View`/`Reshape`/`Permute` are accepted.
@@ -972,8 +975,8 @@ G1 was bitwise-neutral; the fast paths live in kernels that were already isolate
 
 `Silu` and `RoPE` execute in place whenever the allocator aliased their input (sole consumer, same
 backend). `FusedFFN`'s swiglu runs in place on the concat buffer; `QkvBiasRopeStore` runs in place on
-`q`'s buffer. The backends assume the allocator did the safety analysis — `execute_node` does not
-re-check consumer counts. Metal's `copy_in` snapshots only the non-aliased case; CPU snapshots every
+`q`'s buffer. The backends assume the allocator did the safety analysis: `execute_node` does not
+re-check consumer counts. Metal's `copy_in` snapshots only the non-aliased case. CPU snapshots every
 aliased input because its kernels are written as slice operations.
 
 The hard rule that came out of Phase 3: **never host-copy a buffer with pending GPU work.** A
@@ -986,7 +989,7 @@ Kernel-invariant violations (unsupported shape, device-limit guard failure, miss
 `Err(String)` naming the node and the actual values, and abort the run. There is no "delete the node
 and fall back to CPU" path: `assign_backends` already decided the backend before execution, and on
 Metal the submit itself panics with the status when a bounded 10 s wait fails. This is the
-graph-level expression of `docs/GPU_SAFETY.md`; `metal::gpu_abort` remains the device-configuration
+graph-level expression of `docs/GPU_SAFETY.md`. `metal::gpu_abort` remains the device-configuration
 escape hatch that refuses to risk a GPU fault and exits.
 
 ---
@@ -1025,15 +1028,15 @@ absence as "no data for this node in this step".
 ### 8.3 Per-node data capture
 
 With `MINFER_TRACE=<path>` the scheduler records, after each node executes, the node's output stats
-and a downsampled value sample; `viz`'s live mode uses the same machinery over SSE. The capture is
-backend-aware:
+and a downsampled value sample; `viz`'s live mode uses the same machinery over server-sent events
+(SSE). The capture is backend-aware:
 
 - **CPU** outputs are read directly from the pool.
 - **Metal** outputs are blitted into staging after all of the split's kernels and read back once the
-  split's command buffer is submitted — one submit per split, never a per-node GPU flush.
-- **CUDA** outputs are queued as stream-ordered D2H copies into pinned capture staging and drained
-  with a single sync at the split boundary; tensors above the staging ceiling fall back to a per-node
-  synchronous copy.
+  split's command buffer is submitted: one submit per split, never a per-node GPU flush.
+- **CUDA** outputs are queued as stream-ordered device-to-host (D2H) copies into pinned capture
+  staging and drained with a single sync at the split boundary; tensors above the staging ceiling
+  fall back to a per-node synchronous copy.
 - **Input nodes** are host-filled, so they are read directly without a sync; `KvcacheLoad` has no
   execution at all and is skipped.
 - **KV regions** are skipped (a full region per layer would dominate the trace), so the visualizer
@@ -1127,11 +1130,11 @@ inside `execute_node` and return `Err` — never a silent CPU fallback.
 | `FusedFFN` | concat matmul + in-place offset swiglu (decode) |
 | any op with no kernel | `Err("cuda: op ... has no kernel ...")` |
 
-Two implementation details matter to the graph contract: each positions input buffer is converted to
-a real `i32` plane on device (one scratch per input, memoized per execution window and cleared when a
-capture window opens so the conversion is recorded; the causal bound is derived device-side, so no
-host scalar crosses — a precondition for capture), and the MMQ activation-quantize memo is
-invalidated at every non-matmul node.
+Two implementation details matter to the graph contract. First, each positions input buffer is
+converted to a real `i32` plane on device (one scratch per input, memoized per execution window and
+cleared when a capture window opens so the conversion is recorded; the causal bound is derived
+device-side, so no host scalar crosses, which is a precondition for capture). Second, the MMQ
+activation-quantize memo is invalidated at every non-matmul node.
 
 ### 9.4 CUDA Graph capture/replay
 
@@ -1157,17 +1160,17 @@ node loop (`continue`). Key properties:
 ### 9.5 Buffer pool, staging and readback
 
 `alloc_buffer` matches exact byte sizes in a free list and bumps `pool_gen` (both on reuse and on
-`cudaMalloc`); `free_buffer` only recycles — persistent KV regions survive rebuilds and the pool
+`cudaMalloc`). `free_buffer` only recycles: persistent KV regions survive rebuilds and the pool
 keeps device memory. `alloc_fresh` always allocates and bypasses the free list, which is what the
-allocator uses for split-boundary staging. OOM is not a panic (a null buffer fails later with a real
-error) because the backend may be holding the stream lock.
+allocator uses for split-boundary staging. Out of memory (OOM) is not a panic, because the backend
+may be holding the stream lock: a null buffer fails later with a real error.
 
 `read_host` returns `None` for CUDA: a staged device→host copy cannot return a borrowed slice. The
 real path is `copy_to_host`, called by the allocator's `copy_to_cpu`, which syncs and reads back
 through a grow-on-demand pinned buffer (`MINFER_NO_PINNED_READBACK=1` reverts to a pageable copy).
-Async H2D input fills use a small pinned ring. The trace path uses a dedicated pinned
-`CaptureStaging` (ceiling 128 MiB) so the scheduler can enqueue one stream-ordered D2H per node and
-drain them with a single sync at the split boundary.
+Async host-to-device (H2D) input fills use a small pinned ring. The trace path uses a dedicated
+pinned `CaptureStaging` (ceiling 128 MiB) so the scheduler can enqueue one stream-ordered D2H per
+node and drain them with a single sync at the split boundary.
 
 ---
 
@@ -1195,8 +1198,8 @@ pub trait ModelDef: Send + Sync {
 
 - **There is one forward entry, and it takes its cache.** `ModelDef::forward` and
   `ModelDef::forward_graph` were deleted with [#799](https://github.com/yusiwen/minfer/issues/799):
-  the first locked a **process-global** `graph_cache()`, so a second `n_ctx` — or a second model, or
-  a second KV format — in one process panicked in the allocator, which correctly refuses to resize
+  the first locked a **process-global** `graph_cache()`, so a second `n_ctx` (or a second model, or
+  a second KV format) in one process panicked in the allocator, which correctly refuses to resize
   live regions. Its pre-[#252](https://github.com/yusiwen/minfer/issues/252) legacy `kv: &mut KVCache`
   argument had already been deleted (the KV lives in the graph allocator).
 - `build_graph` is the immutable-topology constructor; each architecture implements it in
@@ -1339,9 +1342,9 @@ The plan's file-change manifest, replaced by the landed inventory.
 | `src/models/qwen3/graph.rs` | 1132 | Qwen3 build + weights + tests |
 
 `src/models/qwen2/forward.rs` was **deleted** in Phase 6; the imperative path no longer exists.
-`src/metal/` and `src/cuda.rs` remain the per-op kernel/device layers that the graph backends wrap;
+`src/metal/` and `src/cuda.rs` remain the per-op kernel/device layers that the graph backends wrap.
 `src/cuda/kernels/*.cu` holds the CUDA kernels (`common.cuh` + 17 translation units since [#263](https://github.com/yusiwen/minfer/issues/263)). `src/cache.rs` (the legacy `KVCache` the graph path
-ignored) was deleted in [#252](https://github.com/yusiwen/minfer/issues/252) — the allocator owns KV.
+ignored) was deleted in [#252](https://github.com/yusiwen/minfer/issues/252); the allocator owns KV.
 
 ---
 

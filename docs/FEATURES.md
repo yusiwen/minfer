@@ -103,7 +103,7 @@ precompiled at build time, so shaders are not compiled on every run, and a
 ### GPU — CUDA (NVIDIA, feature-gated `--features cuda`)
 
 CUDA is opt-in: build with `--features cuda`. In CUDA builds the int8 tensor-core
-quantized matrix-multiplication path (MMQ) is the default. Gates opt out with
+quantized matrix-multiplication path (MMQ) is the default. To opt out, set a gate to
 `"0"`; setting `MINFER_MMQ=0` restores the legacy f16 path. Current results and
 their window history are in [PERFORMANCE.md](./PERFORMANCE.md). The full
 optimization history is in [CUDA_OPTIMIZATION.md](./CUDA_OPTIMIZATION.md) and the

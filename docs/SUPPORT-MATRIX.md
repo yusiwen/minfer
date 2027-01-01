@@ -1,10 +1,10 @@
 # Support Matrix
 
-Supported quantization formats and model architectures. This page is the expanded version of the two support sections formerly in the README.
+Supported quantization formats and model architectures. This page expands the two support sections that used to sit in the README.
 
 ## Supported Quantization Formats
 
-minfer supports GGUF v3 files with the following quantized weight types. The CPU backend quantizes activations on-the-fly (Q8_0 for the simple weight types, **Q8_K** — llama.cpp's format with precomputed per-subblock sums — for Q4_K/Q5_K/Q6_K); the GPU backends read f32 activations directly for their non-MMQ kernels, matching llama.cpp's Metal backend.
+minfer supports GGUF v3 files with the following quantized weight types. The CPU backend quantizes activations on the fly: Q8_0 for the simple weight types, and **Q8_K** (llama.cpp's format with precomputed per-subblock sums) for Q4_K/Q5_K/Q6_K. The GPU backends read f32 activations directly for their non-MMQ kernels, matching llama.cpp's Metal backend.
 
 ### Supported
 
@@ -196,18 +196,18 @@ attention output (`Q8OUT`) and non-256 Q8_0 producer fusion remain
 whole-256-only; no 0.5B Q8_0 cell is added.
 
 **GPU grouping note**: the old whole-layer `layer_gpu` path required all 7
-weight matrices in a layer to share one quant group (all-Q4 or all-QK) and fell
-back to CPU otherwise. The compute-graph path (default) has **no such
-restriction** — backend assignment is per op, so mixed-group layers run fully
+weight matrices in a layer to share one quant group (all-Q4 or all-QK). Otherwise
+it fell back to CPU. The compute-graph path (default) has **no such
+restriction**: backend assignment is per op, so mixed-group layers run fully
 on the GPU. `Raw` weights are not supported on GPU and select the CPU backend
 for those ops.
 
 ### KV Cache Storage Type by Backend
 
-`MINFER_CACHE_TYPE` picks the **KV cache** element type, which is a separate
-axis from the weight type above (`graph/kvformat.rs` is the single authority,
-and the answer for "can this backend read it" is the registry's
-`reads_packed_kv`). A value the backend has no kernel for is **refused at load**,
+`MINFER_CACHE_TYPE` picks the **KV cache** element type. This is a separate
+axis from the weight type above: `graph/kvformat.rs` is the single authority,
+and the answer to "can this backend read it" is the registry's
+`reads_packed_kv`. A value the backend has no kernel for is **refused at load**,
 never silently mapped to f32.
 
 | `MINFER_CACHE_TYPE` | Cell | CPU | CUDA | Metal |
@@ -302,7 +302,7 @@ Notes:
 | I-quants | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS |
 | Other | Q1_0, TQ1_0, TQ2_0, MXFP4, NVFP4 |
 
-Q5_K and Q5_1 are **fully supported on CPU and both GPU backends** — Q5_K_M
+Q5_K and Q5_1 are **fully supported on CPU and both GPU backends**: Q5_K_M
 models run at full GPU speed.
 
 ## f16 and bf16 weights — the file contract and the measured device deltas
@@ -317,12 +317,12 @@ bf16 **weights** ([#142](https://github.com/yusiwen/minfer/issues/142)): `minfer
 
 `supports_op` decides at graph-build time which backend runs each node
 (`docs/ARCHITECTURE.md` §5). This table is the contract, generated from the
-three implementations — keep it in step with them.
+three implementations; keep it in step with them.
 
 The table's concrete **F32 `Op` rows** are pinned by
 `graph::op_matrix::support_table_matches_support_matrix_doc`, which fails when a
-backend's `supports_op` disagrees (each backend column is checked wherever it is
-compiled in). Two kinds of row it *cannot* check, so they are prose plus their
+backend's `supports_op` disagrees. Each backend column is checked wherever it is
+compiled in. Two kinds of row it *cannot* check, so they are prose plus their
 own gates: the **composite rows** (one line spelling several ops) and the
 **capability nuances that are not an `Op` field** — a *partial* `View` at offset
 0 (the allocator backstops it; `supports_op` sees only the offset), the
@@ -350,7 +350,7 @@ set-valued `kv_map` attention window (`Device::gathers_attn_map`), and a packed
 | `QkvBiasRopeStore` (mixed-quant decode) | ❌ | ✅ | ✅ |
 | `Scale`, `Softmax`, `BatchMatMul` | ✅ / ✅ / ❌ | ❌ / ❌ / ❌ | ❌ / ❌ / ❌ |
 
-Notes on the asymmetries — these are the rows where a model's decode path
+Notes on the asymmetries: these are the rows where a model's decode path
 differs by platform:
 
 - **`FusedQkvNorm` is now on both devices ([#200](https://github.com/yusiwen/minfer/issues/200)).**
@@ -427,10 +427,10 @@ minfer currently supports **two** model architectures.
 | **Qwen3** | Qwen3 (dense: 0.6B–32B) | ✅ Fully supported (CPU + GPU) | `general.architecture = "qwen3"` |
 
 Qwen3 support: dense architecture only (no MoE / hybrid-SWA / VL variants yet).
-The dense models reuse the Qwen2 graph with two deltas — the head dim is read
+The dense models reuse the Qwen2 graph with two deltas: the head dim is read
 from `qwen3.attention.key_length` (decoupled from `n_embd / n_head`) and Q/K go
 through a per-head RMSNorm (`blk.{i}.attn_q_norm` / `attn_k_norm`) before RoPE.
-See [QWEN3-SUPPORT-PLAN.md](./QWEN3-SUPPORT-PLAN.md) for the design +
+See [QWEN3-SUPPORT-PLAN.md](./QWEN3-SUPPORT-PLAN.md) for the design and
 verification record.
 
 ### How Architecture Detection Works
@@ -443,38 +443,38 @@ accepted; any other value produces a clear error:
 Unsupported architecture: 'gemma3'
 ```
 
-`llama` (Llama 3.1/3.2/3.3 dense) shares the dense Qwen2 loader and graph: the
+`llama` (Llama 3.1/3.2/3.3 dense) shares the dense Qwen2 loader and graph. The
 loader reads `llama.*` metadata, ties `output.weight` to `token_embd` when the
-file has no separate lm_head, and tolerates a missing attention bias. What the
-file itself decides, and the loader follows, is the **rope layout** — Llama
-rotates pairs of consecutive head values (`Interleaved`) while the Qwen families
-rotate the two halves (`NonInterleaved`, NeoX) — plus the stop set
+file has no separate lm_head, and tolerates a missing attention bias. The file
+decides two things the loader follows: the **rope layout** — Llama rotates pairs
+of consecutive head values (`Interleaved`) while the Qwen families rotate the
+two halves (`NonInterleaved`, NeoX) — and the stop set
 (`tokenizer.ggml.eot_token_id`/`eom_token_id`, or the vocabulary's
 `<|eot_id|>`/`<|eom_id|>`).
 
 **RoPE scaling types** ([#724](https://github.com/yusiwen/minfer/issues/724), [ADR-0074](adr/0074-the-llama3-rope-table-is-read-from-the-gguf.md)):
 `llama3` is supported, and it is read from the file rather than re-derived. Three
-spellings reach the same per-pair factor table — the global `rope_freqs.weight`
+spellings reach the same per-pair factor table: the global `rope_freqs.weight`
 tensor llama.cpp's converter writes (what both cached Llama files carry), a
 per-block `blk.N.rope_freqs.weight` (every block must agree; a file that disagrees
 is refused), or `{arch}.rope.scaling.type = "llama3"` metadata with `factor`,
 `original_context_length` and the band factors. `none` and an absent key mean no
-scaling. **`linear`, `yarn` and `longrope` are refused by name** — this engine
+scaling. **`linear`, `yarn` and `longrope` are refused by name**: this engine
 implements none of them, and treating one as `none` would rotate every position by
 the wrong angle. A model with no table computes exactly the pre-#724 expression,
 bit for bit.
 
 The pinned `Llama-3.2-1B-Instruct-Q4_K_M.gguf` decodes on all three backends: [#723](https://github.com/yusiwen/minfer/issues/723) measured `metal` on **547 of 547** graph nodes on a MacBook (macOS 27.2, Apple M4 Pro, 2026-11-05, 98.4 tok/s) and the recorded CUDA golden on GB10, on the same file and the same 32-step loop the real-model gate uses.
 
-The loader will **not** silently misinterpret an unknown architecture — it fails
+The loader will **not** silently misinterpret an unknown architecture: it fails
 immediately with a descriptive message.
 
 ### Hyperparameter Keys
 
-The loader reads GGUF keys from both `qwen2.*` and `llama.*` prefixes, so one
-loader serves the Qwen2/Qwen3 dense files and the Llama 3.x ones; the
-architecture string decides the two contracts that genuinely differ (rope layout
-and stop set).
+The loader reads GGUF keys from both the `qwen2.*` and `llama.*` prefixes, so one
+loader serves the Qwen2/Qwen3 dense files and the Llama 3.x ones. The
+architecture string decides the two contracts that genuinely differ: rope layout
+and stop set.
 
 ### Adding a New Architecture
 

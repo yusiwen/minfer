@@ -1,7 +1,7 @@
 # CUDA & GPU Technology Primer — every technique minfer uses, explained
 
 This is the reference for the CUDA and NVIDIA-GPU technologies the minfer
-inference engine actually uses — what each one is, how minfer uses it, where
+inference engine actually uses: what each one is, how minfer uses it, where
 it lives in the code, and what the optimization campaign (step docs
 `cuda_optimization_steps/01–80`) learned about it. It is a teaching document
 first: every concept is explained before it is used. Deep-dive narratives stay
@@ -30,7 +30,7 @@ d=2 (algorithm layer: draft 2 tokens per round)
           → back up: is the algorithm parameter d=2 worth it?
 ```
 
-No single layer could answer the gate question — the algorithm parameter's
+No single layer could answer the gate question. The algorithm parameter's
 fate was decided by a micro-architectural regime measurement. That
 cross-layer interaction is exactly what the campaign's step docs record, and
 what this primer maps.
@@ -58,16 +58,16 @@ superchip where a 20-core Arm CPU (the same machine runs minfer's NEON+SDOT
 CPU backend) and a Blackwell-class GPU share one coherent memory pool
 (~128 GB). Practical consequences that show up everywhere in the record:
 
-- **The GPU reports a Blackwell-class compute capability** — the build covers
+- **The GPU reports a Blackwell-class compute capability**. The build covers
   `sm_70 … sm_121` (see §3); the campaign machine (driver 580.173.02) uses one
   of the newest targets in that list.
-- **Unified memory does NOT mean minfer should use `cudaMallocManaged`** — it
-  doesn't. All device memory is plain `cudaMalloc` pools (§5); "resident
+- **Unified memory does NOT mean minfer should use `cudaMallocManaged`**: it
+  doesn't. All device memory is plain `cudaMalloc` pools (§5). "Resident
   weights" (§6.1) is the deliberate design: upload once, keep on the GPU,
   never page across the link.
-- **CPU and GPU measurements interleave on one machine** — which is why every
-  campaign number is a same-window interleaved A/B median (co-tenant load once
-  moved a kernel's measurement by 2.7×; step doc 15).
+- **CPU and GPU measurements interleave on one machine**. That is why every
+  campaign number is a same-window interleaved A/B median; co-tenant load once
+  moved a kernel's measurement by 2.7× (step doc 15).
 
 ## 2. The software stack — how Rust reaches the GPU
 
@@ -78,21 +78,22 @@ cudarc). The stack is four layers, each thin:
 
 *Figure 40.1 - five layers from Rust to the driver, and only the extern "C" block and the C launch shim are hand-written.*
 
-**Why a C shim for launches**: Rust has no `<<<>>>` launch syntax; rather than
+**Why a C shim for launches**: Rust has no `<<<>>>` launch syntax. Rather than
 generate it, each kernel gets a ~20-line C wrapper (`launch_<name>(...)`) that
 takes plain pointers and ints, computes the launch configuration, and calls
-the kernel. Rust declares these as `extern "C"` blocks (cuda.rs) — the entire
-binding layer is hand-written and auditable (114 `launch_*` declarations).
+the kernel. Rust declares these as `extern "C"` blocks (cuda.rs), so the
+entire binding layer is hand-written and auditable (114 `launch_*`
+declarations).
 
 **Why dlopen libcuda first** (cuda.rs): `libcudart` itself `dlopen`s the
 driver library `libcuda.so.1`. Preloading it from the well-known locations
-(`RTLD_NOW | RTLD_GLOBAL`) guarantees cudart reuses the already-loaded driver
-instead of failing on a stub-dependency resolution — a robustness detail that
-matters on non-standard installs.
+(`RTLD_NOW | RTLD_GLOBAL`) guarantees that cudart reuses the already-loaded
+driver instead of failing on a stub-dependency resolution. That robustness
+detail matters on non-standard installs.
 
 **Static vs shared runtime**: by default minfer links the shared
-`libcudart.so`; the `cuda_static` cargo feature links `libcudart_static.a`
-instead (plus pthread/dl) so the binary carries no cudart dependency — at the
+`libcudart.so`. The `cuda_static` cargo feature links `libcudart_static.a`
+instead (plus pthread/dl), so the binary carries no cudart dependency, at the
 cost of a larger binary. `build.rs` wires both link modes.
 
 ## 3. nvcc and the build system (build.rs)
@@ -100,9 +101,10 @@ cost of a larger binary. `build.rs` wires both link modes.
 `nvcc` is NVIDIA's compiler driver: it compiles `.cu` files by splitting them
 into host C++ (compiled by a host compiler) and device code (compiled by
 NVVM/PTXAS into GPU machine code). minfer's build must orchestrate it because
-plain `cargo build` **never touches nvcc** — the CUDA compile only runs when
-the `cuda` feature is requested (an early footgun: any build with an nvcc on
-PATH used to attempt the compile; build.rs now gates strictly on the feature).
+plain `cargo build` **never touches nvcc**; the CUDA compile only runs when
+the `cuda` feature is requested. That was an early footgun: any build with an
+nvcc on PATH used to attempt the compile, and build.rs now gates strictly on
+the feature.
 
 Key mechanics, all in `build.rs`:
 
@@ -110,18 +112,18 @@ Key mechanics, all in `build.rs`:
   toolkit; `CUDA_HOME` style overrides apply.
 - **Host-compiler pinning (`-ccbin`)**: nvcc inherits the first `cc`/`g++` on
   PATH as its host compiler and hard-fails when that compiler is newer than
-  the toolkit supports. build.rs only pins `-ccbin` when the default is
-  actually rejected — otherwise the environment's choice is left untouched
+  the toolkit supports. build.rs pins `-ccbin` only when the default is
+  actually rejected; otherwise the environment's choice is left untouched
   (documented in `docs/BUILD.md`).
 - **Architecture detection (`detect_archs`)**: GPU machine code is
   architecture-specific. build.rs probes nvcc with a dummy `.cu` compiled for
   each candidate `sm_70, 72, 75, 80, 86, 89, 90, 100, 103, 110, 120, 121` and
   keeps the ones the toolkit accepts.
 - **SASS + backward-JIT PTX**: for each detected arch it emits
-  `arch=compute_<a>,code=sm_<a>` — i.e. **SASS** (the arch-specific machine
-  code, fastest launch, no JIT) — plus a `compute_70/72` **PTX** (NVIDIA's
-  virtual-ISA assembly) so older GPUs JIT-forward to a working image even
-  without exact SASS.
+  `arch=compute_<a>,code=sm_<a>`, i.e. **SASS** (the arch-specific machine
+  code, fastest launch, no JIT), plus a `compute_70/72` **PTX** (NVIDIA's
+  virtual-ISA assembly). Older GPUs therefore JIT-forward to a working image
+  even without exact SASS.
 - **Output**: one static library `libcuda_kernels.a` per build, exposing the
   `launch_*` shims; the Rust linker is pointed at it and at the cudart
   link path.
@@ -142,30 +144,30 @@ architecture generations.
   explicit copies (`cudaMemcpy`) or pinned-memory staging (§5.4).
 - **Kernel (`__global__`)**: a function executed by many GPU threads at once.
   minfer has ~65 of them (the inventory in §6).
-- **Grid / block / warp / thread**: a launch specifies a **grid** of **blocks**
-  (each block scheduled onto one SM — streaming multiprocessor, the GPU's
-  compute unit); a block contains up to 1024 **threads**; threads execute in
-  32-thread **warps** (the SIMD unit — every thread in a warp executes the
-  same instruction). minfer's kernels mostly use 256-thread blocks
+- **Grid / block / warp / thread**: a launch specifies a **grid** of **blocks**,
+  and each block is scheduled onto one SM (streaming multiprocessor, the GPU's
+  compute unit). A block contains up to 1024 **threads**, which execute in
+  32-thread **warps**. A warp is the SIMD unit: every thread in it executes
+  the same instruction. minfer's kernels mostly use 256-thread blocks
   (`__launch_bounds__(256)`, §4.1) or 128 (rms pad40).
 - **`__launch_bounds__(max_threads, min_blocks)`**: a compiler hint capping
-  register usage so a block/thread combination is guaranteed launchable —
+  register usage so a block/thread combination is guaranteed launchable.
   D4-2 tested `__launch_bounds__(256,6)` explicitly (48→40 regs, but +40 B
-  stack spill → measured −0.75% → reverted). Lesson: launch bounds trade
+  stack spill → measured −0.75% → reverted). The lesson: launch bounds trade
   registers for spill; measure, don't assume.
 - **Streams**: an ordered queue of GPU work. minfer creates one stream
   (`cudaStreamCreate`) per backend; all launches and copies are stream-ordered
   so `synchronize()` semantics stay simple (§7).
 - **Occupancy & waves**: an SM can host a limited number of concurrent blocks
-  (bounded by registers/shared memory/threads). **Occupancy** = how much of
-  that capacity is used. The GPU runs blocks in **waves** — total blocks ÷
+  (bounded by registers/shared memory/threads), and **occupancy** is how much
+  of that capacity is used. The GPU runs blocks in **waves**: total blocks ÷
   (blocks resident per SM × SM count). Wave quantization is a recurring
   campaign villain: a grid of 1.14 waves runs as 2 waves (the second nearly
-  empty) — e.g. D4-4's fused-FFN probe grid of 1.5 waves explained its +28.2%
+  empty). D4-4's fused-FFN probe grid of 1.5 waves explained its +28.2%
   loss, and M=1 decode GEMMs at **0.14 waves** are the reason batched decode
   (spec-decode's verify, doc 80) amortizes so well.
 - **Occupancy ≠ performance**: r24's scheduling-structure ladder showed grid
-  rearrangements that "improved" occupancy yet measured flat — the +1.5%
+  rearrangements that "improved" occupancy yet measured flat. The +1.5%
   whole-prefill landing bar was calibrated in that round.
 
 ## 5. Memory — hierarchy, movement, and the rules the campaign burned in
@@ -185,38 +187,39 @@ A warp's 32 threads should touch **contiguous memory** so the hardware folds
 their accesses into the minimum number of 128-byte transactions
 (**coalescing**). minfer's kernels load weights as `uint4` (16-byte vector
 loads, the widest LDG) along unit-aligned rows; the dpl repack exists
-precisely to make this true end-to-end. For q6_K (D4-4) the stock row layout
-wasted 14 of every 224 bytes on padding (84% useful), and the dense
-split-plane repack (`[ql][qh][sc][d]` planes, 210 B content, 16 B-aligned
-stride) turned padding bytes into bandwidth: −17.1% content traffic on
-ffn_down, +5.5% 14B tg128. For q4_K (#1151, record 228) the dense split plane
-(`[qs: nbe*128 B][sc: nbe*16 B]` per row, 32-B-aligned stride) turns each
-64-element pair's 32 qs bytes into one aligned 32-byte load
-(`LDG.E.ENL2.256` on sm_121) plus one `uint4` header load: the Qwen3-0.6B
-Q4_K_M 112-launch microbenchmark moved 1,090.9 → 988.5 µs/token (196.8 →
-217.2 GB/s content, −9.4%; `k` 1.34×), bitwise. It is built only on the
-measured GB10 tier (`device_tier::q4k_dpl_available`); A2000/Turing keep the
-raw path and their existing plane set.
+precisely to make this true end-to-end.
+
+For q6_K (D4-4), the stock row layout wasted 14 of every 224 bytes on padding
+(84% useful). The dense split-plane repack (`[ql][qh][sc][d]` planes, 210 B
+content, 16 B-aligned stride) turned those padding bytes into bandwidth:
+−17.1% content traffic on ffn_down, +5.5% 14B tg128. For q4_K (#1151,
+record 228), the dense split plane (`[qs: nbe*128 B][sc: nbe*16 B]` per row,
+32-B-aligned stride) turns each 64-element pair's 32 qs bytes into one aligned
+32-byte load (`LDG.E.ENL2.256` on sm_121) plus one `uint4` header load. The
+Qwen3-0.6B Q4_K_M 112-launch microbenchmark moved 1,090.9 → 988.5 µs/token
+(196.8 → 217.2 GB/s content, −9.4%; `k` 1.34×), bitwise. It is built only on
+the measured GB10 tier (`device_tier::q4k_dpl_available`); A2000/Turing keep
+the raw path and their existing plane set.
 
 ### 5.3 Cache-control intrinsics (and their negative results)
 
 - **`__ldg`** (read-only, non-coherent load path): r19 tested marking the
-  entire weight stream `__ldg` — imperceptible; then a **persisting L2
-  window** (`cudaAccessPolicyWindow` pinning weights in L2) — catastrophic.
-  Lesson recorded in doc 24: L2 residency management is the wrong lever when
-  the working set is streamed once per token anyway.
+  entire weight stream `__ldg`; the change was imperceptible. It then tested a
+  **persisting L2 window** (`cudaAccessPolicyWindow` pinning weights in L2),
+  which was catastrophic. Doc 24 records the lesson: L2 residency management
+  is the wrong lever when the working set is streamed once per token anyway.
 - **`cp.async`** (asynchronous shared-memory copy, Ampere+): the 8m prefill
   GEMM stages weight/activation tiles into shared memory with cp.async so the
-  copy pipeline overlaps the mma pipeline; the r21 "coalesced block-linear A
+  copy pipeline overlaps the mma pipeline. The r21 "coalesced block-linear A
   staging" variant (removing the XOR swizzle in favor of linear layout)
-  measured as a stall-mass wash → reverted (the swizzle stays).
+  measured as a stall-mass wash and was reverted (the swizzle stays).
 
 ### 5.4 Pinned host memory (page-locked staging)
 
 Device↔host copies through pageable memory bounce via an internal driver
 staging buffer and serialize. minfer instead allocates **pinned** host buffers
-(`cudaHostAlloc`) — one grow-on-demand staging buffer (R3-A2) capped at 128 MB
-per split — and copies results into it device→host directly. `MINFER_NO_PINNED_READBACK=1` reverts to plain `cudaMemcpy`. The capture-readback path
+(`cudaHostAlloc`): one grow-on-demand staging buffer (R3-A2), capped at 128 MB
+per split. It copies results into that buffer directly, device→host. `MINFER_NO_PINNED_READBACK=1` reverts to plain `cudaMemcpy`. The capture-readback path
 (§8) reads logits from this pinned buffer immediately after each captured
 node's launch.
 
@@ -226,7 +229,8 @@ node's launch.
 pools**: allocation hands out pool slots (bumped `pool_gen` tracks
 generations), the graph allocator's liveness analysis (AGENTS §"Compute
 Graph" rules) reuses slots, and input buffers are never freed mid-graph. All
-pools are plain device memory — no unified/managed allocations anywhere.
+pools are plain device memory; there are no unified or managed allocations
+anywhere.
 
 ## 6. The kernel inventory — every `__global__` family, what it does and why
 
@@ -252,19 +256,19 @@ weight traffic.
 
 **The two activation regimes** (a core convention, AGENTS §Core Conventions):
 CPU quantizes activations to Q8_0 on the fly (Q8_K for K-quant weights) and
-runs integer math; GPU prefill MMQ also uses int8 activations, but the GPU's
+runs integer math. GPU prefill MMQ also uses int8 activations, but the GPU's
 f32/wmma paths read f32 activations directly. CPU-vs-GPU logits therefore
-**differ by design** — each path is verified against its own reference
+**differ by design**, and each path is verified against its own reference
 (§9).
 
 **Quantized weight formats** (GGUF v3, `src/block.rs` = the `repr(C)`
 ggml-common layout): super-block schemes where a group of 256 values carries
 scales/mins at coarser granularity (Q4_K: 8 sub-blocks of 32 + a super-scale
 per 256; Q6_K: 16-byte scales + 2-bit high bits packed with the 6-bit lows).
-The GPU kernels unpack these layouts directly from the byte stream — no
-pre-dequantization — which is why the dpl layout experiment (a different
-**byte arrangement** of the same values) could be bitwise-safe: same values,
-same accumulation order, only the memory map changed.
+The GPU kernels unpack these layouts directly from the byte stream, with no
+pre-dequantization. That is why the dpl layout experiment could be
+bitwise-safe: it is a different **byte arrangement** of the same values, with
+the same accumulation order, so only the memory map changed.
 
 ### 6.3 Attention kernels
 
@@ -277,10 +281,10 @@ same accumulation order, only the memory map changed.
   the q-head batching experiment D3-6 lost to the 5× L2 re-read it created).
 - **`gqa_attn_split_partial` + `gqa_attn_split_combine`** — **flash-decoding
   split-K** (8d, later R4's dim-parallel rewrite): split the KV sequence
-  across blocks, each computes partial (num, den, max) triples, a combine
-  kernel folds them. The D1 attribution found `split_partial` was 100% of the
-  KV-growth wall (memory-LATENCY-bound, 76.5% long_scoreboard) — the number
-  that authorized D2/D3.
+  across blocks; each computes partial (num, den, max) triples, and a combine
+  kernel folds them. The D1 attribution found that `split_partial` was 100% of
+  the KV-growth wall (memory-LATENCY-bound, 76.5% long_scoreboard), and that
+  number authorized D2/D3.
 
 ### 6.4 Element-wise and fused epilogue kernels
 
@@ -290,7 +294,7 @@ same accumulation order, only the memory map changed.
 transposed), `f32_bits_to_i32` (positions as bits — AGENTS rule 4),
 `convert_f32_f16`. The **fused epilogues** are the D3-5/D3-8 story:
 `attn_bias_rope_store_f32` replaced a 7-launch chain (bias×3 + rope×2 +
-store×2) with one launch (−310 launches/step), and producer-fused A-quantize
+store×2) with one launch, saving 310 launches per step. Producer-fused A-quantize
 (`MINFER_MMQ_A_FUSE`) folds activation quantization into the producer kernels
 (quantize launches −78%).
 
@@ -302,10 +306,10 @@ round-trip through L2. The fusion ledger lives in step docs 70, 73, 76.
 
 The hard rules that bound every kernel addition:
 
-- **`submit()` waits bounded + checks status** — never an unbounded block on
-  the GPU; failures abort with actual values, never silently.
+- **`submit()` waits bounded + checks status**: it never blocks unboundedly on
+  the GPU, and failures abort with actual values, never silently.
 - **No early return past a `threadgroup_barrier()`** (Metal phrasing; the CUDA
-  analogue is `__syncthreads()`) — divergent barrier exits deadlock or corrupt.
+  analogue is `__syncthreads()`). Divergent barrier exits deadlock or corrupt.
 - **Kernel-invariant violations return `Err` from `execute_node`** — never a
   silent CPU fallback mid-graph; backend assignment is decided at build time
   (`supports_op`), and the graph records GPU participation in `CParams.gpu`.
@@ -316,18 +320,18 @@ The hard rules that bound every kernel addition:
 
 ## 8. CUDA Graphs — capture once, replay many (Phase 7d)
 
-Decode = the same ~13-kernel chain re-launched hundreds of times; per-launch
-CPU overhead (~2–7 µs) is pure tax. **CUDA Graphs** fix this: a sequence of
-launches is recorded (**captured**) into a graph object, then **replayed**
-with one call — driver-side launch overhead collapses.
+Decode is the same ~13-kernel chain re-launched hundreds of times, so
+per-launch CPU overhead (~2–7 µs) is pure tax. **CUDA Graphs** fix this: a
+sequence of launches is recorded (**captured**) into a graph object, then
+**replayed** with one call, and the driver-side launch overhead collapses.
 
 minfer's machinery (`cuda_backend.rs`):
 
 - **Capture eligibility**: a (graph uid, split node-range) is captured after a
   **3rd consecutive direct-launch warmup** (llama.cpp's warmup-twice heuristic
-  adapted); captures are valid only for the `pool_gen` they were captured at —
-  any pool re-allocation invalidates them (the buffers the graph's pointers
-  reference must be the same memory).
+  adapted). Captures are valid only for the `pool_gen` at which they were
+  captured, and any pool re-allocation invalidates them, because the buffers
+  the graph's pointers reference must be the same memory.
 - **Prefill capture** is default-on now (`MINFER_NO_PREFILL_CAPTURE=1` opts
   out; replay at real-prefill scale validated it).
 - **`MINFER_NO_CUDA_GRAPH=1`** force-disables (the A/B control used by every
@@ -400,9 +404,9 @@ Every lever is env-gated so the same binary runs both sides of an A/B
 **PDL** (programmatic dependent launch — letting the next kernel launch before
 the previous finishes via `cudaLaunchAttributeProgrammaticStreamSerialization`
 + `cudaGridDependencySynchronize()`): the one CUDA feature the campaign
-integrated fully and then reverted — in-situ A/B read −2.6%/−1.8% on 14B
+integrated fully and then reverted. The in-situ A/B read −2.6%/−1.8% on 14B,
 because early-launch co-residency taxes compute-tail kernels more than the
-graph-gap it recovers (doc 76). A standing warning against co-residency
+graph-gap it recovers (doc 76). It stands as a warning against co-residency
 tricks on this workload.
 
 ## 12. Where to go next

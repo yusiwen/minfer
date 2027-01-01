@@ -18,10 +18,10 @@
   backend spans 6 files under `ggml/src/ggml-metal/`.
 - **minfer baseline**: `master @ ad040ff` (2026-08-20).
 - Paths are relative to each repo root (llama.cpp / minfer).
-- Comparison-column value convention:
-  - **Match** = minfer has an equivalent implementation;
-  - **N/A** = minfer has no such step (architectural difference);
-  - **Similar** = functionally equivalent but structurally different (noted).
+- Comparison-column values:
+  - **Match**: minfer has an equivalent implementation;
+  - **N/A**: minfer has no such step (architectural difference);
+  - **Similar**: functionally equivalent, but structurally different (noted).
 
 ### llama.cpp Metal related files
 
@@ -242,10 +242,10 @@ Complete forward-path mapping (non-forward ops omitted):
 **Function-constant offsets** (`ggml-metal-impl.h:99-100`): `FC_MUL_MV=600`,
 `FC_MUL_MM=700`; MM uses 700-705 (bc_inp/bc_out/ne12/ne13/r2/r3).
 
-**On M4, llama disables the tensor API** (§0.4) and actually uses branch ②'s
-legacy `simdgroup_matrix` path — which is **level-for-level equivalent** to
+**On M4, llama disables the tensor API** (§0.4) and uses branch ②'s legacy
+`simdgroup_matrix` path instead. That path is **level-for-level equivalent** to
 minfer's `kernel_q4_k_mm_f32` (`src/metal/kernels/fa_prefill.metal`, 64×32 tile, 32×4
-threads, 8192 B smem) (see minfer `docs/METAL_OPTIMIZATIONS.md §3.6`).
+threads, 8192 B smem); see minfer `docs/METAL_OPTIMIZATIONS.md §3.6`.
 
 ### 3.3 `FLASH_ATTN_EXT` variant selection (`ggml-metal-ops.cpp:2990-3492`)
 
@@ -299,30 +299,30 @@ threads, 8192 B smem) (see minfer `docs/METAL_OPTIMIZATIONS.md §3.6`).
 
 ## 5. minfer comparison notes (for later comparison work)
 
-1. **Architecture difference**: llama.cpp = declarative ggml graph (topological
-   nodes → scheduler → backend); minfer = imperative (`forward.rs` encodes
-   layer-by-layer directly into a single MPS command buffer). No
-   scheduler/allocator layer; `src/cache.rs` holds KV directly.
+1. **Architecture difference**: llama.cpp uses a declarative ggml graph (topological
+   nodes → scheduler → backend); minfer is imperative (`forward.rs` encodes
+   layer-by-layer directly into a single MPS command buffer). There is no
+   scheduler/allocator layer, and `src/cache.rs` holds KV directly.
 1b. **Output-rows reduction (2026-08-21)**: llama shrinks the graph to
    `n_outputs` rows after the last attention (`get_rows(cur, inp_out_ids)` +
-   `get_rows(inpSA, inp_out_ids)`, `qwen2.cpp:106-108`) → the last layer's
+   `get_rows(inpSA, inp_out_ids)`, `qwen2.cpp:106-108`), so the last layer's
    FFN + both residuals + final norm + lm_head all run on 1 row. minfer mirrors
    the FULL reduction: final norm + lm_head via `n_out` (#32), and the last
-   layer's FFN + residuals via `layer_gpu(n_out, is_last)` (#34) — minfer's
+   layer's FFN + residuals via `layer_gpu(n_out, is_last)` (#34). minfer's
    total graph work (≈6.26 TFLOP) now exactly equals llama's.
 2. **Level-for-level equivalence proven** (minfer `docs/METAL_OPTIMIZATIONS.md`
    §3.4/§3.6): the prefill GEMM kernels (`kernel_mul_mm` vs
-   `kernel_q*_mm_f32`) match at source/IR/smem/dispatch/runtime-compile level;
-   this table's P8/P9 rows are the comparison anchors.
-3. **Fusion gap**: llama's RMSNorm+Mul+Add, ADD×N, single-kernel flash fusion vs
-   minfer's mostly-separate dispatches (§3.4) — the source of the
-   per-layer dispatch-count difference in decode/prefill.
-4. **KV format**: llama defaults f16 + optional quantized KV (since #27390, a
-   `kv_f16` dequant pass); minfer auto-selects f16 for the 7B class / f32 for small models (#37,
-   `MINFER_CACHE_TYPE=f16/f32` overrides), and since C4 also has a **packed Q8_0** cache — CUDA since
+   `kernel_q*_mm_f32`) match at source/IR/smem/dispatch/runtime-compile level.
+   This table's P8/P9 rows are the comparison anchors.
+3. **Fusion gap**: llama's RMSNorm+Mul+Add, ADD×N and single-kernel flash fusion
+   contrast with minfer's mostly-separate dispatches (§3.4). This is the source
+   of the per-layer dispatch-count difference in decode/prefill.
+4. **KV format**: llama defaults to f16 with optional quantized KV (since #27390, a
+   `kv_f16` dequant pass). minfer auto-selects f16 for the 7B class and f32 for small models (#37,
+   `MINFER_CACHE_TYPE=f16/f32` overrides), and since C4 it also has a **packed Q8_0** cache: CUDA since
    C4 S2b, Metal since [#310](https://github.com/yusiwen/minfer/issues/310), `MINFER_CACHE_TYPE=q8_0`.
-5. **Multi-CB**: llama 2-CB concurrent encode; minfer single CB all layers.
+5. **Multi-CB**: llama uses 2-CB concurrent encode; minfer uses a single CB for all layers.
    Measured (minfer §3.6): llama's 2-CB split is **slower** in a pure-GEMM
-   replay — not a speed source.
-6. **Barrier**: llama dependency-aware; minfer barriers after every dispatch.
-   Measured free (§3.6) — not a gap source.
+   replay, so it is not a speed source.
+6. **Barrier**: llama's is dependency-aware; minfer barriers after every dispatch.
+   Measured free (§3.6), so it is not a gap source.
