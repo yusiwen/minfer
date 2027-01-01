@@ -202,6 +202,22 @@ extern "C" {
         regime: i32,
         stream: *mut std::ffi::c_void,
     );
+    // #1228: the one-launch fused partial+combine path for the f16 hd-128
+    // causal incumbent decode arm.
+    pub(crate) fn launch_gqa_attn_split_f16kv_fused(
+        q: *const f32,
+        k: *const std::ffi::c_void,
+        v: *const std::ffi::c_void,
+        o: *mut f32,
+        bound: *const i32,
+        nh: i32,
+        nk: i32,
+        hd: i32,
+        scale: f32,
+        pstr: i32,
+        q8: *mut u8,
+        stream: *mut std::ffi::c_void,
+    );
     pub(crate) fn launch_gqa_attn_split_f32kv(
         q: *const f32,
         k: *const std::ffi::c_void,
@@ -1181,8 +1197,34 @@ impl CudaState {
         // meaningful on the dp4a arm, so `dp4a` already gates it in the launcher.
         let dp4a = q8_kv_dp4a_enabled();
         let wide = q8_kv_wide_enabled();
+        // #1228: the f16 hd-128 causal incumbent decode attention runs as one
+        // fused launch (the partial plane lives in shared memory). The same
+        // binary's MINFER_NO_ATTN_FUSE=1 keeps the pair for A/B; every other
+        // arm (hybrid, q8_0/f32 KV, hd != 128, windowed/non-causal, unknown
+        // nkv) stays on the pair.
+        let fused = layout == KV_LAYOUT_F16
+            && hd == 128
+            && mode == AttnWindow::Causal.code()
+            && regime == crate::cuda::ATTN_REGIME_INCUMBENT
+            && !crate::config::get().no_attn_fuse;
         unsafe {
-            if layout == KV_LAYOUT_Q8_0 {
+            if fused {
+                launch_gqa_attn_split_f16kv_fused(
+                    q as *const f32,
+                    k,
+                    v,
+                    o as *mut f32,
+                    positions as *const i32,
+                    nh as i32,
+                    nk as i32,
+                    hd as i32,
+                    scale,
+                    pstr,
+                    q8,
+                    stream,
+                );
+                crate::testfail::note_checked("cuda_attn_split_fused");
+            } else if layout == KV_LAYOUT_Q8_0 {
                 launch_gqa_attn_split_q8_0(
                     q as *const f32,
                     k,

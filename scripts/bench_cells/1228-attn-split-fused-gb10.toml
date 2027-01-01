@@ -1,0 +1,347 @@
+# #1228 — DGX Spark GB10: fuse the f16 hd-128 causal incumbent decode
+# split-attention partial+combine into one 1024-thread launch.
+#
+# Baseline = current master `904c5a83905c8a0a6148ce6cfd6bf329d57ddd69`; candidate
+# = the #1228 branch build. llama.cpp = llama-bench at the pinned build below.
+# f16 KV on every minfer arm (the q8_0-KV control excepted), n_ctx 4096,
+# decode tg128 from an empty KV context, 3 reps x 5 strict alternating rounds.
+# Pre-registered bars (issue #1228, before any candidate formal run):
+#   - primary Qwen3-0.6B Q8_0: candidate/baseline >= 1.006, with the 0.995
+#     floor; same-binary candidate/unfused (MINFER_NO_ATTN_FUSE=1) >= 1.004,
+#     interleaved; candidate/llama >= 1.00 for the refreshed README row.
+#   - controls (0.6B Q4_K_M, 0.5B hd-64 Q4_K_M, 0.6B Q8_0 pp512, 0.6B Q8_0
+#     depth-2048 decode, 0.6B Q8_0 q8_0-KV tg128): candidate/baseline >= 0.995.
+#   - identity: baseline == candidate == candidate MINFER_NO_ATTN_FUSE=1 greedy
+#     continuations on the 0.6B Q8_0 134-token and 1,912-token prompts (the
+#     latter crosses nkv = 1921 at token 9 and forces the regime re-capture).
+#   - nsys decode census on Qwen3-0.6B Q8_0 (34 forwards): candidate
+#     gqa_attn_split_fused 952, incumbent partial 0, combine 0, total launches
+#     9758 -> 8806; the baseline has partial 952, combine 952, fused 0.
+#   - zero skipped optional planes on GB10.
+#
+# Run from the repository root (page cache evicted first: clean window):
+#   python3 scripts/bench_matrix.py run \
+#     --config scripts/bench_cells/1228-attn-split-fused-gb10.toml \
+#     --out ~/.cache/minfer/1228/bench-gb10-final \
+#     --gpu GPU-2645914f-0407-40bb-f9ad-589aa581df2c \
+#     --models-root ~/.cache/minfer/models/hf/Qwen \
+#     --binary minfer_baseline=~/.cache/minfer/1228/bin/minfer-base \
+#     --binary minfer_candidate=~/.cache/minfer/1228/bin/minfer-cand \
+#     --binary llama=$HOME/git/reading/llama.cpp/build/bin/llama-bench \
+#     --cuda-home /usr/local/cuda-13.0 --nsys /usr/local/bin/nsys --strict-bars
+
+[run]
+name = "gb10-1228-attn-split-fused"
+models_root = "~/.cache/minfer/models/hf/Qwen"
+llama_build_commit = "ca3d5a3e1"
+minfer_reps = 3
+n_ctx = 4096
+rounds = 5
+timeout = 1800
+require_zero_plane_skips = true
+
+[binaries]
+minfer_baseline = "./target/release/minfer"
+minfer_candidate = "./target/release/minfer"
+llama = "llama-bench"
+
+
+# --- models ---
+
+[models."qwen3-0.6b-q8_0"]
+path = "Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[models."qwen3-0.6b-q4_k_m"]
+path = "Qwen3-0.6B-GGUF/qwen3-0.6b-q4_k_m.gguf"
+sha256 = "b172ec24bfbc98eb63b89afc4935071eb46b23a9c83238080f9054beb33cfa0f"
+
+[models."qwen2.5-0.5b-q4_k_m"]
+path = "Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+
+
+# --- PRIMARY: the incumbent f16 hd-128 decode split as one launch ---
+
+[[cell]]
+name = "gb10-1228-06b-q80-tg128"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [
+  { arm = "candidate", base = "baseline", min_ratio = 1.006, issue = "#1228" },
+  { arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1228" },
+  { arm = "candidate", base = "unfused", min_ratio = 1.004, issue = "#1228" },
+  { arm = "candidate", base = "llama", min_ratio = 1.00, issue = "#1228" },
+]
+
+[[cell.arm]]
+label = "llama"
+kind = "llama"
+binary = "llama"
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_NO_ATTN_FUSE = "1"
+
+
+# --- control: same family, Q4_K_M weights (the attention arm is unchanged) ---
+
+[[cell]]
+name = "gb10-1228-06b-q4km-tg128"
+model = "qwen3-0.6b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1228" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- hd-64 control: no fused launch exists for this geometry ---
+
+[[cell]]
+name = "gb10-1228-05b-q4km-tg128"
+model = "qwen2.5-0.5b-q4_k_m"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1228" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- prefill control: no split decode launch in the graph ---
+
+[[cell]]
+name = "gb10-1228-06b-q80-pp512"
+model = "qwen3-0.6b-q8_0"
+mode = "prefill"
+pp = 512
+minfer_n = 0
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1228" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- long-context control: nkv >= 1921, the regime-2 hybrid keeps the pair ---
+
+[[cell]]
+name = "gb10-1228-06b-q80-depth2048"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 2048
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1228" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+
+# --- packed q8_0 KV control: the fused path is f16-only ---
+
+[[cell]]
+name = "gb10-1228-06b-q80-tg128-q8kv"
+model = "qwen3-0.6b-q8_0"
+mode = "decode"
+pp = 0
+minfer_n = 128
+rounds = 5
+order = "alternate"
+reps = 3
+n_ctx = 4096
+bars = [{ arm = "candidate", base = "baseline", min_ratio = 0.995, issue = "#1228" }]
+
+[[cell.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "q8_0"
+
+[[cell.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[cell.arm.env]
+MINFER_CACHE_TYPE = "q8_0"
+
+
+# --- greedy identity: baseline == candidate == candidate MINFER_NO_ATTN_FUSE=1 ---
+
+[[identity]]
+name = "gb10-1228-06b-q80-134x20-identity"
+model = "qwen3-0.6b-q8_0"
+prompt = "tests/fixtures/bench/identity-134.txt"
+prompt_sha256 = "fea438e661a1b70001adbbe2f6de65046c6cb915622bef594281043a42cbd77f"
+expected_prompt_tokens = 134
+tokens = 20
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_NO_ATTN_FUSE = "1"
+
+[[identity]]
+name = "gb10-1228-06b-q80-1912x40-identity"
+model = "qwen3-0.6b-q8_0"
+prompt = "tests/fixtures/bench/identity-1900.txt"
+prompt_sha256 = "8033bb7d6accc0d0844b8f5bb84bf68b2e7301485b480adc754bcb10bba66517"
+expected_prompt_tokens = 1912
+tokens = 40
+n_ctx = 4096
+seed = 42
+
+[[identity.arm]]
+label = "baseline"
+kind = "minfer"
+binary = "minfer_baseline"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "candidate"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+
+[[identity.arm]]
+label = "unfused"
+kind = "minfer"
+binary = "minfer_candidate"
+[identity.arm.env]
+MINFER_CACHE_TYPE = "f16"
+MINFER_NO_ATTN_FUSE = "1"
+
+
+# --- nsys decode census: 34 forwards (2 * (16 + 1)), node trace ---
+
+[[nsys]]
+name = "gb10-1228-06b-q80-baseline"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_baseline"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { partial = "^gqa_attn_split_partial<\\(int\\)1,", combine = "^gqa_attn_split_combine\\b", fused = "^gqa_attn_split_fused\\b" }
+expect = { partial = 952, combine = 952, fused = 0, total_kernel_launches = 9758 }
+
+[[nsys]]
+name = "gb10-1228-06b-q80-candidate"
+model = "qwen3-0.6b-q8_0"
+binary = "minfer_candidate"
+mode = "decode"
+graph_trace = "node"
+n = 16
+n_ctx = 4096
+env = { MINFER_BENCH_WARMUP_MS = "0", MINFER_CACHE_TYPE = "f16" }
+families = { partial = "^gqa_attn_split_partial<\\(int\\)1,", combine = "^gqa_attn_split_combine\\b", fused = "^gqa_attn_split_fused\\b" }
+expect = { partial = 0, combine = 0, fused = 952, total_kernel_launches = 8806 }

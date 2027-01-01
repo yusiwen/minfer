@@ -189,7 +189,8 @@ __device__ __forceinline__ void attn_split_1w_body(
     float* __restrict__ partial,
     const int* __restrict__ bound, int qt,
     int row0, int nkv, int sp, int h,
-    int nh, int nk, int hd, float scale, int pstr, size_t row_bytes, int lane_id
+    int nh, int nk, int hd, float scale, int pstr, size_t row_bytes, int lane_id,
+    float* __restrict__ dst_override
 ) {
     const int SPLITS = ATTN_SPLITS;
     int chunk = (nkv + SPLITS - 1) / SPLITS;
@@ -316,7 +317,9 @@ __device__ __forceinline__ void attn_split_1w_body(
     }
 
     // No cross-lane reduction needed: each lane owns distinct dims.
-    float* dst = partial + ((size_t)sp * nh + h) * pstr;
+    float* dst = dst_override != nullptr
+        ? dst_override
+        : partial + ((size_t)sp * nh + h) * pstr;
     if (lane_id == 0) {
         dst[0] = mx;
         dst[1] = S;
@@ -739,7 +742,7 @@ __global__ void gqa_attn_split_partial(
     }
     attn_split_1w_body<LAYOUT, CAUSAL, MAP, Q8DP4A, Q8WIDE>(q, k, v, partial, bound, 0, row0, nkv,
                                             blockIdx.x, blockIdx.y, nh, nk, hd, scale, pstr,
-                                            row_bytes, threadIdx.x);
+                                            row_bytes, threadIdx.x, nullptr);
 }
 
 // #851: the split-combine kernel computes each split's max and expf weight
@@ -755,49 +758,45 @@ __global__ void gqa_attn_split_partial(
 // (dst + 36). Exact max + exact integer sum + element-local rintf/clamp and
 // the standalone `quantize_q8_0_pad40` expressions, so the plane is
 // byte-identical by construction. `q8 == nullptr` is the unfused launch.
-__global__ void gqa_attn_split_combine(
-    const float* __restrict__ partial,
-    float* __restrict__ o,
-    uint8_t* __restrict__ q8,
-    int nh, int hd, int pstr
+// `pbase` points at head `h`'s split-0 partial; `split_stride` is that layout's
+// per-split stride (nh*pstr in global memory, pstr in the fused kernel's shared
+// buffer). The arithmetic and the barrier sequence are unchanged.
+__device__ __forceinline__ void attn_split_combine_body(
+    const float* __restrict__ pbase, int split_stride,
+    float* __restrict__ o, uint8_t* __restrict__ q8,
+    int h, int hd, int i, int nb,
+    float* s_mx, float* s_w, float* s_gmx, float* s_S
 ) {
-    __shared__ float s_mx[ATTN_SPLITS];
-    __shared__ float s_w[ATTN_SPLITS];
-    __shared__ float s_gmx;
-    __shared__ float s_S;
-    const int h = blockIdx.y;
-    const int i = threadIdx.x; // hd threads
-    const int nb = (int)blockDim.x;
     for (int sp = i; sp < ATTN_SPLITS; sp += nb)
-        s_mx[sp] = partial[((size_t)sp * nh + h) * pstr];
+        s_mx[sp] = pbase[(size_t)sp * split_stride];
     __syncthreads();
     if (i == 0) {
         float gmx = -INFINITY;
         for (int sp = 0; sp < ATTN_SPLITS; sp++)
             gmx = fmaxf(gmx, s_mx[sp]);
-        s_gmx = gmx;
+        *s_gmx = gmx;
     }
     __syncthreads();
-    const float gmx = s_gmx;
+    const float gmx = *s_gmx;
     for (int sp = i; sp < ATTN_SPLITS; sp += nb)
         s_w[sp] = expf(s_mx[sp] - gmx);
     __syncthreads();
     if (i == 0) {
         float S = 0.0f;
         for (int sp = 0; sp < ATTN_SPLITS; sp++) {
-            const float* p = partial + ((size_t)sp * nh + h) * pstr;
+            const float* p = pbase + (size_t)sp * split_stride;
             S += p[1] * s_w[sp];
         }
-        s_S = S;
+        *s_S = S;
     }
     __syncthreads();
     if (i >= hd) return;
     float acc = 0.0f;
     for (int sp = 0; sp < ATTN_SPLITS; sp++) {
-        const float* p = partial + ((size_t)sp * nh + h) * pstr;
+        const float* p = pbase + (size_t)sp * split_stride;
         acc += p[4 + i] * s_w[sp];
     }
-    const float S = s_S;
+    const float S = *s_S;
     const float out = (S > 0.0f) ? acc / S : 0.0f;
     o[h * hd + i] = out;
     if (q8 == nullptr) return;
@@ -820,6 +819,62 @@ __global__ void gqa_attn_split_combine(
     for (int off = 16; off > 0; off >>= 1)
         s += __shfl_xor_sync(0xFFFFFFFFu, s, off);
     if (lane == 0) *reinterpret_cast<uint32_t*>(dst + 36) = uint32_t(s);
+}
+
+__global__ void gqa_attn_split_combine(
+    const float* __restrict__ partial,
+    float* __restrict__ o,
+    uint8_t* __restrict__ q8,
+    int nh, int hd, int pstr
+) {
+    __shared__ float s_mx[ATTN_SPLITS];
+    __shared__ float s_w[ATTN_SPLITS];
+    __shared__ float s_gmx;
+    __shared__ float s_S;
+    const int h = blockIdx.y;
+    const int i = threadIdx.x; // hd threads
+    const int nb = (int)blockDim.x;
+    attn_split_combine_body(
+        partial + (size_t)h * pstr, nh * pstr, o, q8, h, hd, i, nb,
+        s_mx, s_w, &s_gmx, &s_S);
+}
+
+// #1228: the f16 hd-128 causal incumbent decode attention in one launch. One
+// block per head, one warp per split: every warp runs the incumbent 1-warp body
+// into a shared partial plane, then the same combine body (including the #1185
+// pad40 epilogue) reduces it in the same block. The split arithmetic, partial
+// layout and combine order are the shipped ones, so the output and the pad40
+// bytes are bitwise equal to gqa_attn_split_partial + gqa_attn_split_combine.
+// The launcher below is called only for the Rust dispatch's incumbent-regime
+// f16 hd-128 causal arm, and its block is exactly ATTN_SPLITS * 32 threads.
+// hd == 128 (pstr == 132) bounds the shared partial plane.
+__global__ void __launch_bounds__(ATTN_SPLITS * 32) gqa_attn_split_fused(
+    const float* __restrict__ q,
+    const void* __restrict__ k,
+    const void* __restrict__ v,
+    float* __restrict__ o,
+    uint8_t* __restrict__ q8,
+    const int* __restrict__ bound,
+    int nh, int nk, int hd, float scale, int pstr, size_t row_bytes
+) {
+    __shared__ float s_partial[ATTN_SPLITS * (4 + 128)];
+    __shared__ float s_mx[ATTN_SPLITS];
+    __shared__ float s_w[ATTN_SPLITS];
+    __shared__ float s_gmx;
+    __shared__ float s_S;
+    const int h = blockIdx.x;
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    int row0, nkv;
+    attn_extent<true, false>(bound, 0, 1, row0, nkv);
+    attn_split_1w_body<KV_LAYOUT_F16, true, false, false, false>(
+        q, k, v, nullptr, bound, 0, row0, nkv, warp, h,
+        nh, nk, hd, scale, pstr, row_bytes, lane,
+        s_partial + (size_t)warp * pstr);
+    __syncthreads();
+    attn_split_combine_body(
+        s_partial, pstr, o, q8, h, hd, threadIdx.x, (int)blockDim.x,
+        s_mx, s_w, &s_gmx, &s_S);
 }
 
 // ─── doc 94: batched split attention for the verify shapes (1 < nt <= 16) ────
@@ -868,7 +923,7 @@ __global__ void gqa_attn_split_partial_bt(
         q + (size_t)t * nh * hd, k, v,
         partial + (size_t)t * ATTN_SPLITS * nh * pstr,
         bound, t, row0, nkv,
-        blockIdx.x, blockIdx.y, nh, nk, hd, scale, pstr, row_bytes, threadIdx.x);
+        blockIdx.x, blockIdx.y, nh, nk, hd, scale, pstr, row_bytes, threadIdx.x, nullptr);
 }
 
 __global__ void gqa_attn_split_combine_bt(
@@ -1757,6 +1812,20 @@ void launch_gqa_attn_split_f16kv(
         partial, o, q8, n_head, hd, pstr
     );
     minfer_launch_ok("launch:gqa_attn_split_f16kv__combine", "gqa_attn_split_combine");
+}
+
+// #1228: one-launch fused f16 hd-128 causal incumbent decode attention.
+void launch_gqa_attn_split_f16kv_fused(
+    const float* q, const void* k, const void* v, float* o,
+    const int* bound,
+    int n_head, int n_head_kv, int hd,
+    float scale, int pstr, uint8_t* q8, cudaStream_t stream
+) {
+    minfer_launch_prelude("launch:gqa_attn_split_f16kv_fused", "gqa_attn_split_fused");
+    gqa_attn_split_fused<<<dim3(n_head), minfer_launch_block("launch:gqa_attn_split_f16kv_fused", ATTN_SPLITS * 32), 0, stream>>>(
+        q, k, v, o, q8, bound,
+        n_head, n_head_kv, hd, scale, pstr, (size_t)n_head_kv * hd * 2);
+    minfer_launch_ok("launch:gqa_attn_split_f16kv_fused", "gqa_attn_split_fused");
 }
 
 void launch_gqa_attn_split_f32kv(
