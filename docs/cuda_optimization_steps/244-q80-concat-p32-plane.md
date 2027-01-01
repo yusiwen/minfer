@@ -31,9 +31,9 @@
 The record-234 README window left exactly one decode cell behind: **Qwen3-8B Q8_0 28.9 tok/s vs
 llama.cpp 29.0 (`0.994×`)**. Its prefill was ahead (3,569 = 1.036×) and every other decode row was
 at or above parity. The row is not a kernel-geometry outlier: a profile of the same binary shows
-`q8_0_q8_mmvq` + `q8_0_p32_q8_mmvq` at **98.1 % of the 34-forward kernel time**, and
-7.57 B streamed parameters per token is ~8.0 GB/token — at 29 tok/s the row sits at the same
-memory roofline as llama.cpp. The gap had to be in which Q8_0 kernel the bytes went through.
+`q8_0_q8_mmvq` + `q8_0_p32_q8_mmvq` at **98.1 % of the 34-forward kernel time**. It also streams
+7.57 B of parameters per token (~8.0 GB/token), so at 29 tok/s the row sits at the same memory
+roofline as llama.cpp. The gap had to be in which Q8_0 kernel the bytes went through.
 
 Qwen3's decode graph does not read the source QKV / FFN tensors. `FusedQkvNorm` reads one concat
 copy (`blk.{i}.attn_qkv` = wq|wk|wv) and `FusedFFN` reads one concat copy (`blk.{i}.ffn_gu` =
@@ -44,11 +44,15 @@ the raw 34-byte-block copy only. The source tensors still went through
 the shadowed QKV/FFN sources, while the decode graph's own matmul weights had none. `q80_p32_planes(wptr)` is keyed by the matmul weight's device
 pointer, so the concat matmul did not find a plane and fell back to the raw kernel.
 
-The issue was isolated from the other Q8_0 rows by arithmetic: 7B Q8_0's `n_ff = 18944` exceeds
-the FFN fusion gate (`nf <= 16384`), so only its QKV concat is raw (~11 % of the row's bytes); the
-0.6B width is below the p32 emission floor (`id = 1024`), so it never had p32 planes; 4B Q8_0 has
-the same 60 % share but its decode was already ahead and the exploratory window showed no
-measurable gain. Only 8B Q8_0 combined a large FFN concat with a roofline-bound stream.
+The issue was isolated from the other Q8_0 rows by arithmetic:
+
+- 7B Q8_0's `n_ff = 18944` exceeds the FFN fusion gate (`nf <= 16384`), so only its QKV concat is
+  raw (~11 % of the row's bytes);
+- the 0.6B width is below the p32 emission floor (`id = 1024`), so it never had p32 planes;
+- 4B Q8_0 has the same 60 % share, but its decode was already ahead and the exploratory window
+  showed no measurable gain.
+
+Only 8B Q8_0 combined a large FFN concat with a roofline-bound stream.
 
 ## 2. Principle — a decode plane belongs to the tensor the decode graph reads
 
@@ -57,7 +61,7 @@ output row per 256-thread block and round-robins the row's 32-element units over
 plane reads each block's payload through two 2-byte halves per 32-bit word; the **p32 split plane**
 stores the same 32 payload bytes in a dense `uint4`-addressable plane and the 2-byte `d` in a
 separate dense plane (`q80_p32_planes` returns `(pp, pd)`). The arithmetic, the `dp4a` order and the
-block reduction are unchanged — record 104's kernel is byte-equal to the raw kernel — only the
+block reduction are unchanged: record 104's kernel is byte-equal to the raw kernel. Only the
 load pattern changes. The concat weight's rows are the exact byte-level concatenation of the source
 rows, so the raw concat buffer is a legal input to `register_weight_q80_p32`; there is no new
 layout to build.
@@ -68,7 +72,7 @@ read. After: the same 180 sources skip their planes and the 72 concat weights ta
 aggregate rows are the sum of the sources. The total Q8_0 plane bytes are therefore unchanged;
 `used_bytes` in the load report is identical (19,393,249,280 B), and the README's
 `Weights+planes` row stays at 30.65 GiB. `q80_pad48` is a prefill plane and stays on the source
-tensors — prefill never reads the concat copies — so the prefill control is unaffected.
+tensors (prefill never reads the concat copies), so the prefill control is unaffected.
 
 ## 3. Implementation
 
@@ -148,8 +152,8 @@ planes it reads.
   per-plane predicate would drop the plane for a small-id Q8_0 tensor that had none, or miss a
   large-id Q4_K tensor. The wrappers carry those predicates; the unit test pins both floors.
 - **The concat copy is not a GGUF tensor.** The plane map is keyed by device pointer, and the
-  concat's raw registration happens just before the plane call in `register_cuda_concat_weight`;
-  the plane is built from the concat bytes, not from the source tensor's content, which is why the
+  concat's raw registration happens just before the plane call in `register_cuda_concat_weight`.
+  The plane is built from the concat bytes, not from the source tensor's content; that is why the
   FFN/QKV source planes can be skipped without touching the concat plane.
 - **Prefill is a different consumer.** The source tensors' `q80_pad48` planes remain; the prefill
   control in §4 measures the source path.
@@ -179,13 +183,13 @@ optional-plane skips.
 
 The primary's per-round candidate range is 29.27–29.41 vs baseline 28.76–28.96: the two arms
 separate (min(candidate) > max(baseline)). The controls sit in their measurement noise, as expected
-for a plane swap that changes no arithmetic; the 4B/7B/0.6B cells show no measurable gain, which is
-the reason the row was the only visible target.
+for a plane swap that changes no arithmetic. The 4B/7B/0.6B cells show no measurable gain, which is
+why the row was the only visible target.
 
-Memory: every cell reports `skipped = 0`; Qwen3-8B Q8_0 admits 506 planes on the baseline
-(253 `q80_p32` + 253 `q80_pad48`) and 398 on the candidate (145 p32 + 253 pad48), with the load's
-`used_bytes` identical at **19,393,249,280 B** (and `raw_bytes` 13,516,525,568 B both arms) — the
-README `Weights+planes` cell is unchanged at 30.65 GiB.
+Memory: every cell reports `skipped = 0`. Qwen3-8B Q8_0 admits 506 planes on the baseline
+(253 `q80_p32` + 253 `q80_pad48`) and 398 on the candidate (145 p32 + 253 pad48). The load's
+`used_bytes` is identical at **19,393,249,280 B** (and `raw_bytes` 13,516,525,568 B both arms), so
+the README `Weights+planes` cell is unchanged at 30.65 GiB.
 
 ### 4.2 nsys census
 

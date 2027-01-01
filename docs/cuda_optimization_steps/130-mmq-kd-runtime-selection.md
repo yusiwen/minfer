@@ -11,12 +11,12 @@
 ## 1. What changed
 
 - `src/cuda/kernels/mmq_int8.cu`: `template <int KD, int TYPE, int KSPLIT, bool HAS_OFF>` and
-  `mmq_dynamic_smem_bytes(int kd)`; the launcher dispatches a two-way outer switch (kd 4 / 8) over the
+  `mmq_dynamic_smem_bytes(int kd)`. The launcher dispatches a two-way outer switch (kd 4 / 8) over the
   existing per-type one, with the instantiation name carrying the depth
-  (`mmq_nt_kernel<4,0,1,false>`). An un-instantiated depth is **refused by name** at the site, never
+  (`mmq_nt_kernel<4,0,1,false>`). An un-instantiated depth is **refused by name** at the site and never
   silently mapped to another.
 - `src/cuda/kernels/common.cuh`: `MMQ_KD` is now only the fallback default, documented as such.
-- `src/cuda/methods/init.rs`: the depth is chosen at init —
+- `src/cuda/methods/init.rs`: the depth is chosen at init, in this order:
   `MINFER_MMQ_KD=4|8` (explicit override, logged) → else `mmq_config::pick_kd(cap, &[4, 8])` → else the
   fallback. The feasibility check and the pre-warm use the chosen depth; one line names it:
   `minfer/cuda: MMQ staging depth kd=4 (47104 B of 101376 B per-block cap, two blocks/SM: yes)`.
@@ -34,7 +34,7 @@ is a lower bound relative to record 129's cross-binary 1.0850×).
 
 ## 3. Gates
 
-- **Bit identity**: kd=4 vs kd=8 dumps **65/65 identical** — the staging depth does not change the
+- **Bit identity**: kd=4 vs kd=8 dumps are **65/65 identical**; the staging depth does not change the
   k-accumulation order.
 - `cuda_prefill_mmq_parity` green at **both** depths (the CPU reference; `MINFER_MMQ_KD=8` included).
 - `scripts/cuda_test.sh`: **872 / 0 / 62**.
@@ -43,10 +43,10 @@ is a lower bound relative to record 129's cross-binary 1.0850×).
 ## 4. What this closes and what it does not
 
 Closes: "the constant was tuned on one box". The device now answers, and a device that cannot host two
-blocks (a smaller opt-in cap) gets depth 4 with one block or the largest depth that fits.
+blocks (a smaller opt-in cap) gets depth 4 with one block, or the largest depth that fits.
 
 Does not close: the **`ffn_down` bar**, whose per-class basis record 123's errata (record 123 §5) declared
-unjudgeable; and the staging **transport** (still synchronous LDG→STS — #882 phase 2's `cp.async`), which
-is the next lever on the instruction stream.
+unjudgeable; and the staging **transport**, still synchronous LDG→STS — #882 phase 2's `cp.async` is the
+next lever on the instruction stream.
 
 <- [129 · #882 phase 1: `MMQ_KD=4`](./129-mmq-kd4-occupancy.md) · [Index](./index.md)

@@ -31,13 +31,13 @@ attributed to the **layout**, not the arithmetic:
 That attribution is [issue #202](https://github.com/yusiwen/minfer/issues/202),
 which names three candidate fixes in the order the mechanism suggests: split the
 scale plane from the quants and align the quants (doc 104's
-[`q80-p32-split-plane`](./104-q80-p32-split-plane.md) pattern applied to the KV
-cell), widen the block to 36 bytes with the quants at offset 4, or **load the
-quants 8 at a time where the group is 8-element aligned — which needs no layout
-change at all**. The ticket says explicitly: if the third clears the bar, prefer
-it, because a layout change drags the CPU store/read path, the `copy_cells`
-stride, `map_q8_0_cells`, the FA-prefill staging and the **C5 session format**
-with it.
+[`q80-p32-split-plane`](./104-q80-p32-split-plane.md) pattern applied to the
+key-value (KV) cell), widen the block to 36 bytes with the quants at offset 4, or
+**load the quants 8 at a time where the group is 8-element aligned — which needs no
+layout change at all**. The ticket says explicitly: if the third clears the bar,
+prefer it. A layout change would drag the CPU store/read path, the `copy_cells`
+stride, `map_q8_0_cells`, the flash-attention (FA) prefill staging and the
+**C5 session format** with it.
 
 This step takes the no-layout candidate, measures it, and reports what the
 measurement says: the counter moves further than the ticket asked for, and the
@@ -46,7 +46,7 @@ throughput does not move at all.
 ## 2. Principle — the GPU mechanism, and the part of it that was wrong
 
 **The mechanism, restated as a load-instruction budget.** The packed decode body
-stages four rows of K and V per iteration; per lane and per row it needs four
+stages four rows of K and V per iteration. Per lane and per row it needs four
 quants and one block scale from each of K and V. The incumbent accessor
 (`kv4<KV_LAYOUT_Q8_0>`, and `kv4_q8_0_packed` for the dp4a K side) spends **five**
 load instructions per group: one 16-bit scale plus four `signed char`. The f16 arm
@@ -78,7 +78,7 @@ kernel waits on them. #186's own numbers already hinted at the alternative: the
 packed kernel was **2.15x** f16's time (39.9 vs 18.5 us) while its **instruction
 count was only 1.13x** and its **L2 traffic 0.57x**. A 2.15x duration from ~1.1x
 instructions and *fewer* bytes is a **latency** signature — a long
-load -> convert -> multiply chain in a single-warp block — and latency is exactly
+load -> convert -> multiply chain in a single-warp block. Latency is exactly
 what neither the request count nor the sector count measures. This step is the
 experiment that separates the two: change the requests, hold everything else
 (geometry, arithmetic, bytes, numerics) fixed, and read both counters.
@@ -88,8 +88,8 @@ experiment that separates the two: change the requests, hold everything else
 ### 3.1 Design choices (why this shape and not a layout change)
 
 - **No layout moves.** The candidate is bit-exact and touches one accessor. The
-  alternatives both change the 34-byte block: a split plane changes where the
-  blocks live, a 36-byte block changes `KvFormat::Q8_0.row_elems`, the CPU
+  alternatives both change the 34-byte block. A split plane changes where the
+  blocks live; a 36-byte block changes `KvFormat::Q8_0.row_elems`, the CPU
   `pack_q8_0_cell_into`/`accumulate_q8_0_row`/`map_q8_0_cells`, the `copy_cells`
   stride, the FA-prefill staging `kv8_q8_0` and the **C5 session container**
   (a version bump plus a refusal for older packed files, and a redefinition of what
@@ -97,7 +97,7 @@ experiment that separates the two: change the requests, hold everything else
   none of that would have bought throughput, so the small blast radius is also the
   correct one — ex post.
 - **A compile-time arm, selected once per process.** `bool Q8WIDE` joins
-  `attn_split_1w_body`/`gqa_attn_split_partial` as a template parameter, and
+  `attn_split_1w_body`/`gqa_attn_split_partial` as a template parameter.
   `cuda::q8_kv_wide_enabled()` resolves `MINFER_NO_Q8_KV_WIDE=1` once per process
   and passes it as a value — the same captured-graph discipline #186 used for
   `dp4a` (a flag that flipped mid-process would select a different kernel than the
@@ -112,8 +112,8 @@ experiment that separates the two: change the requests, hold everything else
 - **Three new launch sites, driven.** The three window modes (map / span / causal)
   get a `wide` instantiation each
   (`launch:gqa_attn_split_q8_0__{map,span,causal}_wide`). The #162 audit requires
-  each `<<<` to name its own site and read its own error, and
-  `cuda_issue162_...` drives every site, so the driver gained a third arm and
+  each `<<<` to name its own site and read its own error. `cuda_issue162_...`
+  drives every site, so the driver gained a third arm and
   `tests/fixtures/cuda_launch_sites.tsv` was regenerated.
 
 ### 3.2 Key code
@@ -162,7 +162,7 @@ and the body picks them with `q8_0_load4<Q8WIDE>` for both K and V:
 ### 3.3 Pitfalls
 
 - **The vec4 V load is not the cheap one.** It is tempting to assume the V side is
-  a single `float4`; it is not — `kv4<KV_LAYOUT_Q8_0>` is the same five-instruction
+  a single `float4`. It is not: `kv4<KV_LAYOUT_Q8_0>` is the same five-instruction
   accessor for V, so the wide arm has to cover both K and V to halve the budget
   (10 → 6). Applying it to K alone would have left V's byte loads in place.
 - **The `kv4` template needed a second parameter, not a second function.**
@@ -173,7 +173,7 @@ and the body picks them with `q8_0_load4<Q8WIDE>` for both K and V:
 - **A kernel-name regex has to be anchored.** `ncu -k regex:gqa_attn_split_partial`
   also matches `..._combine` and `..._bt`; the collection uses
   `regex:gqa_attn_split_partial$`, and ncu's available-kernel list shows the base
-  name (no template arguments) — a regex that includes `<` silently profiles
+  name (no template arguments): a regex that includes `<` silently profiles
   nothing and prints an "Available Kernels" list instead.
 
 ## 4. Verification
@@ -230,7 +230,7 @@ Bar (a) is met with margin.
 The kernel is **1.7% faster on average, 1.4% on the median** — real, same-sign in
 both statistics, and far smaller than the 42.5% request cut. 15 360 launches x
 ~700 ns saved = ~10.7 ms over the traced run, which is ~0.3% of the 128 x 3-token
-tg timing — i.e. it exactly predicts the whole-step result below.
+tg timing. That exactly predicts the whole-step result below.
 
 **Same-binary A/B** (`minfer bench -p 2048 -n 128 --n-ctx 4096 -o json`, 5
 interleaved matched rounds, medians; `tg128` tok/s):
@@ -294,8 +294,8 @@ is exactly the one the mutation touches, not a shared path.)
   step — not L1 load sectors (0.98x f16). The remaining candidate is the
   **latency of the per-lane chain**: a separate per-block scale load, a `cvt`, and
   the V-side dequant multiply sit on the critical path of a single-warp block that
-  stages only four rows, where the f16 arm's two `__half2` loads and
-  half2-to-float2 converts are shorter and more regular. That is a hypothesis for
+  stages only four rows. The f16 arm's two `__half2` loads and half2-to-float2
+  converts are shorter and more regular. That is a hypothesis for
   a follow-up ncu *stall* attribution, not a claim made here.
 - **No layout change was taken, and the measurement says none was warranted.**
   The p32 split plane and the 36-byte block both change the CPU store/read path,

@@ -32,7 +32,7 @@ remaining prefill producer whose activation still crossed a standalone `quantize
 census (record 178's clock-locked ncu sum was 3.78 ms per pass). The prefill
 `fa_prefill_kv<CAUSAL, KV_LAYOUT_F16, 128>` (and the hd-64 and packed instantiations) writes its
 wmma accumulator tile directly to `o[(tq0 + row) * nh * hd + h * hd + ...]`; the raw tile is the
-`attn_o` input at `id = nh * hd`. Record 174 fixed the exact plane layout and quantizer; record 179
+`attn_o` input at `id = nh * hd`. Record 174 fixed the exact plane layout and quantizer, and record 179
 fixed the `MmqCache` window and the host wiring that makes the following panel GEMM skip its
 prepass. #1005 is the last producer in that sequence.
 
@@ -43,7 +43,7 @@ the whole shared-memory budget, and the launcher had to take `max(existing smem,
 [53](./53-r50-fa-tkv-16.md)). The all-tile stage in this change therefore had to fit with the
 existing f16 double-buffered K/V tiles, or the hd-128 opt-in had to be raised for the q8_0 direct
 case, and the non-fused instantiations had to stay inert. The other candidate was the
-direct-fragment four-lane quantizer; that alternative was not needed after the staged route was
+direct-fragment four-lane quantizer; that alternative was not needed once the staged route was
 measured.
 
 ## 2. Design and implementation
@@ -51,7 +51,7 @@ measured.
 ### 2.1 The fused epilogue
 
 `fa_prefill_kv` has a trailing `Q8OUT = false` template parameter. The non-fused instantiations are
-byte-for-byte the same code path; only four causal fused instantiations exist: f16 KV and packed
+byte-for-byte the same code path. Only four causal fused instantiations exist: f16 KV and packed
 q8_0 KV at hd 64 and hd 128. The attention producer's effective layout selects the instantiation.
 
 For a full tile the normalized wmma accumulators are still written to global `o`, and the same
@@ -60,8 +60,8 @@ the existing predicated output writes also stage each valid element into the sam
 rows have no stage write; the quantizer zero-fills their q8 bytes, matching the standalone
 prepass.
 
-After the K/V loop a barrier guards the stage; the block's 256 threads walk the head's `HD / 32`
-chunks for each of the 128 token rows. A 32-value chunk computes its maximum, scale and packed q8
+After the K/V loop a barrier guards the stage. The block's 256 threads walk the head's `HD / 32`
+chunks for each of the 128 token rows. A 32-value chunk computes its maximum, scale, and packed q8
 bytes with the standalone prepass's exact arithmetic, then writes the payload and the scale at
 record 174's swizzled addresses for the `(128-token block, k-tile)` plane. The f32 output remains
 (mode 1); removing it landed in [record 181](./181-q80-skip-f32.md).
@@ -71,21 +71,21 @@ record 174's swizzled addresses for the `(128-token block, k-tile)` plane. The f
 The stage row stride is `HD + 4` floats, not `HD`. With the packed stride every row starts on the
 same shared-memory bank group, and the 32-value chunk reader aliases across rows. The +4-float
 padding spreads consecutive rows across the banks. This was not cosmetic: in a 3-arm, 6-round
-`pp2048` block the unpadded fusion was +0.34 % over base, the padded build +1.14 % (+0.80 % over
-unpadded), and the fused attention median fell from 390.5 µs to 384.5 µs in that block (383.2 µs
+`pp2048` block the unpadded fusion was +0.34 % over base and the padded build +1.14 % (+0.80 % over
+unpadded), while the fused attention median fell from 390.5 µs to 384.5 µs in that block (383.2 µs
 in the final profile).
 
 The padded stage is 67 584 B at hd 128 and 34 816 B at hd 64. The f16 dynamic shared-memory sizes
 are already 87 040 B and 36 864 B, so the f16 fused instantiations keep the existing size. The q8_0
 direct instantiations previously used 52 224 B and 27 648 B; the fused q8_0 instantiations now need
-67 584 B and 34 816 B, so the launcher takes the maximum and the hd-128 opt-in gains the q8_0 fused
+67 584 B and 34 816 B, so the launcher takes the maximum, and the hd-128 opt-in gains the q8_0 fused
 kernel. The non-fused f16 and q8_0 instantiations keep their original sizes.
 
 ### 2.3 Host and graph wiring
 
 `gqa_attn_kv_prefill_once` now takes an optional q8 output descriptor. The new
-`gqa_attn_kv_prefill_q8` always executes the prefill — the fused route when the effective causal
-layout is f16 or q8_0, the ordinary route otherwise — and returns true only when the fused kernel
+`gqa_attn_kv_prefill_q8` always executes the prefill: the fused route when the effective causal
+layout is f16 or q8_0, and the ordinary route otherwise. It returns true only when the fused kernel
 wrote the plane and the `MmqCache` entry was recorded. A successful fused launch records the plane
 under the attention output pointer, the `(o, dim, nt, kdr)` key, and the `(ntb, nktile)` plane
 geometry; the next q8_0 MatMul's `mmq_quantize_a_swz` hits it and skips the prepass. A failed plane
@@ -103,13 +103,13 @@ The route selection is:
 | f32 KV | general kernel | no, by the prefill-only gate |
 
 `set_fused_a_map` now includes `Op::Attn` in the q8_0 producer map. The backend's
-`q80_fuse_ok` gate — every consumer is a Q8_0 MatMul, MMQ q8_0 policy enabled, `nt > 16`, causal,
-and `dim % 256 == 0` — lives inside the prefill-only branch, after decode and the verify band have
+`q80_fuse_ok` gate (every consumer is a Q8_0 MatMul, MMQ q8_0 policy enabled, `nt > 16`, causal,
+and `dim % 256 == 0`) lives inside the prefill-only branch, after decode and the verify band have
 returned. The graph routes through `gqa_attn_kv_prefill_q8` only when that gate is true. The
 observation counter `cuda_attn_q80_fused` is incremented in the host wrapper.
 
 The Rust/C++ fused launcher has four causal output sites: `f16` and `q8_0` at hd 64 and hd 128.
-The launch-site fixture grows from 148 to 150 sites and the #162 union driver arms all four. The
+The launch-site fixture grows from 148 to 150 sites, and the #162 union driver arms all four. The
 `fa_optin_hd128` pre-warm path gains `FA_OPTIN_Q8(true, false, KV_LAYOUT_Q8_0)` and the pre-warm
 entry gains the two packed fused instantiations.
 
@@ -135,12 +135,12 @@ free of the extra per-block stage and the extra epilogue code.
 | pre-direct-packed | 8 | 25 109.1 | 25 457.9 | 1.0139× (+1.39 %) |
 
 The bar is the same-session ratio, not the historical absolute: the same record-179 binary read
-25 561 in the record-179 session and 24 970 here. Both alternating blocks clear +1 %; the final
+25 561 in the record-179 session and 24 970 here. Both alternating blocks clear +1 %, and the final
 block's base median was 2.3 % below that historical session.
 
 The launch-count proof: baseline `quantize_q8_0_a_swz` 56 launches / 2.96 ms over the two-prefill-pass
 profile; final 0. The final profile's fused attention family is 56 launches of the `Q8OUT=true`
-instantiation, no prepass.
+instantiation, with no prepass.
 
 ### 3.2 Attention kernel latency and safety
 
@@ -154,8 +154,8 @@ Free-clock nsys per-launch medians in the same `pp2048` profile shape:
 
 Over the 56 launches of the two-pass profile the attention family rises 21.46 → 21.91 ms while the
 prepass family falls 2.96 → 0 ms: a net 2.50 ms / two passes (1.25 ms/pass) in the kernel sum. The
-attention kernel's own latency therefore rises **+15.9 µs per launch**; the removed prepass was
-52.0 µs. The safety clause (revert if the epilogue costs more than the removed prepass) does not
+attention kernel's own latency therefore rises **+15.9 µs per launch**, while the removed prepass
+was 52.0 µs. The safety clause (revert if the epilogue costs more than the removed prepass) does not
 trigger.
 
 ### 3.3 Launch census
@@ -171,7 +171,7 @@ All profiles are `bench -p N -n 0 -r 1` with two prefill passes (`warm-up + meas
 
 The default final profile has no `quantize_q8_0_a_swz` launches and 56 Q8OUT f16 attention
 launches. The packed-N=64 profile is the direct q8_0 fused
-instantiation; it proves the packed direct route and not merely the f16 staging path.
+instantiation, which proves the packed direct route and not merely the f16 staging path.
 
 ### 3.4 Cross-cells
 
@@ -183,7 +183,7 @@ instantiation; it proves the packed direct route and not merely the f16 staging 
 | 7B Q8_0 `pp512` | 3 471.07 → 3 475.69 (+0.13 %, 8) | 3 473.52 → 3 477.23 (+0.11 %, 16) |
 | 7B Q4_K_M `pp512` | 4 077.10 → 4 062.87 (−0.35 %, 4) | 4 076.29 → 4 064.64 (−0.29 %, 7) |
 
-The default f16 path is identical in the two builds; the earlier block used the pre-direct-packed
+The default f16 path is identical in the two builds. The earlier block used the pre-direct-packed
 build. The final-session cells are within run-to-run noise of the base. The pooled column follows
 record 179's extension practice where the final-session block was small (4-5 rounds); it pools the
 same alternating rounds from both sessions. The primary bar is the final-session `pp2048` result
@@ -206,11 +206,11 @@ cross-cell shows a reproducible regression.
   `..._with_packed_kv`, `..._with_packed_kv_per_tile`): the backend map selects `Op::Attn`, the q8
   consumer group routes to the fused epilogue, and the f16, packed-staged and packed-per-tile
   counters move (the per-tile route leaves the staging counter at zero).
-- **Parity and greedy**: `cuda_prefill_mmq_parity` green; the 134-token/40-token greedy check is
+- **Parity and greedy**: `cuda_prefill_mmq_parity` is green. The 134-token/40-token greedy check is
   identical to the baseline binary (only timing lines differ) for default f16 and for
   `MINFER_CACHE_TYPE=q8_0`; the 49-token direct-packed case is identical too.
 - **Suite**: engine lib `671 passed / 0 failed / 22 ignored`; all targets `885 passed / 0 failed / 63 ignored` in the CUDA run.
-  `scripts/check_cuda_launch_returns.py --check-fixture` is green at 150 sites; the source-layout
+  `scripts/check_cuda_launch_returns.py --check-fixture` is green at 150 sites. The source-layout
   and no-CUDA compile gates are listed in §4.
 - **Observation gate**: removing `Op::Attn` from the `set_fused_a_map` producer filter makes
   `cuda_q80_attention_output_fuses_into_the_prefill` fail at the `set_fused_a_map must carry the
@@ -228,7 +228,7 @@ The per-instantiation inputs, with no local or stack spills in any fused kernel:
 | q8_0 | 64 | 27 648 B | 34 816 B | 34 816 B | 80 | 80 |
 | q8_0 | 128 | 52 224 B | 67 584 B | 67 584 B | 127 | 128 |
 
-All dynamic sizes are `max(existing, padded stage)` for the fused instantiations; the f16 sizes
+All dynamic sizes are `max(existing, padded stage)` for the fused instantiations. The f16 sizes
 are unchanged, and the q8_0 non-fused instantiations keep 27 648 B (hd 64) and 52 224 B (hd 128).
 The hd-128 opt-in now covers the q8_0 fused instantiation. At 256 threads these register counts
 leave the f16/q8_0 fused kernels at the same 2-block (hd 128) / 3-block (hd 64) register ceiling
@@ -268,7 +268,7 @@ python3 scripts/check_doc_pins.py
 ## 5. Lessons
 
 1. **The shared stage needed a bank-conflict fix, not just a size check.** The issue priced the
-   stage in bytes; the first measured cost was the packed row stride aliasing the 32 bank groups.
+   stage in bytes. The first measured cost was the packed row stride aliasing the 32 bank groups.
    Padding the row by four floats turned the route from marginal into a clear win. A shared-memory
    layout that is "the same size" can still be the wrong layout.
 2. **The compile-time split is the safety mechanism.** `Q8OUT=false` keeps the extra stage and
@@ -276,10 +276,10 @@ python3 scripts/check_doc_pins.py
    computed per effective layout. The q8_0 direct route needs more shared memory than its ordinary
    kernel; the warning in the issue was real and is visible in the resource table.
 3. **Put the per-shape gate after the decode/verify return.** Adding `Op::Attn` to the producer map
-   made the q8_0 policy query a candidate on every attention node; keeping `nt > 16` and the map
+   made the q8_0 policy query a candidate on every attention node. Keeping `nt > 16` and the map
    lookup inside the prefill branch keeps the decode and verify paths free of the gate.
 4. **A fused producer is not judged on its kernel alone.** The attention kernel's own latency rose
-   15.9 µs per launch; the removed prepass was 52.0 µs. Reporting both is what makes the safety
+   15.9 µs per launch, while the removed prepass was 52.0 µs. Reporting both is what makes the safety
    clause truthful.
 5. **"Packed" is two routes.** The q8_0 cache's long causal prefill takes the f16 staged plane,
    while short/window-refused prefills take the direct packed kernel. Both are fused; a launch

@@ -132,7 +132,7 @@
 
 ### Goal
 
-Add an OpenAI-compatible HTTP server to minfer, enabling integration with existing tools and applications that use the OpenAI API format.
+Add an OpenAI-compatible HTTP server to minfer, so existing tools and applications that use the OpenAI API format can integrate with it.
 
 ### Scope (MVP)
 
@@ -153,7 +153,7 @@ Add an OpenAI-compatible HTTP server to minfer, enabling integration with existi
 - Embeddings endpoint
 - Multi-model routing
 - Batch processing
-- Multimodal message content (content arrays); such requests are rejected with a clear 400 instead
+- Multimodal message content (content arrays): such requests are rejected with a clear 400 instead
   of a serde parse error
 
 ---
@@ -278,7 +278,7 @@ numbers — the file was restructured) defines the request format. Our parser mu
 `tools` / `tool_choice` are no longer on this list: the prompt side shipped in #597/#613, and the
 output side — extraction and the `tool_choice` constraint — in #614 and #699 (§Tool Calling).
 
-**Unknown fields** are ignored silently, but the fields above must be parsed — llama.cpp passes through
+**Unknown fields** are ignored silently, but the fields above must be parsed. llama.cpp passes through
 extra sampling keys (e.g. `min_p`), and a silent drop of a known field (e.g. `top_k`) would diverge from
 llama.cpp behavior without any warning.
 
@@ -304,9 +304,9 @@ llama.cpp's penalties sampler (no full-vocab scan needed).
 
 ### Tool Calling (#597, #614, #699)
 
-The **prompt side** is implemented (ADR-0058); the **output side** — extracting a call and
-constraining `tool_choice` — is implemented too (#614, ADR-0063), with the per-family syntax in a
-format table (#699, ADR-0066). This section is the wire contract.
+The **prompt side** is implemented (ADR-0058), and so is the **output side**: extracting a call and
+constraining `tool_choice` (#614, ADR-0063), with the per-family syntax in a format table (#699,
+ADR-0066). This section is the wire contract.
 
 Request fields:
 
@@ -333,11 +333,11 @@ A request message is the client's own JSON (#613): an assistant turn's `tool_cal
 through the template's replay branch, key order is preserved, and a template that would drop the
 call is a `400` (`tool calls not rendered`) rather than a `200` with the call missing.
 
-A completion's call block becomes `choices[].message.tool_calls` (`finish_reason: "tool_calls"`;
-the JSON rows carry the arguments as the model wrote them, Qwen3.5 serializes its XML values and
-Gemma 4 its lenient body; a `call_…` id synthesised), and `tool_choice: "required"` / a forced
-function are enforced by a grammar on the same format row and the selected tool's
-`parameters` schema (ADR-0070). The rows are Qwen2/Qwen3
+A completion's call block becomes `choices[].message.tool_calls` with `finish_reason: "tool_calls"`.
+The JSON rows carry the arguments as the model wrote them: Qwen3.5 serializes its XML values and
+Gemma 4 its lenient body, and a `call_…` id is synthesised. `tool_choice: "required"` / a forced
+function are enforced by a grammar on the same format row and the selected tool's `parameters` schema
+(ADR-0070). The rows are Qwen2/Qwen3
 (`<tool_call>{"name":…, "arguments":…}`), Mistral Nemo/Magistral
 (`[TOOL_CALLS] [{"name":…, "arguments":…}, …]`), Ministral 3 (`[TOOL_CALLS]name[ARGS]{…}`: the
 name is the anchor text, the JSON value after `[ARGS]` is the arguments), Llama 3.1
@@ -758,8 +758,8 @@ Input validation before rendering (returns 400 `invalid_request_error` on failur
    request that does supply them passes the array through verbatim — see §Tool Calling
 5. Fallback to ChatML if template fails
 
-Minor: the template is recompiled per request today (`Environment::new()` per call); fine for MVP, but
-the server may cache one compiled `Environment` per model to skip recompilation.
+Minor: the template is recompiled per request today (`Environment::new()` per call). That is fine for
+MVP, but the server may cache one compiled `Environment` per model to skip recompilation.
 
 ### ChatML Fallback
 
@@ -874,7 +874,7 @@ Each slot contains (see the `Slot` struct in [Data Structures](#data-structures)
    everything still queued the same way (`"server is draining"`). This is the pre-E2
    plan's *defer the task in the request queue*, now with a bound — the decision, the
    rejected alternatives and the cost are [ADR-0059](./adr/0059-the-batched-worker-queues-against-a-bound-and-fails-a-lagging-run.md)
-   ([#150](https://github.com/yusiwen/minfer/issues/150)); before it, #121 made the
+   ([#150](https://github.com/yusiwen/minfer/issues/150)). Before that, #121 made the
    refusal visible and the batched path did not defer. The serial path
    (`MINFER_BATCH=0`) waits in the channel instead, one job at a time.
 3. Assign task to slot -> state becomes Processing; seed `prev_tokens` from the prompt tail
@@ -883,15 +883,15 @@ Each slot contains (see the `Slot` struct in [Data Structures](#data-structures)
 5. Autoregressive generation loop (penalties → top-k → top-p → temperature; stop-string / EOS /
    max_tokens / context-full termination). A **decode forward that fails** is answered, not
    retried: every run whose row was in that one weight pass gets exactly one `StreamEvent::Err`
-   (`500 server_error`) through its own stream, its `cached_tokens` are cleared and its slot is
-   freed ([#151](https://github.com/yusiwen/minfer/issues/151)) — a run whose row was not in the
+   (`500 server_error`) through its own stream. Its `cached_tokens` are cleared and its slot is
+   freed ([#151](https://github.com/yusiwen/minfer/issues/151)); a run whose row was not in the
    failed batch is left alone. The failure is not retried, because the reachable classes are
    deterministic (a kernel invariant, an activation-budget refusal, a KV format mismatch, a
    caught panic) and a panic may have left the shared arena half-written. A worker wedged
    *inside* a step — one that keeps leaving the engine busy without advancing
    `BatchEngine::work_units`, the case a failed forward cannot explain — ends itself after a
-   counted `STALL_STEP_LIMIT` (64) consecutive such steps: every live run and every
-   queued-but-unadmitted job gets exactly one `500 the worker stalled`, and
+   counted `STALL_STEP_LIMIT` (64) consecutive such steps. Every live run and every
+   queued-but-unadmitted job then gets exactly one `500 the worker stalled`, and
    `minfer_worker_stalled_total` moves ([#196](https://github.com/yusiwen/minfer/issues/196)).
    The sibling case — the worker keeps advancing `work_units` while a **run** never completes —
    is bounded per run: a run with no attributable progress (a row written for it, or a token it
@@ -906,9 +906,9 @@ Each slot contains (see the `Slot` struct in [Data Structures](#data-structures)
 
 The **weight data** (GGUF-backed tensors, `Cow<'static, [u8]>` — plus Metal weights in the global
 `MpsState`), the **tokenizer**, and the **chat template** are shared across all slots. The **compute
-graph and its allocator are per-slot** (rev 1 said "compute graph shared" — wrong: the KV regions live
-inside the allocator, and `GraphParams` includes `n_tokens`/`gtype`, so a per-request prefill rebuilds
-the graph anyway).
+graph and its allocator are per-slot**. Rev 1 said "compute graph shared", which was wrong: the KV
+regions live inside the allocator, and `GraphParams` includes `n_tokens`/`gtype`, so a per-request
+prefill rebuilds the graph anyway.
 
 ### Context Size Allocation
 
@@ -928,7 +928,7 @@ Total context (n_ctx) is divided equally among slots:
   `n_kv_embd * n_ctx_slot` per layer)
 
 Prerequisite: `Qwen2Graph::forward` currently hardcodes `cparams.n_ctx = hparams.max_seq_len`
-(`src/models/qwen2/graph.rs`) — this must accept the per-slot `n_ctx` as a parameter, otherwise KV is
+(`src/models/qwen2/graph.rs`). It must accept the per-slot `n_ctx` as a parameter; otherwise KV is
 always sized for the model's full max_seq_len (32768 for Qwen2.5-7B) and the division is a no-op.
 
 Memory note: the KV element type is selectable and **auto-selects f16 for
@@ -994,14 +994,14 @@ counted as `minfer_requests_failed_total{class="…"}`
 
 ### Context Overflow Handling
 
-Before running inference, check if the prompt tokens exceed the slot's remaining context:
+Before running inference, check whether the prompt tokens exceed the slot's remaining context:
 - remaining = n_ctx_slot - current_pos
 - If prompt_tokens > remaining, return 400 with an overflow error.
 
 This deliberately diverges from llama.cpp, whose default behavior is **KV context shift** (retain the
 first `n_keep` tokens, roll the cache forward, continue) with an error only when shifting is disabled
 or impossible. Shift is a post-MVP enhancement; until then, the 400 response is the documented behavior.
-Note also that the slot's positions must stay below `n_ctx_slot` on every decode step — the overflow
+Note also that the slot's positions must stay below `n_ctx_slot` on every decode step: the overflow
 check alone is not enough, because a long generation that never hits `max_tokens` will fill the slot
 (KV store writes at `positions`; out-of-range positions would corrupt memory). Track `current_pos` and
 stop with `finish_reason: "length"` when it reaches `n_ctx_slot`.

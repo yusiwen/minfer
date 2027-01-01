@@ -56,7 +56,7 @@ The corruption is a byte threshold on the CPU→GPU staging copy, not a token he
 
 The cutoff is exactly `STAGING_SLOT_BYTES = 2 * 1024 * 1024` in
 `src/cuda/methods/copy.rs::write_input_async`. At ≤2 MiB the fill uses the 8-slot pinned ring and
-`cudaMemcpyAsync` on the bound stream; above it the old code called `copy_to_device`, i.e. a
+`cudaMemcpyAsync` on the bound stream. Above it the old code called `copy_to_device`, i.e. a
 blocking `cudaMemcpy` on the legacy default stream. The backend's stream is created with
 `cudaStreamCreateWithFlags(..., cudaStreamNonBlocking)`, which does not implicitly synchronize with
 the legacy default stream. For pageable H2D memory the synchronous API returns once the host
@@ -64,7 +64,7 @@ buffer is staged, before the DMA has necessarily landed, so a kernel queued on t
 stream can read a partially written destination.
 
 An `LD_PRELOAD` interposer over `cudaMemcpy`/`cudaMemcpyAsync` shows the switch exactly at the
-threshold: the 146-token g27 run uses `cudaMemcpyAsync count=2093056 kind=1`, while the 147-token
+threshold. The 146-token g27 run uses `cudaMemcpyAsync count=2093056 kind=1`, while the 147-token
 run uses two `cudaMemcpy count=2107392 kind=1` fills (both into the same staging destination; the
 mixed graph has several CUDA splits inside layer 0 because `cells`/`seq_ids`/`attn_span` input
 nodes are created mid-block), and the 586-token 0.5B run uses `cudaMemcpy count=2100224 kind=1`.
@@ -73,16 +73,16 @@ The D2H copy is already `cudaMemcpyAsync ... kind=2`. Backtrace of the sync fill
 <- cpu_backend::copy_cross <- GraphAllocator::copy_across <- BackendScheduler::execute`.
 
 Timing evidence: sleeping 20 ms **after** the first sync fill (in the interposer) makes the
-alloff 147-token g27 run coherent 3/3; sleeping only after the second fill leaves it corrupt 3/3;
-sleeping after both is coherent 3/3; no sleep is corrupt 3/3. The first GPU split is the reader
+alloff 147-token g27 run coherent 3/3. Sleeping only after the second fill leaves it corrupt 3/3.
+Sleeping after both is coherent 3/3; no sleep is corrupt 3/3. The first GPU split is the reader
 that races the first fill. Graph dumps agree: at 146 tokens g27 and g28 have bitwise-identical KV
 for layers 0–26; at 147 every GPU layer diverges from the first layer.
 
 Error-class evidence: the race is timing-lucky in some configurations. With optional planes
-enabled (all defaults), g27 is coherent at 147/155, g24 is corrupt, g1 is coherent; disabling any
-one of `MINFER_MMQ_Q4K_DSC`, `MINFER_Q6K_DPL`, `MINFER_MMQ_Q6K_NB` or `MINFER_MMQ_Q6K_EXP` makes
-g27 corrupt; Qwen3-0.6B partial offload at 609/1009 tokens stayed coherent even though the trace
-shows the same sync fallback being used. The fix removes the fallback for every configuration.
+enabled (all defaults), g27 is coherent at 147/155, g24 is corrupt, and g1 is coherent. Disabling
+any one of `MINFER_MMQ_Q4K_DSC`, `MINFER_Q6K_DPL`, `MINFER_MMQ_Q6K_NB` or `MINFER_MMQ_Q6K_EXP`
+makes g27 corrupt. Qwen3-0.6B partial offload at 609/1009 tokens stayed coherent even though the
+trace shows the same sync fallback being used. The fix removes the fallback for every configuration.
 
 ### 1.2 #1035: the same mechanism in the 14B split-decode test
 
@@ -90,19 +90,19 @@ shows the same sync fallback being used. The fix removes the fallback for every 
 (`8*128*4200*4 = 17,203,200` B each) through `CudaBackend::write_host`, so both fills took the
 same legacy-default-stream fallback above 2 MiB. On the unfixed tree the targeted test fails 3/3
 with the exact issue signature (`attn_split(f16kv=false, nkv=4095): max diff 0.0025945874 at 1672
-(got 0, want -0.0025945874)`); with the fix it passes 3/3 and the full A2000 suite no longer
+(got 0, want -0.0025945874)`). With the fix it passes 3/3 and the full A2000 suite no longer
 reports #1035. No kernel change was needed: the zero fill could overwrite the current KV row after
-the store wrote it on the other stream, leaving an all-zero V and the 0 output; the fix orders the
+the store wrote it on the other stream, leaving an all-zero V and the 0 output. The fix orders the
 fill before the store. A pre-fix run with the sleep interposer after every >2 MiB fill also passes,
 isolating the ordering.
 
 ## 2. What changed
 
 - `src/cuda/methods/copy.rs::write_input_async`: removes the oversized → `copy_to_device` branch.
-  The fill is copied into pinned ring slots in `slot_bytes` chunks and each chunk is queued with
-  `cudaMemcpyAsync` on the bound stream at the destination offset; a full ring still syncs before
+  The fill is copied into pinned ring slots in `slot_bytes` chunks, and each chunk is queued with
+  `cudaMemcpyAsync` on the bound stream at the destination offset. A full ring still syncs before
   reuse (the only host block). If `cudaHostAlloc` failed and no slot exists, it issues a
-  stream-ordered pageable `cudaMemcpyAsync`; `copy_to_device` remains for explicit/test blocking
+  stream-ordered pageable `cudaMemcpyAsync`. `copy_to_device` remains for explicit/test blocking
   copies, not the hot fill path. The warning for a shrunken ring now says a full ring syncs,
   rather than claiming a sync fallback.
 - **Regression** (`src/graph/cuda_backend/tests/offload_long_prefill.rs`, CUDA-only module):
@@ -112,7 +112,7 @@ isolating the ordering.
   7B model is not cached. The pre-fix test commit (`e27493c` on `78cce67`) fails: 27/28 diverges
   (`got [9370, 576, 26940, …]`, `want [576, 3974, 13876, …]`); 24/28 happened to pass in that
   run. After the fix both plans match on A2000 and GB10.
-- No production kernel, default, gate, format, id or API change; the CUDA backend's stream and
+- No production kernel, default, gate, format, id or API change. The CUDA backend's stream and
   `copy_to_device`'s explicit-copy callers are untouched.
 
 ## 3. Verification
@@ -140,7 +140,7 @@ unchanged:
 
 The 0.5B g12 586-token output matches the full-GPU g24 reference; the 7B 147-token g27/g24/full
 outputs match (`barks twice`) for the 12-token window. The 7B 155-token mixed plans can differ
-from full GPU in case/near-tie tokens (g27 `barks twice … initi` vs g28 `Barks Twice …`); the
+from full GPU in case/near-tie tokens (g27 `barks twice … initi` vs g28 `Barks Twice …`). The
 regression asserts the full-token equivalence on the 160-token 147-family prompt.
 
 ### 3.2 Suites (final tree)
@@ -152,7 +152,7 @@ regression asserts the full-token equivalence on the 160-token 147-family prompt
 | GB10 `sm_121` | **686 / 0 / 22** | **900 / 0 / 63** | — |
 
 `--no-fail-fast --lib --bins --tests -- --test-threads=1`. A2000 moved from 683/3/23 (pre-fix,
-record 187) to 685/2/23: +1 is the new 7B regression, +1 is #1035 now passing; 2080 Ti moved
+record 187) to 685/2/23: +1 is the new 7B regression, and +1 is #1035 now passing. 2080 Ti moved
 684/2/23 → 685/2/23 (+1 regression); GB10 moved 685/0/22 → 686/0/22 (+1 regression). Only
 #1033/#1034 remain on both nuc11 cards; #1039 is still open and not exercised here. Full log
 paths are in §5.
@@ -160,17 +160,17 @@ paths are in §5.
 ### 3.3 #1035 targeted A/B
 
 Pre-fix (`78cce67` production code) targeted `cuda_attn_split_decode_parity`: **0 passed / 1
-failed** ×3, identical `max diff 0.0025945874 at 1672`; fix tree: **1 passed** ×3. The full A2000
+failed** ×3, identical `max diff 0.0025945874 at 1672`. Fix tree: **1 passed** ×3. The full A2000
 suite above likewise passes it.
 
 ## 4. Mutation evidence
 
 - The pre-fix test commit (`e27493c`, production tree `78cce67`) is the mutation: the new 7B
-  regression fails at 27/28 with a non-greedy token sequence; the fix commit makes 24/28 and 27/28
+  regression fails at 27/28 with a non-greedy token sequence. The fix commit makes 24/28 and 27/28
   match the reference. The regression's skip path is taken only when the 7B cache is absent.
 - #1035: targeted pre-fix 3/3 fail vs post-fix 3/3 pass (same command, same GPU).
 - The interposer sleep test isolates the ordering: sleep-after-first-fill 3/3 coherent vs
-  sleep-after-second 3/3 corrupt vs no sleep 3/3 corrupt; the CLI A/B table shows old-vs-new on
+  sleep-after-second 3/3 corrupt vs no sleep 3/3 corrupt. The CLI A/B table shows old-vs-new on
   the same prompt/GPU.
 - Capable-path coverage is unchanged: the new test is CUDA-only (`#[cfg(feature = "cuda")]`), and
   all previously passing device tests stay green on A2000, 2080 Ti and GB10; A2000/GB10 keep their
@@ -179,21 +179,21 @@ suite above likewise passes it.
 
 ## 5. Honest scope and follow-ups
 
-- **Not fixed at this record**: #1033 (q8_0 KV bytes vs CPU quantizer — fixed after this record
+- **Not fixed at this record**: #1033 (q8_0 KV bytes vs CPU quantizer; fixed after this record
   by [189](189-avx2-q8-quant-parity.md)), #1034 (fused QKV epilogue bitwise) and #1039 (Q4_0
   raw-NB greedy divergence). #1034 still fails identically on both nuc11 cards; #1039 is not run
   by this change. #1010 remains open for #1034/#1039.
 - Qwen3-0.6B partial offload at 609/1009 tokens was already coherent on the pre-fix binary, though
-  the trace shows it also issued the sync fallback; the race is timing-sensitive. The fix covers
+  the trace shows it also issued the sync fallback. The race is timing-sensitive. The fix covers
   that path too, but no Qwen3 corruption was reproduced to begin with.
-- No macOS/Metal run: no Metal or shared graph code changed; the edit is `src/cuda/methods/copy.rs`
+- No macOS/Metal run: no Metal or shared graph code changed. The edit is `src/cuda/methods/copy.rs`
   plus a CUDA-only test (`classify_changes.py` reports `metal=false`; `build-macos` compiles the
   unchanged tree).
 - 7B mixed vs full-GPU greedy can differ in near-tie case tokens on the 155-token identity prompt
-  (`barks twice` vs `Barks Twice`); the regression pins equality on its 160-token prompt, and the
+  (`barks twice` vs `Barks Twice`). The regression pins equality on its 160-token prompt, and the
   issue acceptance is coherent/reference-matching output, not bitwise cross-backend logits.
 - New test runtime is ~14 s on A2000 (three 7B loads: full reference + 24 + 27 layers) and it
-  skips when the cached 7B model is absent; `scripts/test-baselines.toml` and
+  skips when the cached 7B model is absent. `scripts/test-baselines.toml` and
   `docs/TEST-BASELINES.md` carry the +1 cuda-unit pass and the derived sanitizer +1.
 - Artifacts: `/home/yusiwen/nuc11-1010/results/1040-repro/` (traces, dumps, scripts),
   `/home/yusiwen/nuc11-1010/results/1040-fix/` (CLI old/new logs), `/home/yusiwen/nuc11-1010/logs/

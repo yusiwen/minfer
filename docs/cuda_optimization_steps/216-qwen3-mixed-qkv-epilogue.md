@@ -24,10 +24,10 @@
 
 ## 1. Background — what the Qwen3-0.6B Q4_K_M QKV spine actually runs
 
-Issue #1109 identified the remaining Qwen3-0.6B Q4_K_M decode gap: `Op::FusedQkvNorm` (issue #200)
+Issue #1109 identified the remaining Qwen3-0.6B Q4_K_M decode gap. `Op::FusedQkvNorm` (issue #200)
 fuses the QKV spine only when `wq/wk/wv` share one quant type (the loader-registered concat weight
-`blk.{i}.attn_qkv`), and the ticket read Q4_K_M as `q4_K q/k + q6_K v`, i.e. all layers mixed and
-falling to the unfused chain.
+`blk.{i}.attn_qkv`). The ticket read Q4_K_M as `q4_K q/k + q6_K v`: all layers mixed, so all of
+them fell to the unfused chain.
 
 **The cached file is half mixed, half homogeneous.** A direct GGUF tensor-table census of
 `qwen3-0.6b-q4_k_m.gguf` (28 layers) shows:
@@ -37,28 +37,28 @@ falling to the unfused chain.
 | 0,1,2,5,8,11,14,17,20,23,24,25,26,27 (14) | Q4_K | Q4_K | Q6_K | mixed → unfused (9 launches) |
 | 3,4,6,7,9,10,12,13,15,16,18,19,21,22 (14) | Q4_K | Q4_K | Q4_K | homogeneous → concat `FusedQkvNorm` (5 launches) |
 
-This is llama.cpp's Q4_K_M `use_more_bits` recipe (layers `< n/8`, `>= 7n/8`, and `(i - n/8) % 3 == 2`
-bump `attn_v` to Q6_K). It also reconciles the record-205 nsys observation: its 16-token prefill makes
+This is llama.cpp's Q4_K_M `use_more_bits` recipe: layers `< n/8`, `>= 7n/8`, and `(i - n/8) % 3 == 2`
+bump `attn_v` to Q6_K. It also reconciles the record-205 nsys observation. Its 16-token prefill makes
 56 `rope_f32`/`store_kv_f16` launches, while the two-token decode `attn_rope_store_f32` count is 28
-(14 already-fused concat layers × 2) for Q4_K_M vs 56 (28 × 2) for Q8_0.
+for Q4_K_M (14 already-fused concat layers × 2) vs 56 for Q8_0 (28 × 2).
 
-The existing #200 concat arm pays **5** launches per concat layer, not the 4 its comment counts:
+The existing #200 concat arm pays **5** launches per concat layer, not the 4 its comment counts.
 `FusedQkvNorm` clears the `MmqCache` its preceding `attn_norm` `rms_norm_quant_pad40` filled, so the
-concat matmul launches a standalone `quantize_q8_0_pad40` before it, then two `rms_norm_f32` (`q` and
+concat matmul launches a standalone `quantize_q8_0_pad40` first, then two `rms_norm_f32` (`q` and
 `k` QK-norm) and the no-bias `attn_rope_store`. The mixed layers are 9 launches each: 3 matmuls (the
 first hits the `attn_norm` plane), 2 `qk_norm`, 2 `rope_f32`, and 2 stores (one K, one V).
 
-So the baseline QKV spine is **14×9 + 14×5 = 196 launches/token**, and the issue's "9 → 4 at 28 layers"
+So the baseline QKV spine is **14×9 + 14×5 = 196 launches/token**. The issue's "9 → 4 at 28 layers"
 estimate overstates the lever by 2×: only 14 layers are unfused on master.
 
-The QKV nodes also launch the positions→i32 conversions: each unfused mixed layer converts `positions`
+The QKV nodes also launch the positions→i32 conversions. Each unfused mixed layer converts `positions`
 once for each of its two rope nodes and once for its KV-store node (3); each fused node converts
 `positions` and `cells` (2). The **full decode launch census** (every kernel, not just the spine) is
-therefore 367 common + 196 spine + 70 QKV conversions = **633 launches/token** on master (21,522
-launches over the 34 `nt==1` forwards of a `bench -p 0 -n 16 -r 1` pass).
+therefore 367 common + 196 spine + 70 QKV conversions = **633 launches/token** on master, or 21,522
+launches over the 34 `nt==1` forwards of a `bench -p 0 -n 16 -r 1` pass.
 
-Other census facts that scope the change: Qwen3-0.6B Q8_0 is 28/28 homogeneous Q8_0 (already on the
-concat `FusedQkvNorm` path); Qwen3-0.6B Q5_K_M is 14 mixed + 14 homogeneous Q5_K; Q6_K is 28/28
+Other census facts that scope the change: Qwen3-0.6B Q8_0 is 28/28 homogeneous Q8_0, already on the
+concat `FusedQkvNorm` path; Qwen3-0.6B Q5_K_M is 14 mixed + 14 homogeneous Q5_K; Q6_K is 28/28
 homogeneous Q6_K.
 
 ## 2. Principle — the GPU mechanism
@@ -69,7 +69,7 @@ elements. The unfused chain spends 5 extra launches per mixed layer on that work
 2 `rope_f32`, 2 `store_kv_f16` = 6 kernels vs 1 epilogue, plus the 3 matmuls stay), at the ~1.3–1.7 µs
 launch/gap cost measured in the D3 campaign. Merging those 6 kernels into one `attn_norm_rope_store`
 kernel turns the mixed layer's 9 launches into **4** (3 matmuls + 1 epilogue) and removes four
-intermediate kernel boundaries; the concat layers and Q8_0 are deliberately untouched (lead's
+intermediate kernel boundaries. The concat layers and Q8_0 are deliberately untouched (lead's
 mixed-only decision, which keeps the Q8_0 control launch- and byte-identical).
 
 **Corrected launch accounting** (QKV spine, per decode token, GB10 default gates, f16 KV):
@@ -80,8 +80,8 @@ mixed-only decision, which keeps the Q8_0 control launch- and byte-identical).
 | candidate (#1109) | **4** | 5 | **126** | **−70** | **−126** |
 | `MINFER_NO_FUSE_QKV=1` | 9 | 9 | 252 | +56 | — |
 
-The fused node also converts `positions`/`cells` once (2 conversions) where the unfused mixed chain
-ran two rope consumers plus one KV-store consumer (3), saving one more launch per mixed layer. So the
+The fused node also converts `positions`/`cells` once (2 conversions); the unfused mixed chain ran
+two rope consumers plus one KV-store consumer (3). That saves one more launch per mixed layer, so the
 **full census saves 6 launches per mixed layer** (−84/token vs master, −154/token vs
 `MINFER_NO_FUSE_QKV=1`):
 
@@ -94,10 +94,10 @@ ran two rope consumers plus one KV-store consumer (3), saving one more launch pe
 Qwen3 Q8_0 (`563/token`, 19,142 total) and Qwen3 Q4_K_M prefill (`650/pass`, 1,300 total) are
 launch-for-launch identical between baseline and candidate.
 
-The 5-launches-per-mixed-layer **spine** saving is invariant across the `MmqCache`/tier cases: with
-`MINFER_NO_FUSE_QKV=1` the unfused chain pays the standalone quantize the mixed node's preserved cache
-avoids, and on A2000 (where Q4_K takes the f32 kernel) the concat layer drops its standalone quantize
-(baseline 182 → candidate 112, still −70 vs master, −140 vs unfused).
+The 5-launches-per-mixed-layer **spine** saving holds across the `MmqCache`/tier cases. With
+`MINFER_NO_FUSE_QKV=1`, the unfused chain pays the standalone quantize that the mixed node's preserved
+cache avoids. On A2000, where Q4_K takes the f32 kernel, the concat layer drops its standalone
+quantize (baseline 182 → candidate 112, still −70 vs master, −140 vs unfused).
 
 **Why bitwise.** The epilogue is a verbatim transplant of the unfused kernels' math:
 
@@ -118,7 +118,7 @@ The `rms_norm_f32` refactor is expression-for-expression identical; the #200 Q8_
 CUDA suite are green.
 
 **Why not fold the concat class too.** Doing so would take concat layers 5 → 2 launches
-(concat matmul + fused epilogue) and add 42 more launches/token to Q4_K_M (112 total) — but it would
+(concat matmul + fused epilogue) and add 42 more launches/token to Q4_K_M (112 total). But it would
 also change Qwen3 Q8_0 from 5 → 2 launches/layer and lose the clean "Q8_0 untouched" control. Lead
 chose mixed-only for #1109; the concat fold is recorded as a follow-up (§6).
 
@@ -127,10 +127,10 @@ chose mixed-only for #1109; the concat fold is recorded as a follow-up (§6).
 ### 3.1 Design choices
 
 - **Extend `Op::FusedQkvNorm`, don't add an op.** `FusedQkvNormMeta.qkv_weight`/`weight_ttype` became
-  `weights: FusedQkvNormWeights` — `Concat { weight, weight_ttype }` (unchanged homogeneous path) or
-  `Mixed { q_weight, k_weight, v_weight, q_ttype, k_ttype, v_ttype }` (#1109). The allocator,
+  `weights: FusedQkvNormWeights`: either `Concat { weight, weight_ttype }` (the unchanged homogeneous
+  path) or `Mixed { q_weight, k_weight, v_weight, q_ttype, k_ttype, v_ttype }` (#1109). The allocator,
   scheduler, optiming, op matrix and graph-reuse identity are untouched; the CUDA backend branches
-  inside the existing arm. Metal refuses a mixed node loudly (its arm stays homogeneous-only); JSON
+  inside the existing arm. Metal refuses a mixed node loudly (its arm stays homogeneous-only). JSON
   export keeps `weight` (null for mixed) and adds `mixed_qkv`.
 - **Builder gate** (`models/qwen3/graph.rs`): mixed requires `nt == 1 && layer_gpu && fuse_qkv &&
   !kv_is_packed && hd == 128 && device == Cuda && q/k norms present`, the three weights present with
@@ -142,14 +142,14 @@ chose mixed-only for #1109; the concat fold is recorded as a follow-up (§6).
   the unfused chain did not). The concat arm keeps the pre-#1109 clear, so Q8_0 stays
   launch-for-launch identical.
 - **Pre-declare the shared `cells` input before the first mixed layer's pre-norm.** `cells` is an I32
-  graph input, so the allocator assigns it to the CPU backend; the builder otherwise creates it lazily
-  when `fused_qkv_norm` asks for it, placing a CPU `Input` node between `attn_norm` and the fused node.
-  That is a CPU/CUDA split boundary, and the boundary's `retire` clears the `MmqCache` — so the first
-  mixed layer paid a standalone `quantize_q8_0_pad40` the unfused chain did not (the full census read
-  550 rather than 549 launches/token). `GraphBuilder::precreate_cells_input` declares it ahead of the
-  pre-norm; the call is gated on the mixed arm, so the homogeneous concat graph (Qwen3 Q8_0) keeps its
-  exact node order and split layout. The mixed-gate test asserts no `Input` node sits between a mixed
-  layer's pre-norm and its `FusedQkvNorm`.
+  graph input, so the allocator assigns it to the CPU backend. The builder otherwise creates it lazily
+  when `fused_qkv_norm` asks for it, which places a CPU `Input` node between `attn_norm` and the fused
+  node. That is a CPU/CUDA split boundary, and the boundary's `retire` clears the `MmqCache`, so the
+  first mixed layer paid a standalone `quantize_q8_0_pad40` the unfused chain did not (the full census
+  read 550 rather than 549 launches/token). `GraphBuilder::precreate_cells_input` declares it ahead of
+  the pre-norm. The call is gated on the mixed arm, so the homogeneous concat graph (Qwen3 Q8_0) keeps
+  its exact node order and split layout. The mixed-gate test asserts no `Input` node sits between a
+  mixed layer's pre-norm and its `FusedQkvNorm`.
 - **One epilogue launch for all three sections.** `attn_norm_rope_store_f32` maps one warp per q head
   and per k head, then one warp per 32 V elements; a fixed 256-thread block makes the grid a pure
   shape function (capture/replay safe) and `positions[0]`/`cells[0]` are device-read. f32 and f16 KV
@@ -221,12 +221,13 @@ addresses. The launcher adds the `launch:attn_norm_rope_store` #162 site.
 ### 3.3 Pitfalls
 
 - **The issue's 28-mixed-layer premise was wrong**: the file is 14 mixed + 14 concat, so the
-  incremental launch gain vs master is 70/token, not 140; the ticket's pre-registration was corrected
+  incremental launch gain vs master is 70/token, not 140. The ticket's pre-registration was corrected
   before measurement (lead updated the issue/record) to ≥60 fewer/token vs master (≥100 vs
   `MINFER_NO_FUSE_QKV=1`).
-- **The concat arm's standalone quantize** (node clears `MmqCache`) is why the earlier "9 → 4"
-  comment undercounts the concat path's real launch count (5); it cancels in the master→candidate
-  delta for the untouched concat layers, so reporting both the node-level and measured counts matters.
+- **The concat arm's standalone quantize** (the node clears `MmqCache`) is why the earlier "9 → 4"
+  comment undercounts the concat path's real launch count (5). It cancels in the master→candidate
+  delta for the untouched concat layers, so reporting both the node-level and the measured counts
+  matters.
 - **f16 KV cells are tight:** `store_kv_f16` and attention address halves at `cell * nkt + j`, so the
   f16 payload of `n_rows` cells is the first `n_rows * nkt / 2` f32 words of the region, not
   `row_elems`-strided (the region is sized f32-shaped with `row_elems = nkt`, twice the bytes the
@@ -240,7 +241,7 @@ addresses. The launcher adds the `launch:attn_norm_rope_store` #162 site.
   after rebasing on #1108 (which adds `launch:q4_k_q8_mmvq_r8`, 188 → 189; this branch adds
   `launch:attn_norm_rope_store`, 189 → 190).
 - **Layer-0 `cells` split:** the extra `quantize_q8_0_pad40` in the first mixed layer was not a kernel
-  bug — `cells` was a lazily created CPU input, and the CPU/CUDA split boundary cleared the cache. The
+  bug: `cells` was a lazily created CPU input, and the CPU/CUDA split boundary cleared the cache. The
   fix is the pre-declared input (driven by the measured 550 vs the graph model's 549 launches/token),
   not a cache-rule widening: `Op::Input` remains outside the preserve set.
 
@@ -249,15 +250,15 @@ addresses. The launcher adds the `launch:attn_norm_rope_store` #162 site.
 ### 4.1 Correctness gates (GB10, 2026-12-27)
 
 - `cuda_mixed_qkv_norm_rope_store_epilogue_matches_the_unfused_chain` (new, `cuda_backend/tests/kv.rs`):
-  f32 and f16 PASS — the new kernel is bit-identical to unfused `rms_norm_f32`×2 + `rope_f32`×2 +
+  f32 and f16 PASS. The new kernel is bit-identical to unfused `rms_norm_f32`×2 + `rope_f32`×2 +
   `store_kv_f32/f16`×2 at Qwen3-0.6B geometry (16 q / 8 kv / hd 128), with pos=7, row=1 (C6 cells ≠
   positions) and non-unit norm weights.
 - `mixed_quant_fused_qkv_norm_matches_unfused_decode_on_cuda` (new, Qwen3 Q4_K_M real model):
-  f16 and f32 PASS — prefill + 8 greedy decode steps bit-identical logits (max |Δ| = 0.0) and argmax,
-  all 28 layers' written K/V cell payloads bit-identical; topology 14 Mixed + 14 Concat
-  `FusedQkvNorm`, 0 `QkNorm`/`RoPE`/`KvcacheStore`, matmul 155 → 113 vs master, 197 vs
-  `fuse_qkv=false`; launch counts candidate 126 vs `fuse_qkv=false` 252 (saved 126) vs master-est
-  196 (incremental 70); packed q8_0 graph keeps 14 concat nodes and falls back the 14 mixed.
+  f16 and f32 PASS. Prefill + 8 greedy decode steps give bit-identical logits (max |Δ| = 0.0) and
+  argmax, and all 28 layers' written K/V cell payloads are bit-identical. Topology is 14 Mixed + 14
+  Concat `FusedQkvNorm`, 0 `QkNorm`/`RoPE`/`KvcacheStore`, matmul 155 → 113 vs master, 197 vs
+  `fuse_qkv=false`; launch counts are candidate 126 vs `fuse_qkv=false` 252 (saved 126) vs master-est
+  196 (incremental 70); the packed q8_0 graph keeps 14 concat nodes and falls back the 14 mixed.
 - Existing #200 `fused_qkv_norm_matches_unfused_decode_on_cuda` (Q8_0, default + q8_0 KV) PASS; Q8_0
   stays all-Concat.
 - CPU eligibility test PASS; `MINFER_TEST_ISSUE162=1` launch-site audit (**190 sites**, 190/190 on
@@ -320,7 +321,7 @@ controls are flat (Q8_0 3.421 → 3.405 ms/fwd; prefill 72.30 → 71.38 ms/pass)
 — becomes one `attn_norm_rope_store` launch at **41.54 µs/token** (14 × 2.97 µs), a **−64.7 µs/token**
 GPU-time saving. The total nsys kernel-time sum falls **2.637 → 2.543 ms/token** (−94.8 µs, −3.6 %);
 unchanged kernels are flat (q4_K 1.138 → 1.129 ms, q6_K 0.793 → 0.789 ms, quantize 0.0540 → 0.0541 ms)
-and the positions conversion drops 98 → 84 launches (81.4 → 69.9 µs). Against `MINFER_NO_FUSE_QKV=1`
+and the positions conversion drops 98 → 84 launches (81.4 → 69.9 µs). Against `MINFER_NO_FUSE_QKV=1`,
 the candidate's kernel time is 165 µs/token lower.
 
 ## 5. README Performance window (record 216)
@@ -345,20 +346,20 @@ no bimodality, unlike §4.2's first A/B window).
 | Qwen2.5-14B-Instruct Q4_K_M | 2,039 (2,026–2,047) | 1,706 (1,702–1,711) | 1.195× | 25.6 (25.5–25.6) | 24.4 (24.4–24.4) | 1.047× | 20.37 GiB |
 
 The combined window moves **Qwen3-0.6B Q4_K_M decode from record 214's 0.844× to 0.987×** (362.9 vs
-367.5 tok/s) and prefill to 1.318×; the #1108 shape table is the larger part of the move and #1109
-adds the mixed-QKV epilogue on top. Qwen3 Q8_0 decode is 0.965× (record 214 0.962×), Q8_0 prefill
+367.5 tok/s) and prefill to 1.318×. The #1108 shape table is the larger part of the move; #1109 adds
+the mixed-QKV epilogue on top. Qwen3 Q8_0 decode is 0.965× (record 214 0.962×), Q8_0 prefill
 1.232× (record 214 1.239×). 0.5B 0.994× decode; 7B Q4_K_M 1.118× decode / 1.196× prefill; 14B
 1.047× / 1.195×. `Weights+planes` is unchanged (no new plane or registration; record 215 and this
 record).
 
 **Window hygiene — page-cache pressure (second witness for [#1133](https://github.com/yusiwen/minfer/issues/1133)).**
 The first pass evicted the model files before starting (free 50 GiB), but after loading the 0.5B/7B
-cells the cache had filled again: the 14B cell's load started with **18,178 MiB free of 124,544**
+cells the cache had filled again. The 14B cell's load started with **18,178 MiB free of 124,544**
 and skipped four optional planes (`q6k_exp`, `q6k_dsc`, `q4k_dsc`, `q6k_dpl`), reading **1,633 tok/s
-(0.962×)** vs the clean 2,039 (1.195×); the 7B Q8_0 cell's load started with **18,400 MiB free** and
+(0.962×)** vs the clean 2,039 (1.195×). The 7B Q8_0 cell's load started with **18,400 MiB free** and
 skipped two q80 planes (`q80_p32`, `q80_pad48`), reading 3,976 tok/s (1.066×) vs the clean 4,091
 (1.092×). The 14B/7B-Q8_0 decode cells also skipped planes and were rerun. After evicting every GGUF
-from page cache (`POSIX_FADV_DONTNEED`, free 51 GiB) the four-cell rerun shows **zero skip lines**;
+from page cache (`POSIX_FADV_DONTNEED`, free 51 GiB), the four-cell rerun shows **zero skip lines**;
 the table above uses those clean rerun cells and the first-pass cells for the other twelve. This
 reproduces record 214's #1133 observation (14B low-mem 1,622 vs clean 2,034) on a second window.
 
@@ -376,7 +377,7 @@ which hold the new ranges). Rendered in headless Chromium light + dark at 1120×
   ~−84/token), bit-identical, but would move the Q8_0 control and was deliberately left out to keep
   #1109's A/B clean. Filed by lead from the #1108 Q8_0 bar amendment; it depends on this record's
   epilogue kernel.
-- Lessons: (1) parse the actual GGUF tensor table before trusting a "mixed quant" premise — the
+- Lessons: (1) parse the actual GGUF tensor table before trusting a "mixed quant" premise: the
   per-layer `use_more_bits` recipe splits a filename's "Q4_K_M" into homogeneous and mixed layers;
   (2) count the cache-dependent standalone quantize when claiming launch deltas; (3) a launch count
   claimed from a graph helper must name what it excludes, and nsys is the authority.

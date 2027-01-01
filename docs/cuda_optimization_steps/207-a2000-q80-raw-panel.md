@@ -30,14 +30,14 @@ A2000 census: 7B Q8_0 raw is 8,186.25 MiB, the optional-plane cap is 662 MiB, an
 the 552.23 MiB `output.weight` p32 plus the block p32/pad48 planes occupy
 661.72 MiB. Only blocks 0/1 (attention pieces) have a padded plane; all 28 FFN
 matmuls and `output.weight` prefill have **no** `q80_pad48` and fell to the native
-Q8_0 `mmq_nt` arm — the 0.29× prefill. The A2000 caps make full plane coverage
+Q8_0 `mmq_nt` arm, the 0.29× prefill. The A2000 caps make full plane coverage
 impossible (records 186/187, 206), so the fix is to let the **panel schedule read
 the raw blocks** when the plane is absent, not to admit more planes.
 
 Record [157](./157-q80-raw-arm-read.md) already measured this read path (the
 naive one-thread-per-row/chunk mapping: 0.9889× padded on GB10 0.6B, bit-identical)
 and reverted it because the padded plane was faster when it existed. On A2000 the
-alternative is not the padded plane but the native path; the raw read is the
+alternative is not the padded plane but the native path. The raw read is the
 contract that closes the gap.
 
 ## 2. Change
@@ -45,7 +45,7 @@ contract that closes the gap.
 - `src/cuda/kernels/mmq_raw.cu`: `mmq_raw_wide_nt_kernel<KDR, Q80, RAW>` gains a
   third compile-time parameter. For `Q80 && RAW`, B staging reads the raw
   row-major block `W + (j * nb32 + c) * 34`: scale at +0, payload at +2 as 16
-  `uint16_t` loads assembled into two `uint4` stores; sds reads the same scale.
+  `uint16_t` loads assembled into two `uint4` stores. The sds reads the same scale.
   The launcher selects `<KDR,true,true>` when `wpad == nullptr` and keeps
   `<KDR,true,false>` (compile-time identical to the old padded instantiation)
   otherwise. New literal site tokens:
@@ -68,16 +68,16 @@ contract that closes the gap.
 - **Why the template split**: the first implementation used a runtime
   `wpad != nullptr` branch inside the padded kernel. It passed A2000, but GB10's
   all-padded 7B Q8_0 `pp2048` dropped to **0.9724×** (4152.96 → 4038.26) and
-  missed the ≥ 0.99 bar — the extra branch/register pressure changed the padded
+  missed the ≥ 0.99 bar, because the extra branch/register pressure changed the padded
   instantiation's codegen. Compiling the raw branch out of the padded
-  specialization restores **0.9996×**; the first attempt is kept in the table
+  specialization restores **0.9996×**. The first attempt is kept in the table
   below because it is the reason for the template parameter.
 
 ## 3. A2000 A/B (bar met)
 
-`nuc11btmi7`, A2000 12 GB, CUDA 12.8.93; `bench_matrix.py`, 3 strict alternating
-rounds, f16 KV, `n_ctx=4096`; baseline `5640815` (`#1116`; `576ee5c` differs only
-in docs), candidate this branch; llama `ca3d5a3e1` (build commit verified).
+`nuc11btmi7`, A2000 12 GB, CUDA 12.8.93; `bench_matrix.py`, 3 strict alternating rounds,
+f16 key-value (KV), `n_ctx=4096`; baseline `5640815` (`#1116`; `576ee5c` differs only in docs),
+candidate this branch; llama `ca3d5a3e1` (build commit verified).
 
 | cell | arm | rounds (tok/s) | median | ratio |
 |---|---|---:|---:|---:|
@@ -93,7 +93,7 @@ in docs), candidate this branch; llama `ca3d5a3e1` (build commit verified).
 tokens, seed 42): both arms `a1cacc4ace9fc64e664ba7d1b13b5fa9ac2002c243b157be25f48134252db7a6`.
 
 No plane or allocation was added: A2000 weights+planes remain the #1116 value
-**8,847.96 MiB** (record 206 §5.1); raw fallback reads the already-resident raw
+**8,847.96 MiB** (record 206 §5.1). The raw fallback reads the already-resident raw
 weights. The context/peak was not re-sampled in this run.
 
 ## 4. GB10 regression (template split)
@@ -112,7 +112,7 @@ branch (sha `cd8fe925…`).
 
 `bar_misses=0`; identity identical (`a1cacc4a…`). The first runtime-branch attempt
 (the reason for `RAW`) measured 7B Q8_0 pp2048 4152.96 → 4038.26 = **0.9724×**
-(bar miss), 0.6B Q8_0 pp2048 0.9927×, other controls 0.9991–0.9994×; the template
+(bar miss), 0.6B Q8_0 pp2048 0.9927×, and other controls 0.9991–0.9994×. The template
 split removes that regression.
 
 ## 5. Correctness, tests, mutation
@@ -124,7 +124,7 @@ split removes that regression.
   reference. The new assertion fails if a planeless Q8_0 weight is not routed to
   the panel fallback.
 - `python3 scripts/check_cuda_launch_returns.py`: 182 sites, all read their error;
-  `--check-fixture` green; issue162's device gate includes the two raw launch
+  `--check-fixture` green, and issue162's device gate includes the two raw launch
   tokens.
 - Full CUDA suite on GB10 (`scripts/cuda_test.sh`, 2026-12-23): engine lib
   **700 / 0 / 23**, CLI bin 168 / 0 / 35, integration 46 / 0 / 6 — **914 / 0 / 64**
@@ -144,7 +144,7 @@ split removes that regression.
 
 - The A2000 7B Q8_0 prefill is now **0.8696× llama** (from 0.2916×); the remaining
   ~13 % is the raw read path and the panel schedule, not admission. The
-  k-contiguous mapping (record 157) was slower on GB10; further gains would need
+  k-contiguous mapping (record 157) was slower on GB10. Further gains would need
   profiling of this path or skip-f32/stream-K work, not more planes.
 - Raw-fallback layers still do **not** take the `fused_a_q80_panel` skip-f32
   producer fusion (it requires a pad48 plane); the measured 0.8696× is without

@@ -19,11 +19,11 @@ mul_mat_q_stream_k_fixup<8, 128, 0>  grid (48, 4, 1)  block (32, 4, 1)   ← aft
 - **stream-K**: a persistent 48-block kernel with a fixup kernel per launch (`mmq.cuh:1430/1461/1473`:
   `block_nums_stream_k`, `block_nums_fixup`). Our panel kernel launches
   `(nt/128) × (od/128)` blocks instead.
-- 256 threads (8 warps) per block; the `fixup` runs 128 threads and costs ≈344 K instructions / 131 K sectors per
+- 256 threads (8 warps) per block. The `fixup` runs 128 threads and costs ≈344 K instructions / 131 K sectors per
   matmul — small against the main kernel.
-- **No `cp.async`** in `mmq*` (confirmed: `grep cp.async` empty); staging is synchronous `LDG → STS` with
+- **No `cp.async`** in `mmq*` (confirmed: `grep cp.async` empty). Staging is synchronous `LDG → STS` with
   `get_int_b2` (two `u16` loads per 32-bit word) into a shared-memory tile with `sram_stride % 8 == 4` padding.
-- `ldmatrix` **is** used (`mma.cuh:809`, `mmq-vec-dot.cuh`) — the "no ldmatrix" hypothesis was wrong.
+- `ldmatrix` **is** used (`mma.cuh:809`, `mmq-vec-dot.cuh`); the "no ldmatrix" hypothesis was wrong.
 
 ## 2. Per-class counters (Qwen3-0.6B Q8_0, pp2048, same session)
 
@@ -55,11 +55,11 @@ Ours (panel kernel, record 156): `attn_q` 24 907 776 instructions / **7 340 032 
 - **weight block**: 48 B (our padded plane) against 34 B (llama's raw GGUF) = **1.41×**;
 - **activation block**: 40 B (pad40) against 36 B (`block_q8_1`) = **1.11×**;
 - 1.41 × 1.11 ≈ 1.56 — the measured 1.51×. **The sector gap is the block sizes.**
-- llama pays for its smaller blocks with a **higher instr/sector** (3.97–4.29 against our 3.34–3.39 — the `u16`
-  pairs), and still ends with **fewer total instructions** (20.6 M vs 24.9 M) because it reads 1.51× fewer
+- llama pays for its smaller blocks with a **higher instr/sector** (3.97–4.29 against our 3.34–3.39, from the `u16`
+  pairs) and still ends with **fewer total instructions** (20.6 M vs 24.9 M), because it reads 1.51× fewer
   sectors.
 
-This also explains why our raw-read attempt (record [157](./157-q80-raw-arm-read.md)) did not win: it removed
+This also explains why our raw-read attempt (record [157](./157-q80-raw-arm-read.md)) did not win. It removed
 the 48-byte padding but kept everything else, and its `u16` reads landed at **7.86 M sectors** for `attn_q` —
 **1.62× above llama's 4.85 M from the same 34-byte blocks**. So a second factor, not the block size, sits in the
 read pattern or the loop.
@@ -67,16 +67,16 @@ read pattern or the loop.
 ## 4. What this changes (and what is still open)
 
 **Corrects record 156**: llama uses **stream-K** for q8_0 on this GPU (`48` blocks = one per SM + a fixup
-kernel), so "stream-K is not indicated" was wrong as a statement about the *engine* — it was only true about the
+kernel), so "stream-K is not indicated" was wrong as a statement about the *engine*. It was true only about the
 grid-shape argument we made. A persistent schedule is part of what llama does.
 
 **Still unexplained**: our 34-byte read at 7.86 M sectors against llama's 4.85 M on the identical block layout
-(1.62×). That is the next measurement: SASS/PC-level counters of llama's staging vs ours for the same class
-(which of `get_int_b2`'s two loads touches which sector, and how the `sram_stride` layout and the stream-K
-k-loop change the per-block traffic).
+(1.62×). That is the next measurement: SASS/PC-level counters of llama's staging against ours for the same class —
+which of `get_int_b2`'s two loads touches which sector, and how the `sram_stride` layout and the stream-K
+k-loop change the per-block traffic.
 
-**Decision this record supports**: matching llama needs *both* the smaller blocks **and** its schedule —
-i.e. a kernel rewrite (stream-K + 34-byte blocks + `block_q8_1` activations), not a layout swap. The size of
-that project is now bounded by the pieces listed here.
+**Decision this record supports**: matching llama needs *both* the smaller blocks **and** its schedule, which
+means a kernel rewrite (stream-K + 34-byte blocks + `block_q8_1` activations), not a layout swap. The pieces
+listed here now bound the size of that project.
 
 <- [157 · reading the raw 34-byte blocks in the panel arm — 0.933×, reverted](./157-q80-raw-arm-read.md) · [Index](./index.md)

@@ -18,55 +18,53 @@
 
 Doc 02 left us holding a `GgufModel`. It is a *container*, not yet a *model*:
 a parsed metadata table (key/value pairs), a tensor index (name, quant type,
-shape, offset for every tensor), and the raw data blob of the file memory-mapped
-into the process. Nothing in that container knows what a transformer is. If you
-asked it "how many layers does this model have?", it can only answer "there is
-a metadata key somewhere that might say". The bytes are all there, but they
-have no meaning yet.
+shape, and offset for every tensor), and the raw data blob of the file
+memory-mapped into the process. Nothing in that container knows what a
+transformer is. Asked "how many layers does this model have?", it can only
+answer "there is a metadata key somewhere that might say". The bytes are all
+there, but they have no meaning yet.
 
-This stage gives them meaning. Two things happen, and they happen in this
-order. First, the engine initializes its GPU backends — Metal on macOS,
-CUDA when the binary was built with `--features cuda` and an NVIDIA GPU is
-present. Second, the engine looks at one metadata string,
-`general.architecture`, and dispatches the whole file to the model
-implementation that matches it: `"qwen2"` goes to the Qwen2/Qwen2.5 loader,
-`"qwen3"` to the Qwen3 loader. The loader then reads the *hyperparameters*
-(the dimension numbers of the architecture — layer count, head counts,
-embedding width; these are the settings that were chosen before training and
-are never learned) and gathers every *weight* tensor by name. A **weight** is
-one block of the model's learned numbers: the big matrices that projections
+This stage gives them meaning. Two things happen, in this order. First, the
+engine initializes its GPU backends: Metal on macOS, and CUDA when the binary
+was built with `--features cuda` and an NVIDIA GPU is present. Second, the
+engine looks at one metadata string, `general.architecture`, and dispatches
+the whole file to the model implementation that matches it: `"qwen2"` goes to
+the Qwen2/Qwen2.5 loader, `"qwen3"` to the Qwen3 loader. The loader then reads
+the *hyperparameters* (the dimension numbers of the architecture — layer count,
+head counts, embedding width; these are the settings chosen before training and
+never learned) and gathers every *weight* tensor by name. A **weight** is one
+block of the model's learned numbers: the big matrices that projections
 multiply by, the small gain vectors of the normalization layers, and the
 optional bias vectors. "Learned" means fixed by training; inference never
 changes them.
 
 The output of this stage is a single object behind the `ModelDef` trait —
-for example `Qwen2Model` — holding hyperparameters plus every weight tensor,
+`Qwen2Model`, for example — holding hyperparameters plus every weight tensor,
 with its bytes still sitting in the mmap'd file. Alongside it, each available
 backend has been told about the weights it cares about. Those registrations
 are what make the next stages work: doc 05 will build a compute graph whose
 nodes *reference weights by name*, and docs 07–08 will allocate buffers and
 execute ops that fetch their weight through the registries this stage fills.
 
-Why is the ordering "GPU init first, then dispatch" and not the other way
-round? Because loading is not a read-only operation. The loaders register
-weight tensors into the GPU registries *while* they walk the tensor list, so
-the registry must already exist. Get this wrong in one specific way — CUDA
-initialized lazily in the middle of a load — and you get a half-registered
-model whose backend gate flips between the first and the second half of the
-tensor list. The loader defends against exactly that (we will see the guard
-in §3.2).
+Why is the order "GPU init first, then dispatch" and not the reverse? Because
+loading is not a read-only operation. The loaders register weight tensors into
+the GPU registries *while* they walk the tensor list, so the registry must
+already exist. Get this wrong in one specific way — CUDA initialized lazily in
+the middle of a load — and you get a half-registered model whose backend gate
+flips between the first and the second half of the tensor list. The loader
+defends against exactly that (we will see the guard in §3.2).
 
 What would break without this stage? Almost everything downstream, and in
 ways that are loud rather than subtle. The graph builder needs the
 hyperparameters to know how many layers to emit and what shapes the ops have.
 The allocator needs `n_kv_embd` (the per-layer key/value width) to size the
-persistent KV regions — a KV cache stores, per layer, the key and value
-vectors of every token generated so far (doc 11 covers the mechanism). The
-samplers need the end-of-sequence token ids, which are metadata this stage
-parses. And the backends need the name→weight registries: a matmul whose
+persistent KV regions. A KV cache stores, per layer, the key and value vectors
+of every token generated so far (doc 11 covers the mechanism). The samplers
+need the end-of-sequence token ids, which are metadata this stage parses. And
+the backends need the name→weight registries: a matmul whose
 weight is not registered fails at execute time with `weight '...' not
 registered`. In short, this stage turns a parsed file into a machine the rest
-of the pipeline can drive. One thing to keep in mind from here on: **nothing
+of the pipeline can drive. From here on, keep one thing in mind: **nothing
 is dequantized at load** — the weights stay exactly the bytes the file
 shipped, 4-bit nibbles and block scales and all. §2.3 explains why that is a
 feature, not laziness.
@@ -113,21 +111,21 @@ reads it once and matches it against the implementations it ships:
   bias). What is Llama-specific is the stop set (`<|eot_id|>` / `<|eom_id|>`),
   resolved from the file.
 
-The alternative — "try each loader until one succeeds" — is strictly worse,
-and the reasons are worth spelling out because they shape the whole design.
+The alternative — "try each loader until one succeeds" — is strictly worse.
+The reasons are worth spelling out because they shape the whole design.
 
 **Determinism.** A string match is a total function: one key, one answer. A
 trial-parse loop depends on what each loader happens to tolerate, and both of
 minfer's loaders deliberately accept `llama.*` metadata keys as a fallback
 (some fine-tunes re-label their metadata). Two tolerant loaders plus a
-try-loop is a recipe for loading a Qwen3 file as "some kind of qwen2" — a
-parse success that is semantically wrong and would corrupt attention shapes.
+try-loop is a recipe for loading a Qwen3 file as "some kind of qwen2": a parse
+success that is semantically wrong and would corrupt attention shapes.
 
 **One clear error.** When the string does not match anything, the user gets
 `unsupported architecture (supported: qwen2, qwen3, llama)` with the offending
 string in `ModelLoadError::arch`, and the run stops before any GPU work
-happens. A try-loop's failure mode is instead
-"N loaders each printed a different complaint", or worse, a quiet success.
+happens. A try-loop's failure mode is instead "N loaders each printed a
+different complaint", or worse, a quiet success.
 
 **Load is side-effectful.** This is the mechanical clincher. Loading
 *registers weights into GPU registries*, and on CUDA a registration is a
@@ -140,10 +138,10 @@ loading exactly once, keeps the side effects all-or-nothing too.
 
 The single most important data decision of this stage: a loaded weight tensor
 is a *view*, not a copy. The `Tensor` type stores its payload as a `TensorData`:
-in production that is the `Mapped { map, off, len }` variant — a range of the
-mmap'd GGUF part plus the `Arc<MmapFile>` that keeps the pages alive. There is no
-`'static` slice and no separate owner field; a cloned weight bumps the same `Arc`,
-so it keeps its own pages alive and the last handle unmaps the file
+in production that is the `Mapped { map, off, len }` variant, a range of the
+mmap'd GGUF part plus the `Arc<MmapFile>` that keeps the pages alive. There is
+no `'static` slice and no separate owner field; a cloned weight bumps the same
+`Arc`, so it keeps its own pages alive and the last handle unmaps the file
 ([ADR-0076](../adr/0076-a-tensor-s-bytes-are-a-mapping-handle-plus-a-range.md)).
 `Deref<Target = [u8]>` keeps the read sites (`len`, indexing, `as_ptr`, `to_vec`)
 unchanged.
@@ -153,20 +151,20 @@ alternative":
 
 **Why not dequantize to f32 at load?** Because every consumer wants the bytes
 *as they are*. The CPU matmul kernels (doc 10) consume packed 4-bit nibbles
-directly — they dequantize a block on the fly inside the dot product, one
+directly: they dequantize a block on the fly inside the dot product, one
 32-value block at a time, and never materialize the full f32 tensor. The GPU
 kernels do the same in shaders (Metal) or stream raw quantized bytes (CUDA's
-int8 MMQ path). Meanwhile the memory math is brutal for the alternative: a
-Q4_0 block is 18 bytes for 32 values (2-byte fp16 scale + 16 bytes of
-nibbles, `block.rs:`), which is ≈ 0.56 bytes per value. A
-0.5-billion-parameter checkpoint is then ≈ 0.28 GB of file bytes; dequantized
-to f32 it would be 2 GB — 7× more, copied at load time, for zero benefit.
+int8 MMQ path). Meanwhile the memory math is brutal for the alternative. A
+Q4_0 block is 18 bytes for 32 values (2-byte fp16 scale + 16 bytes of nibbles,
+`block.rs:`), which is ≈ 0.56 bytes per value. A 0.5-billion-parameter
+checkpoint is then ≈ 0.28 GB of file bytes; dequantized to f32 it would be 2
+GB, 7× more, copied at load time, for zero benefit.
 
 **Why does cloning a `Tensor` not copy bytes?** Because a mapped weight's
 `TensorData` is an `Arc` plus a `(off, len)` range; `clone()` bumps the `Arc` and
 copies the range, not the weight. That is what makes it affordable for the graph
 path to re-register all weights on every graph (re)build (`t.clone()` at
-`qwen2/graph.rs:437`) — the clone duplicates a small struct and a name string,
+`qwen2/graph.rs:437`); the clone duplicates a small struct and a name string,
 not gigabytes. The registries still skip a same-name registration; excerpt 10
 states the current reason.
 
@@ -184,7 +182,7 @@ them straight explains everything the loader does.
 **CPU — registration is free.** `CpuBackend` keeps
 `HashMap<String, Tensor>`. Registering inserts the tensor struct. The bytes
 were already in the process (they are the mmap pages, faulted in on first
-touch), so the "registration" moves no data at all. On CPU, "the weight is
+touch), so "registration" moves no data at all. On CPU, "the weight is
 registered" means only "the name resolves to a byte range".
 
 **Metal — the GPU reads the same physical pages.** On Apple Silicon, CPU and
@@ -196,9 +194,9 @@ the *whole mmap* in one Metal buffer via `newBufferWithBytesNoCopy` — "no
 copy" is the API's name and its contract. Each individual weight is then
 registered as `(buffer, byte offset)` into that one buffer. The GPU reads the
 file's pages directly; there is no GPU-side allocation and no memcpy, ever.
-The one cost is a first-touch one: the very first GPU access to file-backed
-pages pays ~44 ms of page/TLB setup, which the loader deliberately triggers
-once at load time, outside the timed inference window (`src/metal/runtime.rs`).
+The one cost is a first-touch cost: the very first GPU access to file-backed
+pages pays ~44 ms of page/TLB setup. The loader deliberately triggers it once
+at load time, outside the timed inference window (`src/metal/runtime.rs`).
 
 **CUDA — one upload, resident forever.** NVIDIA GPUs have *discrete* memory
 (device memory, VRAM) that the CPU cannot address; bytes must be copied
@@ -207,10 +205,10 @@ does `cudaMalloc` for the tensor's size, one `cudaMemcpy` H2D, and stores
 `(device pointer, size)` under the name. That copy happens exactly once, at
 load. From then on the weight is *resident*: every decode step reads it from
 device memory at GPU bandwidth instead of re-uploading. This is the Phase 7
-thesis in one sentence — a graph backend is only fast if the weights are
+thesis in one sentence: a graph backend is only fast if the weights are
 already addressable on the executing device, so registration is a load-time
-job, not a per-step one. For scale: the 7B Q4_K_M model is ~4.4 GB of
-weights; the alternative (per-step host staging) is exactly what the old
+job, not a per-step one. For scale, the 7B Q4_K_M model is ~4.4 GB of
+weights. The alternative (per-step host staging) is exactly what the old
 imperative path did for activations, and the CUDA campaign measured such
 host round-trips at "~6 PCIe round trips × 24 layers ≈ 144 DMA operations
 per decode step, 2–7 ms" (`docs/CUDA_OPTIMIZATION.md`). Resident weights
@@ -236,18 +234,17 @@ graph can be reused (doc 13). Flip any env toggle or unplug the eGPU and the
 next forward rebuilds the graph rather than executing stale assignments.
 
 Why all-or-nothing rather than "put what fits on the GPU, layer by layer"?
-The old imperative engine *had* a per-layer fallback, and it is preserved in
-`docs/ARCHITECTURE.md` Appendix A.3 as a cautionary diagram: the moment one
-layer failed its GPU check, the hidden state had to cross back to host
-memory, the KV cache had to be synced to CPU, and the rest of the layers ran
-on CPU — per token. In the graph path that cost is even sharper: KV regions
-live on the backend that executes attention (by construction), so one
-CPU-resident layer would force the whole layer's KV traffic across the bus
-every step. The one-buffer-at-a-split-boundary design (doc 08) exists
-precisely so cross-backend traffic happens a handful of times per forward,
-not per op. All-or-nothing is how the design keeps that promise: either the
-backend can host everything the graph reads, or it does not participate at
-all.
+The old imperative engine *had* a per-layer fallback, preserved in
+`docs/ARCHITECTURE.md` Appendix A.3 as a cautionary diagram. The moment one
+layer failed its GPU check, the hidden state had to cross back to host memory,
+the KV cache had to be synced to CPU, and the rest of the layers ran on CPU,
+per token. In the graph path that cost is even sharper: KV regions live on the
+backend that executes attention (by construction), so one CPU-resident layer
+would force the whole layer's KV traffic across the bus every step. The
+one-buffer-at-a-split-boundary design (doc 08) exists precisely so
+cross-backend traffic happens a handful of times per forward, not per op.
+All-or-nothing is how the design keeps that promise: either the backend can
+host everything the graph reads, or it does not participate at all.
 
 ### 2.6 Two architectures, one interface
 
@@ -257,9 +254,9 @@ to keep the *graph builder* simple.
 First, the head dimension. In Qwen2, the per-head size is derivable:
 `n_embd_head = n_embd / n_head`. Qwen3 broke that identity — the 0.6B model
 has `n_embd / n_head = 64` but its keys are 128-wide — so the loader reads
-`qwen3.attention.key_length` explicitly and asserts the K weight's actual
-output width agrees (`qwen3/loader.rs:`). Trust the bytes, not the
-derived formula.
+`qwen3.attention.key_length` explicitly and asserts that the K weight's actual
+output width agrees (`qwen3/loader.rs:`). Trust the bytes, not the derived
+formula.
 
 Second, per-head Q/K RMSNorm: Qwen3 normalizes each head's query and key
 vectors before RoPE, with small learned gain vectors (`q_norm`, `k_norm`).
@@ -294,17 +291,17 @@ section starts in the file (`gguf.rs:`).
 
 **Shapes to internalize now** (they recur in every later doc): a GGUF weight
 matrix is stored with shape metadata `[in, out]` (ne[0] = input dim,
-fastest-varying) while memory is row-major `[out][in]` — so `wq` of a 0.5B
-model is 896×896 and `wk` is 128×896 *as bytes* even though its logical
+fastest-varying) while memory is row-major `[out][in]`. So `wq` of a 0.5B
+model is 896×896 and `wk` is 128×896 *as bytes*, even though its logical
 projection is 896 → 128. The embedding table `token_embd.weight` is
 `[n_vocab, n_embd]`: one row per vocabulary entry, each row the vector that
 token id looks up to. Norm weights (`attn_norm`, `ffn_norm`, `output_norm`)
-are 1-D f32 gain vectors of length `n_embd` (a **gain** is just a learned
-per-feature multiplier applied after normalizing); biases (`bq`, `bk`, `bv`,
+are 1-D f32 gain vectors of length `n_embd`; a **gain** is just a learned
+per-feature multiplier applied after normalizing. Biases (`bq`, `bk`, `bv`,
 `attn_output` has none, `output.bias` optional) are 1-D f32 too. Quantized
 matmul weights are one of Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 (32-value blocks) or
-Q4_K/Q5_K/Q6_K (256-value super-blocks) — quantization stores values in
-fewer bits, grouped into blocks that share a scale factor.
+Q4_K/Q5_K/Q6_K (256-value super-blocks). Quantization stores values in fewer
+bits, grouped into blocks that share a scale factor.
 
 ### 3.2 Key code
 
@@ -338,15 +335,15 @@ forward note under the annotations)
 > per-load KV allocation to narrate at all — the graph allocator's persistent regions are the only
 > KV store ([#244], [#252]).
 
-Annotations: `MpsState::init()` is a `OnceLock` singleton init — inside, it
+Annotations: `MpsState::init()` is a `OnceLock` singleton init. Inside, it
 honors `MINFER_DISABLE_MPS` by returning `None`, so "disabled" and "no
 device" are the same state downstream (`src/metal/runtime.rs`). CUDA likewise
 honors `MINFER_DISABLE_CUDA` and takes the `--gpu N` index here. The
-`load_model` call is where this entire doc's work happens — note `.expect`:
+`load_model` call is where this entire doc's work happens; note `.expect`:
 an unsupported architecture is fatal, by design (§2.2). The final three lines
-in the excerpt allocated the legacy KV cache, whose only remaining job (after
-[#244] deleted its storage) was to satisfy the `ModelDef::forward` signature's
-`&mut KVCache` parameter — a parameter no path read, and the claim that it cost
+in the excerpt allocated the legacy KV cache. After [#244] deleted its storage,
+its only remaining job was to satisfy the `ModelDef::forward` signature's
+`&mut KVCache` parameter, a parameter no path read. The claim that it cost
 ≈ 100 MB of zeroed memory stopped being true with [#244]. [#252] deleted the
 argument and the type rather than keep a dead allocation alive for the API
 shape.
@@ -459,10 +456,10 @@ prefix first, then the LLaMA-family prefix that several fine-tunes use. The
 `.unwrap_or` defaults are also data: `n_head_kv` defaulting to `n_head`
 means "no grouped-query attention"; `rms_eps = 1e-6` and `freq_base =
 10000.0` are the values llama.cpp would use. `n_vocab` is not read from a
-metadata key at all but counted from the `tokenizer.ggml.tokens` array — the
-tokenizer data is the ground truth (it arrives next stage). And `n_kv_embd`
-starts as the naive product, purely so the struct is initialized; the loader
-immediately overwrites it from the K weight's real shape.
+metadata key at all; it is counted from the `tokenizer.ggml.tokens` array,
+because the tokenizer data is the ground truth (it arrives next stage). And
+`n_kv_embd` starts as the naive product, purely so the struct is initialized;
+the loader immediately overwrites it from the K weight's real shape.
 
 Excerpt 5 — a weight tensor is born as a mapping range, then handed to the
 GPU registries. (`src/models/qwen2/loader.rs:`, abridged; the CUDA
@@ -500,16 +497,15 @@ fn load_tensor(ctx: &GgufContext, owner: &Arc<MmapFile>, ti: &GgufTensorInfo) ->
 ```
 
 Annotations: byte size comes from the GGML type's block size, not from a
-`TensorType` guess — the comment notes this is "always correct regardless of
-TensorType mapping". The range is validated once, in `TensorData::mapped`:
-constructing the tensor did one bounds check and zero copies, and the
+`TensorType` guess; the comment notes this is "always correct regardless of
+TensorType mapping". The range is validated once, in `TensorData::mapped`.
+Constructing the tensor did one bounds check and zero copies, and the
 registration is woven into the same walk rather than done as a second pass over
-the model. On
-Metal, essentially everything quantized plus f32 gets registered — the
-shader kernels handle the block formats natively. The CUDA branch is pickier
-and does more work at registration: Q6_K weights are repacked into padded
-224-byte slots (raw blocks are 210 bytes, which forces byte-granular GPU
-loads — padding restores 16-byte-aligned vector loads), a f32-pair plane may
+the model. On Metal, essentially everything quantized plus f32 gets registered,
+because the shader kernels handle the block formats natively. The CUDA branch
+is pickier and does more work at registration: Q6_K weights are repacked into
+padded 224-byte slots (raw blocks are 210 bytes, which forces byte-granular
+GPU loads; padding restores 16-byte-aligned vector loads), a f32-pair plane may
 be precomputed for the Q4_K kernel, and unsupported types clear a fast
 matmul-mode flag because a mode that assumed certain weight layouts would
 otherwise read garbage. The point for this doc: **registration is where
@@ -560,22 +556,24 @@ after the loader returns — `src/models/mod.rs:`)
 ```
 
 Annotations: the K projection is a real matrix sitting in the file — on the
-0.5B it is `[896 → 128]` — so its output width *is* the KV width, whatever
-the head-count metadata might imply; the loader trusts it over any derived
-value. The Qwen3 loader reads it *before* the format is resolved (its comment
-says why: the f16 auto-select multiplies `n_layers × n_kv_embd`), and its assert
-turns a wrong `key_length` fallback into a load-time crash instead of
-silently corrupting attention. The policy `graph::kvformat::resolve` implements
-(`src/graph/kvformat.rs:210`) is pure, so CI covers the whole matrix: if
-`MINFER_CACHE_TYPE` says `f32`/`f16`/`q8_0`, obey (since C4 the value is parsed
-strictly on every device — an unknown spelling fails the load instead of quietly
-running f32, as does a packed format the device's attention kernel cannot read);
-`f16` on the CPU is mapped back to f32 (no CPU f16 KV kernel); otherwise
-auto-select — f16 (half precision: 2 bytes per value instead of 4) when the
-device is not the CPU and `n_layers × n_kv_embd ≥ 8192`, i.e. models big enough
-that decode is KV-bandwidth-bound (measured −1 ms/token on the 7B at 2K
-context), f32 for small models where f16 measured ~3% *slower*. The auto policy never
-selects `q8_0` (the packed cell): it stays an explicit opt-in via
+0.5B it is `[896 → 128]` — so its output width *is* the KV width, whatever the
+head-count metadata might imply; the loader trusts it over any derived value.
+The Qwen3 loader reads it *before* the format is resolved (its comment says
+why: the f16 auto-select multiplies `n_layers × n_kv_embd`), and its assert
+turns a wrong `key_length` fallback into a load-time crash instead of silently
+corrupting attention.
+
+The policy `graph::kvformat::resolve` implements (`src/graph/kvformat.rs:210`)
+is pure, so CI covers the whole matrix. If `MINFER_CACHE_TYPE` says
+`f32`/`f16`/`q8_0`, obey: since C4 the value is parsed strictly on every device,
+so an unknown spelling fails the load instead of quietly running f32, as does a
+packed format the device's attention kernel cannot read. `f16` on the CPU is
+mapped back to f32 (no CPU f16 KV kernel). Otherwise auto-select: f16 (half
+precision, 2 bytes per value instead of 4) when the device is not the CPU and
+`n_layers × n_kv_embd ≥ 8192`, i.e. models big enough that decode is
+KV-bandwidth-bound (measured −1 ms/token on the 7B at 2K context), and f32 for
+small models where f16 measured ~3% *slower*. The auto policy never selects
+`q8_0` (the packed cell): it stays an explicit opt-in via
 `MINFER_CACHE_TYPE=q8_0` ([#849](https://github.com/yusiwen/minfer/issues/849),
 [record 223](../cuda_optimization_steps/223-q8-0-kv-stays-opt-in.md)).
 
@@ -603,12 +601,12 @@ Excerpt 7 — the merged tensor index and name lookup.
 The loader then reads weights by *canonical name*: `token_embd.weight`,
 `output_norm.weight`, `output.weight`, `blk.{i}.attn_norm.weight`,
 `blk.{i}.attn_q.weight`, … — the names come from a small `tensor_names`
-module (`models/qwen2/mod.rs:`), so a naming convention change is a
-one-file edit. Two notable lookups: `output` falls back to the embedding
-table when absent (`load_one(tn::OUTPUT).unwrap_or_else(|| tok_embd.clone())`
-— *weight tying*: small models reuse the embedding table as the final
-projection instead of shipping a second matrix), and every per-layer tensor
-is `Option` because Qwen3 has no biases while Qwen2.5-7B does.
+module (`models/qwen2/mod.rs:`), so a naming convention change is a one-file
+edit. Two lookups are notable. `output` falls back to the embedding table when
+absent (`load_one(tn::OUTPUT).unwrap_or_else(|| tok_embd.clone())`), which is
+*weight tying*: small models reuse the embedding table as the final projection
+instead of shipping a second matrix. And every per-layer tensor is `Option`
+because Qwen3 has no biases while Qwen2.5-7B does.
 
 Excerpt 8 — Metal's zero-copy registry. (`src/metal/`, annotated
 condensation of `register_part` :2320-2372 and `register_weight` :2374-2424)
@@ -647,14 +645,14 @@ condensation of `register_part` :2320-2372 and `register_weight` :2374-2424)
 ```
 
 Annotations: the loader calls `register_part` for every mmap'd part *before*
-registering any weight (`qwen2/loader.rs:`) — the ordering is load-
-bearing, because `register_weight` locates its zero-copy entry by finding the
-part that contains the pointer. `StorageModeShared` on Apple Silicon means
-one physical allocation both CPU and GPU address; "zero-copy" is literal.
-The copy fallback exists for the two cases where bytes are *not* file pages:
-the fused `attn_qkv`/`ffn_gu` concat weights (built in RAM at load,
-`qwen2/loader.rs:,446-491`) and `MINFER_WEIGHT_COPY=1`, an A/B switch
-that makes the cost of the zero-copy path measurable.
+registering any weight (`qwen2/loader.rs:`). That ordering is load-bearing,
+because `register_weight` locates its zero-copy entry by finding the part that
+contains the pointer. `StorageModeShared` on Apple Silicon means one physical
+allocation both CPU and GPU address; "zero-copy" is literal. The copy fallback
+exists for the two cases where bytes are *not* file pages: the fused
+`attn_qkv`/`ffn_gu` concat weights (built in RAM at load,
+`qwen2/loader.rs:,446-491`) and `MINFER_WEIGHT_COPY=1`, an A/B switch that
+makes the cost of the zero-copy path measurable.
 
 Excerpt 9 — CUDA's upload-once registry. (`src/cuda/methods/weights.rs:`, abridged)
 
@@ -689,15 +687,14 @@ Excerpt 9 — CUDA's upload-once registry. (`src/cuda/methods/weights.rs:`, abri
 ```
 
 Annotations: three details repay attention. (1) The dedup check makes
-re-registration a no-op — graph rebuilds and unit tests that reload a model
+re-registration a no-op. Graph rebuilds and unit tests that reload a model
 must not each leak another full-weight-set upload (~4.4 GB on the 7B).
-(2) The refusal to free stale
-buffers is deliberate, not sloppy: a captured CUDA Graph (doc 15) holds raw
-device pointers; freeing under it would be use-after-free. (3) A plain
-registration clears any stale "padded" flag for that name, so a second
-model reusing a tensor name with a non-Q6_K type cannot be dispatched
-through the padded-224 kernel on a raw-210 buffer (a Phase 8 review
-finding).
+(2) The refusal to free stale buffers is deliberate, not sloppy: a captured
+CUDA Graph (doc 15) holds raw device pointers, and freeing under it would be
+use-after-free. (3) A plain registration clears any stale "padded" flag for
+that name, so a second model reusing a tensor name with a non-Q6_K type cannot
+be dispatched through the padded-224 kernel on a raw-210 buffer (a Phase 8
+review finding).
 
 Excerpt 10 — CPU registration: the cheapest one. (`src/graph/cpu_backend.rs:`)
 
@@ -748,12 +745,12 @@ Excerpt 11 — the graph's own registration pass, at first build.
 ```
 
 Annotations: this runs inside `forward_cached` on graph build only (guarded
-by the reuse check), and the `t.clone()` is the cheap borrowed-clone of
-§2.3. Twelve entries per layer is the Qwen2 inventory: 7 matmul weights
-(wq, wk, wv, wo, ffn_gate, ffn_up, ffn_down), 2 norm gains, and 3–4 biases.
-The list is deliberately spelled out — not derived by reflection — so the
-compiler catches field renames in *both* the registration and the gate
-(excerpt 12), which must enumerate the same weights.
+by the reuse check), and the `t.clone()` is the cheap borrowed-clone of §2.3.
+Twelve entries per layer is the Qwen2 inventory: 7 matmul weights (wq, wk, wv,
+wo, ffn_gate, ffn_up, ffn_down), 2 norm gains, and 3–4 biases. The list is
+deliberately spelled out — not derived by reflection — so the compiler catches
+field renames in *both* the registration and the gate (excerpt 12), which must
+enumerate the same weights.
 
 Excerpt 12 — the Metal participation gate. (`src/models/qwen2/graph.rs:`,
 names list abridged)
@@ -809,11 +806,11 @@ Annotations: `gpu` is a single flag in the reuse identity, so a different
 device decision builds a different graph (doc 13). The environment is resolved
 once at startup (`EngineConfig::from_env`), so an A/B of a fusion toggle is two
 processes, not two forwards. The CUDA gate (`weights_on_cuda`,
-`src/models/qwen2/graph.rs:892`) is stricter than Metal's: each matmul weight must be registered
-*and* match a kernel type (`has_weight_of_size` compares the byte length so
-padded Q6_K registrations still match by raw size), and the embedding is
-checked separately because its gather kernel supports one fewer type
-(Q4_1). On failure it names the first offending tensor instead of returning
+`src/models/qwen2/graph.rs:892`) is stricter than Metal's: each matmul weight
+must be registered *and* match a kernel type (`has_weight_of_size` compares the
+byte length so padded Q6_K registrations still match by raw size), and the
+embedding is checked separately because its gather kernel supports one fewer
+type (Q4_1). On failure it names the first offending tensor instead of returning
 a bare `false` — the difference between a debugging session and a support
 ticket.
 
@@ -825,52 +822,54 @@ with the fact that loading mutates GPU state.
 
 **A wide trait instead of a narrow one.** The tempting alternative is a
 minimal trait (`forward` + a getter or two) with the rest downcast via
-`as_any` — which is now test-only, so the alternative is not even available.
-A narrow trait would push every consumer into arch-specific code. The chosen
-shape inverts it: the trait declares everything the *pipeline* needs
-(dims for graph shapes, `build_graph` for doc 05, `special_tokens` for doc
-12, `rope_style` for doc 11, `n_vocab` for the sampler width), each
-architecture implements them once, and downstream code stays
-architecture-blind. The cost is some `#[allow(dead_code)]` ceremony on
-methods only reached through `Box<dyn ModelDef>` — noted in the trait's own
-comment (`models/mod.rs:`) — which is a fair price for the type safety.
+`as_any`, which is now test-only, so the alternative is not even available. A
+narrow trait would push every consumer into arch-specific code. The chosen
+shape inverts that: the trait declares everything the *pipeline* needs (dims
+for graph shapes, `build_graph` for doc 05, `special_tokens` for doc 12,
+`rope_style` for doc 11, `n_vocab` for the sampler width), each architecture
+implements them once, and downstream code stays architecture-blind. The cost is
+some `#[allow(dead_code)]` ceremony on methods only reached through
+`Box<dyn ModelDef>` — noted in the trait's own comment (`models/mod.rs:`) —
+which is a fair price for the type safety.
 
 **The IR references weights by name, not by pointer.** Graph nodes carry
 `NodeMeta::MatMul { weight_name, weight_ttype, in_dim, out_dim }`
-(`graph/builder.rs:`); backends resolve the name through their
-registry at execute time. The alternatives: embedding raw byte pointers in
-the IR (couples the pure graph to mmap lifetimes and makes the CUDA
-representation impossible), or embedding `Tensor`s (makes graph comparison —
-the reuse identity — expensive). Names are cheap, comparable, and each
-backend maps them to its own representation. The same choice is what makes
-fusion possible: the fused `attn_qkv` weight is just *another name*, so a
-fused node differs from three unfused ones only in metadata.
+(`graph/builder.rs:`); backends resolve the name through their registry at
+execute time. The alternatives are worse: embedding raw byte pointers in the IR
+couples the pure graph to mmap lifetimes and makes the CUDA representation
+impossible, while embedding `Tensor`s makes graph comparison (the reuse
+identity) expensive. Names are cheap, comparable, and each backend maps them to
+its own representation. The same choice is what makes fusion possible: the
+fused `attn_qkv` weight is just *another name*, so a fused node differs from
+three unfused ones only in metadata.
 
 **Zero-copy on Metal, upload-once on CUDA, free on CPU.** Three honest
 answers to "where can this hardware read bytes from?" — not three
 implementations of one idea. What they share is the *invariant*: after load,
-no backend ever moves weight bytes again during inference.
+no backend moves weight bytes again during inference.
 
 **No dequantization at load.** §2.3's arithmetic: 0.56 B/value vs 4 B/value,
 and both CPU and GPU kernels are built to consume the packed forms directly.
-The exceptions prove the rule — every repack that *does* happen (CUDA's
-padded Q6_K slots, the Q4_K descriptor plane, the optional f16 dequant
-cache, the fused concat weights) exists because a specific kernel measured
-faster on a different layout, is gated on model size or env flag, and is
-documented with its byte math at the registration site.
+The exceptions prove the rule: every repack that *does* happen (CUDA's padded
+Q6_K slots, the Q4_K descriptor plane, the optional f16 dequant cache, the
+fused concat weights) exists because a specific kernel measured faster on a
+different layout, is gated on model size or env flag, and is documented with
+its byte math at the registration site.
 
 **All-or-nothing GPU participation, recorded in the reuse identity.** §2.5.
-The alternative (per-layer fallback) is the old engine's design, and its
-cost — 144 DMA operations per decode step in the worst case — is on record
-in `docs/CUDA_OPTIMIZATION.md`.
+The alternative (per-layer fallback) is the old engine's design, and its cost
+— 144 DMA operations per decode step in the worst case — is on record in
+`docs/CUDA_OPTIMIZATION.md`.
 
-**The legacy `KVCache` is gone (#252).** [#244] deleted the type's storage (it was never read), and
-[#252] then deleted the empty marker `src/cache.rs`, its `mod cache;` declaration, the
-`ModelDef::forward`/`forward_graph` `&mut KVCache` parameter, the `KVCache::new` call in `crates/minfer-cli/src/main.rs` and
-the tests that constructed one only to satisfy the signature. The graph path's real KV lives in the
-allocator's persistent per-layer regions (docs 07–08) and always did; the "vestigial 100 MB
-allocation" this paragraph used to call the cheaper mess stopped existing with [#244]'s storage
-deletion, so keeping the parameter bought nothing.
+**The legacy `KVCache` is gone (#252).** [#244] deleted the type's storage (it
+was never read), and [#252] then deleted the empty marker `src/cache.rs`, its
+`mod cache;` declaration, the `ModelDef::forward`/`forward_graph` `&mut KVCache`
+parameter, the `KVCache::new` call in `crates/minfer-cli/src/main.rs`, and the
+tests that constructed one only to satisfy the signature. The graph path's real
+KV lives in the allocator's persistent per-layer regions (docs 07–08) and always
+did. The "vestigial 100 MB allocation" this paragraph used to call the cheaper
+mess stopped existing with [#244]'s storage deletion, so keeping the parameter
+bought nothing.
 
 [#244]: https://github.com/yusiwen/minfer/issues/244
 [#252]: https://github.com/yusiwen/minfer/issues/252
@@ -884,10 +883,9 @@ deletion, so keeping the parameter bought nothing.
   `debug_assert`, not a hope (`src/metal/runtime.rs`).
 - **CUDA init must complete before the first registration.** The loaders
   call `CudaState::init()` up front and hold a model-load guard for the whole
-  load (`qwen2/loader.rs:`). The recorded failure mode: lazy init
-  mid-load flips the backend gate between tensors, producing a graph that
-  mixes CPU/CUDA assignment against persistent KV regions that were sized
-  for one of them.
+  load (`qwen2/loader.rs:`). The recorded failure mode: lazy init mid-load
+  flips the backend gate between tensors, producing a graph that mixes CPU/CUDA
+  assignment against persistent KV regions that were sized for one of them.
 - **Weights are immutable after load.** Both CPU and CUDA registries skip or
   dedup same-name re-registration; `weights_version` in `GraphParams` is the
   escape hatch if that ever changes. The bug behind the CPU guard cost a
@@ -895,10 +893,10 @@ deletion, so keeping the parameter bought nothing.
 - **CUDA device buffers are never freed on replace.** A captured graph may
   reference them; the leak is bounded by distinct (architecture, tensor)
   shapes ever loaded (`src/cuda/methods/weights.rs:`).
-- **The gate and the registration must enumerate the same weights.** Loader
-  registers; `weights_on_gpu`/`weights_on_cuda` check the same field list
-  spelled out twice. That duplication is intentional — a new weight field
-  fails the compile in both places until acknowledged.
+- **The gate and the registration must enumerate the same weights.** The
+  loader registers; `weights_on_gpu`/`weights_on_cuda` check the same field list
+  spelled out twice. That duplication is intentional: a new weight field fails
+  the compile in both places until acknowledged.
 - **Loader registers ⊋ gate accepts (on CUDA).** Some types are registered
   for the legacy path but have no graph kernel; the gate's type check is
   what keeps those on CPU. The embedding's Q4_1 exclusion is the standing
@@ -925,24 +923,23 @@ deletion, so keeping the parameter bought nothing.
   `n_vocab` this stage counted).
 - `MINFER_DISABLE_MPS=1` — forces CPU on macOS; the log flips to
   `MPS: disabled by MINFER_DISABLE_MPS` and the graph's backend colors (next
-  bullet) go all-CPU. `MINFER_DISABLE_CUDA=1` is its CUDA twin.
+  bullet) go all-CPU. `MINFER_DISABLE_CUDA=1` is the CUDA twin.
 - `MINFER_WEIGHT_COPY=1` / `MINFER_CACHE_TYPE=f16|f32|q8_0` (`q8_0` is read by CPU,
-  CUDA and Metal — the last since [#310](https://github.com/yusiwen/minfer/issues/310), C4) — the first makes
-  Metal copy each weight into a fresh buffer instead of wrapping the mmap
-  pages (A/B the zero-copy path); the second pins the KV element type
-  instead of the size-based auto-select.
+  CUDA and Metal — the last since [#310](https://github.com/yusiwen/minfer/issues/310), C4). The first
+  makes Metal copy each weight into a fresh buffer instead of wrapping the mmap
+  pages (A/B the zero-copy path); the second pins the KV element type instead
+  of the size-based auto-select.
 - `--dump-graph out.dot` / `--dump-graph-json` (or `MINFER_TRACE=/tmp/t.json`)
-  — exports the built graph with real backend assignment; nodes whose
-  matmuls reference registered weights show their assigned backend, which is
-  the visible outcome of this stage's gate. `minfer viz` renders the same in
-  a browser.
+  — exports the built graph with real backend assignment. Nodes whose matmuls
+  reference registered weights show their assigned backend, which is the visible
+  outcome of this stage's gate. `minfer viz` renders the same in a browser.
 - `MINFER_NO_FUSE_QKV=1` / `MINFER_NO_FUSE_FFN=1` — skips building the
-  fused concat weights at load too, so their memory cost disappears from
-  your process footprint; a way to feel the difference between "raw GGUF
+  fused concat weights at load too, so their memory cost disappears from your
+  process footprint. It is a way to feel the difference between "raw GGUF
   bytes" and "registration-time derived copies".
 - Tests: `cargo test` covers the weight registry round-trip (cpu_backend
-  tests register and look up by name), and the Metal/CUDA graph suites run
-  the same tiny graphs on GPU and CPU asserting bit-identical output — the
+  tests register and look up by name), and the Metal/CUDA graph suites run the
+  same tiny graphs on GPU and CPU asserting bit-identical output. That is the
   end-to-end proof that registration made weights reachable on each backend.
 
 ## 5. Cross-references

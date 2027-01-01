@@ -53,8 +53,8 @@ Our kernel saturates the **L1TEX/shared-memory** path while the tensor pipe (int
 at a fifth; llama's is balanced at 25/25. That is the same diagnosis r13 recorded for the q6_K line
 ("the 3× gap is the per-MAC warp-instruction stream, not bytes"), and it predicts where the lever is
 *not*: not DRAM (a 0.6 GB model at 2 048 tokens is weight-light per launch), not the grid (we launch
-1 536 blocks for `gate` against llama's 384), and not occupancy alone (a 256-thread block with 2
-resident blocks is what both use).
+1 536 blocks for `gate` against llama's 384), and not occupancy alone (both use a 256-thread block
+with 2 resident blocks).
 
 ## 4. Which kernel to change, and the bar
 
@@ -68,8 +68,8 @@ resident blocks is what both use).
   8 123 — the largest single lever left on this model (the attention slice is already at parity, record
   122).
 - **First experiment** (cheapest, no numerics): deepen the staging (`MMQ_KD` 8 → 16, or double-buffer
-  two 8-chunk groups), measured on `ffn_down` first, since K = 3 072 gives 96 chunks = 12 tiles at
-  `MMQ_KD = 8` and the K-side latency is what the L1TEX saturation points at.
+  two 8-chunk groups), measured on `ffn_down` first. K = 3 072 gives 96 chunks = 12 tiles at
+  `MMQ_KD = 8`, and the K-side latency is what the L1TEX saturation points at.
 
 ## 5. Caveats
 
@@ -89,7 +89,7 @@ resident blocks is what both use).
 > µs per launch) therefore **cannot be judged**; the data-driven targets are the counts plus the wall.
 
 - `ncu` locks clocks, so absolute µs here are not the runtime numbers (nsys per pass: ours 177.8 ms of
-  GEMM against llama's 31.3 ms = 5.7× — the ratio differs from the table's 4.68× because the medians
+  GEMM against llama's 31.3 ms = 5.7×; the ratio differs from the table's 4.68× because the medians
   weight the seven shapes differently). The per-class *ratios* are the comparable quantity, measured
   under the same lock — **with the errata above: the lock does not reproduce on this box.**
 - One layer (layer 0) on our side, assumed representative of all 28 (the graph is uniform; record 122

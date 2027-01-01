@@ -1,8 +1,8 @@
 # Using the engine as a library
 
 `minfer` is the engine crate: it turns a GGUF file into an answer. The binary, the HTTP server and the
-visualizer are the separate `crates/minfer-cli` package, which depends on this crate the way any host
-would (ADR-0082) — so the surface described here is the one the project's own tools use.
+visualizer live in the separate `crates/minfer-cli` package, which depends on this crate the way any
+host would (ADR-0082), so the surface described here is the one the project's own tools use.
 
 This page is the task-ordered guide: depend on the crate, load a model, run a turn, stop it, and go
 lower only when the facade runs out. The [crate contract](./CRATE-API-DESIGN.md) is the reference
@@ -73,8 +73,8 @@ minfer::config::get()          // the installed config, or the defaults
 ```
 
 A consumer that installs nothing gets the defaults, never the host's environment. What can differ
-between engines — the backend fence, the KV format, the offload plan — is resolved per engine; what
-cannot (`n_ctx`, the seed) is per `SessionConfig`. The CPU worker pool is process-wide:
+between engines — the backend fence, the key-value (KV) cache format, the offload plan — is resolved
+per engine; what cannot (`n_ctx`, the seed) is per `SessionConfig`. The CPU worker pool is process-wide:
 `minfer::kernel::set_cpu_threads(n)`.
 
 ## 4. One turn
@@ -176,8 +176,8 @@ prompt rendering — `GenerateParams` takes the tokens:
 
 `GenerateOutcome` reports `generated`, `prefill_tokens`, `prefill_secs`, `decode_secs`, the three stop
 reasons (`stopped_by_eog`, `stopped_by_string`, `hit_n_predict`), `cancelled`, `grammar_error`,
-`timing` and the speculative counters. All of them are **stops**: the request is refused with an
-`Err`/`ConvError` instead, and `grammar_error` is the one field that names a refusal inside an `Ok`
+`timing` and the speculative counters. All of them are **stops**. A refused request is reported with
+an `Err`/`ConvError` instead, and `grammar_error` is the one field that names a refusal inside an `Ok`
 run (the emitted text is a valid prefix).
 
 The engine owns the run's KV cache, so repeated runs on one engine build their graph once; a changed

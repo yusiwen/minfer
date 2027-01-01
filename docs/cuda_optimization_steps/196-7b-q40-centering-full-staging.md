@@ -28,22 +28,22 @@
 ## 1. Why 7B Q4_0 was slow after #1039
 
 Record [192](./192-post-1022-gemm-regression.md) flagged 7B Q4_0 at 0.9935× after #1022 and tied it
-to #1039's centered-nibble arithmetic (record [191](./191-legacy-raw-centered-nibbles.md)):
-pre-#1039 carried the Q4_0 `-8` / Q5_0 `-16` offset as a rank-1 `(d, -8d)` epilogue term *after*
-the IMMA; #1039 moved it into the B fragment with `__vsubss4`, matching generic bit for bit.
+to #1039's centered-nibble arithmetic (record [191](./191-legacy-raw-centered-nibbles.md)).
+The pre-#1039 Q4_0 `-8` / Q5_0 `-16` offset was a rank-1 `(d, -8d)` epilogue term *after* the
+IMMA; #1039 moved it into the B fragment with `__vsubss4`, matching generic bit for bit.
 
 Two costs appeared on `sm_121`:
 
 1. **`__vsubss4` is emulated.** It is not a single SASS instruction in the CUDA 13.0 GB10
-   compilation: ptxas expands each 4-byte saturating subtract into a `IADD3`/`LOP3`/`PRMT`
+   compilation: ptxas expands each 4-byte saturating subtract into an `IADD3`/`LOP3`/`PRMT`
    sequence (~8 instructions per 32-bit word), and it sits **before** the IMMA. Pre-#1039's
-   `FFMA`s ran after the IMMA and could overlap memory/other work. The SASS count of the LEG=1
-   kernel rose from **2,840** (pre-#1039) to **3,192** (master) before any staging difference.
+   `FFMA`s ran after the IMMA and could overlap memory or other work. The SASS count of the LEG=1
+   kernel rose from **2,840** (pre-#1039) to **3,192** (master), before any staging difference.
 2. **The full-256 path kept the tail machinery.** #1068/#1074 added `nchunk_pad`, `walign`,
    `kt_tail` and `live` branches to `RAW_STAGE_LEGACY`; #1074's `TAIL8` specialized the 8-mod-16
    tail shapes but left the whole-256 path with the runtime branches. A three-arm run shows the
    combined gap at **0.9867×** pre-#1039 (larger than record 192's 0.9940× attribution run):
-   SWAR alone recovers roughly half, `FULL` the rest.
+   SIMD Within A Register (SWAR) alone recovers roughly half, and `FULL` recovers the rest.
 
 | LEG=1 kernel | instructions | REG | notes |
 |---|---:|---:|---|
@@ -66,10 +66,10 @@ Q5_0:  t = v ^ 0x10101010;  v = t + (t & 0x10101010) * 0x0E
 ```
 
 The XOR flips the sign bit, the AND isolates it per byte, and the IMAD sign-extends it into the
-upper bits; the fields are disjoint, so the add cannot carry across bytes. It is **byte-identical
+upper bits. The fields are disjoint, so the add cannot carry across bytes. It is **byte-identical
 to `__vsubss4` on every legal input**, which preserves #1039's raw==generic bitwise contract
 without any tolerance change. An exhaustive CPU check over all 65,536 Q4_0 words and 1,048,576
-Q5_0 words found zero mismatches; `mmq_legacy_center<LEG>` carries a `static_assert` restricting
+Q5_0 words found zero mismatches. `mmq_legacy_center<LEG>` carries a `static_assert` restricting
 it to LEG 1/3, and the call site is `if constexpr` so other LEGs never instantiate it.
 
 ### 2.2 B — whole-tile Q4_0 `FULL` staging specialization
@@ -77,15 +77,15 @@ it to LEG 1/3, and the call site is `if constexpr` so other LEGs never instantia
 A new template parameter `bool FULL = false` selects a compile-time fast body in
 `mmq_raw_nb_bt_kernel`: `nchunk_pad = nchunk`, `walign = 16`, the original single `uint4` copy loop
 over `kt * RAW_TILE`, and `live = j < od` (no `kt_tail`/`walign` branches). The launcher selects
-`mmq_raw_nb_bt_kernel<8,false,false,1,false,true>` when `leg == 1 && nchunk % 8 == 0`, which is
+`mmq_raw_nb_bt_kernel<8,false,false,1,false,true>` when `leg == 1 && nchunk % 8 == 0`; this is
 exactly the whole-tile case where every k-tile is full and the row stride is 16-B aligned. Tail
-shapes keep the existing `TAIL8` / generic tail instantiations; LEG 2/4 are untouched.
+shapes keep the existing `TAIL8` / generic tail instantiations, and LEG 2/4 are untouched.
 
 ### 2.3 Rejected variants (measured, not shipped)
 
 - **Integer post-correction** (keep B uncentered, subtract `8/16 * ssum` from the int32 MMA result
   before the f32 scale): bit-exact in principle, but 7B Q4_0 fell to **3,855.1 tok/s (0.9632×
-  pre-#1039)** — the 32 per-kd integer corrections cost more than the pre-MMA centering saved.
+  pre-#1039)**. The 32 per-kd integer corrections cost more than the pre-MMA centering saved.
 - **`FULL` on Q5_0 (LEG=3)**: `FULL` + SWAR measured **25,657.5 / 25,725.5 tok/s** on 0.6B Q5_0
   against **26,298.6 / 26,326.5** for SWAR-only (two independent five-round runs; binary
   `f862e715…` in `/tmp/1065-bin/minfer-full`). Q5_0 keeps SWAR only; the queued tail body is
@@ -108,8 +108,8 @@ candidate `d48ccc5a…`.
 Round detail — 7B Q4_0: pre-#1039 4,009.8, 4,005.8, 4,000.7, 4,005.0, 3,988.2; base 3,952.3,
 3,959.7, 3,951.9, 3,938.2, 3,947.3; candidate 4,017.6, 4,008.0, 3,994.6, 3,990.7, 4,011.6.
 0.6B Q4_0 candidate 27,228.5, 27,339.3, 27,242.2, 27,391.8, 27,062.8; Q5_0 candidate 26,134.5,
-26,225.0, 26,085.5, 26,225.9, 26,061.9; 0.5B f16-KV base 31,089.4, 30,964.1, 31,009.7, 31,205.6,
-31,038.8 vs candidate 31,379.2, 31,388.0, 31,522.9, 31,331.4, 31,891.8.
+26,225.0, 26,085.5, 26,225.9, 26,061.9; 0.5B f16 key-value (KV) cache base 31,089.4, 30,964.1,
+31,009.7, 31,205.6, 31,038.8 vs candidate 31,379.2, 31,388.0, 31,522.9, 31,331.4, 31,891.8.
 
 The pre-registered bars (7B: candidate/pre ≥0.995 and candidate/base ≥1.0; 0.6B: candidate/pre
 and candidate/base ≥0.995; 0.5B: candidate/base ≥0.995) all pass. The candidate's 7B range
@@ -135,9 +135,9 @@ candidate `d48ccc5a…`, same 5 alternating rounds, `--strict-bars`; all 11 bars
 | 7B Q5_K_M | 3,375.8 | 3,376.9 | 1.0003× | no |
 | **7B Q4_0** | 3,932.8 | **3,990.9** | **1.0148×** | **yes** |
 
-The non-legacy K/Q8 cells sit within ±0.35 %, the untouched Q4_1/Q5_1 cells within ±0.4 % (ranges
-overlap; no default/gate change), and 7B Q4_0 is the one separated gain (+1.48 %); 0.6B Q5_0 gains
-1.33 % from SWAR alone.
+The non-legacy K/Q8 cells sit within ±0.35 % and the untouched Q4_1/Q5_1 cells within ±0.4 %
+(ranges overlap; no default/gate change). 7B Q4_0 is the one separated gain (+1.48 %), and 0.6B
+Q5_0 gains 1.33 % from SWAR alone.
 
 ### 4.1 A2000 retest (2026-12-20, after host power-on)
 
@@ -180,13 +180,14 @@ passes all ≥0.99 bars: 0.6B Q4_0 1.0072× (12,537.5 → 12,627.6), Q5_0 1.0265
   pass; mdBook builds 357 pages and book links/coverage pass.
 - **A2000 retest** (2026-12-20, after host power-on; `nuc11btmi7`, RTX A2000 12 GB, CUDA 12.8.93,
   driver 595.112.07; runs pinned to UUID `GPU-486e000f…` because A2000 is CUDA ordinal 1 behind
-  the 2080 Ti): `cuda_prefill_mmq_parity` PASS (12.27 s; full/tail shapes, raw==generic bitwise),
-  `legacy_skip_map_and_mode2_execution_match_mode1` and the issue162 launch-site union gate pass,
-  full A2000 suite **689 / 0 / 23** engine lib (**903 / 0 / 64** across all targets). Greedy
-  identity base==candidate==generic: 0.5B Q4_0 f16-KV `c2d974c5…`, 0.6B Q4_0 `6124dbcb…`, 0.6B
-  Q5_0 `fd9493d9…` (A2000's Q5_0 greedy hash differs from GB10's `66570cd2…`, but base, candidate
-  and generic agree on-box). An unpinned first suite run selected the 2080 Ti (CUDA ordinal 0,
-  `sm_75`, no MMQ/FA path) and failed as expected; the A2000-pinned run is recorded here.
+  the 2080 Ti): `cuda_prefill_mmq_parity` passes (12.27 s; full/tail shapes, raw==generic
+  bitwise), `legacy_skip_map_and_mode2_execution_match_mode1` and the issue162 launch-site union
+  gate pass, and the full A2000 suite is **689 / 0 / 23** engine lib (**903 / 0 / 64** across all
+  targets). Greedy identity base==candidate==generic: 0.5B Q4_0 f16-KV `c2d974c5…`, 0.6B Q4_0
+  `6124dbcb…`, 0.6B Q5_0 `fd9493d9…` (A2000's Q5_0 greedy hash differs from GB10's `66570cd2…`,
+  but base, candidate and generic agree on-box). An unpinned first suite run selected the 2080 Ti
+  (CUDA ordinal 0, `sm_75`, no MMQ or flash-attention (FA) path) and failed as expected; the
+  A2000-pinned run is recorded here.
 - **No default, gate, format or tolerance changed**; `MINFER_MMQ_LEGACY_NB` / mode-1/mode-2
   policy, launch site token (`launch:mmq_raw_nb_bt`), and memory footprint are unchanged.
 

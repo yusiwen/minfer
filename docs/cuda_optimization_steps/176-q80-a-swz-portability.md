@@ -22,14 +22,14 @@
 
 ## 2. What would be lost on a different GPU
 
-Only the **size** of the win is device-specific: on a card whose L1/LSU latency mix differs from GB10 the staging
-instruction share (the 24 % that made the lever pay here) can be a smaller or larger fraction. The mechanism —
-remove per-word address math and per-element guards from the staging by pre-arranging the plane once per
-(token, chunk) — is structural.
+Only the **size** of the win is device-specific. On a card whose L1/LSU latency mix differs from GB10, the staging
+instruction share (the 24 % that made the lever pay here) can be a smaller or larger fraction. The mechanism is
+structural: remove per-word address math and per-element guards from the staging by pre-arranging the plane once
+per (token, chunk).
 
 ## 3. Not measured here
 
-No second NVIDIA GPU was available on this box, so the cross-device performance numbers are not claimed — only
-the code-level portability above (plain CUDA, no arch-specific intrinsics, runtime-checked limits).
+No second NVIDIA GPU was available on this box, so the cross-device performance numbers are not claimed. Only
+the code-level portability above is claimed: plain CUDA, no arch-specific intrinsics, runtime-checked limits.
 
 <- [175 · #977 lever B scope check](./175-q80-a-swz-scope.md) · [Index](./index.md)

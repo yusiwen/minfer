@@ -1,21 +1,22 @@
 # Qwen3-4B Q4_K_M Performance: minfer vs llama.cpp
 
-Analysis of where minfer (compute-graph path) stands against llama.cpp on the
-same GGUF file, and *why* — measured on the M4 Pro dev machine, 2026-08.
+Where minfer (compute-graph path) stands against llama.cpp on the same GGUF
+file, and *why*. Measured on the M4 Pro dev machine, 2026-08.
 
 ## Setup
 
 - **Hardware**: Apple M4 Pro (10 P + 4 E CPU cores, 20-core GPU, ~273 GB/s memory bandwidth).
 - **Model**: `Qwen3-4B-Instruct-Q4_K_M.gguf` (2.32 GiB, 4.02 B params, 36 layers,
-  hd=128 decoupled, GQA 8 kv-heads, kv dim 1024, `qwen3.context_length = 40960`).
-  The **same file** drives both engines.
+  hd=128 decoupled, grouped-query attention (GQA) with 8 kv-heads, kv dim 1024,
+  `qwen3.context_length = 40960`). The **same file** drives both engines.
 - **llama.cpp**: build `749f688fc (10547)`, `GGML_METAL=ON`; measured with
   `llama-bench` (`-p <n> -n <m> -ngl 99|0 -r 3..5`) and cross-checked with `llama-cli`.
 - **minfer**: `target/release`, graph path; `MINFER_TIMING=1` (sample/forward split)
-  and the `MINFER_OP_PROFILE=1` op profiler (committed with this analysis —
-  per-op host-encode table on the first submit, one line per later submit).
-- **Protocol**: every number measured alone (no concurrent benchmark processes —
-  concurrent CPU load visibly corrupts Metal numbers, see §6).
+  and the `MINFER_OP_PROFILE=1` op profiler, committed with this analysis. The
+  profiler prints a per-op host-encode table on the first submit and one line per
+  later submit.
+- **Protocol**: every number measured alone, with no concurrent benchmark
+  processes. Concurrent CPU load visibly corrupts Metal numbers, see §6.
 
 ## Headline numbers
 
@@ -37,15 +38,15 @@ same GGUF file, and *why* — measured on the M4 Pro dev machine, 2026-08.
 
 [#54]: https://github.com/yusiwen/minfer/issues/54
 
-Post-fix notes: the first-request gap was a KV-sizing policy issue (§2), now
-fixed — the 241-token first request drops from 552 ms to ~370 ms
-(241×1.15 + ~106 ms instead of + ~289 ms). The CPU gap (§3) was
-NEON/threading — now ~50× faster, near llama parity.
+Post-fix notes: the first-request gap came from the key-value (KV) cache-sizing
+policy (§2) and is now fixed. The 241-token first request drops from 552 ms to
+~370 ms (241×1.15 + ~106 ms instead of + ~289 ms). The CPU gap (§3) was
+NEON/threading; it is now ~50× faster, near llama parity.
 
-Bottom line: **on the GPU there is no meaningful gap** — decode is ~95 % of
-llama and prefill is at parity in steady state; the first-request difference
+Bottom line: **on the GPU there is no meaningful gap**. Decode is ~95 % of
+llama, and prefill is at parity in steady state. The first-request difference
 was a KV-size policy issue, now fixed. The **CPU gap was closed from ~60× to
-~80–90 % of llama** via NEON/SDOT kernels + a persistent row-parallel pool
+~80–90 % of llama** via NEON/SDOT kernels plus a persistent row-parallel pool
 (§3). Remaining items: CPU prefill (~2.9×) and f16 KV cache. Details below.
 
 ## 1. Metal decode: no gap (75.9 vs 79.7 tok/s)
@@ -62,23 +63,24 @@ Per-token decomposition of minfer's `forward()` (13.09 ms/token wall):
 - Both engines are **memory-bandwidth bound**: every decode token reads the full
   2.49 GB of quantized weights. 2.49 GB / 12.5 ms ≈ **199 GB/s**, which is
   ~85–90 % of the M4 Pro's *practical* peak (~220–230 GB/s of the 273 GB/s spec).
-  There is nothing left on the table at the kernel level: minfer's
+  Nothing is left on the table at the kernel level. minfer's
   `kernel_q4_k_f32_matmul` is a faithful port of llama's
   `kernel_mul_mv_q4_K_f32_impl` (NR0=2 / NSG=2, stride-4 super-block thread
-  layout) — same work, same dispatch.
-- The residual ~4 % is measurement structure (llama-bench excludes logits
-  download/sampling bookkeeping differently) plus micro-differences: KV cache
-  **f32 vs llama's f16**, and per-token host overhead.
+  layout): same work, same dispatch.
+- The remaining ~4 % comes from measurement structure (llama-bench excludes
+  logits download and sampling bookkeeping differently) plus micro-differences:
+  KV cache **f32 vs llama's f16**, and per-token host overhead.
 - `MINFER_OP_PROFILE` confirms nothing pathological on the host side: over a
-  full prefill + 8 decode submits, MatMul encode totals 0.585 ms, every other op
-  sub-ms; the decode GPU time is stable at 12.3–13.0 ms/submit.
+  full prefill plus 8 decode submits, MatMul encode totals 0.585 ms and every
+  other op is sub-millisecond; the decode GPU time is stable at
+  12.3–13.0 ms/submit.
 
 ## 2. Metal prefill: parity in steady state; the first request pays a KV-size tax
 
-Both engines use **simdgroup GEMMs** for prefill matmuls: minfer's 64×32-tile
-`kernel_q4_k_mm_f32` (f32 activations) vs llama's 64×64 `kernel_mul_mm_q4_K_f32`
-(f16 activations). Both land at ~75–80 % of the GPU's fp32 peak — measured
-marginal throughput:
+Both engines use **simdgroup general matrix-multiply (GEMM)** kernels for prefill
+matmuls: minfer's 64×32-tile `kernel_q4_k_mm_f32` (f32 activations) versus llama's
+64×64 `kernel_mul_mm_q4_K_f32` (f16 activations). Both land at ~75–80 % of the
+GPU's fp32 peak; measured marginal throughput:
 
 | Prompt | minfer first-submit GPU (pre-fix) | llama (llama-bench) |
 |---|---|---|
@@ -101,9 +103,9 @@ regions):
 36 layers × 2 regions × 40960 × 1024 × 4 B (f32) = 12.1 GB of Metal shared buffers
 ```
 
-The **first** GPU command buffer then paid ~275 ms — a one-time Metal
+The **first** GPU command buffer then paid ~275 ms. That is a one-time Metal
 driver cost that scales with the total KV buffer bytes (measured first-submit
-GPU time vs n_ctx — same process, `--cnv`):
+GPU time vs n_ctx, same process, `--cnv`):
 
 | n_ctx | first-submit GPU time |
 |---|---|
@@ -111,93 +113,96 @@ GPU time vs n_ctx — same process, `--cnv`):
 | 4096 (1.2 GB) | 106 ms |
 | 40960 (12.1 GB) | 289 ms |
 
-After the first submit the cost never recurs (decode submits are 12.3–13.0 ms
-each; a second, larger prefill in the same process — conv turn 2 — shows no
-fixed cost either). Note the cost is **not** memory commitment: peak RSS is
-identical (~2.1 GB) at n_ctx 4096 and 40960 — it is the Metal driver's
-first-use setup (buffer VA/registration) for the oversized regions, so it is
-strictly a one-time latency + address-space tax, never a resident-memory one.
+After the first submit, the cost never recurs: decode submits are 12.3–13.0 ms
+each, and a second, larger prefill in the same process (conv turn 2) shows no
+fixed cost either. The cost is **not** memory commitment. Peak RSS is identical
+(~2.1 GB) at n_ctx 4096 and 40960. It is the Metal driver's first-use setup
+(buffer VA/registration) for the oversized regions, so it is strictly a
+one-time latency and address-space tax, never a resident-memory one.
 
-llama.cpp avoids showing it because (a) its KV cache is sized by `n_ctx`
-(default 4096 → ~1 GB) and (b) it runs a **warmup pass at model load** that
-absorbs the one-time cost before the first real request.
+llama.cpp does not show this cost for two reasons: (a) its KV cache is sized by
+`n_ctx` (default 4096 and ~1 GB), and (b) it runs a **warmup pass at model load**
+that absorbs the one-time cost before the first real request.
 
 Secondary consequence (pre-fix): the single-shot process held **12.1 GB** of f32
-KV buffers it never used (a 10-token prompt), while `--cnv` / `--n-ctx`
-correctly used the CLI value (conv turn-1 at n_ctx 4096: 106 ms; at 40960:
-289 ms — the difference was entirely this sizing).
+KV buffers that it never used (a 10-token prompt), while `--cnv` / `--n-ctx`
+correctly used the CLI value. Conv turn 1 at n_ctx 4096 takes 106 ms, and at
+40960 it takes 289 ms; the difference was entirely this sizing.
 
-**Fix (this commit)**: `ModelDef::forward` now takes `n_ctx`; the single-shot
-CLI passes `--n-ctx` (default 4096) and both `Qwen2Graph::forward` /
+**Fix (this commit)**: `ModelDef::forward` now takes `n_ctx`. The single-shot
+CLI passes `--n-ctx` (default 4096), and both `Qwen2Graph::forward` /
 `Qwen3Graph::forward` clamp it to the model's `max_seq_len` (llama.cpp clamps
-the same way). Result: default first-submit 289 ms → **~106–109 ms**, the
-12.1 GB address-space allocation disappears, and the 5-token prefill wall
-drops from 0.31 s to 0.11 s. Greedy output is byte-identical (KV *content*
-is unchanged — only buffer sizes). `--n-ctx` now also documents as applying to
-single-shot / `--cnv`, not just the server.
+the same way). As a result, default first-submit drops from 289 ms to
+**~106–109 ms**, the 12.1 GB address-space allocation disappears, and the
+5-token prefill wall drops from 0.31 s to 0.11 s. Greedy output is
+byte-identical (KV *content* is unchanged; only buffer sizes changed).
+`--n-ctx` is now documented as applying to single-shot / `--cnv`, not just the
+server.
 
 ## 3. CPU: the real gap — ~60× decode, ~190× prefill — FIXED
 
-**Before (baseline)**: minfer CPU decode **1.1 tok/s** (936 ms/token, 99.4 %
-in `forward()`); llama.cpp CPU decode **61–68 tok/s** (best at `-t 8`; `-t 10`
-→ 60.8; `-t 14` *including the 4 E-cores* collapses to 15.9 tok/s — E-cores
-hurt).
+**Before (baseline)**: minfer CPU decode was **1.1 tok/s** (936 ms/token, 99.4 %
+in `forward()`). llama.cpp CPU decode was **61–68 tok/s**, best at `-t 8`;
+`-t 10` gave 60.8, and `-t 14` *including the 4 E-cores* collapses to
+15.9 tok/s: E-cores hurt.
 
-The gap decomposed into two compounding causes, both structural:
+The gap had two compounding causes, both structural:
 
 1. **Single-threaded (×~10)**: minfer's CPU backend had no threading.
    llama.cpp uses 8–10 P-core threads.
 2. **Scalar dot products on ARM (×~5.7 per core)**: minfer's quantized dot
-   kernels were AVX2 (x86) with a **scalar fallback** — no SIMD on aarch64.
+   kernels were AVX2 (x86) with a **scalar fallback** — no SIMD (single
+   instruction, multiple data) on aarch64.
 
-**After (this commit)**: CPU decode **1.1 → ~52–58 tok/s** at `-t 8`
-(**~50×**, ~80–90 % of llama's 63–68), prefill **~1.1 → ~75 tok/s**
-(241-token). What was done:
+**After (this commit)**: CPU decode rose from **1.1 to ~52–58 tok/s** at `-t 8`
+(**~50×**, ~80–90 % of llama's 63–68), and prefill rose from **~1.1 to
+~75 tok/s** (241-token). What changed:
 
 1. **NEON + SDOT dot kernels** (`src/quants.rs`): all eight quantized
-   dot products got aarch64 fast paths using the ARMv8.2 `sdot`
-   instruction (16 MACs/instr, emitted via inline asm — `vdotq_s32` is
-   unstable in std::arch). **Bit-exact with the scalar kernels** (int32
-   accumulation is exact; per-block float ops kept in identical order —
-   verified by unit tests on random data).
+   dot products got aarch64 fast paths that use the ARMv8.2 `sdot`
+   instruction (16 MACs/instr, emitted via inline asm because `vdotq_s32` is
+   unstable in std::arch). They are **bit-exact with the scalar kernels**:
+   int32 accumulation is exact, and per-block float ops kept an identical
+   order, verified by unit tests on random data.
 2. **Q8_K activations for K-quant matmuls** (`src/block.rs`,
-   `src/quants.rs`, `src/kernel.rs`): llama.cpp's activation format for
-   Q4_K/Q5_K/Q6_K weights — 256-element blocks with precomputed int16
-   per-subblock sums (`bsums`), so the dots never re-reduce the
-   activation and apply one scale per 256 elements instead of 8. The
-   kernels were restructured to llama's shape (SDOT accumulation with
-   scales applied via `vmlaq_n_s32` *before* the horizontal reduce: one
-   `vaddvq` per superblock instead of 8). Also a NEON q8_K quantizer
+   `src/quants.rs`, `src/kernel.rs`): the kernels adopted llama.cpp's
+   activation format for Q4_K/Q5_K/Q6_K weights. Its 256-element blocks carry
+   precomputed int16 per-subblock sums (`bsums`), so the dots never re-reduce
+   the activation and apply one scale per 256 elements instead of 8. The
+   kernels were restructured to llama's shape: SDOT accumulation with scales
+   applied via `vmlaq_n_s32` *before* the horizontal reduce, which gives one
+   `vaddvq` per superblock instead of 8. A NEON q8_K quantizer was also added
    (bit-exact with the scalar one).
 3. **Persistent CPU thread pool + row-parallel matmuls**
-   (`src/kernel.rs`): per-call `thread::scope` spawning costs ~170 µs
-   (measured) — too slow for ~250 matmuls/token — so a persistent pool
+   (`src/kernel.rs`): spawning `thread::scope` per call costs ~170 µs
+   (measured), too slow for ~250 matmuls/token. A persistent pool
    (atomic generation handoff + spin/yield workers, main thread
    participates as the last worker) dispatches each matmul's rows in
-   ~1–3 µs. Output is **bit-identical** to single-threaded (each row is
-   computed by exactly one worker with the identical code path). A
-   generic `par_for` extends the same pool to other ops (the attention
+   ~1–3 µs instead. Output is **bit-identical** to single-threaded: each row
+   is computed by exactly one worker with the identical code path. A
+   generic `par_for` extends the same pool to other ops (attention
    is parallelized over heads).
 4. **NEON vector ops** (`src/vec_ops.rs`): `vec_dot_f32`,
    `vec_muladd_f32`, `vec_scale_f32`, `vec_add_f32`, and an in-place
-   softmax (fast polynomial exp) — the CPU attention/norm path was fully
-   scalar before.
+   softmax (fast polynomial exp). Before this, the CPU attention/norm path was
+   fully scalar.
 5. **CLI `-t/--threads <N>`** (default: macOS P-core count via
    `hw.perflevel0.logicalcpu`, 10 on M4 Pro; measured best is 8 for the
-   4B — E-cores hurt, matching llama). `MINFER_NO_NEON=1` forces the
+   4B because E-cores hurt, matching llama). `MINFER_NO_NEON=1` forces the
    scalar kernels for A/B.
 
 Correctness: NEON vs scalar, threaded vs single-threaded, and the whole
-NEON+threads pipeline vs the scalar single-thread baseline are all
-**byte-identical** on the greedy output; new unit tests cover the NEON
+NEON+threads pipeline vs the scalar single-thread baseline all produce
+**byte-identical** greedy output. New unit tests cover the NEON
 kernels against the scalar references on random data. The CPU activation
 quantization change (q8_0 → q8_K for K-quants) shifts logits slightly, so
 CPU-vs-Metal greedy text can now flip at near-tie boundaries (both are
 coherent); Metal output is unchanged.
 
-CPU prefill (241 tok): **~75 tok/s** vs llama 211 — the remaining prefill
-gap is the serial activation quantization (NEON now) plus no token-level
-parallelism; the GPU path remains the fast prefill route (~800+ tok/s).
+CPU prefill (241 tok): **~75 tok/s** vs llama's 211. The remaining prefill
+gap is the serial activation quantization (NEON now) plus the lack of
+token-level parallelism. The GPU path remains the fast prefill route
+(~800+ tok/s).
 
 ## 4. Secondary: KV cache f32 vs f16 (long-context decode)
 

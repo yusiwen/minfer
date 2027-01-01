@@ -33,28 +33,29 @@ our native `ffn_down` (30 670 848 → ≈ **7.27 M**) and **4.25 instructions pe
 | instructions | ≈ 30.9 M | 36.82 M | 1.19× |
 | instr/sector | 4.25 | 3.34 | — |
 
-So the campaign closed **4.22× → 1.51×** in sectors and **2.12× → 1.19×** in instructions. The instruction
-efficiency is now close; the sector gap is the remaining one.
+So the campaign closed **4.22× → 1.51×** in sectors and **2.12× → 1.19×** in instructions. Instruction
+efficiency is now close; the sector gap is what remains.
 
 ## 3. Where the remaining 1.51× sectors come from — and why stream-K does not address it
 
 The padded plane is **48 bytes per 32-output-weights** (payload 32 B + scale + pad), against llama's 34-byte
-block layout. That alone is **48/34 = 1.41×** of the weight traffic — and the measured 1.51× gap is almost
+block layout. That alone is **48/34 = 1.41×** of the weight traffic, and the measured 1.51× gap is almost
 exactly that plus the A-panel re-reads. In other words:
 
 - the *tile*, the *transport* and the *instruction count* have been brought to llama's structure (records
   150–152);
 - what is left is the **block size itself** — a padded plane we chose for alignment.
 
-**stream-K changes how K is split across blocks; it does not change how many bytes a block reads.** With the
-remaining gap being a per-block byte count (1.41× from the 48-to-34 padding alone), stream-K's benefit would be
-wave balancing — and the wave analysis in candidate 3 (record [155](./155-q80-tile-select-negative.md)) showed the
-grid is not the binding constraint: the kernel is latency-bound per block at ~19 % issue. So **candidate 4 is not
-worth implementing**, and #966 closes with the three measured candidates.
+**stream-K changes how K is split across blocks; it does not change how many bytes a block reads.** The
+remaining gap is a per-block byte count (1.41× from the 48-to-34 padding alone), so stream-K's benefit would be
+wave balancing. The wave analysis in candidate 3 (record [155](./155-q80-tile-select-negative.md)) showed that
+the grid is not the binding constraint: the kernel is latency-bound per block at ~19 % issue. So **candidate 4
+is not worth implementing**, and #966 closes with the three measured candidates.
 
-The only lever that would move the remaining gap is a **34-byte-block panel kernel** — i.e. reading the raw
-GGUF block directly with the misaligned payload accepted — which record
-[147](./147-q80-raw-arm-geometry.md) established is not possible with `cp.async`/`ldmatrix` at that alignment.
+The only lever that would move the remaining gap is a **34-byte-block panel kernel**: read the raw GGUF block
+directly and accept the misaligned payload. Record
+[147](./147-q80-raw-arm-geometry.md) established that this is not possible with `cp.async`/`ldmatrix` at that
+alignment.
 That is the end of this line, and it is a **negative** conclusion with numbers behind it.
 
 <- [155 · #966 candidate 3: per-class tile selection for small `nt` — flat, reverted](./155-q80-tile-select-negative.md) · [Index](./index.md)

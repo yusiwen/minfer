@@ -47,7 +47,7 @@ not.
 Checked the cached Qwen2.5-0.5B Q4_K_M GGUF: its Q4_K/Q6_K tensors are
 `ffn_down` with tensor dims `[4864, 896]` (input `id = 4864`, a multiple of 256;
 896 is the output dimension). The benchmark model set therefore does not hit a
-partial K-quant f32 super-block today; this is an edge correctness fix, with the
+partial K-quant f32 super-block today. This is an edge correctness fix, with the
 full-superblock path protected for performance.
 
 ## 2. Kernel design
@@ -127,7 +127,7 @@ Tail siblings: `q4_k_f32_matmul_tail` 56 regs sm_121 / 64 sm_86;
 `q6_k_f32_matmul_tail` 70 / 64; `q6_k_f32_matmul_padded_tail` 72 / 72; no stack
 frames. The full kernels' launch sites, grid and block shape are unchanged.
 
-An initial single-kernel runtime-mask variant was rejected before landing: on
+An initial single-kernel runtime-mask variant was rejected before landing. On
 sm_121 it raised `q4_k_f32_matmul` from 56 registers/no stack to 59 registers +
 16 B stack and changed its SASS, which would risk the full-superblock
 occupancy/bandwidth that the acceptance requires unchanged. Branching to
@@ -161,13 +161,13 @@ sibling kernels keeps the fast path bit-identical in codegen.
    - Q6_K raw + padded at `od = 32`, all four ids: `od * id` is 6144..63488
      `< 100_000`, so the f32 arm is selected on every tier.
    Each arm asserts closeness to the f32 reference and prints the q8-reference
-   separation (`rel_errors`); a selection of the q8-activation arm is therefore
-   visible in the log/fails the f32 tolerance.
+   separation (`rel_errors`). A selection of the q8-activation arm is therefore
+   visible in the log or fails the f32 tolerance.
 
 ### 3.2 Commands and results
 
 The GB10 host was running the user's DPO training job throughout this
-verification, so no build, test or sanitizer run was performed there; the
+verification, so no build, test or sanitizer run was performed there. The
 measured run is on `nuc11btmi7` (A2000, CUDA 12.8.93, Rust 1.97.1) on top of
 #1128 (merged as `746ea4d`; branch tip `741a00d`):
 
@@ -187,7 +187,7 @@ measured run is on `nuc11btmi7` (A2000, CUDA 12.8.93, Rust 1.97.1) on top of
 - `MINFER_TEST_ISSUE162=1` on A2000 is **not claimed green**: it fails on the
   existing `add_f32`/`gqa` sites because CUDA 12.8 returns
   `cudaErrorInvalidConfiguration` where the test asserts
-  `cudaErrorInvalidValue`; filed as pre-existing
+  `cudaErrorInvalidValue`; this is filed as pre-existing
   [#1129](https://github.com/yusiwen/minfer/issues/1129). The static launch
   audit and fixture check pass with **185 sites**; the new tail driver arms are
   present in `src/cuda/issue162_tests/sites.rs`, but the env-gated device gate
@@ -197,7 +197,7 @@ measured run is on `nuc11btmi7` (A2000, CUDA 12.8.93, Rust 1.97.1) on top of
 partial last super-block) on A2000 fails
 `cuda_kq_f32_tail_masks_match_f64_reference` at
 `q4_K raw id=192 nt=1 acts=exact`: `max_abs=8.938e2 rel=2.695e-1`
-(`FAILED. 1 passed; 1 failed`); restoring the mask passes `2 passed / 0 failed`.
+(`FAILED. 1 passed; 1 failed`). Restoring the mask passes `2 passed / 0 failed`.
 The direct exact/sentinel arms are the mask gate; the graph-dispatch arm checks
 which kernel arm is selected and its output against the f32 reference.
 

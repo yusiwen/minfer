@@ -24,18 +24,18 @@
 
 By the end of doc 12, one full forward pass has happened. The prompt was
 rendered, tokenized, and pushed through the compute graph in a single
-**prefill** step (doc 09): every layer's math ran over all `nt` prompt tokens
-at once, each layer's K and V projections were written into the graph
-allocator's persistent **KV regions** (doc 07), and the graph returned the
-logits — one score per vocabulary entry — for the *last* prompt token only.
-The sampler then turned those 151,936 scores into exactly one token id. What
-the process now holds is a curious half-finished sentence: the prompt tokens,
-which the model has *read*, and one new token, which the model has *written*
-but not yet read.
+**prefill** step (doc 09). Every layer's math ran over all `nt` prompt tokens
+at once. Each layer's K and V projections were written into the graph
+allocator's persistent **KV regions** (Key-Value; doc 07), and the graph
+returned the logits — one score per vocabulary entry — for the *last* prompt
+token only. The sampler then turned those 151,936 scores into exactly one token
+id. What the process now holds is a curious half-finished sentence: the prompt
+tokens, which the model has *read*, and one new token, which the model has
+*written* but not yet read.
 
 This document is about the loop that finishes the sentence. Language models
 generate text **autoregressively** — *auto* ("self") + *regressive* ("moving
-backward"): each new token is produced by feeding the model everything so far,
+backward"). Each new token is produced by feeding the model everything so far,
 including the tokens the model itself just wrote. So the engine enters a loop:
 
 1. take the token sampled last step (for the first step, the last prompt
@@ -49,26 +49,27 @@ Step 2 is a full transformer forward — 24 layers, every weight matrix — but
 for **one** token instead of `nt`. That single-token forward is called a
 **decode step**, and the loop that repeats it is the **decode loop**. In
 `src/engine/generate.rs` the non-speculative path is a plain Rust `while`
-(`generate.rs:322`); with a draft engine the same per-token body sits in the
+(`generate.rs:322`). With a draft engine, the same per-token body sits in the
 speculative round loop (`:192–320`), which emits 1..=d+1 tokens per round.
-Everything dramatic about LLM inference — chatbots streaming words one at a
-time — is this loop running hundreds of times per second.
+Everything dramatic about large language model (LLM) inference — chatbots
+streaming words one at a time — is this loop running hundreds of times per
+second.
 
-Since #763 S6b that file *is* the loop: the decode control flow, the sampler
-calls and the stop gates live in `engine::generate`, and `crates/minfer-cli/src/main.rs` holds only
-the call — `GenerateParams`, the think-block highlighter's `emit` callback, the
-`on_prefill` hook and the stats lines. A reader looking for what stops a
-generation, or for the forward call, starts in `src/engine/generate.rs`; the
-CLI's file has no loop left.
+Since #763 S6b that file *is* the loop. The decode control flow, the sampler
+calls and the stop gates live in `engine::generate`, and
+`crates/minfer-cli/src/main.rs` holds only the call: `GenerateParams`, the
+think-block highlighter's `emit` callback, the `on_prefill` hook and the stats
+lines. A reader looking for what stops a generation, or for the forward call,
+starts in `src/engine/generate.rs`; the CLI's file has no loop left.
 
 Two facts make this loop interesting enough for its own document.
 
 **Fact one: a decode step is cheap in a very specific way.** Every matmul
-still reads its *entire* weight matrix (there is only one token's activation
-to multiply against each row, so nothing about the weights can be skipped) —
-that makes decode **memory-bound**: its speed is set by how fast RAM streams
+still reads its *entire* weight matrix. There is only one token's activation
+to multiply against each row, so nothing about the weights can be skipped.
+That makes decode **memory-bound**: its speed is set by how fast RAM streams
 weights to the compute units, not by how fast they multiply (doc 10 §2.1
-walks the arithmetic). But everything else shrinks: the matmul *arithmetic*
+walks the arithmetic). Everything else shrinks, though. The matmul *arithmetic*
 drops from `nt` token-rows to 1, and attention (doc 11) drops from the
 quadratic all-pairs work of prefill to a single query scanning the KV window
 built so far. A decode step costs roughly "one prefill token's worth of
@@ -78,25 +79,25 @@ matmul work plus one attention scan of `nkv` cached keys" — no more.
 from docs 05–08 what one forward costs *besides* the math: build a few hundred
 `CNode` structs describing the topology, walk them to assign each a backend,
 run the fusion pass, and run the liveness allocator to hand every node a
-buffer. Doing all of that *per decode step* would be pure overhead — the
-topology does not change from step to step. minfer avoids it with a design
+buffer. Doing all of that *per decode step* would be pure overhead, because
+the topology does not change from step to step. minfer avoids it with a design
 rule that shapes the whole codebase: **the graph topology is a deterministic
 function of `GraphParams`, and `n_past` (how much KV is cached) is not one of
-those params — it is input *data***. Equal params ⇒ identical graph ⇒ the
-cached graph, its backend assignment, its buffers, and above all its KV
-regions can be reused as-is; the only thing that changes per step is a handful
+those params — it is input *data***. Equal params give an identical graph, so
+the cached graph, its backend assignment, its buffers, and above all its KV
+regions can be reused as-is. The only thing that changes per step is a handful
 of bytes written into the input nodes. The reuse decision itself is a
-five-field struct comparison in `GraphCache::try_reuse` (`cache.rs:`) —
-no graph traversal, no node-by-node diff.
+five-field struct comparison in `GraphCache::try_reuse` (`cache.rs:`): no
+graph traversal, no node-by-node diff.
 
 That rule is why the KV regions must live *outside* the graph, in an allocator
 owned by the cache (doc 07's contract). The prefill graph (built for `nt`
-tokens) and the decode graph (built for 1 token) are *different* graphs —
-different buffer shapes, a different `gtype`, decode-only fused ops on the
-GPU — so switching from prefill to decode does force one rebuild. The rebuild
-throws away the node list and the liveness mapping, but the allocator that
-owns the KV regions survives, and the regions are addressed by position, not
-by step. All the prompt's context is still there, and the very first decode
+tokens) and the decode graph (built for 1 token) are *different* graphs:
+different buffer shapes, a different `gtype`, and decode-only fused ops on the
+GPU. Switching from prefill to decode therefore does force one rebuild. The
+rebuild throws away the node list and the liveness mapping, but the allocator
+that owns the KV regions survives, and the regions are addressed by position,
+not by step. All the prompt's context is still there, and the very first decode
 step reads it.
 
 The loop also decides **when to stop**. Three gates live in (or beside) the
@@ -119,7 +120,7 @@ the graph just keeps getting reused.
 What would break without this stage? Nothing downstream exists: no second
 token, no streaming, no chat. And without *graph reuse*, every one of the
 hundreds of decode steps would pay the build → assign → fuse → allocate tax
-again — the plan document estimated the wasted work as "recomputes topology
+again. The plan document estimated the wasted work as "recomputes topology
 every step + CPU scratch reallocation" and made parameter-deterministic reuse
 a headline goal of the rewrite (`docs/COMPUTE-GRAPH-DESIGN.md` §1, "Graph
 reuse" row). The rest of this document walks the loop one excerpt at a time:
@@ -147,14 +148,14 @@ Two structural things to notice before any code:
   statement of the body — `ModelDef::forward_graph_cached`
   (`src/engine/generate.rs:384`), not the first.
 - **The rebuild happens inside the first `forward`, invisibly.** The loop
-  calls `model.forward_graph_cached(...)` on every step; the cache check
+  calls `model.forward_graph_cached(...)` on every step. The cache check
   (`try_reuse`) is inside `forward_cached`. The loop never knows whether a
-  given call rebuilt or reused — from the loop's point of view every step is
+  given call rebuilt or reused; from the loop's point of view every step is
   "fill two small inputs, execute, get logits".
 
 ### 2.2 Why a decode step is cheap relative to prefill
 
-The run header prints two rates for a reason — prefill throughput and decode
+The run header prints two rates for a reason: prefill throughput and decode
 throughput differ by an order of magnitude, and it is worth being precise
 about where the savings come from. Take Qwen2.5-0.5B as the worked example
 (`d_model = 896`, 24 layers, 14 query heads / 2 KV heads × head-dim 64, so
@@ -165,22 +166,22 @@ model).
 every layer reads its whole weight matrix per forward, whether it multiplies
 it by 128 token rows or by 1. That is ~0.3 GB of quantized weights streamed
 from RAM per decode step, so on a ~60–100 GB/s memory system the floor is a
-few milliseconds per token no matter what the loop does — doc 10 §2.1 calls
-this "the decode physics". Graph reuse cannot shrink this budget; it only
-removes the overhead *around* it.
+few milliseconds per token no matter what the loop does. Doc 10 §2.1 calls this
+"the decode physics". Graph reuse cannot shrink this budget; it only removes
+the overhead *around* it.
 
 **Budget 2 — matmul arithmetic (shrinks by `nt`).** The multiply-add work of
 a matmul scales with the number of token rows. Prefill of a 128-token prompt
 does 128× the arithmetic of a decode step for the identical weights. This is
 why prefill shows high tok/s (the cost is amortized over many tokens) while
 decode shows the raw weight-streaming rate: the plan document records ~100
-tok/s CPU decode for 0.5B (`docs/COMPUTE-GRAPH-DESIGN.md` §12, first row) —
-the loop is running as fast as RAM allows.
+tok/s CPU decode for 0.5B (`docs/COMPUTE-GRAPH-DESIGN.md` §12, first row). The
+loop is running as fast as RAM allows.
 
 **Budget 3 — attention (shrinks from quadratic to one scan).** Prefill
-attention is causal all-pairs work over `nt` queries (doc 11); decode has
-**one** query, whose scan a *data* window bounds: the allocator resolves it
-from the KV cell store and hands it to the kernel as the `attn_span` /
+attention is causal all-pairs work over `nt` queries (doc 11). Decode has
+**one** query, and a *data* window bounds its scan: the allocator resolves the
+window from the KV cell store and hands it to the kernel as the `attn_span` /
 `kv_map` input (E1, C8b). The CPU path decodes that window — `decode_window`
 (`cpu_backend.rs:703`):
 
@@ -193,20 +194,20 @@ from the KV cell store and hands it to the kernel as the `attn_span` /
                 let (runs, off) = decode_window(ins[3], nt, n_ctx)?;
 ```
 
-No field of the graph knows or cares how large the cache has grown; the
-kernel reads exactly the cells the window names out of a region allocated at
-the full `n_ctx` from the start — the whole reason a fixed graph can serve a
-growing cache (§2.4). The cost grows linearly with context: at `nkv = 1024`
-a decode step reads ≈ 24 MB of K/V (`2 × 24 layers × 128 × 1024 × 4 B`), and
+No field of the graph knows or cares how large the cache has grown. The kernel
+reads exactly the cells the window names, out of a region allocated at the
+full `n_ctx` from the start — the whole reason a fixed graph can serve a
+growing cache (§2.4). The cost grows linearly with context: at `nkv = 1024` a
+decode step reads ≈ 24 MB of K/V (`2 × 24 layers × 128 × 1024 × 4 B`), and
 ~96 MB at `n_ctx = 4096`. The position-derived `nkv = max_pos + 1` predates
 E1 (PR #3, 2026-09-17) and now lives only on Metal (`metal_backend.rs:`).
 
 **What reuse removes.** Build + assign + fuse + allocate are per-*graph*
-costs, not per-token math. Reuse means a decode step pays only: two small
-input fills (a 4-byte token id and a 4-byte position), one scheduler walk
-over the cached graph, and the math. The plan document's expected-gains
-table puts it plainly: decode's gain is "skips topology rebuild and CPU
-scratch allocation" (`docs/COMPUTE-GRAPH-DESIGN.md` §12).
+costs, not per-token math. With reuse, a decode step pays for only three
+things: two small input fills (a 4-byte token id and a 4-byte position), one
+scheduler walk over the cached graph, and the math. The plan document's
+expected-gains table puts it plainly: decode's gain is "skips topology rebuild
+and CPU scratch allocation" (`docs/COMPUTE-GRAPH-DESIGN.md` §12).
 
 ### 2.3 One rebuild, then none: the params identity
 
@@ -226,22 +227,24 @@ technicality:
 - every buffer's shape is `[nt, …]` — activations are 23 rows vs 1 row
   (doc 07's layouts), so the whole liveness mapping must be redone;
 - the prefill graph contains the **G3 tail reduction** — an extra `tail_ids`
-  input node and two `GetRows` nodes that cut the last layer's FFN and the
-  lm_head down to the `n_out` output rows (`src/models/qwen2/graph.rs:`, `src/models/qwen2/graph.rs:`).
-  In decode `n_out == nt == 1`, so those nodes don't exist at all;
+  input node and two `GetRows` nodes that cut the last layer's feed-forward
+  network (FFN) and the lm_head down to the `n_out` output rows
+  (`src/models/qwen2/graph.rs:`, `src/models/qwen2/graph.rs:`). In decode
+  `n_out == nt == 1`, so those nodes don't exist at all;
 - on a GPU build, the **decode fusions** apply only when `nt == 1`
-  (`src/models/qwen2/graph.rs:`), and the same gate in the `CParams` construction
-  (`src/models/qwen2/graph.rs:`): `fuse_qkv`. `Op::FusedQKV` merges 3 matmuls + 3 biases
-  + 2 RoPEs + 2 KV stores into one kernel. Different node set ⇒ different graph.
+  (`src/models/qwen2/graph.rs:`). The same gate sets `fuse_qkv` in the `CParams`
+  construction (`src/models/qwen2/graph.rs:`). `Op::FusedQKV` merges 3 matmuls
+  + 3 biases + 2 RoPEs (rotary position embeddings) + 2 KV stores into one
+  kernel. A different node set gives a different graph.
 
-And then the third row is the payoff: step 2's params and step 3's params are
+Then the third row is the payoff: step 2's params and step 3's params are
 *equal* — same `n_tokens`, same `n_out`, same `gtype`, same `cparams` — so
 every remaining decode step of the run takes the reuse branch and does zero
 structural work. A plain single-shot run rebuilds **once** (prefill → first
-decode) and not again. A speculative run rebuilds per distinct `n_tokens`:
-the round loop's adaptive draft length changes `nt`, and `GraphParams.n_tokens`
-is part of the reuse identity, so the cache holds up to `MAX_CACHED_GRAPHS`
-shapes and alternates between them without re-assigning.
+decode) and not again. A speculative run rebuilds per distinct `n_tokens`: the
+round loop's adaptive draft length changes `nt`, and `GraphParams.n_tokens` is
+part of the reuse identity, so the cache holds up to `MAX_CACHED_GRAPHS` shapes
+and alternates between them without re-assigning.
 
 It is worth being explicit about what does *not* appear in the comparison:
 the token ids, the positions, and `n_past`. Those are execution data, injected
@@ -256,10 +259,11 @@ possible at all.
 ### 2.4 Why a params-only comparison is enough to decide reuse
 
 The claim that carries the whole design: **if the params are equal, the
-topology is equal** — so comparing six scalar/enum fields is a sound
-substitute for comparing graphs. For that to be sound, each field must be
-*genuinely load-bearing* — it must be able to change the node sequence. It
-is worth checking each one `GraphParams` (`params.rs:`), defined below in §3.2):
+topology is equal**, so comparing six scalar/enum fields is a sound substitute
+for comparing graphs. For that comparison to be sound, each field must be
+*genuinely load-bearing*: it must be able to change the node sequence. It is
+worth checking each field of `GraphParams` (`params.rs:`), defined below in
+§3.2:
 
 - **`n_tokens`** — every activation buffer's shape and loop trip counts
   derive from it; also selects the per-layer QKV build path (`nt == 1`
@@ -275,35 +279,38 @@ is worth checking each one `GraphParams` (`params.rs:`), defined below in §3.2)
   `n_tokens == 1`, but it names the *intent* (llama.cpp's
   `llm_graph_params` carries the same distinction) and keeps the door open
   for graph shapes that are not a function of token count alone.
-- **`cparams`** — the runtime knobs that reach into topology:
-  `n_ctx` (sizes the KV regions and the RoPE/attention metadata),
-  `flash_attn` (selects the attention node's mode), **`gpu`** (backend
-  assignment is part of the built graph — a GPU that initialized between two
-  calls must force a rebuild (`params.rs:33`, the `gpu` field), and the fusion gates
-  `fuse_qkv` / `fuse_ffn` (the A/B env toggles must reliably force a
-  rebuild, hence they live inside `cparams` and inside the equality check —
-  the test `fuse_flags_are_part_of_the_reuse_identity` pins this,
-  `verify_structural` (`cache.rs:160`).
+- **`cparams`** — the runtime knobs that reach into topology. `n_ctx` sizes the
+  KV regions and the RoPE (rotary position embedding)/attention metadata;
+  `flash_attn` selects the attention node's mode; **`gpu`** records whether a
+  GPU backend participates, because backend assignment is part of the built
+  graph and a GPU that initialized between two calls must force a rebuild
+  (`params.rs:33`, the `gpu` field). The fusion gates are the subtlest:
+  `fuse_qkv` / `fuse_ffn` are the A/B env toggles, which must reliably force a
+  rebuild, so they live inside `cparams` and inside the equality check. The
+  test `fuse_flags_are_part_of_the_reuse_identity` pins this, and the debug
+  check `verify_structural` (`cache.rs:160`) is the structural check described
+  in the next paragraph.
 - **`weights_version`** — the future LoRA/reload hook: bumped whenever
   weights change, invalidating every cached graph (`params.rs:`, the `weights_version` field).
 
 If topology were *not* a pure function of these, a params hit would reuse a
 graph that was subtly wrong for the new inputs — the worst kind of bug,
 because it looks like a numerics problem. The defense is a debug-build-only
-second line of checks: `GraphCache::verify_structural`
-`verify_structural` (`cache.rs:`) compares two graphs built from equal params node by node
-(op, shape, dependencies) and is wired into tests, so a *non-deterministic*
-builder — the one way params-equality could lie — is caught in CI rather
-than in production. In release builds the five-field comparison is all there
-is, and it is enough *because* the builder is deterministic by contract
-(`src/models/qwen2/graph.rs:`: "deterministic in `params` — the reuse invariant").
+second line of checks. `GraphCache::verify_structural` compares two graphs built
+from equal params node by node (op, shape, dependencies); the
+`verify_structural` (`cache.rs:`) method is wired into tests, so a
+*non-deterministic* builder — the one way params-equality could lie — is caught
+in CI rather than in production. In release builds the five-field comparison is
+all there is, and it is enough *because* the builder is deterministic by
+contract (`src/models/qwen2/graph.rs:`: "deterministic in `params` — the reuse
+invariant").
 
-This is a deliberate about-face from an earlier plan sketch that built the
-new graph first and compared node sequences ("build then compare") — which
-can never skip the rebuild, defeating the purpose. The plan document
-records the correction: "no graph build, no node-sequence comparison; the
-graph topology is a deterministic function of the parameters — the same
-invariant as llama.cpp `allow_reuse()`" (`docs/COMPUTE-GRAPH-DESIGN.md` §6).
+This is a deliberate about-face from an earlier plan sketch that built the new
+graph first and compared node sequences ("build then compare"). That approach
+can never skip the rebuild, so it defeats the purpose. The plan document
+records the correction: "no graph build, no node-sequence comparison; the graph
+topology is a deterministic function of the parameters — the same invariant as
+llama.cpp `allow_reuse()`" (`docs/COMPUTE-GRAPH-DESIGN.md` §6).
 
 ### 2.5 What survives a rebuild vs what is recomputed
 
@@ -319,16 +326,16 @@ the graph*; on the "survives" side, everything that *holds data*:
 | Backend buffer *pools* (freed liveness buffers return to their pool; the memory is recycled, not released) | The node→buffer mapping (`alloc_graph` clears `node_to_buf`, `alloc.rs:527`) |
 | The monotonic graph `uid` of the *reused* graph (a rebuilt graph gets a fresh uid — which is exactly what invalidates a stale CUDA Graph capture, `replace_graph` (`cache.rs:`) + §3.4) | Cross-backend staging buffers (keyed by `(graph uid, node, backend)` and surviving a rebuild *and* a re-map — E4 S3; `alloc_graph` clears only the in-flight `cross_pending` set, `alloc_graph` (`alloc.rs:`)) |
 
-The first row is the one that matters most: the allocator is a field of the
+The first row is the one that matters most. The allocator is a field of the
 cache, not a local of the forward function, so a rebuild cannot take the KV
-cache with it. `cache.rs`'s module comment states the contract in two
-sentences (`cache.rs:`, the "survives graph rebuilds" module comment): the allocator "lives inside the cache and
-**survives graph rebuilds**: the persistent KV regions are exactly the KV
-cache, so a prefill→decode transition (different `n_tokens`/`gtype` ⇒
-rebuild) must not lose them. Only the node/buffer mapping is recomputed on
-rebuild." Doc 07 covers the region mechanics; this document cares about the
-*consequence* — the decode step after a rebuild finds the prompt's context
-already in place, at the same addresses, and simply appends.
+cache with it. `cache.rs`'s module comment states the contract in two sentences
+(`cache.rs:`, the "survives graph rebuilds" module comment): the allocator
+"lives inside the cache and **survives graph rebuilds**: the persistent KV
+regions are exactly the KV cache, so a prefill→decode transition (different
+`n_tokens`/`gtype` ⇒ rebuild) must not lose them. Only the node/buffer mapping
+is recomputed on rebuild." Doc 07 covers the region mechanics; this document
+cares about the *consequence*. The decode step after a rebuild finds the
+prompt's context already in place, at the same addresses, and simply appends.
 
 ### 2.6 Multi-turn conversation: append-only KV, delta prefill
 
@@ -347,18 +354,18 @@ the token at position `p`), which makes the whole session strategy possible:
   The engine then decodes the assistant reply with the same loop as before.
   Each turn costs O(delta), never O(history).
 - **Same graph, more rebuilds.** Each turn boundary flips `n_tokens` from 1
-  back to `delta_len` (Prefill) and then to 1 again (Decode) — a rebuild
+  back to `delta_len` (Prefill) and then to 1 again (Decode), forcing a rebuild
   per flip. That is two cheap rebuilds per turn against one very expensive
   re-prefill of the whole history; the KV regions and buffer pools survive
   every flip (§2.5).
 - **Rollback without erasing.** `/regen` rewinds `current_pos` to
   `turn_pos` (the start of the last turn's delta) and regenerates
-  (`conversation.rs:`, the `regen_turn` rollback). The rolled-back slots in the KV region are
-  now *stale but never read*: attention reads only the window the cursor
-  bounds. Regeneration simply overwrites those slots as
-  it appends. (A full `/clear` or a template mismatch falls back to
-  `rehydrate_full` — reset the cache, re-render everything, re-prefill
-  once, `rehydrate_full` (`conversation.rs:551`).)
+  (`conversation.rs:`, the `regen_turn` rollback). The rolled-back slots in the
+  KV region are now *stale but never read*: attention reads only the window the
+  cursor bounds, and regeneration simply overwrites those slots as it appends.
+  (A full `/clear` or a template mismatch falls back to `rehydrate_full`, the
+  `rehydrate_full` (`conversation.rs:551`) path: reset the cache, re-render
+  everything, and re-prefill once.)
 - **Seams kept consistent.** If a turn ended without an end-of-turn token,
   the next turn first inserts the EOT token into the KV at the cursor
   (`conversation.rs:`, the EOT insert) so the region keeps matching what the chat
@@ -367,33 +374,33 @@ the token at position `p`), which makes the whole session strategy possible:
 
 ### 2.7 What stops generation, and where that is decided
 
-Three gates, three different owners, all on the sampler's output before or
-instead of the next forward (§3.2 walks the code):
+Three gates, owned by three different places, all inspect the sampler's output
+before or instead of the next forward (§3.2 walks the code):
 
 1. **End-of-generation token.** The sampled id equals the model's `eos` or
-   one of its declared end roles — `special.is_stop(id)` (`SpecialTokens::is_stop`,
+   one of its declared end roles: `special.is_stop(id)` (`SpecialTokens::is_stop`,
    `src/models/mod.rs:350`; the ids come from `ModelDef::special_tokens()`,
-   `src/models/mod.rs:310`). Decided in the loop (`src/engine/generate.rs:349`);
-   the token is *not* appended and *not* fed to the graph — the run just ends.
+   `src/models/mod.rs:310`). The loop decides it (`src/engine/generate.rs:349`).
+   The token is *not* appended and *not* fed to the graph; the run just ends.
    (Conversation mode deliberately does the opposite: it writes the EOG token
    into the KV before breaking, to keep the region matching the template's
-   canonical next-turn render — (`conversation.rs:`, the EOG write to the KV).)
-2. **Stop strings (`--stop`).** Byte-level suffix match over the *entire*
-   generated byte stream, so a stop string split across token boundaries is
-   still caught by `sampler::match_stop_suffix` (`src/sampler.rs:120`, called at
-   `src/engine/generate.rs:362`; doc 12 §3 owns the matcher). The matching bytes
-   are truncated out of the kept text; already-printed bytes stay in the
-   terminal, llama.cpp-style.
+   canonical next-turn render (`conversation.rs:`, the EOG write to the KV).)
+2. **Stop strings (`--stop`).** This is a byte-level suffix match over the
+   *entire* generated byte stream, so a stop string split across token
+   boundaries is still caught by `sampler::match_stop_suffix`
+   (`src/sampler.rs:120`, called at `src/engine/generate.rs:362`; doc 12 §3
+   owns the matcher). The matching bytes are truncated out of the kept text;
+   already-printed bytes stay in the terminal, llama.cpp-style.
 3. **The `-n` cap.** The `while` condition `generated.len() < p.n_predict`
    (`src/engine/generate.rs:323`), default 512 in `GenParams::default`
    (`crates/minfer-cli/src/main.rs:89`). In conversation mode a fourth gate joins: the write
    cursor reaching `n_ctx` stops cleanly instead of overflowing the KV regions
    (`conversation.rs:`, the cursor guard).
 
-Note the asymmetry between the gates: EOS and stop strings `break` *before*
+The asymmetry between the gates matters: EOS and stop strings `break` *before*
 the forward at the bottom of the body, so no forward is wasted on a token
 nobody reads. The `-n` cap, checked only at the loop head, lets the final
-iteration's forward run — one discarded forward per full-length run, the
+iteration's forward run. That is one discarded forward per full-length run, the
 price of a simple loop condition (§3.4).
 
 ## 3. Implementation
@@ -418,32 +425,32 @@ Two details of this table deserve unpacking.
 **The I32 bit-pattern trick.** The allocator's buffers are `f32` pools —
 every node reads and writes `f32` slices, whatever its logical type. Token
 ids and positions are integers. Rather than special-case integer buffers,
-`fill_input_i32` stores each `u32` *bit pattern* reinterpreted as an `f32`
-value `fill_input_i32` (`alloc.rs:1955`), and the kernels that consume these inputs
+the `fill_input_i32` helper (`alloc.rs:1955`) stores each `u32` *bit pattern*
+reinterpreted as an `f32` value, and the kernels that consume these inputs
 (attention, KV store) convert back with `f32::to_bits() as usize`
-(`cpu_backend.rs:`, the store's position decode; `:919-920`, attention's). This is exact for values below 2²⁴ —
-vocabulary ids and positions never come close — and it keeps one uniform
-buffer format across the whole graph (AGENTS.md "Compute Graph" rule 4).
-`f32::from_bits(v)` does no rounding at all; it is a `transmute`, not an
-arithmetic conversion, which is why a round trip through the buffer is
-lossless.
+(`cpu_backend.rs:`, the store's position decode; `:919-920`, attention's). This
+is exact for values below 2²⁴, and vocabulary ids and positions never come
+close. It also keeps one uniform buffer format across the whole graph
+(AGENTS.md "Compute Graph" rule 4). `f32::from_bits(v)` does no rounding at
+all: it is a `transmute`, not an arithmetic conversion, which is why a round
+trip through the buffer is lossless.
 
 **One forward call per step, five hidden phases.** The loop's single
-`model.forward_graph_cached(..., cache)` — `ModelDef::forward_graph_cached`
-(`src/engine/generate.rs:384`) — expands inside `forward_cached` into: build params (five fields) → try_reuse
-(usually a hit) → fill 2–3 small inputs → one `scheduler.execute` walk → copy
-the output buffer back. On a rebuild step the same call additionally runs
-build → register → assign → fuse → alloc. The loop code has no idea any of that
-exists — which is the point of the `ModelDef::forward_graph_cached` facade
-(`models/mod.rs:265`).
+`model.forward_graph_cached(..., cache)` call — the `ModelDef::forward_graph_cached`
+facade (`src/engine/generate.rs:384`) — expands inside `forward_cached` into:
+build params (five fields) → try_reuse (usually a hit) → fill 2–3 small inputs
+→ one `scheduler.execute` walk → copy the output buffer back. On a rebuild
+step the same call additionally runs build → register → assign → fuse → alloc.
+The loop code has no idea any of that exists, which is the point of the
+`ModelDef::forward_graph_cached` facade (`models/mod.rs:265`).
 
-One name in the call needs a sentence for honesty: `forward`'s signature *used*
-to take a `&mut KVCache` (the CLI passed a `kv_cache` it created at load). On the
-graph path that legacy type was always *ignored* — the callee bound it as `_kv`
-and `forward_cached` never took it — so [#252] deleted the parameter, the
-`KVCache` type and the construction rather than keep a dead API shape. The real
-KV lives in the allocator's persistent regions (doc 07), and the call now reads
-`forward(tokens, positions, n_out, n_ctx)`.
+One name in the call needs a sentence for honesty. `forward`'s signature *used*
+to take a `&mut KVCache` (the CLI passed a `kv_cache` it created at load). On
+the graph path that legacy type was always *ignored*: the callee bound it as
+`_kv` and `forward_cached` never took it. [#252] therefore deleted the
+parameter, the `KVCache` type and the construction rather than keep a dead API
+shape. The real KV lives in the allocator's persistent regions (doc 07), and
+the call now reads `forward(tokens, positions, n_out, n_ctx)`.
 
 [#252]: https://github.com/yusiwen/minfer/issues/252
 
@@ -451,8 +458,8 @@ KV lives in the allocator's persistent regions (doc 07), and the call now reads
 
 #### The loop's setup (`src/engine/generate.rs:160-190`, the decode-loop locals)
 
-Before the loop starts, a handful of locals are established — each one is a
-hand the loop plays with on every iteration:
+Before the loop starts, a handful of locals are established, and every
+iteration uses all of them:
 
 ```rust
     // === Generate ===
@@ -556,13 +563,13 @@ Reading it as a state machine, one iteration:
 1. **Gate: the cap.** The `while` condition is gate 3: a full quota exits
    without touching anything.
 2. **Sample.** `sample_with_config_grammar` (doc 12) consumes *and mutates*
-   `logits` (hence `&mut`): the config's penalties and DRY, then the grammar
-   mask, then top-k → top-p → temperature (or mirostat) → one seeded draw.
-   Out comes one token id; the loop never inspects logits itself, and the
-   607 KB of scores are noise to everyone but the sampler. A `SampleError`
-   (no token the grammar allows) is the loud stop the excerpt handles: the
-   loop records `grammar_error` and breaks — never emitting an arbitrary
-   token — and the CLI prints the refusal after the run
+   `logits` (hence `&mut`): the config's penalties and DRY (Don't Repeat
+   Yourself), then the grammar mask, then top-k → top-p → temperature (or
+   mirostat) → one seeded draw. Out comes one token id; the loop never inspects
+   logits itself, and the 607 KB of scores are noise to everyone but the
+   sampler. A `SampleError` (no token the grammar allows) is the loud stop the
+   excerpt handles. The loop records `grammar_error` and breaks — never emitting
+   an arbitrary token — and the CLI prints the refusal after the run
    (`crates/minfer-cli/src/main.rs:1674-1676`).
 3. **Gate: EOS.** `special.is_stop` (`src/models/mod.rs:350`) checks `eos`,
    `im_end` and the declared EOT/EOM roles; a hit breaks *before* the token is
@@ -609,27 +616,26 @@ The heart of the whole document is one line:
 logits = model.forward(&[sampled.token_id], &[current_pos], 1, ctx);
 ```
 
-Four arguments, and every one of them is either constant across the whole
-loop or a single value that changes: the input is a **one-element slice**
-containing last iteration's sampled token; the position is a **one-element
-slice** containing the cursor; `n_out` is 1 (we need logits for exactly one
-token); `ctx` is the constant that sized the KV regions. Nothing here says
-"decode" or "step 37 of 500" — the loop is identical whether it is the first
-or the four-hundredth step, and the graph machinery underneath treats it as
-just another forward whose params happen to be unchanged. The `MINFER_TIMING`
-arrows around it (`t1`, `t_fwd`) split the per-token wall clock into
-sampling time and forward time — §4 uses this to show that the loop overhead
-is microseconds against the forward's milliseconds.
+Four arguments, and every one is either constant across the whole loop or a
+single value that changes. The input is a **one-element slice** containing last
+iteration's sampled token. The position is a **one-element slice** containing
+the cursor. `n_out` is 1, because we need logits for exactly one token, and
+`ctx` is the constant that sized the KV regions. Nothing here says "decode" or
+"step 37 of 500": the loop is identical at the first step and at the
+four-hundredth, and the graph machinery underneath treats it as just another
+forward whose params happen to be unchanged. The `MINFER_TIMING` arrows around
+it (`t1`, `t_fwd`) split the per-token wall clock into sampling time and forward
+time; §4 uses this to show that loop overhead is microseconds against the
+forward's milliseconds.
 
-The `trace_on` block records the token and the logits for the viz trace
-(§4); note it is hoisted out of the loop as a bool — `trace_on`
-(`src/engine/generate.rs:121`), one env read per run rather than per step. And
-`current_pos += 1` is the KV cursor's whole life: prefill filled slots
-`0..nt`, this line claims slot `nt`, `nt+1`, … one per step, until either a
-stop gate fires or (in conversation mode) a guard stops it before the
-regions overflow.
+The `trace_on` block records the token and the logits for the viz trace (§4).
+It is hoisted out of the loop as a bool — `trace_on`
+(`src/engine/generate.rs:121`), one env read per run rather than per step.
+`current_pos += 1` is the KV cursor's whole life: prefill filled slots `0..nt`,
+and this line claims slot `nt`, `nt+1`, … one per step, until a stop gate fires
+or, in conversation mode, a guard stops it before the regions overflow.
 
-The EOS predicate itself is the smallest function in the pipeline —
+The EOS predicate itself is the smallest function in the pipeline:
 `SpecialTokens::is_stop` (`src/models/mod.rs:350`):
 
 ```rust
@@ -683,26 +689,26 @@ The loop's `forward` call lands in `forward_cached`, which first expresses
 ```
 
 Everything the reuse decision will ever need is assembled here, before the
-cache is consulted (comments elided): `gtype` is derived from `nt`; the new
-`explicit_span` / `kv_map` pair selects the attention window *layout* — both
-are topology, both derived from the KV reservations, never from `n_past` —
-and `gpu` (`params.rs:33`) records whether a GPU backend participates, a
-*param* because backend assignment is baked into the graph, so "Metal became
-available between two calls" must force a rebuild. `gpu_layers` carries the
-E5 offload plan (its assignment is topology too), and `kv_format`
-(`params.rs:`, C4) sizes every KV cell, so a graph built for one format
-never serves another. The fusion gates are the subtlest part: runtime env
-vars (`MINFER_NO_FUSE_QKV=1` / `MINFER_NO_FUSE_FFN=1`) change which `Op`s
-the graph contains, so they live in `CParams` — flipping one mid-run fails
-the comparison and rebuilds with the new state. That is how an *environment
-variable* safely joins a build cache, and the two gates are separate so that A/B-ing one cannot flip the other.
+cache is consulted (comments elided). `gtype` is derived from `nt`. The new
+`explicit_span` / `kv_map` pair selects the attention window *layout*; both are
+topology, both derived from the KV reservations, never from `n_past`. `gpu`
+(`params.rs:33`) records whether a GPU backend participates. It is a *param*
+because backend assignment is baked into the graph, so "Metal became available
+between two calls" must force a rebuild. `gpu_layers` carries the E5 offload
+plan (its assignment is topology too), and `kv_format` (`params.rs:`, C4) sizes
+every KV cell, so a graph built for one format never serves another. The fusion
+gates are the subtlest part: runtime env vars (`MINFER_NO_FUSE_QKV=1` /
+`MINFER_NO_FUSE_FFN=1`) change which `Op`s the graph contains, so they live in
+`CParams`. Flipping one mid-run fails the comparison and rebuilds with the new
+state. That is how an *environment variable* safely joins a build cache, and
+the two gates are separate so that A/B-ing one cannot flip the other.
 
-Before this struct is built, `forward_cached` has already done two quiet
-checks worth noting (`src/models/qwen2/graph.rs:`): it asserts every position is
-below `n_ctx` — out-of-range positions would write past the KV regions, so
-the failure is a loud panic, not silent corruption (`src/models/qwen2/graph.rs:`) —
-and it probes GPU availability (`metal_on` / `cuda_on`), which feeds the
-`gpu` field above.
+Before this struct is built, `forward_cached` has already done two quiet checks
+worth noting (`src/models/qwen2/graph.rs:`). It asserts that every position is
+below `n_ctx`: out-of-range positions would write past the KV regions, so the
+failure is a loud panic, not silent corruption (`src/models/qwen2/graph.rs:`).
+It also probes GPU availability (`metal_on` / `cuda_on`), which feeds the `gpu`
+field above.
 
 #### The reuse decision itself `GraphCache` (`src/graph/cache.rs:`)
 
@@ -729,17 +735,17 @@ onto a cached graph") { … }`. Here is the whole machinery:
 ```
 
 That is the entire cache: an MRU `Vec` of at most `MAX_CACHED_GRAPHS = 8`
-`(GraphParams, ComputeGraph)` pairs, one per distinct shape
-(`cache.rs:`) — a session alternates a handful, so they all fit. Six
-field comparisons (`params_match`, `cache.rs:`) replace rebuilding a
-few hundred nodes, re-assigning backends, re-running fusion, and re-walking
-liveness. A miss means no cached graph has these params; a hit moves that
-graph to the front and re-maps the allocator onto it, which is the one step
-that can fail — hence the `Result`, which the caller `.expect`s (loud panic).
+`(GraphParams, ComputeGraph)` pairs, one per distinct shape (`cache.rs:`). A
+session alternates a handful of shapes, so they all fit. Six field comparisons
+(`params_match`, `cache.rs:`) replace rebuilding a few hundred nodes,
+re-assigning backends, re-running fusion, and re-walking liveness. A miss means
+no cached graph has these params. A hit moves that graph to the front and
+re-maps the allocator onto it, which is the one step that can fail; hence the
+`Result`, which the caller `.expect`s (a loud panic).
 
-The `GraphParams` and `CParams` types behind the comparison
-`CParams` (`src/graph/params.rs:`) and `GraphType` (`params.rs:19`) carry exactly the fields
-argued for in §2.4:
+The types behind the comparison are `GraphParams`, `CParams`
+(`src/graph/params.rs:`) and `GraphType` (`params.rs:19`). They carry exactly
+the fields argued for in §2.4:
 
 ```rust
 pub struct GraphParams {
@@ -814,11 +820,10 @@ failed re-map a loud panic, never a silent rebuild:
   allocate — because a rebuilt graph must be indistinguishable from a
   fresh-process graph; determinism (§2.4) is what makes that sound.
   `MINFER_REBUILD_TRACE=1` prints `rebuild_t0`'s build+assign+alloc ms.
-- `replace_graph` (`cache.rs:`) stores the new node list and params,
-  and stamps the graph with a fresh monotonic `uid` — `replace_graph` (`cache.rs:`) —
-  the CUDA Graph cache keys captures by uid, so a new topology naturally
-  invalidates the old capture while a *reused* graph keeps its uid and its
-  replay (doc 15).
+- `replace_graph` (`cache.rs:`) stores the new node list and params and stamps
+  the graph with a fresh monotonic `uid`. The CUDA Graph cache keys captures by
+  uid, so a new topology naturally invalidates the old capture, while a
+  *reused* graph keeps its uid and its replay (doc 15).
 
 Then, on *both* paths (rebuilt or reused), the inputs are refreshed:
 
@@ -845,19 +850,19 @@ Then, on *both* paths (rebuilt or reused), the inputs are refreshed:
 
 This is "positions are data" in executable form: the same code runs for a
 23-token prefill (23 positions) and for decode step 400 (one position,
-value 422) — the graph is never told which situation it is in; it reads the
-buffers. `fill_batch_inputs` (`src/models/qwen2/graph.rs:`) resolves
-each sequence's window first; the `tail_ids` fill is conditional and takes
-the batch's `out_rows` (`src/models/qwen2/graph.rs`) — that input *only
-exists in prefill graphs* (`n_out < nt`), so its presence is data too.
+value 422). The graph is never told which situation it is in; it reads the
+buffers. `fill_batch_inputs` (`src/models/qwen2/graph.rs:`) resolves each
+sequence's window first. The `tail_ids` fill is conditional and takes the
+batch's `out_rows` (`src/models/qwen2/graph.rs`); that input *only exists in
+prefill graphs* (`n_out < nt`), so its presence is data too.
 
-Finally `sched.execute(graph, alloc)` runs one scheduler walk
-(`src/models/qwen2/graph.rs:701`), and the output buffer is copied back as the returned
-logits (`src/models/qwen2/graph.rs:`). With G3 active the output buffer already holds
-exactly `n_out × n_vocab` values, so the return is either the buffer itself
-or a truncated copy — never a full-`nt` logits matrix (doc 09 covered the
-prefill-side benefit; in decode `n_out == nt == 1`, so the buffer is one
-row regardless).
+Finally, `sched.execute(graph, alloc)` runs one scheduler walk
+(`src/models/qwen2/graph.rs:701`), and the output buffer is copied back as the
+returned logits (`src/models/qwen2/graph.rs:`). With G3 active the output buffer
+already holds exactly `n_out × n_vocab` values, so the return is either the
+buffer itself or a truncated copy, never a full-`nt` logits matrix. Doc 09
+covered the prefill-side benefit; in decode `n_out == nt == 1`, so the buffer is
+one row regardless.
 
 #### Why the KV survives: the allocator's two kinds of memory (`alloc_graph` (`src/graph/alloc.rs:`), `alloc_persistent` (`alloc.rs:`))
 
@@ -883,15 +888,15 @@ clears only the liveness-managed mappings:
 ```
 
 Note the `free_in_pool` call: freed buffers *return to their backend's pool*
-rather than being deallocated — the prefill graph's big activation buffers
-are immediately available to serve the decode graph's smaller ones, which is
-why a rebuild does not reallocate GPU memory or fragment the pools (doc 07's
-pool mechanics). `cross_pending.clear()` only forgets the in-flight copies:
-the staging buffers themselves are keyed by `(graph uid, node, backend)` and
-survive both a rebuild and a re-map — re-creating them per switch would leak,
-as staging is `alloc_fresh`, which never recycles from the free list
-(`alloc.rs:`). The KV regions are *never in* `buf_alive`: `ensure_kv`
-creates them on first use into a separate `persistent` list nothing touches:
+rather than being deallocated. The prefill graph's big activation buffers are
+immediately available to serve the decode graph's smaller ones, which is why a
+rebuild does not reallocate GPU memory or fragment the pools (doc 07's pool
+mechanics). `cross_pending.clear()` only forgets the in-flight copies: the
+staging buffers themselves are keyed by `(graph uid, node, backend)` and
+survive both a rebuild and a re-map. Re-creating them per switch would leak,
+because staging is `alloc_fresh`, which never recycles from the free list
+(`alloc.rs:`). The KV regions are *never in* `buf_alive`: `ensure_kv` creates
+them on first use into a separate `persistent` list that nothing touches:
 
 ```rust
     fn ensure_kv(…, n_embd: usize, row_elems: usize, n_ctx: usize) -> Result<[BufRef; 2], String> {
@@ -920,17 +925,17 @@ creates them on first use into a separate `persistent` list nothing touches:
     }
 ```
 
-`ensure_kv` is the "allocate once, then look up forever" pattern: the first
-graph that touches layer ℓ's KV creates both regions at the *full*
-`n_ctx`-sized extent (`elems = row_elems × n_ctx` — 2 MiB per region for
-0.5B f32 at `--n-ctx 4096`; a packed Q8_0 region counts packed words, not
-f32 elements), and every later graph — including the decode graph of every
-subsequent step — just gets the same `BufRef`s back (`alloc.rs:`,
-the existing-region early return), allocated exact into the never-freed
-`persistent` list by `alloc_persistent` (`alloc.rs:`), during
-`alloc_graph`'s walk of `KvcacheStore`/`KvcacheLoad` (`alloc.rs:`: the store
-node's buffer *is* the K region; V is its sibling) — `n_ctx` is a `CParams` field
-because `kv_elems: nkt * n_ctx` (`src/models/qwen2/graph.rs:184`) fixes its extent.
+`ensure_kv` is the "allocate once, then look up forever" pattern. The first
+graph that touches layer ℓ's KV creates both regions at the *full* `n_ctx`-sized
+extent (`elems = row_elems × n_ctx` — 2 MiB per region for 0.5B f32 at
+`--n-ctx 4096`; a packed Q8_0 region counts packed words, not f32 elements).
+Every later graph, including the decode graph of every subsequent step, just
+gets the same `BufRef`s back (`alloc.rs:`, the existing-region early return).
+`alloc_persistent` (`alloc.rs:`) allocates them exact into the never-freed
+`persistent` list during `alloc_graph`'s walk of `KvcacheStore`/`KvcacheLoad`
+(`alloc.rs:`: the store node's buffer *is* the K region; V is its sibling).
+`n_ctx` is a `CParams` field because `kv_elems: nkt * n_ctx`
+(`src/models/qwen2/graph.rs:184`) fixes its extent.
 
 This is the exact contract doc 07 promised and the decode loop depends on:
 **the KV cache is not a structure the graph owns — it is two never-freed
@@ -941,10 +946,10 @@ cached K or V value.
 #### One split walk per token (`src/graph/scheduler.rs:`, the per-split boundary and walk)
 
 Reuse also means the execution machinery runs the same cached plan every
-step. `execute` `split_graph` (`scheduler.rs:87`) splits the graph into contiguous
-same-backend ranges once per call, then walks them. The per-split boundary
-handling is where cross-backend sync and copies happen — and on a CPU-only
-run there is exactly one split, so none of it fires:
+step. The `execute` call's `split_graph` (`scheduler.rs:87`) splits the graph
+into contiguous same-backend ranges once per call, then walks them. The
+per-split boundary handling is where cross-backend sync and copies happen; on a
+CPU-only run there is exactly one split, so none of it fires:
 
 ```rust
         for split in &splits {
@@ -992,12 +997,12 @@ and inside each split, the per-node walk (`scheduler.rs:`, the node loop):
 
 The comment at `scheduler.rs:` (the one-step-per-`execute()` note) is
 the decode-relevant summary: capture happens "one step per `execute()` (prefill
-= 1 step, each decode forward = 1)". So "one split walk per token" is literal:
-each decode step re-walks the split list and executes every node in build
-order — the *kernels* run fresh every step (new data!), but the *plan* (which
-nodes, which backends, which buffers, which splits) is the cached graph's.
-`copy_across` only *enqueues* (F5/#138): the single wait is issued at the
-consumer's first read, and the capture read above is windowed (`window_of`,
+= 1 step, each decode forward = 1)". So "one split walk per token" is literal.
+Each decode step re-walks the split list and executes every node in build
+order: the *kernels* run fresh every step (new data!), but the *plan* (which
+nodes, which backends, which buffers, which splits) belongs to the cached
+graph. `copy_across` only *enqueues* (F5/#138); the single wait is issued at
+the consumer's first read, and the capture read above is windowed (`window_of`,
 `scheduler.rs:487`). The KV ops resolve their layer's regions by index —
 `kv_pair` (`scheduler.rs:`) — then dispatch to the backend's
 `execute_node` (`scheduler.rs:402`); a GPU build replays a captured split by
@@ -1028,16 +1033,16 @@ prefill graphs:
 ```
 
 Prefill computes attention and projections for all `nt` tokens (it must —
-every token's K/V goes into the cache), but only the *last* token's logits
-are wanted. So after the last layer's attention output projection, two
-`GetRows` nodes gather just the `n_out` tail rows (`tail_ids` is filled
-with `nt-1, …, nt-n_out` at `src/models/qwen2/graph.rs:686`), and the remaining FFN +
-residual + lm_head run on `n_out` rows instead of `nt`. With `n_out = 1`
-and a 2000-token prompt, that saves a 2000-row lm_head GEMM — a 151,936
-column × 2000 row output — per run. In decode, `n_out == nt == 1`, the
-`if` is false, and the graph simply has no tail nodes at all. Same builder,
-one branch, two different programs — the honest reason the params
-comparison must fail across the prefill→decode boundary.
+every token's K/V goes into the cache), but only the *last* token's logits are
+wanted. So after the last layer's attention output projection, two `GetRows`
+nodes gather just the `n_out` tail rows (`tail_ids` is filled with
+`nt-1, …, nt-n_out` at `src/models/qwen2/graph.rs:686`). The remaining FFN,
+residual and lm_head run on `n_out` rows instead of `nt`. With `n_out = 1` and
+a 2000-token prompt, that saves a 2000-row lm_head GEMM (General
+Matrix-Multiply) — a 151,936 column × 2000 row output — per run. In decode,
+`n_out == nt == 1`, the `if` is false, and the graph simply has no tail nodes
+at all. Same builder, one branch, two different programs: the honest reason the
+params comparison must fail across the prefill→decode boundary.
 
 #### Multi-turn conversation: the delta prefill (`src/conversation.rs:`, the delta prefill call)
 
@@ -1061,21 +1066,20 @@ submits a new message, `user_turn` prefills only the delta:
 ```
 
 Compare with doc 09's first prefill: positions `0..nt` there, positions
-`current_pos..current_pos + delta` here — the *same* graph builder, the
-same forward, just a later window of slots. `turn_pos` records the delta's
-start so `/regen` can rewind to it (§2.6). After this call the cache holds
-a prefill graph for `delta_len` tokens; the loop's first decode forward
-rebuilds to a 1-token graph — two rebuilds per turn, both cheap, both
-KV-preserving.
+`current_pos..current_pos + delta` here. It is the *same* graph builder and the
+same forward, just a later window of slots. `turn_pos` records the delta's start
+so `/regen` can rewind to it (§2.6). After this call the cache holds a prefill
+graph for `delta_len` tokens; the loop's first decode forward rebuilds to a
+1-token graph. That is two rebuilds per turn, both cheap, both KV-preserving.
 
-The conversation decode loop —
-`generate_assistant_with_logits` (`conversation.rs:`) is the same sample → gates → forward shape, with
-two additions the single-shot CLI doesn't need. First, a context guard
-before sampling (`conversation.rs:`, the cursor guard): if `current_pos >= n_ctx`, the
+The conversation decode loop, `generate_assistant_with_logits`
+(`conversation.rs:`), has the same sample → gates → forward shape, with two
+additions the single-shot CLI does not need. First, a context guard before
+sampling (`conversation.rs:`, the cursor guard): if `current_pos >= n_ctx`, the
 turn ends "cleanly" — reported as `hit_n_predict` — because writing at slot
-`n_ctx` would overflow the regions (the single-shot path instead relies on
-`forward_cached`'s position assert, `src/models/qwen2/graph.rs:`). Second, the EOG
-token is *written into the KV* before breaking:
+`n_ctx` would overflow the regions. (The single-shot path instead relies on
+`forward_cached`'s position assert, `src/models/qwen2/graph.rs:`.) Second, the
+EOG token is *written into the KV* before breaking:
 
 ```rust
             if self.is_eog(sampled.token_id) {
@@ -1094,15 +1098,15 @@ token is *written into the KV* before breaking:
             }
 ```
 
-The single-shot loop treats EOS as pure control flow — break, drop the
-token. The conversation loop cannot: the session's `stream_tokens` mirror
-must equal what the chat template would render for the *next* turn, and a
-canonical render contains the end marker after each assistant message. So
-the EOG token is pushed, decoded through the graph at the cursor (its K/V
-land in the regions), and only then does the turn end. Two stop policies,
-one principle each: the single-shot loop stops the *text*; the session keeps
-the *KV mirror* canonical (`conversation.rs:` — the module's §5.4 note — documents the invariant this
-preserves).
+The single-shot loop treats EOS as pure control flow: break, drop the token.
+The conversation loop cannot. The session's `stream_tokens` mirror must equal
+what the chat template would render for the *next* turn, and a canonical render
+contains the end marker after each assistant message. So the EOG token is
+pushed, decoded through the graph at the cursor (its K/V land in the regions),
+and only then does the turn end. Two stop policies, one principle each: the
+single-shot loop stops the *text*; the session keeps the *KV mirror* canonical.
+The module's §5.4 note (`conversation.rs:`) documents the invariant this
+preserves.
 
 ### 3.3 Design choices (why this shape and not another)
 
@@ -1110,53 +1114,51 @@ preserves).
 sketch built the new graph and diffed node sequences against the cached one
 (`docs/COMPUTE-GRAPH-DESIGN.md` §6 records the correction). That design can
 never skip the build — the expensive half of the rebuild — so it saves
-nothing. The shipped design inverts the burden of proof: the *builder* is
-required to be deterministic in `GraphParams` (each architecture's `build`
-doc-comment carries the invariant, `src/models/qwen2/graph.rs:`), and once that
-contract holds, five field comparisons are a complete decision procedure.
-The failure mode of the contract (a non-deterministic builder) is covered
-in debug builds by `verify_structural` (`cache.rs:`), which
-re-derives the graph and compares node-by-node — a test-only safety net
-that keeps the production path comparison-free.
+nothing. The shipped design inverts the burden of proof: the *builder* must be
+deterministic in `GraphParams` (each architecture's `build` doc-comment carries
+the invariant, `src/models/qwen2/graph.rs:`). Once that contract holds, five
+field comparisons are a complete decision procedure. The failure mode of the
+contract is a non-deterministic builder, and debug builds cover it with
+`verify_structural` (`cache.rs:`), which re-derives the graph and compares
+node-by-node. That test-only safety net keeps the production path
+comparison-free.
 
 **Rebuild once, don't parameterize the graph.** An obvious alternative to
-"two graphs, one rebuild": a single graph shape that serves both prefill
-and decode — e.g. always build for `[n_ctx]` token rows and mask off the
-unused ones, or mutate the `n_out` tail in place between phases. Both lose.
-A `[n_ctx]`-wide graph would run every activation at the full context width
-(4096 rows of scratch instead of 1 for decode) and forfeit the G3 tail
-optimization. In-place mutation of shapes would make the *graph* stateful —
-the exact property the reuse design is trying to eliminate — and would need
-its own invalidation logic, i.e. a second, ad-hoc cache protocol. One
-params-derived rebuild per phase boundary is measured in microseconds and
-keeps every graph immutable and self-describing.
+"two graphs, one rebuild" is a single graph shape that serves both prefill and
+decode: for example, always build for `[n_ctx]` token rows and mask off the
+unused ones, or mutate the `n_out` tail in place between phases. Both lose. A
+`[n_ctx]`-wide graph would run every activation at the full context width (4096
+rows of scratch instead of 1 for decode) and forfeit the G3 tail optimization.
+In-place mutation of shapes would make the *graph* stateful — the exact property
+the reuse design is trying to eliminate — and would need its own invalidation
+logic, meaning a second, ad-hoc cache protocol. One params-derived rebuild per
+phase boundary is measured in microseconds and keeps every graph immutable and
+self-describing.
 
-**The allocator lives in the cache, not in the forward call.** The
-`GraphCache` struct holds `graph` *and* `alloc` side by side
-`GraphCache` (`cache.rs:`) precisely so that one can be replaced without the other.
-If the allocator were created per forward (or per rebuild), every rebuild
-would zero the KV cache and chat would forget itself at every turn
-boundary; if it were a global keyed by nothing, two concurrent sessions
-(server mode, `OPENAI-CHAT-API-PLAN.md`) would share and corrupt each
-other's regions. Hence the three ownership tiers that exist in the tree:
-there is no process-global cache any more (#799). The CLI constructs one
-`GraphCache` and hands it to `engine::generate`; the conversation engine owns a
-session-private cache (the `GraphEngine` `cache` field); the server gives each
-slot its own via `forward_graph_cached` (`models/mod.rs:265`). Same mechanism,
-caller-owned scope.
+**The allocator lives in the cache, not in the forward call.** The `GraphCache`
+struct (`cache.rs:`) holds `graph` *and* `alloc` side by side, precisely so that
+one can be replaced without the other. If the allocator were created per
+forward (or per rebuild), every rebuild would zero the KV cache and chat would
+forget itself at every turn boundary. If it were a global keyed by nothing, two
+concurrent sessions (server mode, `OPENAI-CHAT-API-PLAN.md`) would share and
+corrupt each other's regions. Hence the three ownership tiers that exist in the
+tree; there is no process-global cache any more (#799). The CLI constructs one
+`GraphCache` and hands it to `engine::generate`. The conversation engine owns a
+session-private cache (the `GraphEngine` `cache` field), and the server gives
+each slot its own via `forward_graph_cached` (`models/mod.rs:265`). Same
+mechanism, caller-owned scope.
 
-**Positions as data — the founding decision.** The plan's first revision
-note tells the story of the alternative (`docs/COMPUTE-GRAPH-DESIGN.md`
-revision note 1): an early design encoded `n_past` into the KV-cache op,
-meaning the decode topology changed *every step* and reuse was structurally
-impossible. The fix was to make the KV a persistent external buffer
-addressed by position, with the position injected through an input node —
-the design llama.cpp's `allow_reuse` also relies on. Everything else in
-this document (params-only comparison, KV-survives-rebuild, append-only
-sessions) is downstream of that one move. It also explains the odd-looking
-window derivation in §2.2: there is no "cache length" field anywhere in the
-engine, because *the query window is data*: it is decoded at execution time
-(`decode_window`, `cpu_backend.rs`).
+**Positions as data — the founding decision.** The plan's first revision note
+tells the story of the alternative (`docs/COMPUTE-GRAPH-DESIGN.md` revision
+note 1). An early design encoded `n_past` into the KV-cache op, so the decode
+topology changed *every step* and reuse was structurally impossible. The fix was
+to make the KV a persistent external buffer addressed by position, with the
+position injected through an input node — the design llama.cpp's `allow_reuse`
+also relies on. Everything else in this document (params-only comparison,
+KV-survives-rebuild, append-only sessions) is downstream of that one move. It
+also explains the odd-looking window derivation in §2.2: there is no "cache
+length" field anywhere in the engine, because *the query window is data*. The
+window is decoded at execution time (`decode_window`, `cpu_backend.rs`).
 
 **Sample-first loop shape.** The loop samples from logits that already
 exist and runs its forward at the *end* of the body. The alternative —
@@ -1169,65 +1171,64 @@ forward when the run ends via `-n` rather than via a stop gate.
 **KV regions sized up front, not grown per step.** `ensure_kv` allocates
 `nkt × n_ctx` f32 on first touch — the full context window — even though
 prefill may use 30 slots. Growing per step (realloc at slot 129, 257, …)
-would mean periodic huge copies and, on GPU, buffer re-creation; sizing
-once at `n_ctx` means a step's KV write is a plain `copy_from_slice` into
-existing memory (`cpu_backend.rs:`, the KV `copy_from_slice`). The cost is bounded by
-`--n-ctx`, which the CLI deliberately decouples from the model's
-`max_seq_len` (the `ctx` comment, `src/engine/generate.rs:108-115`, cites the
-multi-GB over-allocation and
-first-submit Metal tax this avoids — `docs/PERF-QWEN3-4B-VS-LLAMACPP.md`
-§2). The cursor-bounded window (§2.2) is what makes the slack harmless:
-unread region contents beyond it are never touched by attention.
+would mean periodic huge copies and, on GPU, buffer re-creation. Sizing once at
+`n_ctx` means a step's KV write is a plain `copy_from_slice` into existing
+memory (`cpu_backend.rs:`, the KV `copy_from_slice`). The cost is bounded by
+`--n-ctx`, which the CLI deliberately decouples from the model's `max_seq_len`.
+The `ctx` comment (`src/engine/generate.rs:108-115`) cites the multi-GB
+over-allocation and first-submit Metal tax this avoids
+(`docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2). The cursor-bounded window (§2.2) is
+what makes the slack harmless: unread region contents beyond it are never
+touched by attention.
 
 **Two stop policies for EOG, not one.** §3.2's conversation excerpt shows
 EOG being *written* to the KV before breaking, while the single-shot loop
-drops it. The difference is not inconsistency but the invariant each loop must
-keep. The single-shot run's obligation ends at the printed text; the session's
-obligation extends to a KV mirror that the *next* turn will rely on — and
-the next turn's canonical template render contains the end-of-message
-marker. Breaking the mirror would surface later as subtly wrong context
-(the model would effectively "see" a conversation missing its turn
-boundaries). llama.cpp makes the same choice — the comment that cites it is
-at `conversation.rs:`.
+drops it. This is not an inconsistency; the two loops must keep different
+invariants. The single-shot run's obligation ends at the printed text. The
+session's obligation extends to a KV mirror that the *next* turn will rely on,
+and the next turn's canonical template render contains the end-of-message
+marker. Breaking the mirror would surface later as subtly wrong context (the
+model would effectively "see" a conversation missing its turn boundaries).
+llama.cpp makes the same choice; the comment that cites it is at
+`conversation.rs:`.
 
 ### 3.4 Pitfalls & invariants
 
 **1. A position past `n_ctx` is corruption, so every layer of the stack
-guards it.** The cursor is incremented per step with no loop-level
-ceiling in single-shot mode (only `-n` bounds the run), so the defense is
-layered: `forward_cached` asserts `max(positions) < n_ctx` before anything
-runs (`src/models/qwen2/graph.rs:` — "fail loudly instead of corrupting memory");
-the CPU KV-store kernel bounds-checks each slot and returns `Err` — never
-a silent clamp (`cpu_backend.rs:`, the `p >= n_ctx` refusal); the conversation loop checks the
-cursor *before* sampling and stops the turn cleanly
-(`conversation.rs:`, the cursor guard). Three guards, one rule: an out-of-range KV
-write would overwrite *another position's* cached vector — the resulting
+guards it.** The cursor is incremented per step with no loop-level ceiling in
+single-shot mode (only `-n` bounds the run), so the defense is layered.
+`forward_cached` asserts `max(positions) < n_ctx` before anything runs
+(`src/models/qwen2/graph.rs:` — "fail loudly instead of corrupting memory").
+The CPU KV-store kernel bounds-checks each slot and returns `Err`, never a
+silent clamp (`cpu_backend.rs:`, the `p >= n_ctx` refusal). The conversation
+loop checks the cursor *before* sampling and stops the turn cleanly
+(`conversation.rs:`, the cursor guard). Three guards, one rule: an out-of-range
+KV write would overwrite *another position's* cached vector. The resulting
 nonsense would look like a model-quality bug, which is why it must crash
 instead.
 
 **2. In-place ops and GPU-pending buffers: never host-copy a KV region's
 producer mid-flight.** RoPE and the fused KV-store ops alias their input
-buffers in place (sole-consumer rule, doc 07); on a GPU backend the
-"buffer" may be un-submitted device memory. Host-copying it at the wrong
-moment was the Phase-3 KV-corruption bug (recorded in
-`docs/COMPUTE-GRAPH-DESIGN.md` and AGENTS.md rule 5): the copy read stale
-bytes and wrote them back over freshly stored K/V. The scheduler's split
-boundaries (the boundary's own close-out wait before any cross-backend read,
-`sync_backend` (`scheduler.rs:`) are the only sanctioned sync points — which is
-also why the decode loop's *reuse* discipline matters: no code path between
-steps touches buffers out-of-band.
+buffers in place (sole-consumer rule, doc 07); on a GPU backend the "buffer" may
+be un-submitted device memory. Host-copying it at the wrong moment was the
+Phase-3 KV-corruption bug (recorded in `docs/COMPUTE-GRAPH-DESIGN.md` and
+AGENTS.md rule 5): the copy read stale bytes and wrote them back over freshly
+stored K/V. The scheduler's split boundaries — the close-out wait before any
+cross-backend read, `sync_backend` (`scheduler.rs:`) — are the only sanctioned
+sync points. That is also why the decode loop's *reuse* discipline matters: no
+code path between steps touches buffers out-of-band.
 
 **3. Liveness and fills must follow build order.** `alloc_graph` computes
 buffer lifetimes in node-id (build) order, not topological order, because
-`topo_order()` may reorder src-less nodes (like KV loads) ahead of nodes
-the scheduler reads first — the G3 tail regression
-(`alloc.rs:`, the build-order comment). Related decode-side rule: input buffers are treated
-as live for the whole step — `last_use` (`alloc.rs:`) — so that a liveness reuse
-can never clobber `token_ids` after it was filled but before its consumer
-ran. On a rebuild, `node_to_buf` is cleared and re-derived — the input
-*fill* in `forward_cached` happens *after* `alloc_graph` has produced the
-new mapping (`src/models/qwen2/graph.rs:650` before `src/models/qwen2/graph.rs:`), so fills always
-land in the buffers the scheduler will read.
+`topo_order()` may reorder src-less nodes (like KV loads) ahead of nodes the
+scheduler reads first; the G3 tail regression is the recorded case (`alloc.rs:`,
+the build-order comment). A related decode-side rule treats input buffers as
+live for the whole step (`last_use`, `alloc.rs:`), so a liveness reuse can never
+clobber `token_ids` after it was filled but before its consumer ran. On a
+rebuild, `node_to_buf` is cleared and re-derived. The input *fill* in
+`forward_cached` happens *after* `alloc_graph` has produced the new mapping
+(`src/models/qwen2/graph.rs:650` before `src/models/qwen2/graph.rs:`), so fills
+always land in the buffers the scheduler will read.
 
 **4. Stale-but-unread KV after rollback.** `/regen` rewinds the cursor
 without erasing the region (`conversation.rs:`, the `regen_turn` rollback), so slots past the
@@ -1266,13 +1267,14 @@ by quota, and those are exactly the runs where the model would have kept
 going anyway.
 
 **8. `n_ctx` is computed once, before prefill, for both phases.**
-`ctx = p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())` (`src/engine/generate.rs:116`, the `ctx`
-computation) with the comment "Computed ONCE so prefill and decode size the same
-KV regions" (`src/engine/generate.rs:115`). If prefill and the first decode step disagreed on
-`ctx`, they would disagree on `CParams`, the params comparison would fail,
-and — worse — `ensure_kv` would have sized regions from the prefill graph
-that the decode graph considers too small. One variable, computed early,
-keeps the whole run inside one region geometry.
+`ctx = p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`
+(`src/engine/generate.rs:116`, the `ctx` computation), with the comment
+"Computed ONCE so prefill and decode size the same KV regions"
+(`src/engine/generate.rs:115`). If prefill and the first decode step disagreed
+on `ctx`, they would disagree on `CParams`, the params comparison would fail,
+and — worse — `ensure_kv` would have sized regions from the prefill graph that
+the decode graph considers too small. One variable, computed early, keeps the
+whole run inside one region geometry.
 
 **9. The field that looked like cheap insurance — and was not.**
 `GraphParams` used to carry `n_seqs`, "so that adding batching later cannot
@@ -1339,7 +1341,8 @@ the evidence is on stderr of any plain run.
   `fuse_flags_are_part_of_the_reuse_identity` (`cache/tests.rs:36`), and
   `structural_check_detects_different_graph` (`cache/tests.rs:184`). On the
   model side, `forward_cached_isolates_kv_between_caches`
-  `forward_cached_isolates_kv_between_caches` (`src/models/qwen2/graph/tests/batching.rs:743`) proves two caches don't share KV. The
+  (`src/models/qwen2/graph/tests/batching.rs:743`) proves two caches don't
+  share KV. The
   conversation state machine is tested without a model via a mock engine:
   `second_turn_appends_only_delta` (`conversation/tests/turns.rs:48`) asserts the
   delta prefill is smaller than the first turn's, and

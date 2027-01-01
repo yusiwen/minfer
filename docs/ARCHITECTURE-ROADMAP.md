@@ -31,32 +31,32 @@ The remaining work is at the **system layer**, and three items dominate it:
 
 1. **No multi-sequence batching.** The IR, the attention kernels, the KV
    (Key/Value) allocator and the server are all single-sequence. E1/E1b made the
-   *attention* side sequence-aware and E2 landed sequence-addressable batches
-   and a batching server worker; the CPU payoff measured negative while the GPU
+   *attention* side sequence-aware, and E2 landed sequence-addressable batches
+   and a batching server worker. The CPU payoff measured negative while the GPU
    payoff was 1.9x, so the default follows the device (**E6**: batches on CUDA and,
    since [#44](https://github.com/yusiwen/minfer/issues/44) part (b) landed the
    one-range `attn_span` read and the matching write/move side on a Mac
    (2026-10-06), on Metal too; off on CPU).
 2. **KV cache is a fixed per-layer buffer**, not a sequence-addressable cell
    store: no sequence ids, no eviction/context shift, no defragmentation, no
-   state save/restore, no quantized KV. (Phase C has since closed every one of
-   those: C1/C2 the cell store and physical removal/shift, C3 the compaction — a
+   state save/restore, no quantized KV. Phase C has since closed every one of
+   those: C1/C2 added the cell store and physical removal/shift, C3 the compaction (a
    pure planner, the counters, `Backend::copy_cells` on CPU and CUDA, the K re-rope
-   a move needs while `positions` are cells, and a model-level continuation gate —
+   a move needs while `positions` are cells, and a model-level continuation gate),
    C4 the packed Q8_0 cache (CPU, CUDA and Metal — the last in [#310](https://github.com/yusiwen/minfer/issues/310)) and C5 the session container. What is
    still open is driving the compaction from the server's serving model, which reserves every
-   slot once, and Metal's packed half (G5, [#44](https://github.com/yusiwen/minfer/issues/44); [#310](https://github.com/yusiwen/minfer/issues/310), enabled on Metal — mechanism A native packed decode + mechanism B f32 stage). See §2.4.) The CUDA packed-decode residual
+   slot once, and Metal's packed half (G5, [#44](https://github.com/yusiwen/minfer/issues/44); [#310](https://github.com/yusiwen/minfer/issues/310), enabled on Metal — mechanism A native packed decode + mechanism B f32 stage). See §2.4. The CUDA packed-decode residual
    ([#212](https://github.com/yusiwen/minfer/issues/212) — [#144](https://github.com/yusiwen/minfer/issues/144)/[#186](https://github.com/yusiwen/minfer/issues/186)/[#202](https://github.com/yusiwen/minfer/issues/202) landed the fused epilogue, the dp4a dot and the FA prefill) **closed 2026-10-20 with a recorded refutation** (record [110](./cuda_optimization_steps/110-c4-pack-q8-decode-stall-attribution.md)): the residual is a long-scoreboard dependency chain, and neither the load width nor the load scheduling moves it.
 3. ~~**The server has no persistent context.** Every request builds a fresh
    `GraphCache` (KV regions + device pool re-allocated, CUDA Graph capture
    re-warmed) and re-prefills the whole prompt.~~ **Fixed in B2/B3** for the
    prefix-matched case: a slot keeps its cache and reuses the rows its prompt
-   already covers (measured ≈11× TTFT on a second turn).
+   already covers; measured ≈11× time to first token (TTFT) on a second turn.
 
-Everything else — IR expressiveness (views, multi-output), memory placement
-policy (VRAM budget, layer offload), backend pluggability, additional model
-families, quantizer tooling — is real but secondary,
-and mostly *enabled* by fixing (1) and (2) first.
+Everything else is real but secondary, and mostly *enabled* by fixing (1) and (2)
+first: IR expressiveness (views, multi-output), memory placement policy (VRAM
+budget, layer offload), backend pluggability, additional model families and
+quantizer tooling.
 
 ### Ranked backlog (full list with numbering in §3)
 
@@ -97,7 +97,7 @@ Compute graph (build → assign → fuse → alloc → execute) with params-only
 regions (`graph/alloc.rs:165`, `:385`); eight quantized weight types
 (`Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K`) on CPU + Metal + CUDA; two model
 families (`qwen2`, `qwen3` dense); GGUF v3 with split parts and Metal zero-copy
-mmap; self-contained BPE tokenizer; chat templates via minijinja;
+mmap; self-contained byte-pair encoding (BPE) tokenizer; chat templates via minijinja;
 greedy/penalty/top-k/top-p/temperature sampling; speculative decoding with
 adaptive depth; multi-turn conversation CLI; OpenAI-compatible server
 (chat completions, streaming, multi-slot); a runtime graph introspection stack
@@ -154,9 +154,9 @@ aliasing for views, so a view costs a full tensor copy. The builder appends
 sources before consumers, so node-id order *is* the execution order
 (`scheduler.rs:218`).
 
-**Gap.** 🔴 Strided, zero-copy views and multi-output nodes were missing — **closed by D1 (2026-09-19)**: views are zero-copy with allocator-known aliasing, and `GraphBuilder::split_parts` exposes a node's single output as independent parts, so what remains under this header is model work (item 17), not IR work. Without
+**Gap.** 🔴 Strided, zero-copy views and multi-output nodes were missing. **D1 (2026-09-19) closed this**: views are zero-copy with allocator-known aliasing, and `GraphBuilder::split_parts` exposes a node's single output as independent parts, so what remains under this header is model work (item 17), not IR work. Without
 them the IR cannot express slicing, concatenation, or a copy between
-overlapping regions as compositions of primitive ops — which is why minfer
+overlapping regions as compositions of primitive ops. That is why minfer
 carries four hand-written decode-specific fused ops instead: `FusedQKV`,
 `QkvBiasRopeStore`, `FusedFFN`, `FusedQkvNorm` (`ops.rs:`). Each one
 costs changes in *five* places: the builder constructor (`builder.rs:`),
@@ -194,28 +194,28 @@ inputs/outputs are the crossing edges. Execution then walks splits, calling
 
 1. **No cost model.** Splits are positional. A single unsupported op in the
    middle of an otherwise GPU graph produces three splits with two host round
-   trips; the assignment never considers the cost of the resulting movement, or
+   trips. The assignment never considers the cost of the resulting movement, or
    whether a neighbouring op could be moved so the op becomes supportable. In
    practice this is masked today because the supported models build a *single*
-   GPU split on both GPU backends (`CUDA-BACKEND-DESIGN.md:384-386`), but it is
-   exactly what breaks the first time an op is unsupported — e.g. `Softmax` on
+   GPU split on both GPU backends (`CUDA-BACKEND-DESIGN.md:385-387`), but it is
+   exactly what breaks the first time an op is unsupported. Examples are `Softmax` on
    both device backends (`src/graph/op_matrix.rs`), or a fused arm one backend
    has not learned yet: `QkvBiasRopeStore` was exactly that case, CUDA-only
    (`cuda_backend.rs:3440`) with Metal refusing it, until [#844] ported it
    (Metal's `supports_op` table now answers `dtype == DType::F32` for it —
    `metal_backend.rs:673`).
-2. **Synchronous, host-mediated cross-backend movement.** — **partly closed by
+2. **Synchronous, host-mediated cross-backend movement.** This is **partly closed by
    F5** ([#58](https://github.com/yusiwen/minfer/issues/58), 2026-09-24): the
    boundary is now two registered phases. Phase A (`copy_across` →
    `BackendEntry::copy_cross`) enqueues the transfer — for a CUDA source a
    device→host `cudaMemcpyAsync` into a pinned slab plus a `cudaEventRecord`,
    where the pre-F5 code did `copy_to_cpu` (a full stream sync + a blocking
-   `cudaMemcpy`) — and phase B (`await_cross`) waits on the recorded event at the
+   `cudaMemcpy`). Phase B (`await_cross`) waits on the recorded event at the
    documented synchronization point, once per staged input. The CPU's hooks are a
-   synchronous host round trip and a no-op (it has no device memory); **Metal runs
-   the same two phases** — a `MTLBlitCommandEncoder` copy into a shared staging
+   synchronous host round trip and a no-op (it has no device memory). **Metal runs
+   the same two phases**: a `MTLBlitCommandEncoder` copy into a shared staging
    buffer plus `encodeSignalEvent` on a `MTLSharedEvent`, waited once by a bounded
-   `waitUntilSignaledValue` — ported by
+   `waitUntilSignaledValue`. That was ported by
    [#137](https://github.com/yusiwen/minfer/issues/137) and verified on a Mac
    (2026-10-05: `blocking_host_copies` 21 → 0, `copies == waits`, bitwise
    identical). Counters (`graph/copystats.rs`), the per-backend table,
@@ -224,10 +224,10 @@ inputs/outputs are the crossing edges. Execution then walks splits, calling
    **What remains:** nothing filed for the boundary copy. The wait is already
    deferred to the consumer's first use
    ([#138](https://github.com/yusiwen/minfer/issues/138)), so a boundary with
-   several staged inputs holds them in flight at once; true *cross-split* overlap
+   several staged inputs holds them in flight at once. True *cross-split* overlap
    has no target on the reachable macOS topology, and
    [#300](https://github.com/yusiwen/minfer/issues/300) recorded that negative
-   result — a single device split feeding a host consumer whose first node reads
+   result: a single device split feeding a host consumer whose first node reads
    the dominant staged tensor (`docs/BACKEND-REGISTRY-DESIGN.md` §11.6).
    Multi-device execution is still the place that would need it.
 
@@ -239,7 +239,7 @@ enabled.~~ **Fixed in A5**: the map is keyed by `(node, destination backend)`,
 one node can feed two foreign consumers, and the consumer-side filter is gone.
 
 **Recommendation.** Add an assignment pass that (a) propagates support backwards
-from unsupported ops and (b) scores a candidate assignment by crossing count; and
+from unsupported ops and (b) scores a candidate assignment by crossing count. Also
 replace the host round trip with an async copy plus a recorded event when the
 source and destination are different devices (**F5 landed the CUDA half of this;
 the Metal half and the actual consumer-side waiting that would let a copy overlap
@@ -270,11 +270,11 @@ scan a free list for an exact byte-length match and otherwise allocate fresh.
 2. **No size classes / no rounding.** Because matching is exact, a workload
    touching *k* distinct activation shapes ends up with *k* sets of live
    buffers. The pool is a per-`GraphCache` high-water mark that never shrinks
-   (documented as accepted debt, `CUDA-BACKEND-DESIGN.md:518`) — but that was
+   (documented as accepted debt, `CUDA-BACKEND-DESIGN.md:519`). But that was
    reasoned about for a fixed-shape CLI run, not for a server whose prompt
    lengths vary per request. **E4 S2 (2026-09-23)** rounds every pooled
    activation to its class, so shapes inside one class share a buffer across
-   rebuilds; **E4 S3** then split reservation from assignment (a `slots` table
+   rebuilds. **E4 S3** then split reservation from assignment (a `slots` table
    per backend and class: a released buffer is re-assigned rather than returned
    to the pool, so a rebuild re-maps and CUDA's `pool_gen` — the capture
    generation — stops moving) and gave `GraphCache` one graph per `GraphParams`,
@@ -310,8 +310,8 @@ Positions are *data*, injected per step through the `positions` input node, so
 the topology never depends on `n_past` (`ops.rs:`,
 `COMPUTE-GRAPH-DESIGN.md §1.4`).
 
-That design is a genuine strength — it is the precondition for graph reuse — but
-it stops at the single-sequence append-only case. What is missing:
+That design is a genuine strength: it is the precondition for graph reuse. But it
+stops at the single-sequence append-only case. What is missing:
 
 | Capability | Status |
 |---|---|
@@ -343,27 +343,27 @@ Two concrete defects live here as well:
   keeps the old region. The CPU backend then errors on out-of-range positions
   (`cpu_backend.rs:`); the GPU backends do not check at all (below).
   Today no caller changes `n_ctx` on a live cache, so it is latent rather than
-  live — but it is a landmine directly under the "grow the context" feature
+  live, but it is a landmine directly under the "grow the context" feature
   that a server wants.
 - **GPU `KvcacheStore` had no bounds validation** — **closed**. A3 moved the
   check to the backend-agnostic `GraphAllocator::fill_input_i32`
   (`check_positions_bound`), the single point where positions/cells become graph
-  data, so CPU, CUDA and Metal all refuse an out-of-range row before execution;
-  the Metal gap-table G1 ticket [#38](https://github.com/yusiwen/minfer/issues/38)
+  data. CPU, CUDA and Metal now all refuse an out-of-range row before execution.
+  The Metal gap-table G1 ticket [#38](https://github.com/yusiwen/minfer/issues/38)
   then added the arm-level guard for fill paths that bypass `fill_input_i32`
   (`MetalBackend::check_kv_store_rows`, covering `KvcacheStore`, `FusedQKV` and
   `FusedQkvNorm`). A caller violating the documented contract now gets an `Err`
   naming the cell and the arena instead of an out-of-bounds device write.
 
 **What C1/C2 landed (2026-09-16).** `src/graph/kvcache.rs` now owns a
-per-layer arena with an owner per cell, and `GraphAllocator::kv_rm(start, len,
+per-layer arena with an owner per cell. `GraphAllocator::kv_rm(start, len,
 &rope)` removes a row range and re-bases the rows after it — a *physical*
 operation, so `cell == pos` survives and no backend needed a new kernel. The
 conversation's overflow path uses it instead of dropping turns and re-prefilling
 them. Its one approximation is inherent and recorded in
 `ARCHITECTURE-EXECUTION-PLAN.md` §5 (C2 record): the retained rows hold the
 values they were written with, so rows that attended to the dropped turns keep
-that influence — no shift that avoids re-prefilling can avoid it (llama.cpp's
+that influence. No shift that avoids re-prefilling can avoid it (llama.cpp's
 context shift behaves the same way). What is exact is the mechanism, and that is
 what the tests pin bitwise: a tail removal leaves the retained head
 byte-identical (so continuing from it matches a fresh prefill *exactly*), a
@@ -378,8 +378,8 @@ node resolves `(layer, seq_id)` → cell index on the host and passes an index
 array to the kernel; the attention kernel receives an explicit per-query
 allowed-cell mask instead of deriving the bound from `positions`. **E1 landed
 that last part on CPU**: `attn_span` carries each query's `[lo, hi)` cell range
-(resolved from ownership + the query's position), and a representation as a range
-is complete because a sequence's cells are contiguous — a per-cell mask is what a
+(resolved from ownership + the query's position). A range representation is
+complete because a sequence's cells are contiguous; a per-cell mask is what a
 hole-creating layout would need (C3/D1). Build **one**
 such cache with an optional window parameter and an optional recurrent state,
 rather than a family of per-variant caches. That single abstraction
@@ -391,9 +391,9 @@ defragmentation (a cell-copy op that a strided-view IR makes expressible).
 
 ### 2.5 L5 — Batching and serving 🔴
 
-**Today.** Single sequence by default on CPU — batching exists and its default
+**Today.** Single sequence by default on CPU. Batching exists and its default
 follows the device (E6: on for CUDA, off for CPU/Metal; `MINFER_BATCH=0/1` forces
-it), slower on CPU (0.49x) and 1.9x faster on the GPU, where the E2 acceptance is
+it). It is slower on CPU (0.49x) and 1.9x faster on the GPU, where the E2 acceptance is
 met. `GraphParams` carries no sequence
 count at all: E2 deleted `n_seqs`, which A7 had kept as *reserved for item 3*,
 once item 3 landed and showed the count is data rather than topology
@@ -416,7 +416,7 @@ request.
 **Gap.** 🔴 This is the largest capability difference between what minfer does
 today and what a serving workload needs, and it costs throughput on exactly the
 workload the server exists for. With `--n-slots N` minfer gets N independent
-serial sessions, not N-way batching: aggregate decode throughput stays at
+serial sessions, not N-way batching. Aggregate decode throughput stays at
 batch-1 tokens/s × (fraction of time the GPU is busy).
 
 **Recommendation.** Work in dependency order: (1) KV cells → (2) IR `seq_id` and
@@ -441,8 +441,8 @@ Two smaller but immediate items sit in this layer:
   (`guarded_forward`, `chat.rs:`) only covered
   `forward_graph_cached`; the speculative path calls both models' forwards
   directly (`spec.rs`) and the tokenizer, sampler and stop-string paths were
-  bare. A panic in any of them unwound `worker_loop`, dropping the bounded job
-  channel (capacity 64, `crates/minfer-cli/src/server/mod.rs:75`) — later requests got 503 — and the
+  bare. A panic in any of them unwound `worker_loop` and dropped the bounded job
+  channel (capacity 64, `crates/minfer-cli/src/server/mod.rs:75`), so later requests got 503. It also dropped the
   queued jobs' `StreamEvent` senders, ending their SSE
   (Server-Sent Events) stream after an empty `[DONE]` rather than an error
   (`server/mod.rs:`). The whole per-job body now runs under
@@ -465,30 +465,30 @@ scheduler's execute match (`scheduler.rs:`); the functions are registry-driven n
 
 GPU participation is decided by an all-or-nothing model-level gate: every weight
 must be registered on the GPU or the model runs on CPU (`ARCHITECTURE.md §5.2`;
-`CUDA-BACKEND-DESIGN.md:322-326`). The engine enumerates devices and honours
+`CUDA-BACKEND-DESIGN.md:323-327`). The engine enumerates devices and honours
 `--gpu N` but uses exactly one (`src/cuda/methods/init.rs:`); there is no
 `tensor_split`, no peer copies, and no remote-device backend.
 
 **Gap.** 🟠 Two axes.
 
-*Pluggability* — **F4 (2026-09-24) landed the registry half**: the backend set is
+*Pluggability.* **F4 (2026-09-24) landed the registry half**: the backend set is
 data (a name-keyed table of entries registered at startup) rather than nine match
 sites, and a name that is unknown, not compiled into this build, or not usable on
 this machine is a loud startup refusal
 (`BACKEND-REGISTRY-DESIGN.md`). What is **still** closed at compile time is the
-*set itself*: there is no `dlopen`/plugin path, so a Vulkan backend (the only
+*set itself*: there is no `dlopen`/plugin path. A Vulkan backend (the only
 route to Windows/Linux AMD and Intel GPUs) or a remote/RPC backend is added by
 registering an entry — but it must still be compiled in. That is what remains of
 this axis.
 
-*Placement policy* — a model that does not fit in VRAM could not run at all. The
+*Placement policy.* A model that does not fit in VRAM could not run at all. The
 docs already record this as a real limitation on 8 GB devices
 (`DEVICE-ADAPTATION-PLAN.md §9.2`: "7B Q8_0 will not fit (7.2 GB weights
 alone)"). **E5 (2026-09-23) added the missing granularity and the fit**: `CNode.layer` (stamped
 by the model builders), an `OffloadPlan` (`graph/offload.rs`) that the loader's
 registration filter, the builder's device-only fused gates and the assignment pass
 all read, `--gpu-layers N` / `MINFER_GPU_LAYERS=N`, the startup report, and a
-verified mixed CPU+CUDA run on the 0.5B — then **S2**'s `auto`: per-block weight
+verified mixed CPU+CUDA run on the 0.5B. Then **S2**'s `auto` added per-block weight
 bytes from the GGUF index, the pure `fit_blocks` prefix search against a weight
 budget (`MINFER_GPU_MEM`, else three quarters of the device's free bytes) with a
 quarter held back for the KV arenas and the activation pool. The registry/`BackendId`
@@ -535,16 +535,16 @@ A GGUF v3 *writer* (`src/gguf_write.rs`), byte-verified weight encoders
 (`src/quantize.rs`), a HuggingFace Qwen2 converter that satisfies the strict
 loader (`crates/minfer-cli/src/src/convert.rs`), and the `convert` / `quantize` / `split` subcommands
 (`crates/minfer-cli/src/src/tooling.rs`, `docs/GGUF-TOOLING.md`). A converted f16 model runs **on the
-CPU and on CUDA** — the CPU graph path gained f16 weight dispatch in F6 and #141
+CPU and on CUDA**. The CPU graph path gained f16 weight dispatch in F6, and #141
 vectorized that dot (AVX2 `F16C` / NEON `FCVTL`) and moved the multi-token row
-loop onto the shared CPU pool (3.2 → 207 tok/s prefill on the 0.5B), while CUDA
+loop onto the shared CPU pool (3.2 → 207 tok/s prefill on the 0.5B). CUDA
 registers the raw 2 B/element weights and converts in-register. Both supported
-architectures now: [#141](https://github.com/yusiwen/minfer/issues/141)'s f16
+architectures now work: [#141](https://github.com/yusiwen/minfer/issues/141)'s f16
 registration and graph type gate landed in qwen2's loader/graph only, so
 [#167](https://github.com/yusiwen/minfer/issues/167) completed the qwen3 pair and
 gave the two loaders one shared registration rule (`models::weight_reg`, which
 also carries the q4_K `W_dsc` plane gate). **Metal refuses
-f16 weights** until [#164](https://github.com/yusiwen/minfer/issues/164), and a
+f16 weights** until [#164](https://github.com/yusiwen/minfer/issues/164). A
 rewrite/split round-trip is bit-exact, and the HF conversion's f16 output is
 byte-identical to llama.cpp's converter on the same checkpoint, per tensor.
 **What remains** is scope F6 did not claim: the K-quant/I-quant encoders are
@@ -555,26 +555,26 @@ bf16 output is refused ([#142](https://github.com/yusiwen/minfer/issues/142)).
 **CPU SIMD.** AVX2 (Advanced Vector Extensions 2) dot kernels exist for
 `Q4_0`/`Q8_0` (`src/quants/dot_q4_0.rs:`, `src/quants/dot_q8_0.rs:28`), and since
 [#56](https://github.com/yusiwen/minfer/issues/56) (2026-10-08) the K-quants too:
-`Q4_K`/`Q5_K`/`Q6_K × Q8_K` have AVX2+FMA kernels (`src/quants/avx2.rs`) and
-AVX-512/VNNI variants (`src/quants/avx512.rs`), dispatched **AVX-512 → AVX2 →
+`Q4_K`/`Q5_K`/`Q6_K × Q8_K` have AVX2 kernels with fused multiply-add (FMA) (`src/quants/avx2.rs`) and
+AVX-512/VNNI variants (`src/quants/avx512.rs`). They are dispatched **AVX-512 → AVX2 →
 scalar** at runtime (`MINFER_NO_AVX512=1` drops to AVX2, `MINFER_NO_AVX2=1` to
 scalar — the x86 counterparts of `MINFER_NO_NEON`) and gated **bitwise** against the
-scalar reference by `quants::avx2_correctness`; `Q4_1`/`Q5_0`/`Q5_1` remain scalar
+scalar reference by `quants::avx2_correctness`. `Q4_1`/`Q5_0`/`Q5_1` remain scalar
 on x86 and NEON-only on aarch64. The support matrix is updated
 (`SUPPORT-MATRIX.md`, AVX2 column) and `CPU_OPTIMIZATIONS.md §P1` is closed. The
 **weight repacking** that used to be listed here as the remaining fix was
 measured NULL on 2026-10-29 ([#433](https://github.com/yusiwen/minfer/issues/433)):
 a permuted layout is worth 5.4%/10.6% end to end, because the decode is only
 20–23% of a dot call. What landed instead
-is the kernel half — the scale folded into `vpmaddwd` and the min term vectorised
-on the raw layout: Q4_K ([#688](https://github.com/yusiwen/minfer/issues/688),
+is the kernel half: the scale folded into `vpmaddwd` and the min term vectorised
+on the raw layout. Q4_K landed first ([#688](https://github.com/yusiwen/minfer/issues/688),
 −42.5% AVX2 / −45.5% AVX-512), then Q5_K and the Q6_K AVX2 arm
 ([#689](https://github.com/yusiwen/minfer/issues/689), −36%/−33% and −40%).
 Q6_K on AVX-512 measured −9.2% (below the bar) and kept its raw shape at the
 time. That changed on 2026-10-29: [#693](https://github.com/yusiwen/minfer/issues/693)
 moved the dot's reference order to an eight-lane accumulation
 ([ADR-0061](adr/0061-the-q6-k-dot-accumulates-in-eight-lanes-and-the-scalar-kernel-implements-that-order.md)),
-which removes the serial fold — AVX2 312.8 → 180.4 ns, AVX-512 363.6 → 180.9 ns
+which removes the serial fold. AVX2 runs 312.8 → 180.4 ns and AVX-512 363.6 → 180.9 ns
 on nuc11, so the two engines tie and the dispatch question of
 [#691](https://github.com/yusiwen/minfer/issues/691) is closed rather than
 special-cased. There is also still no aarch64 `i8mm` path and no AMX. 🟢 for
@@ -589,12 +589,12 @@ non-`gpt2` model, an empty merge table and an incomplete byte vocabulary a loud
 load refusal. Two [#132](https://github.com/yusiwen/minfer/issues/132) S3 rules
 landed 2026-10-15: `llama-bpe` (aliases `llama3`, `llama-v3`), the Llama-3 pattern
 whose only difference from `qwen2` is `\p{N}{1,3}`, and `lfm2` (LiquidAI), whose
-reference pattern is byte-identical to it — each gated by its own split and id
+reference pattern is byte-identical to it. Each is gated by its own split and id
 fixtures. The input **normalizer follows the pre-tokenizer rule**
 since [#132](https://github.com/yusiwen/minfer/issues/132) S1/S3 (2026-10-15,
 [#564](https://github.com/yusiwen/minfer/issues/564), ADR-0044): NFC for
 `qwen2`/`qwen35`, so decomposed text tokenizes like its composed form; none for
-`llama-bpe`, whose `tokenizer.json` declares `"normalizer": null` — llama.cpp
+`llama-bpe`, whose `tokenizer.json` declares `"normalizer": null`. llama.cpp
 applies none for byte-level BPE either, so the divergence is the Qwen families'
 alone. The **engine itself is now a dispatch**
 ([#132](https://github.com/yusiwen/minfer/issues/132) S4, 2026-10-15, ADR-0045):
@@ -625,10 +625,10 @@ anything SentencePiece-based. Follow-up:
 **Chat templates.** **Landed in F7** ([#50](https://github.com/yusiwen/minfer/issues/50),
 2026-09-24). minijinja 2.21.0's `set_unknown_method_callback` is the extension
 point, so Qwen3's `chat_template` renders (think-block extraction, tool-call
-formatting, `enable_thinking`) with **no dependency change**; the reference
+formatting, `enable_thinking`) with **no dependency change**. The reference
 renderings are committed and byte-for-byte gated, and any template the engine
-cannot render is a loud refusal naming the construct and line — validated at
-load, so the CLI exits and the server refuses to start. What remains: a
+cannot render is a loud refusal naming the construct and line. That refusal is
+validated at load, so the CLI exits and the server refuses to start. What remains: a
 `--chat-template <FILE>` override (a user-supplied template for a GGUF that has
 none or a wrong one), `strftime_now`, and the Python `str` methods outside the
 implemented set (each refused loudly). Design + accepted/refused sets:
@@ -643,25 +643,25 @@ frequency/presence penalties from the OpenAI plan). **Grammar / JSON-schema
 constrained decoding landed in F2 (2026-09-24)**: `src/grammar.rs` compiles a
 GBNF grammar (or a JSON Schema, via a generated GBNF) into a pushdown automaton
 and masks the logits inside that one pipeline, between DRY and the greedy
-shortcut; CLI `--grammar`/`--json-schema`, server `response_format`
+shortcut. CLI `--grammar`/`--json-schema`, server `response_format`
 (`json_object` / `json_schema`) plus a `grammar` field. Design and the exact
 accepted subset: `docs/GRAMMAR-DESIGN.md`. What it deliberately does not do
 (and refuses loudly rather than guessing): `format` outside the four validators,
 `multipleOf`, real-valued numeric bounds, a canonical object property order,
 backreferences and lookaround inside a regex `pattern`, and a
-device-side mask — the mask is host work before any backend runs. Three slices of
+device-side mask: the mask is host work before any backend runs. Three slices of
 [#125](https://github.com/yusiwen/minfer/issues/125) landed on 2026-10-14: the
 GBNF class shorthands `\d`/`\w`/`\s`; JSON-Schema `minLength`/`maxLength` plus
 `date`/`time`/`date-time`/`uuid` formats; and `pattern`, compiled from a named
 ECMA-262 subset with an escape-aware character automaton that also covers negated
 classes, negated shorthands and every codepoint above U+FFFF (none of the three is
-a llama.cpp port — the reference has no shorthand, refuses those format spellings,
+a llama.cpp port: the reference has no shorthand, refuses those format spellings,
 and *widens an unanchored pattern to any string with a warning* where minfer
 either compiles it exactly or refuses it). The mask's own
 cost was cut on 2026-10-14 (**#126**): token ids are indexed by the first
 codepoint of their piece, so a state walks only the buckets its frontier accepts
-(49.5 ms for a 13-state JSON response on the 151k vocabulary, down from 90.4 ms);
-a state inside a JSON string body accepts nearly every codepoint and still walks
+(49.5 ms for a 13-state JSON response on the 151k vocabulary, down from 90.4 ms).
+A state inside a JSON string body accepts nearly every codepoint and still walks
 every piece. Still
 missing: top-n-sigma, adaptive-p, infill. 🟡
 
@@ -678,18 +678,18 @@ parity-only stubs that no architecture emits (`Scale`, `Softmax`, `View`,
 `Reshape`, `Permute`, `AttnMode::Mha` — `COMPUTE-GRAPH-DESIGN.md §1.3`), and
 `View`/`Reshape`/`Permute` execute as copies. CUDA additionally refuses
 `transpose_b` matmul (`cuda_backend.rs:2782`), and the CPU column refuses every
-fused QKV arm (`src/graph/op_matrix.rs`) —
-so the two GPU backends do not implement the same op set, and a model's decode
+fused QKV arm (`src/graph/op_matrix.rs`).
+So the two GPU backends do not implement the same op set, and a model's decode
 path differs by platform. ~~Neither is documented in `SUPPORT-MATRIX.md`.~~
 **Fixed in A8**: `SUPPORT-MATRIX.md` now carries an "Operator Coverage by
 Backend" table with the four asymmetric rows and their consequences.
 
-**Guard asymmetry.** Both halves are **closed** on a Mac (2026-10-06). The
+**Guard asymmetry.** Both halves are **closed** on a Mac (2026-10-06). For the
 decode-fusion `debug_assert!`s ([#39](https://github.com/yusiwen/minfer/issues/39),
-gap-table G2): `FusedFFN` / `FusedQKV` / `FusedQkvNorm` each return `Err` naming
+gap-table G2), `FusedFFN` / `FusedQKV` / `FusedQkvNorm` each return `Err` naming
 the node and the observed `nt` before the weight lookup, so a release build no
-longer passes an invalid shape through. The weightless-RMSNorm substitution
-([#40](https://github.com/yusiwen/minfer/issues/40), gap-table G3):
+longer passes an invalid shape through. For the weightless-RMSNorm substitution
+([#40](https://github.com/yusiwen/minfer/issues/40), gap-table G3),
 `Op::RmsNorm` / `Op::QkNorm` now call `MetalBackend::norm_weight`, which returns
 `Err` naming the node and the missing tensor for both `None` meanings
 (`weight_name` absent, or unregistered on the device) instead of running the
@@ -705,7 +705,7 @@ plus real-model tests that skip when a GGUF is not cached
 `cargo test --release` on Linux/CPU, compiles the CUDA backend in NVIDIA's devel
 image, and keeps the macOS build. 🟠 The remaining highest-value addition is a
 systematic op × dtype × backend correctness matrix (every op checked on every
-backend against a CPU reference); it would have caught several items in §4
+backend against a CPU reference). It would have caught several items in §4
 automatically — that is ticket A1.
 
 **Observability.** **F8 landed 2026-09-24** ([#51](https://github.com/yusiwen/minfer/issues/51)):
@@ -715,7 +715,7 @@ the running/in-flight counts; per-op timing is available under
 dispatch); and SIGINT/SIGTERM drains gracefully, bounded by `MINFER_DRAIN_MS`.
 Structured logging and levels landed with
 [#726](https://github.com/yusiwen/minfer/issues/726) (`MINFER_LOG` fixes the
-threshold once, and a request's admitted/finished lines are one event each); **worker supervision** landed with
+threshold once, and a request's admitted/finished lines are one event each). **Worker supervision** landed with
 [#731](https://github.com/yusiwen/minfer/issues/731): a panicking job is isolated
 per request by `run_job_isolated`, and a worker that dies any other way is
 **classified, logged once (`worker.stopped`), counted
@@ -725,8 +725,8 @@ supervisor also **restarts** a worker that ended with its resources intact (the
 #196 no-progress bound): bounded backoff (100 ms doubling to 2 s), at most five
 attempts, `worker.restarted`/`minfer_worker_restarts_total` per restart, and
 `worker.disabled` at the cap. A **panic** unwinds past the return, so the model
-and queue are gone — it disables rather than restarts, which is why the two exits
-are classified differently. The §2.8 item is closed.
+and queue are gone. That is why a panic disables rather than restarts, and why the
+two exits are classified differently. The §2.8 item is closed.
 
 The trace/viz stack remains a *development* instrument, not an operations one.
 🟡 for a research engine, 🟠 the moment it is deployed. The operations surface is
@@ -884,8 +884,8 @@ The dependency structure is more informative than the priority table alone:
 
 *Figure 39.1 - the roadmap's blocking structure: an arrow means the target cannot land first, and the independent chains are listed beside it.*
 
-Items 5, 6, 13, 26–28 are independent, small, and can land at any time — they
-are the ones worth doing first simply because they are cheap and they remove
+Items 5, 6, 13, 26–28 are independent, small, and can land at any time. They
+are worth doing first simply because they are cheap and they remove
 hazards that the larger work would otherwise have to work around.
 
 ---
@@ -941,7 +941,7 @@ both devices; and a Metal-path PR blocks on the runner check.
 **Scope.** A design record first (routing, 3-D expert layout, grouped matmul, KV and memory budget,
 the determinism contract an expert cache will need), then the router (top-k softmax), 3-D expert
 weights, a grouped GEMM (General Matrix-Multiply) on CPU, Metal and CUDA, the Qwen3-MoE model, and a
-real-model gate against llama.cpp. **Also carries** §3.29 — the stats page at `/` on the serving port
+real-model gate against llama.cpp. **Also carries** §3.29: the stats page at `/` on the serving port
 and its experts panel: the per-expert residency index, the telemetry endpoints and the honeycomb
 ([`MOE-SUPPORT-PLAN.md`](./MOE-SUPPORT-PLAN.md) Parts B and C). The panel's residency axis reads
 100 % VRAM until the expert cache lands in v0.0.13; that is the widget reporting a true fact about a
@@ -950,7 +950,7 @@ model whose experts all fit, not a placeholder.
 **Why here.** It is §3.17 and the model roadmap's first Tier-2 family. The IR pieces it needs have
 landed: zero-copy views, `split_parts`, and `Op::GetRows` for the routing shape. Qwen3-MoE 30B-A3B
 at Q4_K_M is about 17–18 GB, which fits the 48 GB M4 Pro used for the Metal gate. The page rides
-along because its two axes are produced here — routing (Part A) and residency (Part B).
+along because its two axes are produced here: routing (Part A) and residency (Part B).
 
 **Depends on.** Nothing new; the 3-D tooling slice can consume llama.cpp's packs instead of waiting
 for `convert`. **Size.** XL (MoE) + M (the page). Slice by slice: the plan above.
@@ -979,7 +979,7 @@ remainder), a worker recovery policy beyond the stall and panic handling already
 concurrent load/soak gate.
 
 **Why here.** It is the last system-layer block. It has no hard dependency on the model work, so it
-can be reordered ahead of §6.4 if a serving release is more valuable at that point — except the
+can be reordered ahead of §6.4 if a serving release is more valuable at that point, except the
 expert cache, which needs v0.0.11's per-expert residency index.
 
 **Size.** M–L.
@@ -993,8 +993,8 @@ the sliding-window mask and MoE exist, the rest of the tokenizer pre-rule catalo
 `stream_options.include_usage`, and the quant tail (Q2_K/Q3_K/IQ: support, or record a decided
 non-support).
 
-**Why here.** These are small ports that share one piece of work — the sliding-window mask used by
-Gemma 2 and Qwen3-Next — plus the tail items that need a decision rather than a campaign.
+**Why here.** These are small ports that share one piece of work (the sliding-window mask used by
+Gemma 2 and Qwen3-Next), plus the tail items that need a decision rather than a campaign.
 
 **Depends on.** The sliding-window mask (shared); Qwen3-Next also on v0.0.11. **Size.** L.
 

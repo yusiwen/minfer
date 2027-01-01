@@ -11,11 +11,11 @@
 ## 1. What this added over record 139
 
 Record 139's raw 40-byte rows put the fragment reads on a 10-word bank stride (`bank = 10·row + 1 + q`),
-where the old `MMQ_WS = 9` layout was chosen to avoid exactly that. This variant pads each staged row to
+and the old `MMQ_WS = 9` layout was chosen to avoid exactly that. This variant pads each staged row to
 **48 bytes** — a 12-word stride, distinct across the eight rows a warp touches, i.e. conflict-free — at
-12 288 B instead of 10 240 B (total 24 576 B, four blocks still fit at 98 304 ≤ 101 376). Everything else is
-record 139's implementation: 8-byte panel loads, raw blocks in shared memory, scale and sum read from
-offsets 0 and 36.
+12 288 B instead of 10 240 B. The total is 24 576 B, so four blocks still fit (98 304 ≤ 101 376). Everything
+else is record 139's implementation: 8-byte panel loads, raw blocks in shared memory, scale and sum read
+from offsets 0 and 36.
 
 ## 2. Measurement (two binaries, 5 alternating rounds, medians)
 
@@ -39,12 +39,12 @@ Bit-exact (`cuda_prefill_mmq_parity`), and the init log confirms the new budget
 | occupancy | `KD` 8 → 4 → 2 (records 129/131) | **+11 %** — the only thing that moved it |
 
 So the one intervention that paid is **more resident blocks**, and it is already at its ceiling (four
-blocks, register-limited at 62 regs/thread). The kernel's profile (record 131) has it at **27.5 % SM
+blocks, register-limited at 62 regs/thread). The kernel's profile (record 131) puts it at **27.5 % SM
 throughput** with **76.9 % memory throughput**, and yet removing a third of the memory *requests* and a
-fifth of the *instructions* changes nothing — which means the limiting resource is **latency that these
-removals do not reduce**: the dependency chain from load to smem to mma, not the work in it.
+fifth of the *instructions* changes nothing. The limiting resource is therefore **latency that these
+removals do not reduce**: the dependency chain from load to shared memory (smem) to mma, not the work in it.
 
-**That is a different class of fix** — a software pipeline with real double-buffering (the current staging
+**That is a different class of fix**: a software pipeline with real double-buffering (the current staging
 is issued and immediately waited on inside the same k-tile; `cp.async` alone did not change that because the
 wait was still in the loop), or a warp-specialised producer/consumer split. Both are rewrites of the loop
 structure, not of a layout, a count, or a tile size.
@@ -53,8 +53,8 @@ structure, not of a layout, a count, or a tile size.
 
 The ticket's two candidates are now both answered: **cluster** was costed out (record 138, build-level), and
 **panel staging** was implemented twice and is neutral (139, this). The remaining gap is **4.22× in sectors
-and 3.4–4× in time** (record 137) and the only untried mechanism is the **loop structure** (pipelining /
-warp specialisation), which this ticket's acceptance already says belongs in a new ticket rather than
-staying open as a wish.
+and 3.4–4× in time** (record 137). The only untried mechanism is the **loop structure** (pipelining / warp
+specialisation), which this ticket's acceptance already says belongs in a new ticket rather than staying
+open as a wish.
 
 <- [139 · #894 candidate 2: A-side panel staging — sectors −33 %, wall flat](./139-panel-a-staging-neutral.md) · [Index](./index.md)

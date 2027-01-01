@@ -3,10 +3,10 @@
 **Rule for agents and maintainers.** Comparable performance measurements (minfer vs llama.cpp,
 current vs baseline binary, or an env-switch A/B) use the repo-owned fixture
 [`scripts/bench_matrix.py`](../scripts/bench_matrix.py), driven by a cell config such as
-[`scripts/bench_cells/1010-nuc11.toml`](../scripts/bench_cells/1010-nuc11.toml). If it lacks a case,
-extend the fixture **and its selftests**; do not add another one-off benchmark, `nsys` census or
-greedy-identity script. Throwaway probes may exist outside the repo for exploration, but they are
-not evidence and do not go into commits or records.
+[`scripts/bench_cells/1010-nuc11.toml`](../scripts/bench_cells/1010-nuc11.toml). If the fixture
+lacks a case, extend it **and its selftests**; do not add another one-off benchmark, `nsys` census
+or greedy-identity script. Throwaway probes may live outside the repo for exploration, but they
+are not evidence and do not go into commits or records.
 
 The rule exists because the #1010 / #1022 measurements were driven by session-local scripts
 (`bench_cell.py`, `identity_compare.py`, `nsys_census.py`, per-device runner scripts) that were
@@ -58,7 +58,8 @@ recorded. `--no-gpu-probe` exists for offline selftests/CI only.
 
 ## Config
 
-One TOML file describes one campaign or matrix. The shipped example is the nuc11 first user.
+One TOML file describes one campaign or matrix. The shipped example is the nuc11 config, the
+fixture's first user.
 
 - `[run]`: `name`, `models_root`, optional `cuda_home`, `llama_build_commit`, defaults for
   `minfer_reps`, `n_ctx`, `rounds`, `timeout`, and optional `require_zero_plane_skips = true`
@@ -69,15 +70,16 @@ One TOML file describes one campaign or matrix. The shipped example is the nuc11
 - `[models."alias"]`: either `path` + `sha256`, or `parts = [{ file, sha256 }, ...]` for split GGUFs.
   Files are relative to the models root; every listed part is hashed and checked when an expected
   hash is supplied. The first part is passed to the engines.
-- `[[cell]]`: a benchmark cell: `name`, `model`, `mode = "prefill"|"decode"`, `pp` (positive for
-  prefill; 0 for decode), `minfer_n` (defaults 8 for prefill / 128 for decode), `rounds`, `order =
+- `[[cell]]`: a benchmark cell, with `name`, `model`, `mode = "prefill"|"decode"`, `pp` (positive
+  for prefill; 0 for decode), `minfer_n` (defaults to 8 for prefill and 128 for decode),
+  `rounds`, `order =
   "alternate"|"fixed"`, `reps`, `n_ctx`, optional `bars`, optional `peak_vram = true` (default
   false). Arms are `[[cell.arm]]` with `label`, `kind = "minfer"|"llama"`, `binary`, optional
   `env` table and `args`. `prefill` passes `-n 8` to minfer and `-p P -n 0` to llama-bench;
   `decode` passes `-p 0 -n N` to both. The default llama flags are the campaign protocol (full
-  GPU offload, 20 threads, 2048 batch/ubatch, flash attention, JSON output) and are recorded per
-  record. A `peak_vram` cell runs each invocation with stdout+stderr on a file and polls
-  `nvidia-smi -i <GPU UUID> --query-gpu=memory.used` while it runs; each round records
+  GPU offload, 20 threads, 2048 batch/ubatch, flash attention, JSON output), recorded per
+  record. A `peak_vram` cell runs each invocation with stdout+stderr redirected to a file and
+  polls `nvidia-smi -i <GPU UUID> --query-gpu=memory.used` while it runs. Each round records
   `peak_vram_mib` and `vram_samples`, and the summary reports the maximum per arm. Leave it off
   for timing cells: the sampler is for memory campaigns such as
   [`scripts/bench_cells/1038-memory.toml`](../scripts/bench_cells/1038-memory.toml), whose raw
@@ -96,11 +98,11 @@ One TOML file describes one campaign or matrix. The shipped example is the nuc11
 - `[[nsys]]`: an `nsys` census case: `name`, `model`, `binary`, `n_ctx`, optional `env`,
   optional `families` regex overrides, and `expect` counts keyed by the built-in family names (or
   `total_kernel_launches`). `mode` defaults to `prefill` (`pp = P`, profiling `bench -p P -n 0 -r 1`,
-  the engine's warmup plus one measured prefill); `mode = "decode"` needs a positive `n` and profiles
-  `bench -p 0 -n N -r 1` (the same warmup + measured pass over `N` decode tokens — each pass also
-  runs the seed token, so with `MINFER_BENCH_WARMUP_MS=0` the census is `2 * (N + 1)` decode forwards;
-  without that env the engine's default 2 s warmup budget runs additional passes, so a decode census
-  must set it. `pp` must be omitted or 0).
+  the engine's warmup plus one measured prefill). `mode = "decode"` needs a positive `n` and
+  profiles `bench -p 0 -n N -r 1`, the same warmup plus a measured pass over `N` decode tokens;
+  each pass also runs the seed token, so with `MINFER_BENCH_WARMUP_MS=0` the census is
+  `2 * (N + 1)` decode forwards. Without that env, the engine's default 2 s warmup budget runs
+  additional passes, so a decode census must set it. `pp` must be omitted or 0.
   Optional `graph_trace = "node"` adds `--cuda-graph-trace=node`: a decode run that executes a
   captured CUDA Graph needs it, because the default graph-level trace only reports the un-graphed
   warmup steps and not the kernels inside graph replay (prefill cases never reach graph capture and
@@ -114,15 +116,15 @@ implicitly disable the other sections: run one cell with `--only cells --cell NA
 
 ## Optional planes and the page-cache precondition (README window)
 
-The CUDA backend's **optional weight planes** — q6_K `dpl`/`exp`/`dsc`, q4_K/q5_K `dsc`, q8_0
-`p32`/`kmajor`/`pad48` — are pre-expansion/scale copies with a raw fallback; their classes,
-sizes and defaults are in [MEMORY-POLICY-DESIGN.md §1.1](MEMORY-POLICY-DESIGN.md). Whether a
-plane is admitted is decided at load by the #1038 budget, sized from free device memory at load
-start. A page cache full of GGUF files therefore changes **what a benchmark measured**: the first
+The CUDA backend's **optional weight planes** (q6_K `dpl`/`exp`/`dsc`, q4_K/q5_K `dsc`, q8_0
+`p32`/`kmajor`/`pad48`) are pre-expansion/scale copies with a raw fallback. Their classes,
+sizes and defaults are in [MEMORY-POLICY-DESIGN.md §1.1](MEMORY-POLICY-DESIGN.md). The #1038
+budget decides at load whether to admit each plane, sized from the free device memory at load
+start. A page cache full of GGUF files therefore changes **what a benchmark measured**. The first
 README-refresh pass loaded the 14B Q4_K_M and 7B Q8_0 cells with only ~14–19 GiB free of 124 GiB,
 skipped four and two planes, and read 14B prefill **1,622 tok/s** (0.955× llama) and 7B Q8_0
-**3,973 tok/s**; after evicting the model files from page cache (`POSIX_FADV_DONTNEED`, free 52 GiB,
-a second window at 51 GiB) the same binaries read **2,034 tok/s** and **4,077 tok/s** with zero
+**3,973 tok/s**. After evicting the model files from page cache (`POSIX_FADV_DONTNEED`, free 52 GiB,
+a second window at 51 GiB), the same binaries read **2,034 tok/s** and **4,077 tok/s** with zero
 skips — records [214](cuda_optimization_steps/214-q5-0-decode-mmvq.md) §5 and
 [216](cuda_optimization_steps/216-qwen3-mixed-qkv-epilogue.md) §5, issue
 [#1133](https://github.com/yusiwen/minfer/issues/1133). The clean 8-model windows started at
@@ -144,12 +146,12 @@ prints a one-line summary to stderr):
 ```
 
 `skipped_families` entries carry `family`, `count` (every skip in the family), and the first
-skip's `tensor` / `need_bytes` / `reason`; `load` is `null` when the loader never set a plan
+skip's `tensor` / `need_bytes` / `reason`. `load` is `null` when the loader never set a plan
 (direct registrations), and the whole field is `null` for a non-CUDA run. `bench_matrix.py`
 copies the report into each `rounds.jsonl` record, summarises it per arm
 (`optional_plane_skips`, `optional_plane_admitted`, `optional_plane_skipped_families`), lists
-every skipped cell round under `plane_skips` in `summary.json` and as an "Optional-plane skips"
-section in `summary.md`, and counts `checks.plane_skip_rounds`.
+every skipped cell round under `plane_skips` in `summary.json` and in an "Optional-plane skips"
+section of `summary.md`, and counts `checks.plane_skip_rounds`.
 
 **Asserting zero skips.** `[run].require_zero_plane_skips = true` (set by
 [`readme-perf-gb10.toml`](../scripts/bench_cells/readme-perf-gb10.toml)) or `--strict-planes`

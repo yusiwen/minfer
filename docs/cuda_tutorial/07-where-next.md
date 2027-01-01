@@ -5,11 +5,11 @@
 
 ## 1. You are here
 
-You can now read every kernel in `src/cuda/kernels/*.cu`, you know how minfer's
-decode (GEMV + fused tail + CUDA Graph replay) and prefill (MMQ GEMM +
-`fa_prefill_kv`) paths are assembled, and you know the verification
+You can now read every kernel in `src/cuda/kernels/*.cu`. You know how minfer
+assembles its decode path (GEMV + fused tail + CUDA Graph replay) and its
+prefill path (MMQ GEMM + `fa_prefill_kv`), and you know the verification
 discipline that keeps kernel changes honest. This chapter hands you to the
-deep references — the tutorial deliberately stopped where they begin.
+deep references: the tutorial deliberately stopped where they begin.
 
 ## 2. The reading map
 
@@ -50,29 +50,31 @@ nsys profile ./target/release/minfer model.gguf "hi"
 
 ## 4. Appendix B — pitfalls the campaign already paid for
 
-Each of these is a real defect class from minfer's history or the CUDA
-programming model; the walkthrough/GPU_SAFETY links go to the full stories.
+Each item is a real defect class from minfer's history or from the CUDA
+programming model. The walkthrough and GPU_SAFETY links point to the full
+stories.
 
 - **Index out of bounds at the tail** — every `i = blockIdx.x*blockDim.x +
-  threadIdx.x` kernel needs the `if (i < n)` guard; ceil-div grids overshoot.
+  threadIdx.x` kernel needs the `if (i < n)` guard, because grids sized by
+  ceiling division overshoot.
 - **`__syncthreads()` inside a divergent branch** — threads that skip the
-  branch never arrive; the barrier hangs or corrupts. Barriers live on
-  straight-line block-wide control flow only.
-- **Forgetting the error check** — kernel failures are asynchronous; without
-  `cudaGetLastError()` right after launch (and a sync before readback) a
+  branch never arrive, so the barrier hangs or corrupts. Keep barriers on
+  straight-line, block-wide control flow only.
+- **Forgetting the error check** — kernel failures are asynchronous. Without
+  `cudaGetLastError()` right after launch, and a sync before readback, a
   broken kernel silently produces garbage. This is why `docs/GPU_SAFETY.md`
   mandates checked, bounded submission.
 - **Host-copying a GPU-pending buffer** — reading device memory the GPU is
-  still writing gives stale/corrupt data; minfer's rule: never host-copy a
+  still writing gives stale or corrupt data. minfer's rule: never host-copy a
   GPU-pending buffer (the Phase-3 KV-corruption bug; `docs/GPU_SAFETY.md`).
 - **Unbounded sync waits** — "wait forever" turns a wedged kernel into a wedged
-  process; minfer's `synchronize` waits bounded and checks status.
-- **Silent CPU fallback** — a guard failure must `Err`, never quietly run the
-  op on CPU: benchmark numbers from a fallback are phantom gains
+  process. minfer's `synchronize` waits a bounded time and checks status.
+- **Silent CPU fallback** — a guard failure must return `Err` and never quietly
+  run the op on CPU: benchmark numbers from a fallback are phantom gains
   (`docs/GPU_SAFETY.md`; backend assignment is a build-time decision).
-- **Trusting an unisolated speedup** — thermal/tenancy drift and one-off runs
-  invent gains; the gate chain (ch 06 §3) exists because "it felt faster" is
-  not evidence.
+- **Trusting an unisolated speedup** — thermal drift, tenancy drift and
+  one-off runs invent gains. The gate chain (ch 06 §3) exists because "it felt
+  faster" is not evidence.
 
 ## 5. Appendix C — toy index
 

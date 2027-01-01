@@ -31,14 +31,14 @@
 
 The comment above `MMQ_KD` already records the reason: 8 chunks per buffer was chosen as the
 llama.cpp-`ITER_K`-style depth that still leaves one block per SM affordable, and the campaign measured
-it faster than `KD = 4`. There is no room to go deeper at this tile; the only way to buy depth is to
-shrink `BI`/`BJ` (less reuse per staged byte) or drop the double buffer (no overlap) — both are known
+it faster than `KD = 4`. There is no room to go deeper at this tile. The only way to buy depth is to
+shrink `BI`/`BJ` (less reuse per staged byte) or drop the double buffer (no overlap); both are known
 losses from the r38-r41 record.
 
 ## 2. Why the load cannot be widened either
 
 The q8_0 B-staging copies one 32-byte payload per (row, 32-k chunk) into an 8-word smem row with four
-threads per row, each thread reading two words as two 2-byte halves and combining them with a shift/or:
+threads per row; each thread assembles two words, each from two 2-byte loads combined with a shift/or:
 
 ```
 qb[r*WS + w] = (int)*(u16*)(blk + 2 + 4w) | ((int)*(u16*)(blk + 4 + 4w) << 16);
@@ -51,8 +51,8 @@ even `j` is misaligned. CUDA global loads must be naturally aligned; the misalig
 garbage and the q8_0 MMQ parity arm read zeros.
 
 The same constraint blocks **`cp.async`** (4-byte granularity, so it cannot start at a 2-byte offset)
-and thus the "stage the raw payload without touching it" shortcut — which is otherwise perfect for
-q8_0, whose payload needs no unpacking at all.
+and thus the "stage the raw payload without touching it" shortcut, which is otherwise perfect for
+q8_0: its payload needs no unpacking at all.
 
 ## 3. What that leaves
 
@@ -66,7 +66,7 @@ scale-plane/payload-plane layout) and a `bstride` that the kernel already accept
   repack should put the **scale last** (32-byte payload first, then the f16 scale), giving a naturally
   aligned 32-byte payload per block: `uint4` loads and `cp.async` both legal, and the A-side staging
   style already in the kernel (`mmq_stage_a` uses 4-byte loads);
-- that is a weight-registration change (one repack pass at load, like the q6_K raw path), the kernel
+- That is a weight-registration change (one repack pass at load, like the q6_K raw path); the kernel
   gains a `TYPE == 0` raw branch, and the parity gates compare it against the existing reference.
 
 ## 4. Candidates ranked for the next step

@@ -31,14 +31,14 @@
 Qwen3-0.6B runs 28 layers; each layer's QKV/fused epilogue, RoPE and attention consume I32 input
 buffers whose elements are `f32::from_bits` bit patterns (`positions`, `cells`, `attn_span`). The
 CUDA backend converts them on the device with the `f32_bits_to_i32` kernel, so the hot path never
-syncs with the host. Before this change `positions_i32` allocated **one scratch per source input**
+syncs with the host. Before this change, `positions_i32` allocated **one scratch per source input**
 (fixing the `4c52802` shared-scratch clobber, where the second input overwrote the first before its
-launch ran) but launched the conversion on **every consumer request**. On Qwen3-0.6B that is
+launch ran) but launched the conversion on **every consumer request**. On Qwen3-0.6B that was
 **84 launches/token** (56 QKV + 28 attention, 0.8 µs each ≈ **67–72 µs/token** of kernel time) for
-both Q8_0 and Q4_K_M, and 112 conversions per prefill forward.
+both Q8_0 and Q4_K_M, plus 112 conversions per prefill forward.
 
 The D3-7 memo (record [72](./72-d3-7-attnv-mmvq-rms.md)) once cut the 14B step from 239.6 to 1.2
-conversions; commit `4c52802` removed it because one shared scratch and one memo entry between
+conversions. Commit `4c52802` removed it because one shared scratch and one memo entry between
 `positions` and `attn_span` clobbered a windowed graph. With per-input scratch already in place, the
 memo can return safely keyed by input buffer id. The ticket's measured target was `f32_bits_to_i32`
 **≤ 4 launches/token** and a total census `~80` launches/token lower; its proposed throughput bar was
@@ -49,14 +49,14 @@ candidate/baseline ≥1.02 on both Qwen3 files.
 - **Per-input memo.** `CudaBackend` keeps `pos_scratch: HashMap<id, (ptr, bytes)>` unchanged and adds
   `pos_memo: HashMap<id, (exec_gen, pool_gen)>` plus `exec_gen: u64`. A `positions_i32(id)` hit
   requires the same execution generation, the same `pool_gen`, and a scratch that still covers the
-  buffer; it returns that input's scratch pointer without launching a kernel. A miss launches
+  buffer. It then returns that input's scratch pointer without launching a kernel. A miss launches
   `bits_to_i32` once and records the entry. Different inputs always use different scratches, so
   `positions` and `attn_span` cannot alias.
 - **Invalidation at every boundary.** `synchronize()` (end of execution) and `retire()` (a CUDA split
   boundary that does not block the host) both advance `exec_gen` and clear `pos_memo`, next to the
   `MmqCache` clear. `write_host_window` drops the entry of the input it overwrites (belt-and-braces
-  for a direct-launch step that changes positions without a window boundary). A `pool_gen` bump — a
-  positions-scratch growth, prefill staging-plane growth, or any pool allocation — invalidates hits,
+  for a direct-launch step that changes positions without a window boundary). A `pool_gen` bump (a
+  positions-scratch growth, prefill staging-plane growth, or any pool allocation) invalidates hits,
   so a pointer embedded in a captured graph can never be reused stale. Opening a capture window
   clears the memo, so the conversion kernel is always recorded; replay re-executes that recorded
   kernel against the input's fresh contents.
@@ -80,14 +80,14 @@ difference is graph structure, not a missed memo hit:
   The scheduler retires the CUDA split at each boundary, which advances `exec_gen` and clears the
   memo. Each split therefore converts `positions` and `cells` once: **2 + 2 = 4 conversions per
   forward**. The 34-forward census is exactly 34 × 4 = 136; the total drops by 2856 − 136 = 2720
-  launches = **80/token** — the issue's stated target.
+  launches = **80/token**, the issue's stated target.
 - **Prefill** (two forwards, never captured) has three positions-using CUDA splits from the lazy
-  `cells`, `attn_span` and `seq_ids` inputs: first forward 5 conversions (two scratch allocations,
-  the layer-1 attention conversion after the second allocation, and layer 2's re-conversions after
-  the first staging-plane `pool_gen` bump), second forward 4 → **9** conversions over two forwards
-  (224 → 9; total launches 1,300 → 1,085).
+  `cells`, `attn_span` and `seq_ids` inputs. The first forward takes 5 conversions (two scratch
+  allocations, the layer-1 attention conversion after the second allocation, and layer 2's
+  re-conversions after the first staging-plane `pool_gen` bump); the second takes 4. That is **9**
+  conversions over two forwards (224 → 9; total launches 1,300 → 1,085).
 - The original fixture expectation (69/7) was corrected to the observed split model in `1023afe`
-  after the candidate nsys dry run and documented on issue #1142; the bars were not changed. The
+  after the candidate nsys dry run and documented on issue #1142. The bars were not changed. The
   acceptance ceiling is `≤ 4/token`; the implementation lands exactly on **4.00/token**. A future
   lever that predeclares the lazy CPU inputs at graph head would merge the splits and halve the
   remaining conversions (2/token), but that is a separate graph-structure change.
@@ -101,13 +101,14 @@ difference is graph structure, not a missed memo hit:
 
 - `cuda_windowed_kv_store_positions_and_attention_span_stay_independent` — the exact `4c52802`
   shape: KV store and two RoPE nodes consume `positions`, attention reads a different `attn_span`,
-  and a post-attention RoPE consumes `positions` again. Asserts stored K rows against a scalar RoPE
-  oracle, V rows bitwise, unwritten rows zero, single-row query output bitwise equal to its V row,
-  full attention against an independent host oracle, memo-on/off bitwise equality, and 3 vs 5
-  conversions.
+  and a post-attention RoPE consumes `positions` again. It asserts stored K rows against a scalar
+  RoPE oracle, V rows bitwise, unwritten rows zero, single-row query output bitwise equal to its V
+  row, and full attention against an independent host oracle. It also checks memo-on/off bitwise
+  equality and 3 vs 5 conversions.
 - `cuda_direct_launch_reconverts_positions_and_cells_between_steps` — graphs disabled, two steps
-  with changed `positions`/`cells` and spans; second step's K row is roped at the new position,
-  accumulated KV and host attention match, memo-off bitwise equal; 3/step vs 4/step conversions.
+  with changed `positions`/`cells` and spans. The second step's K row is roped at the new position,
+  accumulated KV and host attention match, and memo-off is bitwise equal; 3/step vs 4/step
+  conversions.
 - `positions_memo_is_invalidated_at_every_boundary` — direct checks that a partial
   `write_host_window`, `synchronize()`, `retire()`, a `pool_gen` bump from `alloc_buffer`, another
   input's scratch growth, and a full `write_host` each remove/invalidate the entry and re-convert
@@ -207,7 +208,7 @@ decode forwards / 2 prefill forwards): all six expect sets pass, including every
 | Q4_K_M prefill baseline → candidate | 224 → **9** | 1,300 → **1,085** |
 
 All other family counts are unchanged from #1135. In the nsys kernel-time sums, `f32_bits_to_i32`
-falls **68.3 → 3.8 µs/token** (Q8_0) and **72.4 → 3.8 µs/token** (Q4_K_M) — a ~64–69 µs/token
+falls **68.3 → 3.8 µs/token** (Q8_0) and **72.4 → 3.8 µs/token** (Q4_K_M): a ~64–69 µs/token
 saving. The wall deltas are **−59 µs/token** for Q8_0 (3.429 → 3.370 ms) and **−60 µs/token** for
 Q4_K_M (2.644 → 2.584 ms), matching the conversion kernel time; the remainder is window noise. The
 Q8_0 primary bar needed ~67 µs/token at this window's baseline; the measured wall saving was
@@ -239,7 +240,7 @@ the 6/7 bar verdict. `Weights+planes` is unchanged (1.86 GiB Q8_0, 1.00 GiB Q4_K
   move the 4 conversion launches/token to 2 and remove a CUDA split boundary (not included here to
   keep one lever/one record). [#1141](https://github.com/yusiwen/minfer/issues/1141) is fixed by the
   doc updates in this change and closes with it.
-- **Lessons:** (1) the pre-registered launch model must include the graph's CPU-input splits — a
+- **Lessons:** (1) the pre-registered launch model must include the graph's CPU-input splits: a
   memo window ends at `retire()`; (2) a per-input key is the correctness fix, and the
   execution-generation/`pool_gen` pair is what makes the cache safe; (3) a conversion kernel is
   ~0.8 µs, so 80 launches/token buys ~60 µs/token (~2 %), and a 2 % bar on Q8_0 is edge-of-noise

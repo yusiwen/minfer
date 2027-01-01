@@ -15,10 +15,10 @@
 ## 1. The question
 
 The KV storage format is a per-engine gate (C4, [ADR-0006](../adr/0006-kv-format-is-a-per-engine-gate.md)),
-and the selection policy on top of it is `auto_device_format`: **f16** when a device's
-`n_layers × n_kv_embd >= 8192` (the 7B class: KV-bandwidth-bound decode), **f32** otherwise (small
-models: the 0.5B measured f16 ~3 % slower, dispatch-latency-bound), and f32 on the CPU. That function
-had no q8_0 arm and could not reach one: a packed cell is selected only by an explicit
+and the selection policy on top of it is `auto_device_format`. That policy picks **f16** when a
+device's `n_layers × n_kv_embd >= 8192` (the 7B class: KV-bandwidth-bound decode), **f32** otherwise
+(small models: the 0.5B measured f16 ~3 % slower, dispatch-latency-bound), and f32 on the CPU. It had
+no q8_0 arm and could not reach one: a packed cell is selected only by an explicit
 `MINFER_CACHE_TYPE=q8_0`. Issue #849 asked whether that exclusion is still right now that the packed
 path has been tuned, and gave three branches: write the decision down (opt-in stands), add a q8_0
 arm to the auto policy (an ADR), or close as wontfix. It also required a pure-function test either way
@@ -40,7 +40,7 @@ and a note in the docs that a reader who sets nothing will see.
 The pattern is not a universal win: q8_0 is ahead only on **long-depth CUDA decode at hd 128**, behind
 on hd-64 depth, behind on both prefill routes, behind on both Metal classes, and unmeasured on the CPU.
 What q8_0 buys unconditionally is **capacity** (1.88× smaller regions), which is a reason to let a
-caller choose it — not a reason to change the default for every reader who sets nothing.
+caller choose it, not a reason to change the default for every reader who sets nothing.
 
 ## 3. Decision
 
@@ -49,11 +49,11 @@ caller choose it — not a reason to change the default for every reader who set
 - `auto_device_format`'s doc comment states the policy and points here; its formula is unchanged
   (f16/f32 only), as is `resolve`'s env matrix.
 - `the_auto_policy_is_a_pure_function_of_the_dims` gains the never-`Q8_0` assertion over
-  `{Cpu, Cuda, Metal} × {(1, 32), (24, 128), (28, 1024), (80, 1024), (80, 2560)}` — no new test, no
-  count change.
-- `docs/KV-CACHE-DESIGN.md` §3 carries the policy paragraph, `docs/SUPPORT-MATRIX.md` and
+  `{Cpu, Cuda, Metal} × {(1, 32), (24, 128), (28, 1024), (80, 1024), (80, 2560)}`, with no new test
+  and no count change.
+- `docs/KV-CACHE-DESIGN.md` §3 carries the policy paragraph. `docs/SUPPORT-MATRIX.md` and
   `docs/USAGE.md` state that the auto policy never picks q8_0 and that `MINFER_CACHE_TYPE=q8_0` is the
-  opt-in; walkthrough chapters 03 and 14 (which cite `kvformat.rs`) are updated in the same PR.
+  opt-in. Walkthrough chapters 03 and 14 (which cite `kvformat.rs`) are updated in the same PR.
 - No code path, default, env var, plane or launch site changes.
 
 **Why not option 2 (a q8_0 arm in the auto policy)?** A default is a promise made to every reader on
@@ -61,10 +61,10 @@ every device and class. The measurements above do not support one: it would slow
 devices, slow hd-64 depth decode and Metal decode, and make an unmeasured CPU choice, to gain 6.7 % on
 one depth-decode cell. A device- and class-keyed arm (e.g. "cuDNN-style: q8_0 on CUDA at depth, f16 on
 Metal") is conceivable, but it changes every reader's output class (q8_0 is a tolerance class, not
-bitwise) and needs an ADR and a pre-registered policy A/B, not a silent default. **Why not option 3
-(wontfix)?** Because the exclusion was an unwritten implication, not a bug; the ticket's first branch —
-write it down with a test — is the honest close and stops the question reopening every time the packed
-path gets a lever.
+bitwise). It would need an ADR and a pre-registered policy A/B, not a silent default. **Why not
+option 3 (wontfix)?** Because the exclusion was an unwritten implication, not a bug. The ticket's
+first branch (write it down with a test) is the honest close and stops the question reopening every
+time the packed path gets a lever.
 
 **Revisit when** one of these holds: a device/class-keyed policy is pre-registered and measured (with
 the CPU gate in place); the packed prefill staging stops costing 1–5 %; the Metal read-path residual
@@ -74,8 +74,8 @@ the CPU gate in place); the packed prefill staging stops costing 1–5 %; the Me
 
 - `the_auto_policy_is_a_pure_function_of_the_dims` (extended): the new never-`Q8_0` loop over 3
   devices × 5 shapes; the existing f16/f32 expectations stay. `cargo test --release --lib
-  the_auto_policy_is_a_pure_function_of_the_dims` on the GB10 CPU — **1 passed / 0 failed** (583
-  filtered out; the full CPU unit row is unchanged — same test, no count move).
+  the_auto_policy_is_a_pure_function_of_the_dims` on the GB10 CPU: **1 passed / 0 failed** (583
+  filtered out; the full CPU unit row is unchanged, same test, no count move).
 - "No silent behaviour change": `auto_device_format`'s formula and `resolve`'s match arms are
   unchanged (diff shows only doc comments + the test), so every existing model class resolves to the
   same format it did before this PR.

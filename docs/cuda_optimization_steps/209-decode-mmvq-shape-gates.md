@@ -79,7 +79,7 @@ The formal fixtures are `scripts/bench_cells/1107-gb10.toml` and `1107-a2000.tom
 (`17a3e3ee…`), but the same-window reference was 2–6 % faster than record 204's window on several
 cells (Qwen3-0.6B Q4_K_M 379.4 vs 357.8; 0.5B 407.2 vs 384.4; Qwen3-0.6B Q8_0 299.5 vs 284.8), while
 the minfer baseline moved less (Qwen3 Q8_0 266.0 vs 253.7; 0.5B 352.5 vs 338.9). The issue's ratio
-bars are therefore evaluated on the same-window llama and reported as measured; the same window's
+bars are therefore evaluated on the same-window llama and reported as measured. The same window's
 `candidate/baseline` gains are the primary landing bars (pre-registered in the issue comment).
 
 ## 2. Per-gate calibration (one gate at a time, medians tok/s)
@@ -117,22 +117,23 @@ runs after the calibration window.
 | control 7B Q8_0 | 32.8 | 33.2 | — | 32.8 (+0.1 %) |
 
 **Attribution.** Qwen3-0.6B Q8_0 and 0.5B change only the Q8_0 gate (their tensors have no Q5_K/Q6_K
-shape below the old gates); Qwen3 Q4_K_M is the only measured cell the Q4_K gate touches; Qwen3 Q5_K_M
-changes Q5_K + Q6_K; 7B Q5_K_M changes Q5_K (attn_q/o 12.85M, attn_k 1.84M) + Q6_K (attn_v 1.84M); 7B
-Q4_K_M changes only Q6_K attn_v (1.84M, neutral); 7B Q4_0 / Q8_0 and 14B Q4_K_M have no affected tensor
-and are pure controls. The **Q4_K gate cross-GPU split** is the reason for the tier rule: on A2000 the
-lowered gate loses 8.2 % at id 1024 and even the `od*id >= 2M` (`184.9`) and `>= 3M` (`180.2`) subsets
-lost to base (~201 in that window), so no shape floor within id 1024 fixes A2000; GB10 needs the gate
-for the headline. `Q4_0`'s `nt == 1` gate (doc 103) and the `nt 2–8` / `nt >= 9` branches are
-unchanged; the only prefill coupling is the G3 tail-row reduction (last-layer FFN/output rows run at
-`nt == 1`), measured in §4 (0.6B Q8_0 pp2048; 7B Q4_K_M is the clean null).
+shape below the old gates). Qwen3 Q4_K_M is the only measured cell the Q4_K gate touches. Qwen3 Q5_K_M
+changes Q5_K + Q6_K. 7B Q5_K_M changes Q5_K (attn_q/o 12.85M, attn_k 1.84M) + Q6_K (attn_v 1.84M).
+7B Q4_K_M changes only Q6_K attn_v (1.84M, neutral). 7B Q4_0 / Q8_0 and 14B Q4_K_M have no affected
+tensor and are pure controls. The **Q4_K gate cross-GPU split** is the reason for the tier rule: on
+A2000 the lowered gate loses 8.2 % at id 1024 and even the `od*id >= 2M` (`184.9`) and `>= 3M`
+(`180.2`) subsets lost to base (~201 in that window). No shape floor within id 1024 fixes A2000; GB10
+needs the gate for the headline. `Q4_0`'s `nt == 1` gate (doc 103) and the `nt 2–8` / `nt >= 9`
+branches are unchanged. The only prefill coupling is the G3 tail-row reduction (last-layer FFN/output
+rows run at `nt == 1`), measured in §4 (0.6B Q8_0 pp2048; 7B Q4_K_M is the clean null).
 
 ## 3. Change
 
-- `src/device_tier.rs`: new pure `decode_q4k_min_id(tier)` — GB10 row (cap key 1210) 256, every other
-  tier 2048 — with the GB10-vs-non-GB10 assertions in `device_tier::tests::resolves_exact_rows`.
+- `src/device_tier.rs`: new pure `decode_q4k_min_id(tier)`: the GB10 row (cap key 1210) gets 256,
+  every other tier 2048. The GB10-vs-non-GB10 assertions live in
+  `device_tier::tests::resolves_exact_rows`.
 - `src/cuda.rs` / `src/cuda/methods/init.rs`: `CudaState` resolves that floor once at init from the
-  selected tier (`decode_q4k_min_id` field); the selected tier is printed by the existing banner.
+  selected tier (`decode_q4k_min_id` field). The existing banner prints the selected tier.
 - `src/cuda/methods/dispatch.rs`: `Q80_DECODE_MIN_ID = 256`; `Q5K_DECODE_MIN_ODID = Q6K_DECODE_MIN_ODID
   = 100_000`; Q4_K reads `q4k_decode_min_id()`; comments carry the measured floors; the `nt 2–8` Q8_0
   floor and the `nt >= 9` prefill branch stay as they were (prefill's G3 tail rows run at `nt == 1`;
@@ -141,7 +142,7 @@ unchanged; the only prefill coupling is the G3 tail-row reduction (last-layer FF
   keep their semantics. Q8_0's p32 planes remain registered only for `id >= 2048`, so the newly
   admitted small Q8_0 shapes use the raw doc-103 MMVQ (no memory change).
 - Tests: `src/graph/cuda_backend/tests/mmvq_gate.rs` (new) pins both sides of every floor, the
-  partial 32-tail above-floor arms and the unchanged `nt 2–8` paths; test-only follow-ups `c750840`
+  partial 32-tail above-floor arms and the unchanged `nt 2–8` paths. Test-only follow-ups `c750840`
   and `64720b5` made the Q4_K below-floor probe sound (#1124: no partial-superblock f32 probe; A2000
   uses 1792, GB10 asserts the 256 floor via the pure helper plus the above/partial arms), built the
   `cuda_fused_ffn_parity` reference for the arm the gate selects (pad40 q8 on GB10, f32 on A2000) at
@@ -149,7 +150,8 @@ unchanged; the only prefill coupling is the G3 tail-row reduction (last-layer FF
   These are test-only and leave the gate code unchanged (artifact hashes are worktree-specific; §1).
   `3c75504` also replaces the stale `common.cuh` "gates on id >= 2048" comment with the per-type floor
   summary (comment only). The Q6_K real-weight cases now route through dispatch; comments in `mmvq.rs` /
-  `attention.rs` / `cuda/methods/mmvq.rs` updated. Fixtures + `bench_matrix.py --selftest` updated.
+  `attention.rs` / `cuda/methods/mmvq.rs` are updated. Fixtures and `bench_matrix.py --selftest` are
+  updated.
 
 ## 4. Formal 5-round A/B
 
@@ -209,13 +211,13 @@ Checks: `{"command_failures": 0, "provenance_failures": 0, "identity_failures": 
 
 **Bar verdicts (honest):**
 
-- **Gain bars (pre-registered primary):** every decode target passes on both boxes (GB10 6/6; A2000 5/5); all decode/prefill controls pass except the GB10 0.6B pp2048 prefill control below.
+- **Gain bars (pre-registered primary):** every decode target passes on both boxes (GB10 6/6; A2000 5/5). All decode/prefill controls pass except the GB10 0.6B pp2048 prefill control below.
 - **GB10 ratio misses (recorded as misses; no goalpost change):**
-  - **Qwen3-0.6B Q4_K_M — 0.8308× vs bar 0.85.** The only miss whose ratio moved materially from calibration: calibration ratio was **0.859×** (candidate 314.28 / llama 366.03), formal **0.831×** because the same-window llama ran 379.37 tok/s (+3.7 % vs calibration) while candidate/baseline were flat (315.17/282.67 vs 314.28/283.03). The calibration ratio already missed the 0.85 bar; both are recorded as misses.
-  - **Qwen2.5-0.5B Q4_K_M — 0.8938× vs bar 0.90.** Calibration ratio was already **0.895×** (candidate 365.60 / llama 408.7); formal llama is essentially unchanged (407.15 vs 408.7) and candidate 363.89. The miss follows from the calibration ratio, not from a formal-window llama move. The same-window llama is ~6 % faster than record 204's window (record-204-implied ratio ≈ 0.947× — context only, not a bar).
-  - **Qwen2.5-7B Q5_K_M — 0.9373× vs bar 0.95.** Calibration ratio was already **0.931×** (all-gates candidate 39.9 / llama 42.86); formal llama is essentially unchanged (42.61 vs 42.86) and candidate 39.94. The miss follows from the calibration ratio; the same-window llama is ~5 % faster than record 204's (record-204-implied ratio ≈ 0.984× — context only).
+  - **Qwen3-0.6B Q4_K_M — 0.8308× vs bar 0.85.** This is the only miss whose ratio moved materially from calibration. Calibration ratio was **0.859×** (candidate 314.28 / llama 366.03); formal is **0.831×** because the same-window llama ran 379.37 tok/s (+3.7 % vs calibration) while candidate/baseline were flat (315.17/282.67 vs 314.28/283.03). The calibration ratio already missed the 0.85 bar; both are recorded as misses.
+  - **Qwen2.5-0.5B Q4_K_M — 0.8938× vs bar 0.90.** Calibration ratio was already **0.895×** (candidate 365.60 / llama 408.7); formal llama is essentially unchanged (407.15 vs 408.7) and candidate 363.89. The miss follows from the calibration ratio, not from a formal-window llama move. The same-window llama is ~6 % faster than record 204's window (record-204-implied ratio ≈ 0.947×, context only, not a bar).
+  - **Qwen2.5-7B Q5_K_M — 0.9373× vs bar 0.95.** Calibration ratio was already **0.931×** (all-gates candidate 39.9 / llama 42.86); formal llama is essentially unchanged (42.61 vs 42.86) and candidate 39.94. The miss follows from the calibration ratio; the same-window llama is ~5 % faster than record 204's (record-204-implied ratio ≈ 0.984×, context only).
   - **Qwen3-0.6B Q8_0 — 0.9517×**, passes the ≥0.95 bar. The llama binary is byte-identical to record 204's (`17a3e3ee…`); the calibration-vs-formal and record-204 differences are window/drift, not binary change. Record-204-implied ratios appear only as labelled context.
-- **GB10 0.6B Q8_0 pp2048 prefill control:** formal median 28035.29 vs baseline 28196.01 = **0.9943×**, a **MISS** of the ≥0.995 bar by 0.07 %. A same-cell post-formal recheck (5 rounds × 3 reps, same binaries) measured candidate 28188.17 vs baseline 28177.15 = **1.0004×** with overlapping ranges (candidate 27918.90–28332.93, baseline 27963.98–28451.97) and mixed paired signs (−0.02 %, −0.93 %, −1.82 %, +1.04 %, +1.19 %), so the formal miss is **not reproducible on recheck**; it is recorded as a formal miss, not as a pass. This cell is the only prefill cell coupled to #1107 (G3 tail-row reduction runs the last-layer FFN/output rows at `nt == 1`, here the 0.6B Q8_0 output/attn_v shapes); the 7B Q4_K_M pp2048 clean null passed at 0.9989× (GB10) and 7B Q4_K_M pp512 at 1.0012× (A2000), and A2000's 0.6B pp2048 measured 1.0040×.
+- **GB10 0.6B Q8_0 pp2048 prefill control:** formal median 28035.29 vs baseline 28196.01 = **0.9943×**, a **MISS** of the ≥0.995 bar by 0.07 %. A same-cell post-formal recheck (5 rounds × 3 reps, same binaries) measured candidate 28188.17 vs baseline 28177.15 = **1.0004×** with overlapping ranges (candidate 27918.90–28332.93, baseline 27963.98–28451.97) and mixed paired signs (−0.02 %, −0.93 %, −1.82 %, +1.04 %, +1.19 %). The formal miss is **not reproducible on recheck** and is recorded as a formal miss, not as a pass. This cell is the only prefill cell coupled to #1107 (G3 tail-row reduction runs the last-layer FFN/output rows at `nt == 1`, here the 0.6B Q8_0 output/attn_v shapes); the 7B Q4_K_M pp2048 clean null passed at 0.9989× (GB10) and 7B Q4_K_M pp512 at 1.0012× (A2000), and A2000's 0.6B pp2048 measured 1.0040×.
 - **Identity controls:** `7b-q40-134x20` identical on both boxes (155 prompt tokens, 20 output tokens).
 
 
@@ -225,8 +227,8 @@ Checks: `{"command_failures": 0, "provenance_failures": 0, "identity_failures": 
 
 `cuda_decode_mmvq_shape_gates` (`src/graph/cuda_backend/tests/mmvq_gate.rs`) pins every floor from
 both sides by matching the kernel output against an f64 f32-activation reference and an f64
-`quantize_q8_0_pad40` reference; a shape below the floor must match f32 (within 20 % of the
-separation) and a shape above it must match q8 (within 20 %), with the two references separated by
+`quantize_q8_0_pad40` reference. A shape below the floor must match f32 (within 20 % of the
+separation), and a shape above it must match q8 (within 20 %), with the two references separated by
 ≥1e-4 relative. The separation floor was calibrated to 1e-4 in the final test commit because the
 large-id Q4_K arm on A2000 separates by 1.8e-4 (q8-arm error 1.1e-7); every other arm separates by
 2.9e-4–4.2e-3. Measured on **GB10** (`q4k_decode_min_id=256`) and **A2000** (`q4k_decode_min_id=2048`):
@@ -247,28 +249,29 @@ large-id Q4_K arm on A2000 separates by 1.8e-4 (q8-arm error 1.1e-7); every othe
 | Q6_K partial 32-tail od=384 id=288 (110 592) mmvq | sep 4.01e-3 | same |
 | Q6_K nt=3 od=32 id=256 (nt 2–8 has no floor) | mmvq, sep 2.31e-3 | same |
 
-The partial-tail arms are the answer to the reviewer's `id%32==0` question: Q4_K, Q5_K and Q6_K MMVQ
+The partial-tail arms answer the reviewer's `id%32==0` question: Q4_K, Q5_K and Q6_K MMVQ
 all match the q8 reference on a 32-element tail above the floor on **both** boxes, so no gate
 tightening was needed (every real benchmark shape is a multiple of 256 anyway). The **f32** q4_K/q6_K
-kernels do lack a partial-superblock tail mask — #1124, not touched here; the test deliberately does
+kernels do lack a partial-superblock tail mask (#1124, not touched here). The test deliberately does
 not send a partial id to that kernel, and the GB10 Q4_K below-floor decision is pinned by the pure
 `device_tier::decode_q4k_min_id` assertion (in `resolves_exact_rows`) plus the above/partial arms.
 
 ### 5.2 End-to-end logit / argmax / greedy calibration
 
 Method: `tests/fixtures/bench/identity-134.txt` (155 prompt tokens on Qwen2.5, 134 on Qwen3), greedy,
-`--repeat-penalty 1.0`, `--seed 42`, `-n 128`, f16 KV; per-step logits dumped for 16 decode steps
-(`MINFER_GRAPH_DUMP`) and per-step argmax/margins compared against the `ea7b714` base; clean greedy
-texts compared after stripping the timing trailer (same filter as `scripts/identity_battery.sh`);
-128-token token divergence counted from 129 dumped steps (prefill + 128 decode) of base vs candidate. All numbers below are
-against **base (`ea7b714`, the f32 arms)**, candidate = final code (`90cf4005` gates + `c750840`/`64720b5` test fixes; artifacts `977384ef…` on
-GB10 / `8a80c7f4…` on A2000, worktree-specific — §1).
+`--repeat-penalty 1.0`, `--seed 42`, `-n 128`, f16 KV. Per-step logits are dumped for 16 decode steps
+(`MINFER_GRAPH_DUMP`) and per-step argmax/margins compared against the `ea7b714` base. Clean greedy
+texts are compared after stripping the timing trailer (same filter as `scripts/identity_battery.sh`),
+and 128-token token divergence is counted from 129 dumped steps (prefill + 128 decode) of base vs
+candidate. All numbers below are against **base (`ea7b714`, the f32 arms)**; candidate is the final
+code (`90cf4005` gates + `c750840`/`64720b5` test fixes; artifacts `977384ef…` on GB10 / `8a80c7f4…`
+on A2000, worktree-specific — §1).
 
 **Prefill logit Δ** (G3 tail-row coupling): affected, nonzero: GB10 0.5B **0.256**, Q3 Q8_0 **0.245**,
 Q3 Q4KM **0.208**, Q3 Q5KM **0.221**, Q3 Q6K **0.284**; A2000 0.5B **0.263**, Q3 Q8_0 **0.250**,
 Q3 Q4KM **0.173**, Q3 Q5KM **0.296**. Clean nulls (bitwise 0.0): 7B Q4_K_M and 7B Q5_K_M on both
 boxes; controls 7B Q4_0/Q8_0. This matches the G3 tail-row mechanism: last-layer FFN/output rows run
-at `nt == 1` during prefill, so small-model tail shapes under a lowered floor move; 7B's tail shapes
+at `nt == 1` during prefill, so small-model tail shapes under a lowered floor move. 7B's tail shapes
 were already above the old floors.
 
 **Decode logits before any argmax divergence (max|Δ| over the 129-step dump, or the whole run when
@@ -294,7 +297,7 @@ max|Δlogit|; `preMax` = max|Δlogit| over steps before divergence; `text` = sha
 | A2000 | Qwen2.5-7B Q5_K_M | 0.464 | 17/17 | — | — | — | 0/129 | identical (624 chars) |
 | A2000 | 7B Q4_0 / Q8_0 controls | **0** | 17/17 | — | — | — | 0/129 | identical |
 
-*Window note:* the `max|Δ| before first div.` column uses the 129-step dumps uniformly (for a flipped row: max before the first flip; for a 0/129 row: the whole run). The earlier 16-step dump reported lower maxima only where the maximum fell later — GB10 Qwen2.5-7B Q5_K_M 0.399 vs 0.510; A2000 Qwen3 Q5_K_M 0.612 vs 0.667; A2000 Qwen2.5-7B Q5_K_M 0.379 vs 0.464 (GB10 Qwen3 Q4_K_M 0.965 and Q3 Q6_K 0.749 already occurred within 16 steps). **Affected controls:** 7B Q4_K_M is an *affected* control (Q6_K attn_v moved, 1.84M) and is in the flip list; the true bitwise controls are 7B Q4_0, 7B Q8_0 and 14B Q4_K_M (14B: 16-step dumps Δ=0, 17/17 argmax, 128-token greedy text identical; a 129-step dump was not run for it).
+*Window note:* the `max|Δ| before first div.` column uses the 129-step dumps uniformly: for a flipped row, the max before the first flip; for a 0/129 row, the whole run. The earlier 16-step dump reported lower maxima only where the maximum fell later — GB10 Qwen2.5-7B Q5_K_M 0.399 vs 0.510; A2000 Qwen3 Q5_K_M 0.612 vs 0.667; A2000 Qwen2.5-7B Q5_K_M 0.379 vs 0.464 (GB10 Qwen3 Q4_K_M 0.965 and Q3 Q6_K 0.749 already occurred within 16 steps). **Affected controls:** 7B Q4_K_M is an *affected* control (Q6_K attn_v moved, 1.84M) and is in the flip list; the true bitwise controls are 7B Q4_0, 7B Q8_0 and 14B Q4_K_M (14B: 16-step dumps Δ=0, 17/17 argmax, 128-token greedy text identical; a 129-step dump was not run for it).
 
 **Classification (tolerance class, not a regression):** pre-divergence `max|Δlogit|` spans
 **0.33–0.97** over the 129-step dumps (max GB10 Qwen3 Q4_K_M 0.965; local Δ at a flip up to 0.480).
@@ -308,7 +311,7 @@ the two A2000 flips** (Qwen3 Q8_0 ref margin 0.1082; 0.5B 0.1457); all GB10 flip
 (0.0232, 0.0715, 0.0868, 0.0071), while pre-divergence logit movement reaches 0.97. It was
 calibrated for accumulation-order rewrites whose noisy steps had margins > 4.9, and a q8-activation
 change is a different error class. This is reported, not claimed as a pass: root accepts it as an
-explicit **tolerance-class exception**, NOT a D3a HARD-gate pass, on the evidence that every flip has
+explicit **tolerance-class exception**, NOT a D3a HARD-gate pass. The evidence is that every flip has
 ref margin < local Δ, true controls are bitwise, and the GB10 CUDA/real-model/spec suites are green
 (A2000 suite/rmg scope is §5.3: targeted set green, pre-existing #1125/#1126). The
 token-divergence counts after the first flip are inflated by subword re-segmentation (e.g. 7B
@@ -335,7 +338,7 @@ other exact-greedy test in the CUDA suite is green on GB10; the A2000 scope is �
   identical, 0 diverged** (exit 0). Batch-vs-serial: `server_batch_matches_serial_and_is_faster`
   (Qwen3-0.6B Q8_0) passes in the 0.6B rmg set. On A2000, fresh-process `real_model_gates.sh` runs
   fail the same three tests on both the 0.5B and 0.6B configs (32/3) on **both** baseline `ea7b714`
-  and candidate `64720b5`; each passes in isolation (#1125) — A2000 rmg is not claimed green.
+  and candidate `64720b5`; each passes in isolation (#1125), so A2000 rmg is not claimed green.
 - **A2000 (pre-existing test-health issues; #1125, #1126):** full `scripts/cuda_test.sh` is not green:
   lib **671/32/24** (#1125), CLI bin 168/0/35, integration `template_e2e` **3/11** with
   `cudaErrorIllegalAddress (700)` in `rms_norm_f32` (#1126); fresh-process `real_model_gates.sh`
@@ -381,8 +384,8 @@ other exact-greedy test in the CUDA suite is green on GB10; the A2000 scope is �
 The README table and `docs/assets/readme-performance.svg` were re-measured in one new window
 (`scripts/bench_cells/readme-perf-gb10.toml`, 5 strict alternating rounds × 3 reps, f16 KV,
 `n_ctx=4096`, default env, llama `ca3d5a3e1`) using **the same GB10 candidate artifact as the formal
-A/B** (`977384ef…`; binary hashes are worktree-specific — §1). All 8 models / 16 cells were refreshed;
-the affected decode rows are the #1107 gate arms and carry the tolerance-class qualification in the
+A/B** (`977384ef…`; binary hashes are worktree-specific — §1). All 8 models / 16 cells were refreshed.
+The affected decode rows are the #1107 gate arms and carry the tolerance-class qualification in the
 README prose:
 
 - Window: candidate artifact `977384ef…` (= the formal A/B GB10 binary; §1), llama `ca3d5a3e1`, 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx=4096`; 8 models / 16 cells in one session.
@@ -436,7 +439,7 @@ python3 scripts/bench_matrix.py preflight \
 - Verification pins: walkthrough 15 repointed from `a1a45392…` (2026-12-23) to `3c75504…` (the
   comment-only `common.cuh` commit, 2026-12-24) after re-reading the chapter; `check_doc_pins` 16/16
   pass. No forced-tier GPU run is claimed (§5.3); `common.cuh` and test-only commits are comment/test
-  changes — artifact hashes are worktree-specific and no byte-reproducibility claim is made.
+  changes. Artifact hashes are worktree-specific, and no byte-reproducibility claim is made.
 - `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml`: CUDA unit 700/0/23 → **701/0/23**, all
   targets 914/0/64 → **915/0/64**; `check_baselines.py --check` passes.
 
@@ -464,7 +467,7 @@ All local doc/source gates run clean after the final edits (log `/tmp/1107/doc-g
 - **`nt 2–8` / prefill floor changes.** Only the `nt == 1` gates were re-calibrated. `nt 2–8` keeps
   its Q8_0 `id >= 2048` floor and no Q4_K/Q5_K/Q6_K floor; `nt >= 9` prefill is unchanged. Q4_0's
   `nt == 1` gate (`id >= 2048`, doc 103) is untouched. The Q8_0 `nt == 1` (256) vs `nt 2–8` (2048)
-  asymmetry is deliberate; for `id ∈ [256, 2048)` decode uses q8-activation MMVQ while batch/verify
+  asymmetry is deliberate: for `id ∈ [256, 2048)` decode uses q8-activation MMVQ while batch/verify
   keeps f32, so batch-vs-serial/spec identity there is a tolerance class, not bitwise. This is why
   the correctness package includes batch-vs-serial (`server_batch_matches_serial_and_is_faster`),
   spec identity (`identity_battery.sh`) and real-model gates, not only decode-vs-f32.
@@ -494,7 +497,7 @@ All local doc/source gates run clean after the final edits (log `/tmp/1107/doc-g
   - **Qwen2.5-0.5B Q4_K_M — 0.8938× vs bar 0.90.** Calibration ratio was already **0.895×**
     (candidate 365.60 / llama 408.7); formal llama is essentially unchanged (407.15), candidate
     363.89. The miss follows from the calibration ratio, not from a formal-window move. The
-    same-window llama is ~6 % faster than record 204's window (record-204-implied ratio ≈ 0.947× —
+    same-window llama is ~6 % faster than record 204's window (record-204-implied ratio ≈ 0.947×,
     context only, not a bar).
   - **Qwen2.5-7B Q5_K_M — 0.9373× vs bar 0.95.** Calibration ratio was already **0.931×**
     (all-gates 39.9 / llama 42.86); the formal llama is essentially unchanged (42.61), candidate

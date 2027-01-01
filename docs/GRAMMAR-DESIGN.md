@@ -25,8 +25,8 @@ One module, `src/grammar.rs`, with two front ends and one engine:
   can be printed (`Grammar::source`) for diagnosis.
 * **Pushdown automaton** over Unicode codepoints, with an explicit call stack
   (`Vec<Frame>`), a set of nondeterministic stacks, and a carried
-  partial-UTF-8 buffer — llama.cpp's model (its `llama_grammar_stack` is the same
-  vector of `{rule, pos}` frames).
+  partial-UTF-8 buffer. This is llama.cpp's model: its `llama_grammar_stack` is
+  the same vector of `{rule, pos}` frames.
 * **Token mask** computed per *state* and cached per state, so the per-step cost
   is O(vocabulary) at most once per distinct state, not per token.
 
@@ -48,10 +48,10 @@ One module, `src/grammar.rs`, with two front ends and one engine:
 
 **Refused loudly (parse error, with the offending token):**
 
-* an escape other than the list above — in particular `\p{...}` (llama.cpp does
-  not support it either; write `[\p{...}]`'s intended ranges explicitly), and
-  `\d`/`\w`/`\s` **outside** a character class, where a set has no single
-  character to mean;
+* an escape other than the list above. That includes `\p{...}` (llama.cpp does
+  not support it either; write the ranges it intends explicitly instead of
+  `[\p{...}]`) and `\d`/`\w`/`\s` **outside** a character class, where a set has
+  no single character to mean;
 * a class shorthand used as a range endpoint (`[\d-x]`): it would otherwise read
   as the set plus a `-`..`x` range, accepting far more than was written (`[\d-]`
   is still a literal minus, as everywhere else in a class);
@@ -152,7 +152,7 @@ rules and compiled once, on demand.
 
 ### Scope note: object property order
 
-Object entries are emitted in **the order the compiler sees the keys**, and that
+Object entries are emitted in **the order the compiler sees the keys**. That
 order is `serde_json`'s: `minfer` builds with `serde_json = "1"` and *without* the
 `preserve_order` feature, so a `Map` is a `BTreeMap` and the keys arrive
 **alphabetically sorted**, not in the order they appear in the schema text.
@@ -164,7 +164,7 @@ alike.
 Within that order: required properties must appear, optional ones may be skipped,
 and an extra entry (when `additionalProperties` allows one) may be interleaved at
 any position where no required declared property is still pending. This is a
-*subset* of the schema's language — the schema itself does not order keys at all,
+*subset* of the schema's language: the schema itself does not order keys at all,
 so the compiled language cannot accept an object the schema rejects. The
 behaviour is stated here and in `docs/USAGE.md`, and a test pins it
 (`json_object_properties_compile_in_the_order_the_compiler_sees`).
@@ -192,7 +192,7 @@ Call(rule)                push a frame and enter a rule
 Ret                       return (at the end of every rule)
 ```
 
-A **frame** is `{ rule: u32, pc: u32 }`; a **stack** is `Vec<Frame>`; the
+A **frame** is `{ rule: u32, pc: u32 }` and a **stack** is `Vec<Frame>`. The
 automaton state is a *set* of stacks (nondeterminism) plus the carried
 partial-UTF-8 bytes. `Ret` at stack depth 1 means "the `root` rule finished" and
 is the accepting state — no separate `Match` instruction is needed, and `root`
@@ -300,9 +300,9 @@ carries the rule/frame context. This is reachable in practice (e.g. `root ::=
 "a"` after `a` with no EOG id, or a partial codepoint no token can complete), so
 it is a gate, not a theoretical branch.
 
-`Err(SampleError::Grammar)` is the same treatment for an `accept_token` failure;
-after a mask admitted the token that should be unreachable, so it doubles as the
-internal-consistency check.
+`Err(SampleError::Grammar)` gets the same treatment for an `accept_token`
+failure: a mask admitted a token that should have been unreachable, so this
+doubles as the internal-consistency check.
 
 ## 5. Where the mask sits in the pipeline
 
@@ -320,8 +320,8 @@ One pipeline, in `src/sampler.rs`; there is no second sampler path.
   selected because every later stage only ever *removes* candidates or reweights
   the survivors.
 * The mask is before the **greedy shortcut** (`temp == 0`), so `--greedy`
-  respects the grammar; that is the case the acceptance line's "applied at the
-  same point as the other samplers" is about.
+  respects the grammar. The acceptance line's "applied at the same point as the
+  other samplers" refers to this case.
 * Earlier would also be safe (a finite shift cannot lift `-inf`), but later is
   stated as the invariant, independent of how the penalty stages evolve:
   nothing downstream of the mask may *add*.
@@ -368,7 +368,7 @@ grammar state for the session (a grammar is re-applied to every assistant turn).
 
 `grammar` together with a non-text `response_format` is a `400`; an unsupported
 `type`, a malformed schema, or a refused keyword is a `400` naming the
-construct — the same boundary at which `SamplerConfig::validate` already refuses
+construct — the same boundary where `SamplerConfig::validate` already refuses
 bad values. Because the EOG ids and the token pieces come from the vocabulary,
 the schema is compiled **per request** on the handler side (where the tokenizer
 lives), before the job occupies a worker slot.

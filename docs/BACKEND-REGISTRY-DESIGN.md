@@ -2,7 +2,7 @@
 
 Ticket: [#57](https://github.com/yusiwen/minfer/issues/57) ("[F4] Backend
 registry instead of the compile-time enum"). This document is the
-**design-first** artifact: it is committed before the implementation and states
+**design-first** artifact: it was committed before the implementation and states
 the registry's shape, the name surface, the ordering rule and the exact
 refusals. Gaps and the backlog item live in
 `docs/ARCHITECTURE-ROADMAP.md`; the ticket record lives in
@@ -13,16 +13,16 @@ refusals. Gaps and the backlog item live in
 `Backend` was `enum Backend { CPU, Metal, Cuda }` in `src/graph/mod.rs`, and every consumer
 matched on it. `GraphAllocator` alone dispatched **twelve** operations through
 `match backend { … }`; `BackendScheduler::execute` matched to pick the executing pool and again
-for the `MINFER_TRACE` capture path; and the fusion wiring built a `Vec<&dyn Backend>` by hand and
+for the `MINFER_TRACE` capture path. The fusion wiring built a `Vec<&dyn Backend>` by hand and
 found a node's backend with a `position(|b| b.name() == "cuda")` lookup that existed only because
 the `match` could not express "whichever device is present". Adding a backend therefore meant
 editing the allocator, the scheduler, the fusion wiring, the exporters, the KV-session tag table
-and the op matrix; and none of it told a *user* anything — there was no way to ask for a backend by
+and the op matrix. None of it told a *user* anything: there was no way to ask for a backend by
 name or to learn that a requested one did not exist.
 
 That argument is a decision, and it is frozen in [ADR-0001](adr/0001-inference-runs-through-one-declarative-compute-graph.md)
 (one device seam, build-time assignment) and [ADR-0011](adr/0011-backend-ids-are-append-only.md)
-(the id space and the name surface). This page keeps the *shape* that replaced it — the handle, the
+(the id space and the name surface). This page keeps the *shape* that replaced it: the handle, the
 registered set, the ordering rule and the refusals.
 
 ## 2. The handle: `Backend(u16)`
@@ -70,8 +70,8 @@ the failure this document exists to prevent.
 
 Before F4 the priority order was implicit in the *statement order* of
 `GraphAllocator::supports_for`: Metal, then CUDA, then CPU. It is preserved
-exactly, and it is now a number on each entry — Metal 300, CUDA 200, CPU 100 —
-so the ordering gate can pin it and a future accidental reordering fails a test
+exactly and is now a number on each entry — Metal 300, CUDA 200, CPU 100 — so
+the ordering gate can pin it. A future accidental reordering then fails a test
 instead of silently changing where a graph's nodes land.
 
 **Determinism rule.** The assignment pass fixes the graph's topology, which is
@@ -129,17 +129,17 @@ one-line forwards to them, and the assignment pass reads the trait method
 (`graph::backend_takes` → `dyn Backend::supports_op`). **The registry carries no
 copy of those three answers.** The `supports_op` / `supports_fused` /
 `supports_attn_span` *fields* that used to sit here were written by every
-`entry()` and read only by `registry::tests` — a mirror with no production
-reader, which is why [#244] deleted them (option (b) of that ticket's
+`entry()` and read only by `registry::tests`: a mirror with no production
+reader. That is why [#244] deleted them (option (b) of that ticket's
 escalation). The gate that used to compare the field against the trait now
 compares the module-level function against the trait
-(`registry::tests::registry_caps_match_the_backend_trait`), i.e. the authority
-the field merely mirrored; putting the two on one line is no longer possible
-even in principle.
+(`registry::tests::registry_caps_match_the_backend_trait`), which is the
+authority the field merely mirrored. Putting the two on one line is no longer
+possible even in principle.
 
-`BackendCaps` therefore carries exactly one field, `reads_packed_kv`, and that
-one **is** read in production because the question is asked about a *format*,
-not an engine: `GraphAllocator::ensure_kv`'s packed-region refusal and
+`BackendCaps` therefore carries exactly one field, `reads_packed_kv`. That field
+**is** read in production, because the question is asked about a *format*, not
+an engine: `GraphAllocator::ensure_kv`'s packed-region refusal and
 `KvFormat::supports` call `registry::reads_packed_kv(backend)`, where no `&self`
 is available (§8). It is the one capability the registry itself carries.
 
@@ -201,9 +201,9 @@ The request is a **fence**: it removes backends from participation. It never
 adds one, and it is not an offload policy (`--gpu-layers` / `MINFER_GPU_LAYERS`
 stay the authority for how many blocks the device holds). `cpu` is always
 allowed, whether or not it is named: it is the universal fallback and a graph
-must always be assignable, so `--backend cuda` means "the device if it can take
-the node, the CPU otherwise", and `--backend cpu` is the useful spelling —
-force the CPU exactly as `MINFER_DISABLE_MPS=1` does, but for every device.
+must always be assignable. So `--backend cuda` means "the device if it can take
+the node, the CPU otherwise", and `--backend cpu` is the useful spelling: force
+the CPU exactly as `MINFER_DISABLE_MPS=1` does, but for every device.
 
 Unset (the default) means "every backend this build has and this machine can
 use" — the pre-F4 behaviour, byte for byte. The pre-existing
@@ -215,7 +215,7 @@ surface says.
 Where the fence is enforced:
 
 1. **Device participation** — `Qwen2Graph::device` / `Qwen3Graph::device` (the
-   single authority `CParams.gpu` and the server's batching default read) return
+   single authority that `CParams.gpu` and the server's batching default read) return
    `Cpu` for a fenced device, so the builder never emits a device-only fused
    node (`FusedQKV`, `QkvBiasNorm`, `FusedFFN`, `QkvBiasRopeStore`) that the
    CPU cannot execute.
@@ -241,7 +241,7 @@ Error: backend 'cuda' is known but not compiled into this build: the CUDA
        backend is compiled only with --features cuda
 ```
 
-The first is "no such backend name" — always an error, on every build. The
+The first is "no such backend name": always an error, on every build. The
 second is "the name exists, this binary does not contain it", and it names which
 of the two situations it is. A `metal` name on Linux and a `cuda` name on a
 default build both land here, with the reason spelled out (`Metal is compiled
@@ -261,9 +261,9 @@ no device, lands here — not in the "not compiled" bucket, and never in a silen
 fallback to the CPU.
 
 **Only a *named* backend is checked at stage 2.** The filter therefore carries
-two facts per backend — `allowed` (may this run use it?) and `requested` (did the
-request name it?) — because the default request means "whatever this build can
-use". Preserving that distinction is what keeps the pre-existing
+two facts per backend: `allowed` (may this run use it?) and `requested` (did the
+request name it?). The default request means "whatever this build can use".
+Preserving that distinction keeps the pre-existing
 `MINFER_DISABLE_CUDA` / `MINFER_DISABLE_MPS` flags meaning "run on the CPU"
 rather than turning them into "refuse to start": with no `--backend` /
 `MINFER_BACKENDS`, nothing was named, so stage 2 has nothing to check and the
@@ -407,18 +407,18 @@ the entry **pending**, increments `copies`, and calls the source backend's
 `copy_cross`. A second request for the same `(graph, node, destination)` while
 that entry is still pending is the **same** transfer — one staging buffer, one
 unchanged source node — so it is a no-op and is not counted again ([#138]). Under
-the F5 boundary that state was unreachable (the first copy was always awaited
-before the second was enqueued); the deferral below is what makes it reachable,
-and re-issuing it would duplicate the transfer and leave the first copy's pinned
+the F5 boundary that state was unreachable: the first copy was always awaited
+before the second was enqueued. The deferral below is what makes it reachable.
+Re-issuing it would duplicate the transfer and leave the first copy's pinned
 slab and event behind, because the allocator clears one pending key per entry.
 
 `await_cross` (phase B) calls the source backend's `await_cross`, clears the
 pending flag and increments `waits`. One phase-B call per phase-A call is the
-**contract**, and `GraphAllocator::cross_input` — the checked accessor — refuses a
+**contract**. `GraphAllocator::cross_input` — the checked accessor — refuses a
 still-pending entry with a loud `Err` naming the missing wait, so dropping a wait
 can never be bought with a silent read of in-flight data. The scheduler reads a
 consumer input through `GraphAllocator::cross_input_ready`, which issues a
-pending entry's wait **at that first use** and then calls `cross_input`; whatever
+pending entry's wait **at that first use** and then calls `cross_input`. Whatever
 nothing downstream reads is drained once, after the last split
 (`GraphAllocator::drain_cross_pending`). The wait is still issued exactly once
 per copy, at the latest safe point rather than at the boundary ([#138]).

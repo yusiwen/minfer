@@ -13,20 +13,20 @@ down to single-digit percent; the knob is **not built**.
 
 ## 1. P0 re-classification: doc 98 was too pessimistic
 
-doc 98 closed the line claiming the remaining levers "reorder the fp32
+Doc 98 closed the line claiming the remaining levers "reorder the fp32
 accumulation → tolerance-class by construction". Re-reading the kernel's
 accumulation structure falsifies that:
 
 - the per-tile int mma chain (`mmq_mma_k32`, s32) is **exact integer
-  arithmetic — order-free**;
+  arithmetic, order-free**;
 - the only order-carrying step is the **per-kd fp32 fold** into `sum[]`
   (`sum[idx] += da·dsv·clow + dma·dmv`), executed in ascending kd order;
-- anything that preserves that fold — load scheduling, fragment prefetch,
-  tile-geometry changes, operand-placement changes — is **bitwise-safe**.
+- anything that preserves that fold (load scheduling, fragment prefetch,
+  tile-geometry changes, operand-placement changes) is **bitwise-safe**.
 
 The doc-91 line-27 criterion ("moves data only → bitwise identical") already
-said this; doc 98 over-generalized. Consequence: the bitwise-safe lever set is
-wider than doc 98 claimed, so P1 tested its members directly.
+said this; doc 98 over-generalized. The consequence is that the bitwise-safe
+lever set is wider than doc 98 claimed, so P1 tested its members directly.
 
 ## 2. Four interventions, one survivor
 
@@ -38,38 +38,39 @@ wider than doc 98 claimed, so P1 tested its members directly.
 | non-volatile int mma (ptxas scheduling freedom) | bitwise | 186.4 / 144.4 — NULL |
 | **B-plane XOR swizzle (16-B granule, row-XOR)** | bitwise | **184.2 / 142.5 — kept** |
 
-The swizzle mirrors the A-plane's r22 trick on `qb_raw`: rows are 128 B = the
-full 32-bank span, so unswizzled rows alias the same bank group and the
-compute's 8-row nibble reads conflicted 8-way (ncu: **40% excessive shared
-wavefronts** → **eliminated**, Est. 30% claim → realized −4.3% at instance
-level, −1.8% avg kernel, e2e noise). Bitwise gate: 4/4 prompts byte-identical
-to the doc-98 baseline; suite 187/0/3; C_T ladder and pp512 unchanged.
+The swizzle mirrors the A-plane's r22 trick on `qb_raw`: rows are 128 B, the
+full 32-bank span, so unswizzled rows alias the same bank group and the compute's
+8-row nibble reads conflicted 8-way. ncu reported **40% excessive shared
+wavefronts**, which the swizzle **eliminated**; the estimate claimed 30% and the
+realization was −4.3% at instance level, −1.8% avg kernel, e2e noise. Bitwise
+gate: 4/4 prompts byte-identical to the doc-98 baseline; suite 187/0/3; C_T
+ladder and pp512 unchanged.
 
 **Debug note**: the first swizzle build produced garbage from a classic XOR
-error — the read side mapped logical chunks `p*2` and `p*2+1` as
+error. The read side mapped logical chunks `p*2` and `p*2+1` as
 `(p*2)^ph` and `(p*2)^ph + 1`, but XOR does not distribute over the +1; each
 chunk index must be XORed separately. One run of the output-sanity gate caught
-it (see doc 98 §2 — same lesson, second instance).
+it (see doc 98 §2: same lesson, second instance).
 
 ## 3. The root cause, corrected three times
 
-1. **doc 92**: "per-tile staging serialization" — falsified by doc 98's
+1. **doc 92**: "per-tile staging serialization", falsified by doc 98's
    cp.async null (staging latency was already hidden or irrelevant).
-2. **doc 96 Phase 0**: "Short Scoreboard = smem stalls" — falsified by this
+2. **doc 96 Phase 0**: "Short Scoreboard = smem stalls", falsified by this
    campaign's pc-sampling: the stall is **L1TEX scoreboard** (global/local
    loads), 36–40% of warp-issue cycles; the shared side is now clean.
-3. **doc 98**: "remaining levers are tolerance-class" — falsified by §1; the
+3. **doc 98**: "remaining levers are tolerance-class", falsified by §1; the
    bitwise-safe set was wider, but its members measure NULL anyway.
 
 The verified structure: `sum[32] + clow[32] + fragments` pin the kernel at
-~127 registers/thread → **512 threads/SM = 16 warps** (register-file ceiling,
-occupancy-proof against every partition tried). At 16 warps the staging's
-in-flight bytes (~8 KB/SM) cannot cover the L2-served load latency (~30–50 KB
-needed), so the kernel idles at ~25–27% memory SOL / ~16% compute SOL —
-**latency-bound with a hard occupancy ceiling**. Deeper per-warp pipelines,
-freer scheduling, and conflict-free smem all get absorbed; block-level
-parallelism (doc 92's k-split, +11.7 ms) is the only lever that ever moved
-this kernel, and it is already harvested.
+~127 registers/thread → **512 threads per streaming multiprocessor (SM) = 16 warps**
+(register-file ceiling, occupancy-proof against every partition tried).
+At 16 warps, the staging's in-flight bytes (~8 KB/SM) cannot cover the L2-served
+load latency (~30–50 KB needed), so the kernel idles at ~25–27% memory SOL /
+~16% compute SOL. That is **latency-bound with a hard occupancy ceiling**. Deeper
+per-warp pipelines, freer scheduling, and conflict-free shared memory (smem) all
+get absorbed; block-level parallelism (doc 92's k-split, +11.7 ms) is the only
+lever that ever moved this kernel, and it is already harvested.
 
 ## 4. Verdict on the fast-verify knob (方案 B P2 — not built)
 
@@ -78,13 +79,13 @@ B, deeper mma pipelining) reach C_T(9) ≈ 40–50 ms. The profile says those
 levers all act on **scheduling**, and scheduling is measured dead here; the
 binding constraint (occupancy × latency) is structural. The one remaining
 priced lever is **weight repacking to 32B-aligned row strides** (q4_K 144 B
-stride → 27% excessive global sectors): worth ~7–10% of this kernel's time at
-best in a latency-bound regime, across a wide reader surface (MMVQ/MMQ/BT all
+stride → 27% excessive global sectors). It is worth ~7–10% of this kernel's time
+at best in a latency-bound regime, across a wide reader surface (MMVQ/MMQ/BT all
 re-addressed). Re-priced EV does not justify the knob's non-bitwise contract.
 
-**The performance line stays closed** — now with the mechanism actually
-understood instead of assumed. doc 95's adaptive-d configuration remains the
-production spec operating point.
+**The performance line stays closed**, now with the mechanism actually understood
+instead of assumed. Doc 95's adaptive-d configuration remains the production
+spec operating point.
 
 ## 5. Disposition
 

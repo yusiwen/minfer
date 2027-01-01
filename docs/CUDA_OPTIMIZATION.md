@@ -80,10 +80,10 @@ Chapters in §2 follow this table row by row.
 **Reading conventions.**
 
 - **Perf column**: whole-prefill tok/s for the 7B q4_k_m model on DGX Spark
-  GB10 unless noted. The absolute anchor moves with the prompt length used by
-  each session (2630/2659 → 3325/3314/3354 tokens ≈ "pp2K/3314-eq") and with
-  machine state (co-tenant load); every row's numbers are interleaved
-  same-binary A/B medians **within one session window** — cross-session
+  GB10 unless noted. The absolute anchor moves with the prompt length each
+  session used (2630/2659 → 3325/3314/3354 tokens ≈ "pp2K/3314-eq") and with
+  machine state (co-tenant load). Every row's numbers are interleaved
+  same-binary A/B medians **within one session window**; cross-session
   absolutes are not comparable (the r59b lesson). "—" = not measured at whole
   prefill (kernel-level or decode-level metric instead).
 - **vs-llama column**: whole-prefill vs llama-bench at the 3325-eq (later
@@ -91,13 +91,13 @@ Chapters in §2 follow this table row by row.
   The 8m–8p/P5 rows' early multipliers are vs the 3401 @2K llama-bench
   figure instead. Before r37 the campaign ran on the opt-in MMQ path, so no
   whole-prefill vs-llama was recorded at the 3325-eq anchor for those rows
-  ("—"); the default f16 path sat at 1.43× (2340–2370 vs 3401) from P5
-  until the q6_K/FA lines moved it.
+  ("—"). From P5, the default f16 path sat at 1.43× (2340–2370 vs 3401) until
+  the q6_K/FA lines moved it.
 - **Commit(s)**: code commit first, record/docs commit second where both
   exist. Twelve hashes quoted in the older session records are pre-amend
-  duplicates that no longer resolve (e.g. the r59 record's `feb37de`); this
-  table cites their reachable twins (same subject — see the r59 chapter for
-  the one case worth naming).
+  duplicates that no longer resolve (e.g. the r59 record's `feb37de`). This
+  table cites their reachable twins, which have the same subject; see the r59
+  chapter for the one case worth naming.
 - **Cross-reference**: the r28→r59 MMQ-redesign rounds are mirrored, round
   for round, in `docs/LLAMA-CPP-MMQ-ANALYSIS.md` §11.8–§11.37 (11.8 = r28
   Phase-2 outcome, 11.26 = r47, 11.34 = r55, 11.36 = r58, 11.37 = r59).
@@ -229,16 +229,16 @@ Chapters in §2 follow this table row by row.
 
 1. **r59 correction (visible in-table).** The r59 record originally reported
    **+26.2%** interleaved under a co-tenant and attributed −12% to a
-   "co-tenant tax". r59b proved the r59 baseline binary was itself the stale
-   r58-delta build (~−12.5% deficient), making the true clean delta **+11.1%**
-   (3232.0 → 3590.8). The +26.2% and the co-tenant-tax claim are superseded;
-   the corrected value is what the table's Δ column carries.
+   "co-tenant tax". r59b proved that the r59 baseline binary was itself the
+   stale r58-delta build (~−12.5% deficient), so the true clean delta is
+   **+11.1%** (3232.0 → 3590.8). The +26.2% and the co-tenant-tax claim are
+   superseded; the table's Δ column carries the corrected value.
 2. **Measurement contexts.** Rows r12–r25 interleaved on a box that drifted
-   session to session (−9% to +38% vs neighbors) — only intra-session deltas
-   are meaningful. r59's interleaved series ran with a 46 GB sglang co-tenant
-   (later shown irrelevant: idle residency taxes nothing, r59b §1). r55's
-   baseline sanity was 3144.4–3151.4 under a live co-tenant vs the quiet-box
-   3181.
+   from session to session (−9% to +38% vs neighbors), so only intra-session
+   deltas are meaningful. r59's interleaved series ran with a 46 GB sglang
+   co-tenant, later shown irrelevant: idle residency taxes nothing (r59b §1).
+   r55's baseline sanity was 3144.4–3151.4 under a live co-tenant, vs 3181 on
+   the quiet box.
 3. **Hash substitutions.** The older records quote HEAD/revert anchors that
    were later amended away (e.g. r22's "HEAD 9819410", r18's "HEAD 1e0dded",
    r55's "HEAD dd6d842", r58's "HEAD 2105b08", r59's "commit feb37de"). Each
@@ -272,11 +272,11 @@ llama.cpp reference: llama-bench @ `ca3d5a3e1` (upstream build), 8 threads,
 | `MINFER_MMQ=0` (legacy f16 w16-cache escape) | ~2353 clean-class (~2226 in the r60 window) | **~20.5 GB** | the escape is ~11 GB HEAVIER, not lighter |
 | llama-bench pp3314 (r59b window) | 3323.29 ± 3.08 | — | minfer 3590.8 / 3323.29 = **1.080×** |
 
-Decode (nt==1) is untouched by the MMQ campaign (r60 evidence: no
-`MINFER_MMQ*` read on the nt==1 path; decode `-n 16 --greedy` byte-identical).
-Final decode-campaign state (D1→D4-4, 2026-09, all measured on the B0-fixed
-engine — the D4-2 correction found the v2_pf dispatch dropping units on
-npair-592 rows and re-anchored every 7B claim):
+Decode (nt==1) is untouched by the MMQ campaign: r60 evidence shows no
+`MINFER_MMQ*` read on the nt==1 path, and decode `-n 16 --greedy` stays
+byte-identical. Final decode-campaign state (D1→D4-4, 2026-09, all measured
+on the B0-fixed engine; the D4-2 correction found the v2_pf dispatch dropping
+units on npair-592 rows and re-anchored every 7B claim):
 
 | model | tg128 | long-ctx | vs-llama (same-window) |
 |---|---|---|---|
@@ -288,14 +288,14 @@ Small models (pre-MMQ-campaign numbers, Part-I record): 0.6B q8_0 prefill @2K
 decode ~257 (453).
 
 The per-session narratives (D2/D3-4/D3-5/D3-7/D3-8 updates), the D4-2/D4-3
-correction chain, and the standing measurement rules live in the §0 rows
-D1–D4-4 and step docs 65–76. Two rules worth surfacing: never quote
+correction chain and the standing measurement rules live in the §0 rows
+D1–D4-4 and step docs 65–76. Two rules are worth surfacing. Never quote
 llama-bench long-ctx tg rates as attention targets without an ncu byte-count
-or llama-cli recall cross-check (D4-3: the bench decode fattn-vec covers only
-~8% of KV rows; honest llama decode attention ≈ 1.7 ms/step, minfer ~1.9×
-off), and an end-to-end max\|Δlogits\| ≈ 0.38/0.39 is the inherent class of
-ANY accumulation-order change — argmax + greedy-divergence + A/B are the
-operative gates (D3a calibration).
+or a llama-cli recall cross-check: D4-3 found that the bench decode
+fattn-vec covers only ~8% of KV rows, while honest llama decode attention is
+≈ 1.7 ms/step and minfer is ~1.9× off. Also, an end-to-end max\|Δlogits\| ≈
+0.38/0.39 is the inherent class of ANY accumulation-order change; argmax,
+greedy-divergence and A/B are the operative gates (D3a calibration).
 
 ### 1.2 Wall decomposition (converged regime, r55/r58/r59-era records)
 
@@ -317,37 +317,38 @@ the step-function q8_1 GEMM-prologue fusion, not incremental optimization.**
 
 ### 1.3 What the engine does now (dispatch shape)
 
-All in `src/cuda/kernels/*.cu` + `src/cuda.rs`, dispatched by
-`src/graph/cuda_backend.rs`:
+All of it lives in `src/cuda/kernels/*.cu` + `src/cuda.rs` and is dispatched
+by `src/graph/cuda_backend.rs`:
 
-- **Weights resident at load**: every matmul weight uploaded once and
-  registered by name; q6_K optionally 224-byte-padded (7e②). Registration
-  additionally builds the q6_K `W_exp` (1.52 GB) and q4_K/q6_K `W_dsc`
+- **Weights resident at load**: every matmul weight is uploaded once and
+  registered by name; q6_K is optionally 224-byte-padded (7e②). Registration
+  also builds the q6_K `W_exp` (1.52 GB) and q4_K/q6_K `W_dsc`
   (363.2 MB + 1456 MB) planes when their gates are on (Appendix A).
-- **Prefill (nt ≥ 16)**: the promoted MMQ path — `quantize_q8_0_pad40_t`
-  pre-transposed A planes (r34), fused producers (r51/r52), NB-BT raw-byte
-  int8-tensor-core GEMMs for q4_K (`mmq_raw_nb_bt_kernel`, 2 blocks/SM) and
-  q6_K (`mmq_raw_nb_bt_q6k_kernel`, KSPLIT=2, 3 blocks/SM, cp.async
-  A/B/dsc staging), FA-style tiled prefill attention (8n, FAP2 register
-  softmax). Fallbacks compile in and are byte-identical (EXP=false,
-  DSC=false, mode-1 producers, generic `mmq_nt`/f16 arms).
+- **Prefill (nt ≥ 16)**: the promoted MMQ path uses
+  `quantize_q8_0_pad40_t` pre-transposed A planes (r34), fused producers
+  (r51/r52), NB-BT raw-byte int8-tensor-core GEMMs for q4_K
+  (`mmq_raw_nb_bt_kernel`, 2 blocks/SM) and q6_K
+  (`mmq_raw_nb_bt_q6k_kernel`, KSPLIT=2, 3 blocks/SM, cp.async A/B/dsc
+  staging), and FA-style tiled prefill attention (8n, FAP2 register softmax).
+  Fallbacks compile in and are byte-identical (EXP=false, DSC=false, mode-1
+  producers, generic `mmq_nt`/f16 arms).
 - **Decode (nt == 1)**: per-type MMVQ over q8_0 activations (8e/8e② + R2
-  v2), fused bias+rope+store, whole-step CUDA-graph capture/replay (7d);
+  v2), fused bias+rope+store, whole-step CUDA-graph capture/replay (7d), and
   pinned D2H logits readback (R3-A2). Repeated identical-nt prefills capture
   after the 3-run protocol (R3-B); one-shot prefills never capture (r55:
   measured no-win + capture-illegal mid-window malloc).
-- Memory etiquette (shared box): no raw allocation probes; check `free -g`
-  before suite runs (the suite transiently reserves up to ~100 GB of the
-  overcommitted pool); benches stay at single-process 7B scale while sglang
-  serves.
+- Memory etiquette (shared box): do not run raw allocation probes, and check
+  `free -g` before suite runs, because the suite transiently reserves up to
+  ~100 GB of the overcommitted pool. Benches stay at single-process 7B scale
+  while sglang serves.
 
 ### 1.4 Remaining roadmap (post-campaign)
 
 - **D5 speculative decoding — CLOSED 2026-09-10, REOPENED as D5-R 2026-09-12
-  (docs 81 §4.3, 82, 83, 84)**: the original closure's bar was mis-derived
+  (docs 81 §4.3, 82, 83, 84)**: the original closure's bar was mis-derived,
   and its llama-cli anchor was a measurement artifact (`--spec-type`
-  silently defaults to none); doc 82's small-M dispatch fix made the verify
-  amortization 2.14×. D5-R stage ① landed the loop (1.34×/1.58× at 14B d=2),
+  silently defaults to none). Doc 82's small-M dispatch fix made the verify
+  amortization 2.14×. D5-R stage ① landed the loop (1.34×/1.58× at 14B d=2);
   stage ② priced the gap to llama (verify row marginal 8.8 vs 2.5 ms/row →
   1.62× recoverable). Current plan:
   [`SPECULATIVE-DECODING-PLAN.md`](./SPECULATIVE-DECODING-PLAN.md) (the old
@@ -374,12 +375,13 @@ All in `src/cuda/kernels/*.cu` + `src/cuda.rs`, dispatched by
 
 ## §2 Step documents — one doc per history row
 
-The full per-step chapters (process narrative, principle explanations, real code
-excerpts, verification gates, lessons — previously inlined here) now live in
+The full per-step chapters now live in
 **[`docs/cuda_optimization_steps/`](./cuda_optimization_steps/index.md)** as 109
 standalone documents (01–110, including the Phase-8 supplementary records 78–79
-and the verification-methodology capstone 77). The §0 master table above remains
-the one-row-per-step index; the tables below link each row to its step document.
+and the verification-methodology capstone 77). They cover the process narrative,
+principle explanations, real code excerpts, verification gates and lessons that
+were previously inlined here. The §0 master table above remains the
+one-row-per-step index; the tables below link each row to its step document.
 Appendix B points at the cross-cutting methodology.
 
 ### Part I · Era A — Phase 7/8 foundations (rows 1–6 + 78–79)
@@ -644,19 +646,21 @@ record 184 §5).
 `MINFER_NO_PINNED_READBACK`, `MINFER_MMVQ_V1`, `MINFER_NO_KQ_MMVQ`,
 `MINFER_GEMM_TM` (64), `MINFER_GEMM_K64`, `MINFER_FUSED_B`.
 
-**Dispatch guards (unchanged by r60, now protect the default path):** MMQ
-entry `nt >= 16 && id % 32 == 0 && !no_prefill_gemm`; NB-BT
-`(id / 32) % 8 == 0` for Q5_K/Q4_K/Q6_K and `id % 32 == 0` for legacy raw-NB
-+ Q8_0 panel tails (#1068, zero-padded A/tile staging; #1074 also admits
-whole-32-value legacy producer fusion in mode 1, while mode 2 and the Q5_K/
-Q4_K/Q6_K gates stay whole-256; Q5_K consumers enter mode 2 only while
-`MINFER_MMQ_Q5K_NB` is on, #1072); plane registration
-`id % 256 == 0` (+ `od % 2 == 0` for dsc); fused producers
-`rows >= 16 && dim % 256 == 0`; mode-2 auto-degrade
-under MINFER_GRAPH_DUMP / MINFER_DUMP_DIR / MINFER_TRACE / viz capture; the
-r60 `nb_bt_only` flag degrades mode 2 → mode 1 on mixed-quant models whose
-weights have no NB-BT consumer path (Q4_K/Q6_K always keep it; Q5_K and the
-legacy types keep it only under their raw-NB gates).
+**Dispatch guards (unchanged by r60, now protect the default path):**
+
+- MMQ entry: `nt >= 16 && id % 32 == 0 && !no_prefill_gemm`.
+- NB-BT: `(id / 32) % 8 == 0` for Q5_K/Q4_K/Q6_K, and `id % 32 == 0` for
+  legacy raw-NB + Q8_0 panel tails (#1068, zero-padded A/tile staging; #1074
+  also admits whole-32-value legacy producer fusion in mode 1, while mode 2
+  and the Q5_K/Q4_K/Q6_K gates stay whole-256; Q5_K consumers enter mode 2
+  only while `MINFER_MMQ_Q5K_NB` is on, #1072).
+- Plane registration: `id % 256 == 0` (+ `od % 2 == 0` for dsc).
+- Fused producers: `rows >= 16 && dim % 256 == 0`.
+- Mode-2 auto-degrades under MINFER_GRAPH_DUMP / MINFER_DUMP_DIR /
+  MINFER_TRACE / viz capture.
+- The r60 `nb_bt_only` flag degrades mode 2 → mode 1 on mixed-quant models
+  whose weights have no NB-BT consumer path (Q4_K/Q6_K always keep it; Q5_K
+  and the legacy types keep it only under their raw-NB gates).
 
 **Post-r60 gates (D3–D5-R and the spec/bench harness)** — added after the
 promotion round, so they are not in the table above:
@@ -673,30 +677,36 @@ promotion round, so they are not in the table above:
 | `MINFER_DEVICE_TIER` | off | llama.cpp-style tier key forced onto the selector, e.g. `870` (Orin) / `750` (Turing, MMQ off) / `-1` (GENERIC) — soak-test override for the doc-105 device tier tables; the banner logs it as FORCED |
 
 Instrument / harness (not backend gates): the `specverify` instrument reads
-`MINFER_SPECVERIFY_WARMUP_MS` / `_NTS` / `_NOUT`, spec round tracing uses
-`MINFER_SPEC_DEBUG`, `bench` takes its steady-clock warmup budget from
-`MINFER_BENCH_WARMUP_MS`, and `MINFER_BENCH_ROW_MARGINAL` gates the cold-L2
+`MINFER_SPECVERIFY_WARMUP_MS` / `_NTS` / `_NOUT`; spec round tracing uses
+`MINFER_SPEC_DEBUG`; `bench` takes its steady-clock warmup budget from
+`MINFER_BENCH_WARMUP_MS`; and `MINFER_BENCH_ROW_MARGINAL` gates the cold-L2
 row-marginal device bench test.
 
 ### Appendix B — Verification methodology (summary)
 
-The full capstone — the five-gate chain (① parity ×3 via `cuda_prefill_mmq` /
-`cuda_prefill` / `cuda_fa_prefill_attention_parity`, ② greedy-32 token identity, ③
-interleaved A/B medians with the +1.5% whole-prefill bar, ④ the device suite, ⑤ the
-ncu/nsys/SASS protocol incl. the GB10 metric gaps and the sudo-LD_LIBRARY_PATH gotcha)
-and the campaign's transferable lessons (baseline anchoring, liveness labels, tile-size
-vs greedy-identity, the pipeline-value formula, roofline-before-coding,
+The full capstone lives in
+[`cuda_optimization_steps/77-verification-methodology.md`](./cuda_optimization_steps/77-verification-methodology.md).
+It contains the five-gate chain and the campaign's transferable lessons.
+
+The five-gate chain is: ① parity ×3 via `cuda_prefill_mmq` / `cuda_prefill` /
+`cuda_fa_prefill_attention_parity`; ② greedy-32 token identity; ③ interleaved A/B
+medians with the +1.5% whole-prefill bar; ④ the device suite; and ⑤ the
+ncu/nsys/SASS protocol, including the GB10 metric gaps and the sudo-LD_LIBRARY_PATH
+gotcha.
+
+The transferable lessons are baseline anchoring, liveness labels, tile-size vs
+greedy-identity, the pipeline-value formula, roofline-before-coding,
 occupancy-before-instructions, SASS-first, stall-mass conservation,
 layout-transformation locality, mechanism composition, consumer attribution, expiring
-wall decompositions, phantom results, shared-box memory etiquette) — lives in
-[`cuda_optimization_steps/77-verification-methodology.md`](./cuda_optimization_steps/77-verification-methodology.md).
+wall decompositions, phantom results and shared-box memory etiquette.
+
 Read it before running any A/B on this engine.
 
 ### Appendix C — Part IV legacy: the pre-Phase-7 roadmap (2026-08-29) and where it ended
 
 Everything below described the deleted imperative path (`layer_gpu`,
 `forward.rs`) on an RTX 4080 Laptop with Qwen2-0.5B Q4_0: prefill 40, decode
-20 tok/s (CPU 18/15). Kept for the record; outcomes annotated.
+20 tok/s (CPU 18/15). It is kept for the record, with outcomes annotated.
 
 **Root cause as diagnosed then: per-op CPU↔GPU ping pong.**
 
@@ -705,8 +715,8 @@ CPU path → quantize f32→Q8_0 (CPU) → cudaMemcpy H2D → CUDA kernel → sy
 ```
 
 ~6 PCIe round trips × 24 layers ≈ 144 DMA operations per decode step, 2–7 ms
-of pure overhead. (Correct for that path; Phase 7's resident-weight graph
-backend eliminated it structurally.)
+of pure overhead. (That was correct for that path; Phase 7's resident-weight
+graph backend eliminated it structurally.)
 
 **Original P0–P5 and actual outcomes:**
 
@@ -727,7 +737,7 @@ P0 (layer_gpu) ─→ P1 (GPU quantize) ─→ P2 (GPU attention)
                                        P3 (cuBLAS) ─→ P4 (tiled MMQ) ─→ P5 (CUDA Graph)
 ```
 
-All six landed in some form by 2026-08-31 — none via its original mechanism
+All six landed in some form by 2026-08-31; none via its original mechanism
 except P0's idea. Measured budgets recorded at the Part-III era: f16 wmma
 GEMM ~35 TFLOPS (llama.cpp int8 MMQ ≈ 52 equivalent); MMVQ weight streaming
 130–147 GB/s effective vs the 252.7 GB/s read-only probe (93% of the

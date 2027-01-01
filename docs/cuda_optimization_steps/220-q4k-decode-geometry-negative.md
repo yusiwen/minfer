@@ -22,14 +22,14 @@
 
 After #1108 (record 215) and #1109 (record 216), Qwen3-0.6B Q4_K_M decode streams 112 Q4_K matmuls
 and 29 Q6_K matmuls per token. The Q6_K side reaches ~235 GB/s (29 launches, 175.8 MB/token,
-including the tied `lm_head` at ~241 GB/s), while the Q4_K side runs ~199 GB/s over 214.70 MB:
-56 of its launches are the `od = 1024` group (`k` 14 × 1024×1024, `o` 28 × 1024×2048, mixed-layer
-`ffn_down` 14 × 1024×3072; **66.06 MB/token**), and the other 56 are the `r8` group
-(`q` 14 × 2048×1024, fused `qkv` 14 × 4096×1024, fused gate+up 28 × 6144×1024; 148.64 MB/token).
+including the tied `lm_head` at ~241 GB/s); the Q4_K side runs ~199 GB/s over 214.70 MB. The
+`od = 1024` group is 56 launches (`k` 14 × 1024×1024, `o` 28 × 1024×2048, mixed-layer `ffn_down`
+14 × 1024×3072; **66.06 MB/token**); the other 56 are the `r8` group (`q` 14 × 2048×1024, fused `qkv`
+14 × 4096×1024, fused gate+up 28 × 6144×1024; 148.64 MB/token).
 
 #1108's half-warp `q4_k_q8_mmvq_r8` (16 rows per 256-thread block, 16 lanes per row) wins the
-`r8` group by 1.26–1.29×, but at `od = 1024` it produces only `1024/16 = 64` blocks on 48 SMs and
-loses to the one-row 1024-block launch (`q4_k_q8_mmvq_v2`); the recorded `r8` gate is therefore
+`r8` group by 1.26–1.29×. But at `od = 1024` it produces only `1024/16 = 64` blocks on 48 SMs and
+loses to the one-row 1024-block launch (`q4_k_q8_mmvq_v2`). The recorded `r8` gate is therefore
 `id % 256 == 0 && id <= 1024 && od >= 2048` (`CudaState::q4k_r8_eligible`). Record 215's block-128
 one-row variant was also slower on the group. #1143 asked whether a middle geometry (more blocks
 than `r8`, more active lanes than one-row), split-K, or a decode dense split layout could close the
@@ -49,13 +49,13 @@ The baseline kernel set already sits near the streaming rate this access pattern
 (3.54 MB, 16.63 µs/launch) points in the final window gives **BW ≈ 225 GB/s** and **a ≈ 0.86 µs**;
 `qkv` (11.58 vs 11.37 µs predicted) and `down` (8.46 vs 8.74) fit within a few percent. The measured
 pure streaming ceiling on this GB10 is 249.4 GB/s (record 215 §1.3), so the remaining headroom in
-the marginal rate is ~10 %, and the 56 small launches of the `od = 1024` group pay 56 × ~0.8 µs
-≈ 45 µs/token of fixed cost — 12 % of the group's 357 µs.
+the marginal rate is ~10 %. The 56 small launches of the `od = 1024` group pay 56 × ~0.8 µs
+≈ 45 µs/token of fixed cost, 12 % of the group's 357 µs.
 
 Geometry can only change occupancy and block balance:
 - one-row `q4_k_q8_mmvq_v2` launches 256 threads per block but only `npair = id/64` lanes are active
   (`id = 1024`: 16 lanes; `id = 2048`: 32; `id = 3072`: 48 across two warps), and 40 registers/thread
-  allow 6 blocks/SM — so at `id = 1024/2048` just 6 active warps per SM run;
+  allow 6 blocks/SM, so at `id = 1024/2048` just 6 active warps per SM run;
 - `r8` packs 16 rows per block, 16 lanes per row (all lanes active) and reaches 48 active warps/SM
   on `r8`-group shapes, which is why it wins at `od >= 2048`;
 - a middle geometry (16 lanes per row with `R` rows/block, or 32 lanes per row with rows packed
@@ -99,7 +99,7 @@ The **only** shape that gains from geometry is `k`: the templated NP = 16, 16 la
 16-thread block (`R = 1`) runs 3.91 µs/launch (56.0 µs/token) against 4.91 µs (68.8 µs/token), and
 rows-per-block `R = 2` gives 58.6 µs/token. Combining that with the unchanged baseline kernels for
 the other five shapes projects Q4_K total at **1064 µs (201.7 GB/s)** and the od=1024 group at
-**345.9 µs (191.0 GB/s)** — still below every #1143 bar, and worth ~13 µs/token ≈ 0.5 % end-to-end.
+**345.9 µs (191.0 GB/s)**: still below every #1143 bar, and worth ~13 µs/token ≈ 0.5 % end-to-end.
 That is below the pre-registered ≥ 1.02 and does not justify a new kernel/launch site.
 
 ### 3.2 Key code — measurement grouping (the only "implementation" that survived)
@@ -183,8 +183,8 @@ accounting both missed), Q4_K total 202 GB/s (bar ≥ 220; missed), and the end-
 
 **What would change the answer.** The baseline's marginal rate is ~225 GB/s against a 249.4 GB/s
 ceiling, and the gap is the weight access pattern: each 32-lane `LDG.128` touches 16-byte halves of
-32-byte sectors spread over eight 144-byte blocks. A decode dense split layout — per-row
-`[qs: nbe·128 B][sc: nbe·16 B]`, 32-byte-aligned qs chunks — lets one `LDG.256` (verified
+32-byte sectors spread over eight 144-byte blocks. A decode dense split layout (per-row
+`[qs: nbe·128 B][sc: nbe·16 B]`, 32-byte-aligned qs chunks) lets one `LDG.256` (verified
 `LDG.E.ENL2.256` on sm_121) fetch a whole 64-element pair per lane with 1024 contiguous bytes per
 warp, and one `LDG.128` fetch the shared header. That is the Q6_K `dpl` lever (record 76: +5.5 % on
 14B, +7.7 % on 7B) and is filed as **#1151**.

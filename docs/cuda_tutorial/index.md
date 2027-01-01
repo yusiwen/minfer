@@ -3,8 +3,8 @@
 This tutorial takes a minfer contributor who has **never written CUDA** to the
 point where they can read every kernel in `src/cuda/kernels/*.cu`, modify the
 CUDA backend safely, and follow the optimization records in
-`docs/cuda_optimization_steps/` — including reproducing a historical step's
-measurement. It teaches by **reading minfer's real code**: each kernel chapter
+`docs/cuda_optimization_steps/`, including reproducing a historical step's
+measurement. It teaches by **reading minfer's real code**. Each kernel chapter
 walks an actual `__global__` function from this repository, line by line, with
 the CPU counterpart from the
 [inference walkthrough](../inference_e2e_walkthrough/index.md) as the mirror.
@@ -63,9 +63,9 @@ the CPU counterpart from the
 - Prose in English; code, env vars and paths as-is. Writing contract:
   [STYLE.md](https://github.com/yusiwen/minfer/blob/master/docs/cuda_tutorial/STYLE.md) (same voice rules as the inference walkthrough).
 - Line numbers were verified against the tree at the time each chapter was
-  written; the function/kernel name is the stable address, the line number a
-  convenience. Toy outputs are real runs on the GB10 with CUDA 13.0.
-- Toys are standalone `.cu` files embedded in the chapters; compile commands
-  are given verbatim and none of them are part of minfer's build.
+  written. The function/kernel name is the stable address; the line number is
+  a convenience. Toy outputs are real runs on the GB10 with CUDA 13.0.
+- Toys are standalone `.cu` files embedded in the chapters. Compile commands
+  are given verbatim, and none are part of minfer's build.
 
 Start reading: [01 · What kind of machine is a GPU](01-gpu-mental-model.md).

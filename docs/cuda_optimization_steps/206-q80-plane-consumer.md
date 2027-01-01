@@ -37,7 +37,7 @@ Every Q8_0 optional plane is looked up only from a MatMul kernel:
 | `q80_kmajor` | `CudaState::q80_kmajor_plane(wptr)` | Q8_0 generic prefill MMQ when pad48 is absent (`prefill_mmq.rs`) |
 
 The embedding path is separate: `Op::GetRows` → `embed_rows_on_gpu` reads the raw
-registered weight; it never queries any optional plane. On a separate-output model
+registered weight, and it never queries any optional plane. On a separate-output model
 `token_embd.weight` is only the embedding, while `output.weight` is the lm_head
 MatMul. With tied embeddings (`output.weight` absent) `output` is a clone of
 `tok_embd`, so `token_embd.weight` *is* the lm_head weight and must keep its planes.
@@ -58,10 +58,10 @@ No consumer ever read them; the leak was pure memory.
 - `CudaWeightReg::Raw` now carries one `q80_planes` flag instead of `q80_p32`; the
   pure `cuda_weight_reg` takes `matmul_consumer` and sets
   `q80_planes = ttype == Q8_0 && matmul_consumer`. `register_cuda_weight` gates the
-  p32 pair and the pad48/kmajor choice on that one flag (the config gates are
-  unchanged). The raw registration is unchanged.
+  p32 pair and the pad48/kmajor choice on that one flag; the config gates are
+  unchanged. The raw registration is unchanged.
 - The pure test `q80_planes_require_a_matmul_consumer` pins the 7B geometry
-  (`[in=3584, out=152064]`): MatMul consumer admits, embedding-only refuses, the
+  (`[in=3584, out=152064]`): a MatMul consumer admits, embedding-only refuses, the
   shared mapping keeps tied `token_embd`, `output.weight` and block weights, and
   Q4_K / F32 / F16 / BF16 / Q6_K never report Q8_0 planes. The existing F16/BF16
   and Q4_K/Q5_K tests now call the extended decision.
@@ -73,15 +73,15 @@ No consumer ever read them; the leak was pure memory.
 - GB10 CUDA suite: **700 passed / 0 failed / 23 ignored** engine lib (all targets
   **914 / 0 / 64**: CLI bin 168/35, integration 46/0/6). CPU suite: **737 passed /
   0 failed / 49 ignored** (aarch64; integration 46/0/6). The 700 includes the new
-  platform-neutral test; the previous ledger row (698/22) predated #1092's
+  platform-neutral test. The previous ledger row (698/22) predated #1092's
   platform-neutral test and ignored cost gate (+1 passed / +1 ignored).
-- No kernel, layout, launch condition or config default changed; the only new
+- No kernel, layout, launch condition or config default changed. The only new
   runtime behaviour is which planes are registered at load.
 
 ## 3. GB10 A/B and memory
 
-Protocol: `scripts/bench_cells/1116-gb10.toml`, same session, 3 strict alternating
-rounds, 3 reps, f16 KV, `n_ctx=4096`; prefill = `pp2048` (`-n 0`), decode = `tg128`
+Protocol: `scripts/bench_cells/1116-gb10.toml`, same session, 3 strict alternating rounds,
+3 reps, f16 key-value (KV), `n_ctx=4096`; prefill = `pp2048` (`-n 0`), decode = `tg128`
 (`-p 0 -n 128`). Both binaries: `cargo build --release --features cuda` (CUDA
 13.0; local rustc 1.100.1 from the harness `RUSTUP_TOOLCHAIN`, repo pin 1.97.1);
 baseline `1150cfa6…`, candidate `d2840635…`. Bars were pre-registered in the
@@ -103,12 +103,12 @@ fixture as candidate/baseline **≥ 0.99** on every cell and run with
 | | candidate | 4,142.9, 4,134.6, 4,133.2 | 4,134.6 | 4,133.2–4,142.9 | **1.0022×** | pass |
 
 All ratios sit inside the run's noise except 7B Q8_0 tg128, where the ranges are
-separated; the direction is a small improvement, not a regression. Greedy
+separated. The direction is a small improvement, not a regression. Greedy
 identity (155-token prompt, 20 tokens, `--greedy --seed 42`, f16 KV): both arms
 `rc=0`, output SHA-256 `a1cacc4ace9fc64e664ba7d1b13b5fa9ac2002c243b157be25f48134252db7a6`.
 
 Memory is the server's `minfer_memory_weights_bytes` (`memory_report.weights_bytes`)
-after one tiny request, as in records 203/204; the same includes raw weights, fused
+after one tiny request, as in records 203/204. The same value includes raw weights, fused
 concat copies and every optional plane, and excludes KV/pool. GB10 does not expose
 peak VRAM via `nvidia-smi`.
 
@@ -122,18 +122,18 @@ peak VRAM via `nvidia-smi`.
 The 1,332.34 MiB drop decomposes exactly as **552.23 MiB** (`token_embd` p32) +
 **779.62 MiB** (`token_embd` pad48) + **0.48 MiB** (F32 bogus pad48). The 0.6B
 drop is exactly the 98,304 B bogus F32 pad set; its token p32 was never eligible
-(`id = 1024 < 2048`) and its 222.57 MiB pad48 is retained because it is the
+(`id = 1024 < 2048`), and its 222.57 MiB pad48 is retained because it is the
 lm_head weight. No optional-plane skip line appeared in any of the four server
 logs; all consumed planes were admitted before and after.
 
-**Read:** on GB10 every MatMul's plane set and every kernel selection is identical;
-the only changes are 1.3 GiB less dead resident weight, 1.3 GiB less H2D at load,
-and slightly more E4 activation headroom. The measured throughput is neutral.
+**Read:** on GB10 every MatMul's plane set and every kernel selection is identical. The only
+changes are 1.3 GiB less dead resident weight, 1.3 GiB less host-to-device (H2D) traffic at
+load, and slightly more E4 activation headroom. The measured throughput is neutral.
 
 ## 4. Impact on the completed GEMM optimizations
 
-No GEMM kernel or dispatch condition changed. The table is the audit of each
-completed family:
+No general matrix-multiply (GEMM) kernel or dispatch condition changed. The table is the audit
+of each completed family:
 
 | family | affected? | why |
 |---|---|---|
@@ -145,18 +145,18 @@ completed family:
 | fused QKV/FFN concat | **no** | concat copies are raw loader registrations; they never had Q8_0 planes and their raw bytes remain in the cap |
 | pad40 / FA prefill | **no** | attention maps/gates read no Q8_0 weight plane |
 
-The newly removed F32/F16/BF16 planes were never consumed by any path either; the
+The newly removed F32/F16/BF16 planes were never consumed by any path either. The
 type gate is purely a memory correction.
 
 ## 5. A2000 and Turing: derived admission, then measured
 
 At the original GB10 session no A2000/2080 Ti card was reached because only the
-hostnames `nuc11`/`nuc11btmi7` were tried; the box is reachable at
+hostnames `nuc11`/`nuc11btmi7` were tried. The box is reachable at
 `192.168.2.45`, and §5.1 records the later measurement. The #1038 budget replay
 below (loader order + actual GGUF metadata) was written first and is kept as the
 prediction. A2000 load-start free 11,798 MiB, raw 8,186 MiB, reserve 2,949 MiB,
-cap 662–663 MiB; 2080 Ti free 21,841 MiB, raw 8,186 MiB, cap 8,194 MiB. The old
-`used=552` A2000 line is the first-skip snapshot; the code actually fills to
+cap 662–663 MiB. 2080 Ti free 21,841 MiB, raw 8,186 MiB, cap 8,194 MiB. The old
+`used=552` A2000 line is the first-skip snapshot. The code actually fills to
 ~661.7 MiB with block planes.
 
 | device | before #1116 | after #1116 | net |
@@ -166,10 +166,10 @@ cap 662–663 MiB; 2080 Ti free 21,841 MiB, raw 8,186 MiB, cap 8,194 MiB. The ol
 
 On A2000 `output.weight` is registered before the blocks, so its p32 (same
 [3584, 152064] shape as `token_embd`) takes exactly the 552.23 MiB the token p32
-freed; the block plane set is identical. **#1116 therefore does not improve the
+freed. The block plane set is identical. **#1116 therefore does not improve the
 0.29× Q8_0 prefill on A2000 and does not change its peak VRAM;** it removes dead
 weight and gives the lm_head its decode p32. The A2000 plane census stays in
-[#1070](https://github.com/yusiwen/minfer/issues/1070); the Turing/non-MMQ dead
+[#1070](https://github.com/yusiwen/minfer/issues/1070). The Turing/non-MMQ dead
 pad48 allocation is [#1117](https://github.com/yusiwen/minfer/issues/1117).
 
 ### 5.1 Measured on nuc11 (2026-12-23)
@@ -194,8 +194,8 @@ protocol as `1116-gb10`; the `1116-a2000` config was ad hoc, not committed).
 The Q8_0 plane bytes are identical: 661.72 MiB = output p32 552.23 + the same block
 planes; only the 499,968 B bogus F32 `q80_pad48` set disappears. Pool bytes are
 unchanged (8.78 MiB). A2000 pp512: baseline 473.84 tok/s (473.21–482.17),
-candidate 475.55 (473.79–480.30) = **1.0036×**; the 0.6B Q8_0 pp2048 control is
-14,028.3 → 14,093.2 = **1.0046×**; both pass the pre-registered ≥0.99 bar,
+candidate 475.55 (473.79–480.30) = **1.0036×**. The 0.6B Q8_0 pp2048 control is
+14,028.3 → 14,093.2 = **1.0046×**. Both pass the pre-registered ≥0.99 bar, with
 `bar_misses=0`, `command_failures=0`, `provenance_failures=0`. This confirms the
 derived read: A2000 prefill does not move, and #1070 remains open.
 
@@ -206,7 +206,7 @@ derived read: A2000 prefill does not move, and #1070 remains open.
 resolves `mmq=false`, so the f16 `w16` cache is active and part of `weights_bytes`
 (~0.85–0.91 GiB, free-memory dependent); the plane shift is therefore visible in
 the skip logs, not as a clean plane delta. The freed cap still goes to useful
-block p32 **and dead block pad48**; #1117 is the device gate for the latter.
+block p32 **and dead block pad48**. #1117 is the device gate for the latter.
 
 Artifacts: `/tmp/bench-1116-a2000/` (summary, rounds, logs), `/tmp/1116-a2000-mem/`
 (server metrics and skip logs), copied from nuc11.
@@ -217,7 +217,7 @@ Artifacts: `/tmp/bench-1116-a2000/` (summary, rounds, logs), `/tmp/1116-a2000-me
   plane by construction; only F32 1-D cases were observed in these cells), and
   `MINFER_MMQ_Q80_PAD48=0`/`KMAJOR` registration (the three plane calls share the
   one `q80_planes` branch; the default branch is what the A/B and memory checks
-  exercise). A2000/2080 Ti were measured on 2026-12-23 (§5.1); `real_model_gates.sh`
+  exercise). A2000/2080 Ti were measured on 2026-12-23 (§5.1). `real_model_gates.sh`
   was not separately run.
 - **Follow-ups**: [#1070](https://github.com/yusiwen/minfer/issues/1070) (A2000
   7B Q8_0 census and prefill decision), [#1117](https://github.com/yusiwen/minfer/issues/1117)

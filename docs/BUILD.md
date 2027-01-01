@@ -1,8 +1,8 @@
 # Build
 
-Requirements: **Rust** (edition 2021, no ML-framework dependencies — runtime
-deps are minimal). A **Nix flake devShell** (`nix develop`) is available for a
-batteries-included dev environment.
+Requirements: **Rust** (edition 2021, no machine learning (ML) framework
+dependencies — runtime deps are minimal). A **Nix flake devShell** (`nix develop`)
+is available for a batteries-included dev environment.
 
 ## The devShell: what it provides, and how to reach it
 
@@ -53,7 +53,7 @@ the binary — and of this package's integration tests — dies with
 `ld: framework not found Metal`. The flag is printed by every package that
 links, because `cargo:rustc-link-arg` never reaches a dependent's final link.
 
-`.envrc` is `use flake`, so with `direnv` on `PATH` and allowed the shell sets
+`.envrc` is `use flake`, so when `direnv` is on `PATH` and allowed, the shell sets
 itself up on entry. **When it does not:** if `nix` is not on `PATH`, `direnv`
 fails with `nix: command not found` and the devShell's tools simply vanish from
 the shell — every later `mdbook`/`rustfmt`/`uv` call then looks like a missing
@@ -133,8 +133,8 @@ cargo build --release --features debug_dump
 ## GGUF tooling (F6) — no extra dependencies
 
 `minfer convert` / `quantize` / `split` need no Python, no PyTorch and no
-`gguf-py`: safetensors is parsed as a length-prefixed JSON header plus raw
-bytes and `tokenizer.json`/`config.json` are plain JSON, both through the
+`gguf-py`. Safetensors is parsed as a length-prefixed JSON header plus raw
+bytes, and `tokenizer.json`/`config.json` are plain JSON — both through the
 already-present `serde_json`. They are host-side file work — no GPU backend is
 initialized — and they build in every configuration (CPU, Metal, CUDA). The
 writer/encoders and their verification references are documented in
@@ -168,65 +168,76 @@ but does not run its tests, so this command is the local gate for it; `cargo tes
 default features and cannot see the difference.
 
 The `#[ignore]`d set needs the cached real models (the 0.5B for the default
-configuration, `MINFER_BATCH_TEST_MODEL=…/Qwen3-0.6B-Q8_0.gguf` for the f16-KV one)
-and writes temporary session files. `scripts/real_model_gates.sh` is the
-documented entry point: it runs **serially** when `FEATURES` includes `cuda`,
-which a device build requires (the CUDA state is a process-wide singleton, issue
-[#64](https://github.com/yusiwen/minfer/issues/64)), and **in parallel**
-otherwise — on a CPU-only build that reason does not exist, and the parallel
-harness is where the [server batching
+configuration, `MINFER_BATCH_TEST_MODEL=…/Qwen3-0.6B-Q8_0.gguf` for the f16 KV
+(Key-Value) cache one) and writes temporary session files.
+`scripts/real_model_gates.sh` is the documented entry point: it runs **serially**
+when `FEATURES` includes `cuda`, which a device build requires (the CUDA state is
+a process-wide singleton, issue [#64](https://github.com/yusiwen/minfer/issues/64)),
+and **in parallel** otherwise — on a CPU-only build that reason does not exist, and
+the parallel harness is where the [server batching
 gate](https://github.com/yusiwen/minfer/issues/154) checks its own robustness.
-`PARALLEL=1`/`0` overrides. Each platform's CI job compiles the **test target** as well as the
+`PARALLEL=1`/`0` overrides.
+
+Each platform's CI job compiles the **test target** as well as the
 crate: `cargo test --release --no-run` on the Linux CPU job (implicitly), `cargo test --release
 --features cuda --no-run` on the CUDA job and `cargo test --release --no-run` on `build-macos`
-([#303](https://github.com/yusiwen/minfer/issues/303)) — `cargo build` does not compile
-`#[cfg(test)]`, and a macOS-only test module was invisible for eleven days because of it. The macOS job cannot run them: GitHub's hosted
-runner has no Metal device ([#674](https://github.com/yusiwen/minfer/issues/674), measured — 13
-device tests fail with no `MPS:` line in the log), so the device gate is
-`scripts/mac_gate.sh` on a Mac, and a Metal-path PR must paste its record into the PR body
-([#678](https://github.com/yusiwen/minfer/issues/678)). A self-hosted runner would replace that
-manual record: [`scripts/install_mac_runner.sh`](../scripts/install_mac_runner.sh) installs one on an
-Apple Silicon Mac, and [#674](https://github.com/yusiwen/minfer/issues/674) tracks the job, the frozen
-baseline and the branch-protection step — none of it is enabled yet. Those
-three jobs are skipped when the change classifier finds no code change (ADR-0025): a docs-only
-change runs the doc gates instead, and the suite still runs whenever the suite ledger moves. Since the KV storage format became **per engine**
-([#99](https://github.com/yusiwen/minfer/issues/99)) the parallel harness no
+([#303](https://github.com/yusiwen/minfer/issues/303)). `cargo build` does not compile
+`#[cfg(test)]`, and a macOS-only test module was invisible for eleven days because of it.
+
+The macOS job cannot run them: GitHub's hosted runner has no Metal device
+([#674](https://github.com/yusiwen/minfer/issues/674), measured — 13 device tests fail with no
+`MPS:` line in the log), so the device gate is `scripts/mac_gate.sh` on a Mac, and a Metal-path PR
+must paste its record into the PR body ([#678](https://github.com/yusiwen/minfer/issues/678)).
+A self-hosted runner would replace that manual record:
+[`scripts/install_mac_runner.sh`](../scripts/install_mac_runner.sh) installs one on an Apple Silicon
+Mac, and [#674](https://github.com/yusiwen/minfer/issues/674) tracks the job, the frozen baseline
+and the branch-protection step. None of it is enabled yet.
+
+Those three jobs are skipped when the change classifier finds no code change (ADR-0025): a
+docs-only change runs the doc gates instead, and the suite still runs whenever the suite ledger
+moves. Since the KV storage format became **per engine**
+([#99](https://github.com/yusiwen/minfer/issues/99)), the parallel harness no
 longer makes one gate size another gate's KV regions. The current counts live in
 [`TEST-BASELINES.md`](./TEST-BASELINES.md) and its ledger `scripts/test-baselines.toml`, each
-record dated, box-labelled and command-labelled. Five fixes now make the
-parallel form trustworthy: the [server batching
-gate](https://github.com/yusiwen/minfer/issues/154) (interleaved matched pairs,
-a **sign-test** verdict since [#195](https://github.com/yusiwen/minfer/issues/195)
-— nine pairs, refusing only at seven), [#158](https://github.com/yusiwen/minfer/issues/158) (a work
-bound instead of absolute wall-clock deadlines),
-[#160](https://github.com/yusiwen/minfer/issues/160) (every `while engine.busy()`
-stepper in the server gates routed through one shared per-step `WorkBound` —
-progress plus a step budget, both counted, never a clock), and
-[#196](https://github.com/yusiwen/minfer/issues/196) (the production `serve_loop`
-itself carries the counted no-progress bound `STALL_STEP_LIMIT` = 64 consecutive
-steps, so the two gates that drive it are wedge-proof too, and a wedged server
-answers every live and queued request once and publishes
-`minfer_worker_stalled_total` instead of spinning). A wedge injected with
-`MINFER_TEST_TICK=wedge` now fails each of those gates in **seconds** instead of
-hanging the suite; `=spin` is caught by the per-run bound
-([#198](https://github.com/yusiwen/minfer/issues/198)): a run the worker steps
-around without progress for `RUN_STALL_STEP_LIMIT` = 64 work units is answered
-`500 the run made no progress` and its slot freed, so the two `serve_loop` gates
-now fail fast there too — the `spin` mutation run no longer needs `--skip`. The
-wall-clock bounds that remain are **named backstops, not verdicts**: the two
-`run_cli` child-process ceilings (1800s for the real-model sessions, 60s for the
-no-model registry cases; `MINFER_CLI_WATCHDOG_SECS` overrides both) and the
-`serve_loop` feeder's `FEEDER_POLL_BACKSTOP`, now the last resort for a worker
-whose published metrics never settle rather than the only way out of a wedge.
-The rules behind all of this are [`GATE-CONTRACT.md`](./GATE-CONTRACT.md) §3/§4
-and the full records are
-[`ARCHITECTURE-EXECUTION-PLAN.md`](./ARCHITECTURE-EXECUTION-PLAN.md) §test-infrastructure.
+record dated, box-labelled and command-labelled.
+
+Five fixes now make the parallel form trustworthy:
+
+- the [server batching
+  gate](https://github.com/yusiwen/minfer/issues/154) (interleaved matched pairs, a **sign-test**
+  verdict since [#195](https://github.com/yusiwen/minfer/issues/195) — nine pairs, refusing only at
+  seven)
+- [#158](https://github.com/yusiwen/minfer/issues/158) (a work bound instead of absolute wall-clock
+  deadlines)
+- [#160](https://github.com/yusiwen/minfer/issues/160) (every `while engine.busy()` stepper in the
+  server gates routed through one shared per-step `WorkBound` — progress plus a step budget, both
+  counted, never a clock)
+- [#196](https://github.com/yusiwen/minfer/issues/196) (the production `serve_loop` itself carries
+  the counted no-progress bound `STALL_STEP_LIMIT` = 64 consecutive steps, so the two gates that
+  drive it are wedge-proof too, and a wedged server answers every live and queued request once and
+  publishes `minfer_worker_stalled_total` instead of spinning)
+
+A wedge injected with `MINFER_TEST_TICK=wedge` now fails each of those gates in **seconds** instead of
+hanging the suite. `=spin` is caught by the per-run bound
+([#198](https://github.com/yusiwen/minfer/issues/198)): a run the worker steps around without
+progress for `RUN_STALL_STEP_LIMIT` = 64 work units is answered
+`500 the run made no progress` and its slot freed, so the two `serve_loop` gates now fail fast
+there too — the `spin` mutation run no longer needs `--skip`.
+
+The wall-clock bounds that remain are **named backstops, not verdicts**: the two `run_cli`
+child-process ceilings (1800s for the real-model sessions, 60s for the no-model registry cases;
+`MINFER_CLI_WATCHDOG_SECS` overrides both) and the `serve_loop` feeder's `FEEDER_POLL_BACKSTOP`, now
+the last resort for a worker whose published metrics never settle rather than the only way out of a
+wedge.
+
+The rules behind all of this are [`GATE-CONTRACT.md`](./GATE-CONTRACT.md) §3/§4. The full records
+are [`ARCHITECTURE-EXECUTION-PLAN.md`](./ARCHITECTURE-EXECUTION-PLAN.md) §test-infrastructure.
 
 ## Git hooks (git-hooks.nix)
 
 The formatting gate is provided by [git-hooks.nix](https://github.com/cachix/git-hooks.nix)
-(flake input) instead of a Cargo dev-dependency. Pinned in `flake.lock`; the
-`rustfmt --check` hook runs with the project's pinned toolchain (1.97.1).
+(flake input) instead of a Cargo dev-dependency. It is pinned in `flake.lock`, and
+the `rustfmt --check` hook runs with the project's pinned toolchain (1.97.1).
 
 - The hook is **installed when entering the devShell** (`nix develop` installs
   `.git/hooks/pre-commit` + the `.pre-commit-config.yaml` symlink into the nix
@@ -294,20 +305,21 @@ the CPU ([ADR-0080](adr/0080-the-metal-backend-is-a-cargo-feature-and-a-metal-le
   The candidate list includes **sm_87/sm_88 (Jetson Orin)** explicitly: the
   device-tier gate routes sm_87 to the int8 BT path, which is compiled out of
   any PTX below sm_80 — native SASS per target is mandatory because PTX JITs
-  forward only (docs 105–106, plan §14 R9). The minimum is **sm_70 (Volta)**: the kernels in `src/cuda/kernels/*.cu` use WMMA tensor
-  cores (`nvcuda::wmma`), which require sm_70+, so Pascal (sm_61) is not a
+  forward only (docs 105–106, plan §14 R9). The minimum is **sm_70 (Volta)**: the
+  kernels in `src/cuda/kernels/*.cu` use warp matrix multiply-accumulate (WMMA)
+  tensor cores (`nvcuda::wmma`), which require sm_70+, so Pascal (sm_61) is not a
   target. The Volta V100/Titan-V (sm_70/72) PTX is only emitted when nvcc
   supports it: CUDA 12.x does, **CUDA 13 removed Volta**, so keep Volta coverage
   by building with CUDA 12.8 (the only version supporting Volta + the Blackwell
   RTX 50 sm_120/121, which needs ≥ 12.8).
 - **cudart linking** (mirrors llama.cpp's `GGML_STATIC`): by default `-lcudart`
-  is a shared link, so the binary NEEDEDs `libcudart.so.N` and needs the CUDA
-  toolkit runtime present at runtime (an rpath to `<cuda_home>/lib64` is baked
+  is a shared link, so the binary NEEDEDs `libcudart.so.N` and requires the CUDA
+  toolkit runtime on the machine (an rpath to `<cuda_home>/lib64` is baked
   in). Adding `cuda_static` links `libcudart_static.a` instead: the binary has
   **no** `libcudart.so` NEEDED dependency and only needs the NVIDIA driver
   (`libcuda.so.1`, dlopen'd lazily at runtime) + libstdc++ — deployable without
   a CUDA toolkit. The driver is never a link-time dependency in either mode.
-- In CUDA builds the int8 tensor-core MMQ prefill path is **default-on**
+- In CUDA builds the int8 tensor-core matrix-matrix quantized (MMQ) prefill path is **default-on**
   (runtime gates `MINFER_MMQ*`, see the README's
   [Performance](https://github.com/yusiwen/minfer/blob/master/README.md#performance) section /
   [CUDA_OPTIMIZATION.md](CUDA_OPTIMIZATION.md)).

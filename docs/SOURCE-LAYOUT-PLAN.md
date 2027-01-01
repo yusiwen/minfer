@@ -51,14 +51,14 @@ Each step appends its dated record here when it lands (gates run, counts, box la
    `docs/ARCHITECTURE.md`.
 
    **Step 5 pre-analysis (2026-10-05, on `4900298`) — no `common` module yet, and the Linux half owes
-   none.** The candidate's three halves: the **type** (`allocplan::DeviceMemory`,
+   none.** The candidate has three halves. The **type** (`allocplan::DeviceMemory`,
    `src/graph/allocplan.rs:67`) and the pure **policy** (`budget_decision`/`weight_budget`,
    `allocplan.rs` + `graph/offload.rs`, with callers in `graph/alloc.rs` and both
-   loaders) are **already device-agnostic and CI-tested**; the **device answer** has exactly **one**
+   loaders) are **already device-agnostic and CI-tested**. The **device answer** has exactly **one**
    implementation (`CudaState::device_memory()`, `src/cuda/methods/accounting.rs:38`, reached through
    the CUDA-only resolver `models::device_memory()` at `src/models/mod.rs:76`, 3 call sites), and no
    `Backend` trait hook for it exists. [#53](https://github.com/yusiwen/minfer/issues/53) adds the
-   second answer *behind that existing resolver*, so nothing has to move to make it possible; whether
+   second answer *behind that existing resolver*, so nothing has to move to make it possible. Whether
    the device-answer code then belongs in a `common` module stays open until it exists, and "no new
    module" is a live answer (the type and the policy are already in `allocplan`). Creating the
    abstraction now would be the single-real-implementation case this rule forbids, so it is
@@ -68,7 +68,7 @@ Each step appends its dated record here when it lands (gates run, counts, box la
    answer is still "no new module".** #53 added `MpsState::device_memory()` (Metal's
    `recommendedMaxWorkingSetSize`, `src/metal/runtime.rs`), so `allocplan::DeviceMemory` now has the
    two real implementations the rule asks for. The eligible *interface* is not the enum alone,
-   though: it is the whole device-answer path, and that path has three parts whose homes are already
+   though. It is the whole device-answer path, and that path has three parts whose homes are already
    right. The **type** and the pure **policy** (`budget_decision`, `weight_budget`) stay in
    `graph/allocplan.rs` / `graph/offload.rs` — device-agnostic and CI-tested. Each **device answer**
    stays in its own device module, next to the state it queries (`CudaState::device_memory()`,
@@ -76,9 +76,9 @@ Each step appends its dated record here when it lands (gates run, counts, box la
    **routing** is the four-line `models::device_memory()` (Metal > CUDA > CPU), and it is the
    two-caller seam the rule is about: `graph/alloc.rs::memory_budget` (E4's feasibility gate) and
    both loaders' `auto` fit (`models/qwen2/loader.rs`, `models/qwen3/loader.rs`) read it with the
-   same semantics. A `common` module would therefore have to hold either the two device methods —
-   moving them out of the modules that own the device state, for no caller's benefit — or the
-   routing, a four-line `match`: a module with one function is the abstraction-for-one-caller case
+   same semantics. A `common` module would therefore have to hold either the two device methods
+   (moving them out of the modules that own the device state, for no caller's benefit) or the
+   routing, a four-line `match`. A module with one function is the abstraction-for-one-caller case
    this rule exists to refuse. Counts at the decision: **2 implementations** (CUDA, Metal) and **3
    same-semantics callers** (the E4 gate + the two loaders) of the **resolver**; **0** new modules.
 4. **Each backend picks its own inner axis** (this is what llama.cpp actually does — it is *not*
@@ -96,7 +96,7 @@ Each step appends its dated record here when it lands (gates run, counts, box la
 7. **`src/cuda.rs` keeps its name and its type; the family `impl` blocks become descendants of one
    intermediate parent** (`src/cuda/methods.rs` — **not** `impl.rs`: `impl` is a Rust keyword, so
    `mod impl;` is a syntax error — `expected identifier, found keyword 'impl'`, verified with a
-   two-file `rustc` probe on 2026-10-04), so privacy does the work: private fields of
+   two-file `rustc` probe on 2026-10-04). Privacy then does the work: private fields of
    `CudaState` (defined in `cuda`) and private helper methods (defined in `cuda::methods`) are visible in
    every family file. **The split is therefore a pure move — 0 field-visibility edits, 0
    `pub(super)`** — with exactly one mechanical edit: the 86 `extern "C"` launch declarations get
@@ -132,8 +132,8 @@ would be a type refactor, not a file move — that is why the layer axis stays *
 | CPU | ISA | `src/quants/*.rs`, `src/vec_ops/*.rs`, `src/kernel/*.rs` |
 
 **The one rule both device backends share: kernel sources live in `<backend>/kernels/`.** llama.cpp is
-*not* uniform here (its CUDA keeps `*.cu`/`*.cuh` flat in `ggml-cuda/`, with only `vendors/` and
-`template-instances/` as subdirectories, while its Metal puts shaders in `ggml-metal/kernels/`); this
+*not* uniform here: its CUDA keeps `*.cu`/`*.cuh` flat in `ggml-cuda/`, with only `vendors/` and
+`template-instances/` as subdirectories, while its Metal puts shaders in `ggml-metal/kernels/`. This
 plan chooses the consistent form the request asked for, and states the rule once.
 
 Two honest wrinkles:
@@ -167,7 +167,7 @@ Two honest wrinkles:
 - Fold the stale facts found while measuring into
   [#219](https://github.com/yusiwen/minfer/issues/219) (it already owns two of them):
   `AGENTS.md:3` `~4400 LOC` (production code is 55,529 lines),
-  `inference_e2e_walkthrough/15-cuda-backend.md:30/38` line counts — `src/cuda.rs` 1,014 and
+  `inference_e2e_walkthrough/15-cuda-backend.md:29/38` line counts — `src/cuda.rs` 1,014 and
   `src/graph/cuda_backend.rs` 2,351 today, so those two are **current**; the banner's `:4`
   kernel-tree count was fixed in [#523](https://github.com/yusiwen/minfer/issues/523),
   `CUDA-BACKEND-DESIGN.md` §"the gates" — `120 sites / 120 / 120` (the count at that revision;
@@ -226,11 +226,11 @@ Two honest wrinkles:
 ### Step 2 — `src/cuda_kernels.cu` → `src/cuda/kernels/` (landed: 1 header + 17 TUs)
 
 Route (a): launchers move with the kernels they launch (llama.cpp's CUDA shape). **Two of the 77
-launchers are the exception** (blueprint: `/home/yusiwen/minfer-split/step2/README.md` §2) — they
+launchers are the exception** (blueprint: `/home/yusiwen/minfer-split/step2/README.md` §2). They
 launch kernels that land in two different target files, so "the launcher moves to its kernel's file"
-needs the qualification: `launch_gqa_attn_split_f16kv` launches both `gqa_attn_split_partial`
+needs the qualification. `launch_gqa_attn_split_f16kv` launches both `gqa_attn_split_partial`
 (decode) and `gqa_attn_split_partial_hybrid` (hybrid), resolved by merging `attention_hybrid.cu` into
-`attention_decode.cu`; `launch_mmq_raw_nb_bt_nt` launches `mmq_raw_nb_bt_kernel` (nb) and
+`attention_decode.cu`. `launch_mmq_raw_nb_bt_nt` launches `mmq_raw_nb_bt_kernel` (nb) and
 `mmq_ksplit_reduce_kernel` (bt_q6k), resolved by moving `mmq_ksplit_reduce_kernel` next to the NB
 kernels. No `-rdc=true`, no
 new nvcc flag (route (b), `-static-global-template-stub=false`, is the recorded fallback; see §5).
@@ -287,9 +287,9 @@ above; that is why `matmul_f32act` and `attention_*` look slightly over their se
     list's order. The identity key is the ordered `(owner, site, kernel-fragment)` list, and only 2 of
     the 130 triples repeat, so four columns still identify every site; the `--fixture` writer emits no
     file column and `src/cuda/issue162_tests.rs`'s `assert_eq!(f.len(), 4)` stays as it is. The one
-    tooling change is `--check-fixture`'s filter, `len(w) == 4` → `len(w) >= 4`, so a future column
-    cannot silently empty the fixture (a 5-column fixture under the old filter audited 0 of 130
-    sites — the pre-verified mutation in the blueprint's §5).
+    tooling change is `--check-fixture`'s filter, `len(w) == 4` → `len(w) >= 4`. A future column
+    therefore cannot silently empty the fixture: a 5-column fixture under the old filter audited 0 of 130
+    sites — the pre-verified mutation in the blueprint's §5.
   - `build.rs` compiles the list, emits one `.o` per file, keeps `libcuda_kernels.a`, and adds one
     `rerun-if-changed` **per `.cu` and per `.cuh`** (a header edit that does not trigger a rebuild is
     the silent-stale hazard of this step). It also gains a **new-file guard**: every `.cu`/`.cuh` found
@@ -302,8 +302,8 @@ above; that is why `matmul_f32act` and `attention_*` look slightly over their se
 
 **Stage record (2026-10-04, `dgxspark (aarch64, GB10 sm_121)`).** One PR per group. Every stage
 regenerates `tests/fixtures/cuda_launch_sites.tsv` in `build.rs`'s order (still 130 rows, still four
-columns) and states the three numbers — the moved files, the remaining `src/cuda_kernels.cu`, the
-audit's site count — so "nothing lost" is checkable in each PR rather than only at the end. The
+columns) and states the three numbers: the moved files, the remaining `src/cuda_kernels.cu`, and the
+audit's site count. That makes "nothing lost" checkable in each PR rather than only at the end. The
 non-mutating gates are the same at every stage: audit 130 / `--check-fixture` exit 0, CUDA unit
 567/0/42 + integration 10/0/6, CPU 481/0/36 + 10/0/6, real-model 42/0 on both models, 0 nvcc warnings.
 
@@ -340,7 +340,7 @@ Three measured corrections to the tables above, applied as the stages land:
 
 ### Step 3 — CPU files
 
-In-place split along the ISA axis that is already there (`src/quants.rs` `mod neon_kernels` /
+The split happens in place, along the ISA axis that is already there (`src/quants.rs` `mod neon_kernels` /
 `mod neon_q8k`, `src/vec_ops.rs` `mod neon_f16` / `mod neon_vec`, plus the inline
 `#[cfg(target_arch = "x86_64")] *_avx2` bodies). No path changes: the three file names stay the module
 deciders. Three stages, one PR each, `quants` → `vec_ops` → `kernel`:
@@ -361,27 +361,27 @@ tests), the dead-code `(name, kind)` set identical on `aarch64` and `x86_64`, an
 `check_source_layout.py` / `check_dead_code_annotations.py` / `cargo fmt --all --check` green.
 
 **Stage A landed** (PR [#290](https://github.com/yusiwen/minfer/pull/290)): `src/quants.rs` 1,340 → 61
-lines + `dot_q4_0` 71 · `dot_q4_1` 44 · `dot_q5` 94 · `dot_q8_0` 64 · `kquant` 185 ·
+lines, with `dot_q4_0` 71 · `dot_q4_1` 44 · `dot_q5` 94 · `dot_q8_0` 64 · `kquant` 185 ·
 `quantize_q8_0` 125 · `quantize_q8_k` 114 · `avx2` 81 · `neon` 407, plus the extracted
 `neon_correctness.rs` 137. `neon_kernels` and `neon_q8k` are flattened into the one `neon.rs` (no item
-name collides), their cross-references lose the `super::neon_kernels::` prefix. `pub(super)` replaces
-"private to `quants`" on the items a sibling reaches, so the reachable set is unchanged; the parent's
+name collides); their cross-references lose the `super::neon_kernels::` prefix. `pub(super)` replaces
+"private to `quants`" on the items a sibling reaches, so the reachable set is unchanged. The parent's
 `pub use` list is what keeps `crate::quants::…` (and `graph/kvformat.rs`'s two calls) resolving. The
 old file had 48 `fn` definitions and the new files have the same 48 (excluding the pre-existing
 `tests.rs`); all 29 `cpu-map.tsv` items resolve in their mapped targets.
 
 **Stage B landed** (PR [#291](https://github.com/yusiwen/minfer/pull/291)): `src/vec_ops.rs` 1,344 → 52
-lines + `vec` 394 · `rms_norm` 154 · `rope` 17 · `softmax` 91 · `silu` 102 · `f16` 318 (the inline
+lines, plus `vec` 394 · `rms_norm` 154 · `rope` 17 · `softmax` 91 · `silu` 102 · `f16` 318 (the inline
 `mod neon_f16` stays nested, its `super::F16_SIMD_PATH_CALLS` unchanged) · `bf16` 95 · `neon` 165 (the
 promoted `mod neon_vec` — its items keep `pub(super)`, the same `pub(in vec_ops)` reach they had as a
-nested module). 47 `fn` definitions on each side of the move. Three f16 re-exports (`dot_f16_f32`,
+nested module). There are 47 `fn` definitions on each side of the move. Three f16 re-exports (`dot_f16_f32`,
 `dot_f16_f32_scalar`, `f16_dot_path`, `F16DotPath`) are `#[cfg(test)]`: their only consumer is
 `vec_ops::tests`, and a non-test `pub use` of an unused name is an `unused_imports` error under
 `#![deny(warnings)]`. `RopeStyle::Interleaved`'s `docs/dead-code-baseline.toml` `file =` field moves to
 `src/vec_ops/rope.rs` in the same PR.
 
 **Stage C landed** (PR [#292](https://github.com/yusiwen/minfer/pull/292)): `src/kernel.rs` 667 → 22 lines + `dispatch` 72 ·
-`pool` 313 · `embed` 278. 10 `fn` definitions on each side of the move. `Pool`'s fields and the
+`pool` 313 · `embed` 278. There are 10 `fn` definitions on each side of the move. `Pool`'s fields and the
 `MmJob`/`PoolJob`/`ParForJob` types become `pub(super)` because `dispatch.rs` submits through them
 (the same `pub(in kernel)` reach they had as private items of `kernel`), and `Pool`'s `gate` field
 carries its hazard comment into `pool.rs`. One re-export is deliberately not carried: `cpu_quant_matmul`
@@ -456,9 +456,9 @@ integration tests — see one file set by construction.
 ### Step 5 — close the loop
 
 Re-measure the N-module cold start and update the §2.4 pre-warm table
-([#225](https://github.com/yusiwen/minfer/issues/225)); implement `allocplan::DeviceMemory` for Metal
+([#225](https://github.com/yusiwen/minfer/issues/225)). Implement `allocplan::DeviceMemory` for Metal
 ([#53](https://github.com/yusiwen/minfer/issues/53), CUDA already answers it) so that "the device
-memory report" becomes the first interface with two real implementations; add the mechanical
+memory report" becomes the first interface with two real implementations. Add the mechanical
 documentation-anchor check (§6) if it is not already landed.
 
 **Landed.** The `MINFER_OP_TIMING` re-measure is §5.1 (Linux half, PR [#293](https://github.com/yusiwen/minfer/pull/293));
@@ -545,15 +545,15 @@ was the whole pre-split module's cost, not a per-module constant.
 
 **Verdict: the split's cost is acceptable.** In steady state the 17-module fatbin loads in the same
 ~2.3 ms as the pre-split single module, because the load tracks the code a module contains, not the
-module count; the `MINFER_OP_TIMING` line moves from 2.3 ms to 0.4 ms only because it now times one
+module count. The `MINFER_OP_TIMING` line moves from 2.3 ms to 0.4 ms only because it now times one
 seventeenth of the work. The honest extra is **cold**: a page-cache-cold start pays ≈ +25 ms
 (≈ 19 ms → ≈ 45 ms), because every one of the 16 module registrations faults the fatbin's pages again.
 The cold per-module figures (same probe, evicted pages, 975–5 214 µs) are ~10× their warm values across
-the whole size range — including 975 µs for the 284-line `gemm_fused_dequant.cu` — so a per-registration
+the whole size range, including 975 µs for the 284-line `gemm_fused_dequant.cu`. So a per-registration
 overhead rides on top of the size-proportional part, and 16 registrations pay it 16 times. That is
-≈ 1.8 % of the ~1.4 s cold-start wall time on this 0.5B model, once per process, and the mitigation the
+≈ 1.8 % of the ~1.4 s cold-start wall time on this 0.5B model, once per process. The mitigation the
 plan names (`minfer_prewarm_kernels` trimmed to the modules a run needs) would only *move* it into the
-first forward's lazy loads — which is why no trimming is applied. The correction also applies to §2.4's old explanation of the 14.5 ms cold
+first forward's lazy loads, which is why no trimming is applied. The correction also applies to §2.4's old explanation of the 14.5 ms cold
 row: it is **page-cache-cold**, not the GPU clock (a 40 s idle cooldown at a 208 MHz SM clock reads the
 warm 2.3 ms; the same binary with evicted pages reads 18.5–20.7 ms).
 
@@ -577,13 +577,14 @@ The full per-module transcripts and the two worktrees' build logs are in the Ste
 - **Live documents** (the ones a maintainer reads to find code): edited in the step that moves the code,
   with anchors **converted to symbol anchors** (`` `prefill_mmq` (`src/cuda/kernels/mmq_*`) ``) wherever
   the line number was only a locator.
-- **Historical records** (`docs/cuda_optimization_steps/*.md`, `docs/QWEN2.5-*.md`,
-  `docs/DEBUGGING-*.md`, `docs/KNOWN-CPU-ISSUES-*.md`, `docs/PARAMETER_AUDIT.md`'s older tables,
-  `docs/ARCHITECTURE-EXECUTION-PLAN.md`'s per-ticket entries, and `experiments/cuda/*.md` — the probe
-  run records, which quote the `nvcc … ../../src/cuda_kernels.cu` command as it was run; their machine
-  half is `scripts/markdown-scope.toml`, which says the same thing to the doc gates) keep
-  their text — they record a measurement taken against a revision, and rewriting them would falsify the
-  record. They are resolved through the **path mapping table** this document keeps (§6.4).
+- **Historical records** keep their text: they record a measurement taken against a revision, and
+  rewriting them would falsify the record. The set is `docs/cuda_optimization_steps/*.md`,
+  `docs/QWEN2.5-*.md`, `docs/DEBUGGING-*.md`, `docs/KNOWN-CPU-ISSUES-*.md`,
+  `docs/PARAMETER_AUDIT.md`'s older tables, `docs/ARCHITECTURE-EXECUTION-PLAN.md`'s per-ticket
+  entries, and `experiments/cuda/*.md` — the probe run records, which quote the
+  `nvcc … ../../src/cuda_kernels.cu` command as it was run; their machine half is
+  `scripts/markdown-scope.toml`, which says the same thing to the doc gates. They are resolved through
+  the **path mapping table** this document keeps (§6.4).
 - **The machine ledgers the step records name are of their day.** They moved beside their checkers on
   2026-10-09/10 (ADR-0023, ADR-0024) and now live at `scripts/status.toml`, `scripts/test-baselines.toml`,
   `scripts/dead-code-baseline.toml` and `tests/fixtures/f6-fixtures.json`. §6.1's "machine-checked
@@ -737,10 +738,10 @@ of §6. The former "stale size/claim sweep" ticket was folded into
 
 ## 8. Resulting tree
 
-`src/kernel/`, `src/quants/`, `src/vec_ops/`, `src/metal/` and `src/cuda/` **already exist** today —
-they hold only `tests.rs` (plus `metal/mmap_align_test.rs` and `cuda/`'s ten issue probes). The plan
-therefore does not create a new convention: the production parts simply join the directories that are
-already there. `[S1]`…`[S4]` name the step that produces each entry; a parenthesised line count
+`src/kernel/`, `src/quants/`, `src/vec_ops/`, `src/metal/` and `src/cuda/` **already exist** today.
+They hold only `tests.rs` (plus `metal/mmap_align_test.rs` and `cuda/`'s ten issue probes), so the plan
+does not create a new convention: the production parts simply join the directories that are already
+there. `[S1]`…`[S4]` name the step that produces each entry; a parenthesised line count
 is the file's length after the step that created it, and the `.cu`/`.metal` ranges refer to the
 pre-split file.
 
@@ -846,18 +847,20 @@ src/
 └── … (all other modules unchanged)
 ```
 
-Non-`src/` changes that ride along: `build.rs` (CUDA/Metal file lists + one `rerun-if-changed` per
-`.cu`/`.cuh`/.metal/.h + one `.o` per `.cu`, still one `libcuda_kernels.a`; Metal parts → one metallib;
-plus the **new-file guard** that a file in `kernels/` cannot silently be absent from the list),
-`scripts/check_cuda_launch_returns.py` (directory discovery + the "no `<<<>>>` in a `.cuh`" assertion) +
-`tests/fixtures/cuda_launch_sites.tsv` (regenerated in build-list order, still 130 rows, still **four
-columns**),
-`scripts/check_doc_line_anchors.py` (new, ticket 6),
-`docs/SOURCE-LAYOUT-PLAN.md` (this file) + `AGENTS.md` Layout block + `docs/ARCHITECTURE.md`
-(layer definition + interface-eligibility rule) + the path/anchor sweeps in `docs/BACKENDS.md`,
-`docs/CUDA-BACKEND-DESIGN.md`, `docs/inference_e2e_walkthrough/{07,15}*.md`, `docs/GPU_SAFETY.md`,
-`docs/BUILD.md`, `docs/ARCHITECTURE-ROADMAP.md`, `docs/CUDA_OPTIMIZATION.md`,
-`docs/LLAMA-CPP-MMQ-ANALYSIS.md`, `docs/ARCHITECTURE-EXECUTION-PLAN.md`.
+Non-`src/` changes that ride along:
+
+- `build.rs`: CUDA/Metal file lists, one `rerun-if-changed` per
+  `.cu`/`.cuh`/.metal/.h, one `.o` per `.cu`, still one `libcuda_kernels.a`, and Metal parts → one
+  metallib; plus the **new-file guard** that a file in `kernels/` cannot silently be absent from the list.
+- `scripts/check_cuda_launch_returns.py`: directory discovery and the "no `<<<>>>` in a `.cuh`"
+  assertion; `tests/fixtures/cuda_launch_sites.tsv` is regenerated in build-list order, still 130 rows,
+  still **four columns**.
+- `scripts/check_doc_line_anchors.py` (new, ticket 6).
+- `docs/SOURCE-LAYOUT-PLAN.md` (this file), the `AGENTS.md` Layout block, `docs/ARCHITECTURE.md`
+  (layer definition + interface-eligibility rule), and the path/anchor sweeps in `docs/BACKENDS.md`,
+  `docs/CUDA-BACKEND-DESIGN.md`, `docs/inference_e2e_walkthrough/{07,15}*.md`, `docs/GPU_SAFETY.md`,
+  `docs/BUILD.md`, `docs/ARCHITECTURE-ROADMAP.md`, `docs/CUDA_OPTIMIZATION.md`,
+  `docs/LLAMA-CPP-MMQ-ANALYSIS.md`, `docs/ARCHITECTURE-EXECUTION-PLAN.md`.
 
 ## 9. Decisions (all taken — nothing open)
 
@@ -896,7 +899,7 @@ filed, not fixed inside it.
 ## The layering convention and the test-module rule (moved from `AGENTS.md`)
 
 The backend layers: each device backend is organised as L1 runtime, L2 launch/dispatch, L3 kernel
-sources and L4 graph executor, and **only L4 is polymorphic** — `graph/backend.rs` + `graph/registry.rs`
+sources and L4 graph executor, and **only L4 is polymorphic**. `graph/backend.rs` + `graph/registry.rs`
 stay the single device seam, so the directory tree is device-first and the layer is the *second* axis
 inside each device (`<backend>/kernels/` is where kernel sources live). A shared `common` is added only
 when two backends implement it and two callers use it (`allocplan::DeviceMemory` is the one candidate
@@ -910,7 +913,7 @@ the code moves.
 
 `src/graph/`: `mod.rs` ComputeGraph/CNode · `ops.rs` Op + NodeMeta · `builder.rs` GraphBuilder · `scheduler.rs` assign → split → execute · `backend.rs` + `cpu_backend.rs`/`metal_backend.rs`/`cuda_backend.rs` executors · `registry.rs` backend registry (F4; F5's `copy_cross`/`await_cross`) · `alloc.rs` liveness allocator + persistent KV regions (E4) · `allocplan.rs` size-class ladder + pure plan + `DeviceMemory`/`budget_decision` · `offload.rs` layer offload plan (E5) · `kvcache.rs` cell store, removal/shift/compaction, span list, prefix sharing (C1–C3, C8b) · `kvformat.rs` KV format + `MINFER_CACHE_TYPE` gate (C4) · `kvsession.rs` versioned KV session container (C5) · `cache.rs`/`params.rs` params-only graph reuse · `fusion.rs` SwiGLU fusion · `copystats.rs` split-boundary counters · `batch.rs` batch composition · `dot.rs`/`json.rs` exporters.
 
-Unit tests live beside their module as `<module>/tests.rs`, declared `#[cfg(test)] mod tests;`, so a non-test build does not parse them (e.g. `src/graph/alloc/tests.rs` for `src/graph/alloc.rs`). `src/graph/op_matrix.rs` was already this pattern. Note this buys build *hygiene*, not speed: a warm `cargo check --release --features cuda` measured 1.43–1.45 s with the tests inline vs 1.52–1.57 s extracted. Both halves are enforced: `scripts/check_source_layout.py` (CI `check-docs`) rejects an inline `#[cfg(…test…)] mod … {` (the cfg *predicate* is read, so a compound `#[cfg(all(test, …))]` is caught too), and rejects a `src/**.rs` that no `mod` declaration names — the latter is the quiet one, because an undeclared file is never compiled and the tests inside it would silently not run. A long test module is split further into `<module>/tests/<topic>.rs`, each topic declared by a `mod <topic>;` in its `tests.rs` (`src/graph/cuda_backend/tests/` is the first, [#267](https://github.com/yusiwen/minfer/issues/267)); the same declaration walk reaches those files, so the orphan rule guards the split as well.
+Unit tests live beside their module as `<module>/tests.rs`, declared `#[cfg(test)] mod tests;`, so a non-test build does not parse them (e.g. `src/graph/alloc/tests.rs` for `src/graph/alloc.rs`). `src/graph/op_matrix.rs` was already this pattern. Note this buys build *hygiene*, not speed: a warm `cargo check --release --features cuda` measured 1.43–1.45 s with the tests inline vs 1.52–1.57 s extracted. Both halves are enforced by `scripts/check_source_layout.py` (CI `check-docs`). It rejects an inline `#[cfg(…test…)] mod … {` (the cfg *predicate* is read, so a compound `#[cfg(all(test, …))]` is caught too), and it rejects a `src/**.rs` that no `mod` declaration names. The latter is the quiet one, because an undeclared file is never compiled and the tests inside it would silently not run. A long test module is split further into `<module>/tests/<topic>.rs`, each topic declared by a `mod <topic>;` in its `tests.rs` (`src/graph/cuda_backend/tests/` is the first, [#267](https://github.com/yusiwen/minfer/issues/267)); the same declaration walk reaches those files, so the orphan rule guards the split as well.
 
 ## Decisions governing this document
 

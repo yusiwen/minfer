@@ -27,7 +27,7 @@ Records [111](./111-c4-packed-decode-epilogue-and-two-cell.md) and
 [112](./112-c4-packed-decode-four-cells-per-warp.md) closed the CUDA half of the packed
 decode residual and handed the *Metal* half here as "1.20× / 1.10×, LSU-bound". That
 attribution came from a measurement of the **read** kernel in isolation (five 2-byte loads
-per lane against f16's one vectorized `half4`) — and it was the wrong unit of account.
+per lane against f16's one vectorized `half4`). It was the wrong unit of account.
 
 The first thing this ticket did was price the whole step instead of the kernel. At `-p 8`
 on the 0.5B, with a q8_0 cache, three arms interleaved:
@@ -39,7 +39,7 @@ on the 0.5B, with a q8_0 cache, three arms interleaved:
 | q8_0, packed | 3 712 | the arm under investigation |
 
 Turn the fusion off in the **f16** arm and you pay 556 µs of the packed arm's 679 µs gap;
-**82 % of it was never a kernel at all**, it was the QKV fusion a packed cache could not
+**82 % of it was never a kernel at all**: it was the QKV fusion a packed cache could not
 have. A per-node sweep agreed (~3.9–4.6 µs per node, the store ≈2–3 µs/layer) and priced
 the entire packed **read** path at ~1 % (≈123.5 µs) of the gap.
 
@@ -47,7 +47,8 @@ Two kernel attempts followed before the graph was touched, and both are on the r
 
 - **Wide load** (5 two-byte loads → 3): 1.213× → 1.199× and 1.118× → 1.089×. It also broke
   byte-identity (logits moved 0.047 with identical geometry, and a same-binary rerun moved
-  0.000), i.e. the compiler's FMA contraction had been part of the shipped bits. Reverted.
+  0.000); the compiler's fused multiply-add (FMA) contraction had been part of the shipped
+  bits. Reverted.
 - **`simdgroup` store**: byte-identical, `-p 8` gap 634 → 566 µs (11 %, inside the cell's
   ~10 % spread), hd 128 −2 %. Under the ≥ 30 % keep rule: reverted.
 
@@ -55,7 +56,7 @@ Two kernel attempts followed before the graph was touched, and both are on the r
 
 The root cause was one line in two builders: `qkv_epilogue_ok` was
 `#[cfg(feature = "cuda")] CudaState::get().is_some()` (qwen2) and `fused_norm_packed_ok` was
-`device == Cuda` (qwen3) — a **build/device test standing in for a capability**. A packed
+`device == Cuda` (qwen3), a **build/device test standing in for a capability**. A packed
 cache therefore could not fuse on Metal, by construction, on every backend regardless of
 what the kernels could do.
 
@@ -65,10 +66,10 @@ registry free function, CUDA `true` / CPU `false` by design / Metal `false` unti
 landed (PR #853; the flip arrived with the kernel in #854, as the ADR's decision 6 requires).
 The flip exposed a second, real bug: with the capability `true`, Qwen2's mixed-quant layers
 took the class-2 branch and emitted CUDA's `Op::QkvBiasRopeStore` on Metal, which the
-assignment pass then placed on the CPU — colliding with the device-owned KV region and
-refusing the graph (reproducible on **f16**, so a regression of the flip and not of the
-packed arm). `registry::supports_op` exists for that: a forwarder to each backend's own
-answer, so the two questions stay separate and the builder asks the registry.
+assignment pass then placed on the CPU. That collided with the device-owned key-value (KV)
+region and refused the graph (reproducible on **f16**, so a regression of the flip and not
+of the packed arm). `registry::supports_op` exists for that: a forwarder to each backend's
+own answer, so the two questions stay separate and the builder asks the registry.
 
 ## 3. The packed store arm: one node, three dispatches
 
@@ -76,9 +77,9 @@ answer, so the two questions stay separate and the builder asks the registry.
 or f32 store is element-addressed (`kv[pos * nkt + j]`) while a packed cell is
 **byte-addressed** (34-byte blocks, an `f16` scale each). With `kv_packed` set the epilogue
 now resolves the rotated K row and the biased V row **into the concat buffer** and writes
-nothing element-wise; the graph then dispatches `kernel_store_kv_q8_0` — *the unfused
-chain's own quantizer* — over the K and V sections with the cell's `row_bytes`. One node,
-three dispatches. Consequence, recorded because it is the reason the arm is not a new
+nothing element-wise. The graph then dispatches `kernel_store_kv_q8_0`, *the unfused
+chain's own quantizer*, over the K and V sections with the cell's `row_bytes`. One node,
+three dispatches. The consequence is recorded because it is the reason the arm is not a new
 quantizer: `metal_packed_store_is_byte_identical_to_the_cpu_quantizer` passes by
 construction.
 
@@ -137,7 +138,7 @@ are what the model consumes, are all identical.)
 ## 5. The mixed-quant class: the same kernel, once per section
 
 A mixed-quant layer (Qwen2.5-7B Q4_K_M carries `attn_v` as **Q6_K** against Q4_K q/k) cannot
-share a concat weight, so `Op::QkvBiasRopeStore` is its only fusion — and Metal refused it.
+share a concat weight, so `Op::QkvBiasRopeStore` is its only fusion, and Metal refused it.
 The kernel was already there; what it lacks is a contiguous `[q|k|v]` buffer, and a scratch
 concat is not viable mid-split (a blit closes the compute pass, costing more than it saves).
 So the same kernel runs **once per section** over each projection's own buffer, with the
@@ -175,8 +176,8 @@ f16 20 385 µs/token, q8_0 before 20 687 (+1.48 %), after 20 648 (+1.29 %) — p
 `MINFER_NO_FUSE_QKV=1` control prices the *whole* QKV fusion on that model at 1.2–1.6 %,
 because a 7B decode is weight-bandwidth-bound at ~20 ms/token and the host encode is
 ~0.2 ms of it (`MINFER_OP_PROFILE=1` totals, not per-label counts). The support-matrix note
-written on 2026-10-06 had predicted exactly that ~1 % ceiling; the port landed because the
-ticket's premise needed testing and a bitwise-gated arm is cheap to keep — and the note was
+written on 2026-10-06 had predicted exactly that ~1 % ceiling. The port landed because the
+ticket's premise needed testing and a bitwise-gated arm is cheap to keep, and the note was
 rewritten with the measurement rather than left standing.
 
 ## 7. Verification

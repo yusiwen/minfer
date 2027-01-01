@@ -15,10 +15,10 @@ from a local path, a `hf:`/`ollama:` URI, or a cached model name). This doc is
 where that path stops being a name and starts being data. When `crates/minfer-cli/src/main.rs` runs
 `gguf::load_gguf_model(...)` (line 579), the engine has exactly one asset: a
 file on disk, typically hundreds of megabytes to several gigabytes. When the
-call returns, the engine holds a `GgufModel` handle: the model's hyperparameters
+call returns, the engine holds a `GgufModel` handle. The model's hyperparameters
 and tokenizer sit in a parsed key-value table, every weight tensor is catalogued
-by name/type/shape, and the raw weight bytes are reachable in memory without
-having copied a single one of them.
+by name, type, and shape, and the raw weight bytes are reachable in memory
+without having copied a single one of them.
 
 First, the vocabulary, because everything else builds on these five words:
 
@@ -32,12 +32,12 @@ First, the vocabulary, because everything else builds on these five words:
   vectors. In this engine a tensor is just *named bytes* — the GGUF file stores
   each one under a name like `blk.0.attn_q.weight` with a shape and a
   quantization type.
-- **Quantization** is compressing those numbers: instead of storing each weight
-  as a 4-byte `f32`, store it in fewer bits (4.5 bits per weight for Q4_0) by
-  sharing one scale factor across a small *block* of values. The details are
-  §2.4 and doc 10; for this doc you only need the consequence: **a tensor's byte
-  size is not "element count × 4"** and the parser must know each type's block
-  arithmetic to slice tensors correctly.
+- **Quantization** is compressing those numbers. Instead of storing each weight
+  as a 4-byte `f32`, it stores the weight in fewer bits (4.5 bits per weight for
+  Q4_0) by sharing one scale factor across a small *block* of values. The
+  details are in §2.4 and doc 10; for this doc you only need the consequence:
+  **a tensor's byte size is not "element count × 4"**, and the parser must know
+  each type's block arithmetic to slice tensors correctly.
 - **Metadata KV** (key-value) pairs are the file's self-description: strings,
   numbers, and arrays such as `general.architecture = "qwen2"` or
   `tokenizer.ggml.tokens = [151,936 strings]`. Think of them as a JSON document
@@ -50,11 +50,11 @@ First, the vocabulary, because everything else builds on these five words:
   caching once, for everyone.
 
 Why does an engine written from scratch need its own GGUF parser? Because there
-are no ML-framework dependencies to lean on — minfer's whole `gguf.rs` is a
+are no ML-framework dependencies to lean on. minfer's whole `gguf.rs` is a
 faithful Rust port of llama.cpp's `gguf.cpp`, down to the `gguf.cpp` line
 numbers in the comments. The parser is deliberately *dumb but strict*: it reads
 the container faithfully, checks every length and offset, and hands clean data
-to the next stage. It does not interpret the model — deciding that
+to the next stage. It does not interpret the model; deciding that
 `general.architecture = "qwen2"` means "build a Qwen2 transformer" is doc 03's
 job.
 
@@ -62,11 +62,11 @@ What would break without this stage? Everything downstream. Doc 03 needs the
 metadata to pick an architecture and the tensor table to find
 `blk.{i}.attn_q.weight` by name. Doc 04 needs the tokenizer arrays. Docs 07–08
 need tensor *strides* (byte distances between rows) to be ggml-compatible so
-kernels index memory correctly. And doc 14's zero-copy Metal path needs the
-weight bytes to live in an mmap region — which is why this doc, not doc 03, is
-where the mmap is created. The load stage is also the last line of defense
-against a corrupt file: a truncated download or a misaligned write is caught
-here, with a message, instead of producing garbage logits at step 200.
+kernels index memory correctly. Doc 14's zero-copy Metal path needs the weight
+bytes to live in an mmap region, which is why this doc, not doc 03, creates
+the mmap. The load stage is also the last line of defense against a corrupt
+file: it catches a truncated download or a misaligned write here, with a
+message, instead of producing garbage logits at step 200.
 
 ## 2. Principle — how it works and why
 
@@ -79,30 +79,31 @@ A GGUF v3 file is a strictly ordered sequence of regions:
 *Figure 16.1 - a GGUF file: a 24-byte header, then the metadata key/value pairs, the tensor table, and the data blob, which is mapped rather than parsed.*
 
 The parser consumes the first three regions with a cursor (`GgufReader`) and
-*stops*. The fourth region — 99% of the file — is never read by the parser at
-all. We measured this on a real file (Qwen2.5-0.5B-Instruct Q4_0, 428,730,208
-bytes): the header is 24 bytes, the 26 KV pairs end at byte 5,931,189 (the
-tokenizer vocabulary and BPE merges are the bulk of it), the 291-entry tensor
-table ends at byte 5,947,741, three alignment pad bytes follow, and the data
-section starts at byte 5,947,744. That is **1.39% of the file parsed and 98.61%
-left untouched** — untouched not skipped-and-copied, but never read, because the
+*stops*. The parser never reads the fourth region, which is 99% of the file. We
+measured this on a real file (Qwen2.5-0.5B-Instruct Q4_0, 428,730,208 bytes).
+The header is 24 bytes, and the 26 KV pairs end at byte 5,931,189; the tokenizer
+vocabulary and BPE merges make up the bulk of it. The 291-entry tensor table
+ends at byte 5,947,741, three alignment pad bytes follow, and the data section
+starts at byte 5,947,744. That is **1.39% of the file parsed and 98.61% left
+untouched** — untouched not skipped-and-copied, but never read, because the
 data region becomes an mmap that the OS pages in lazily, on demand, forever
 after.
 
 This is the first design decision worth internalizing: *loading* a model must
 not mean *reading* it. `Loading model: … → Model loaded.` prints in tens of
-milliseconds precisely because the only O(file-size) work is the kernel setting
-up the mapping (a few syscall-rounds), not transferring gigabytes.
+milliseconds because the only O(file-size) work is the kernel setting up the
+mapping (a few syscall rounds), not transferring gigabytes.
 
 ### 2.2 Alignment: why every region is padded, and to what
 
-The header, KV block, and tensor table are all variable-length — strings and
-arrays make their ends land on arbitrary byte offsets. But the data section
-must start at an address that is friendly to consumers: SIMD loads want 16–64
-byte alignment, GPU buffer offsets want more. GGUF solves this with one rule:
-**the data section starts at the next multiple of `general.alignment` (default
-32)**, and **every tensor's data is padded up to a multiple of that alignment
-too**, so tensor N starts right where tensor N−1 ended.
+The header, KV block, and tensor table are all variable-length: strings and
+arrays make their ends land on arbitrary byte offsets. The data section,
+however, must start at an address that is friendly to consumers. SIMD loads
+want 16–64 byte alignment, and GPU buffer offsets want more. GGUF solves this
+with one rule: **the data section starts at the next multiple of
+`general.alignment` (default 32)**, and **every tensor's data is padded up to a
+multiple of that alignment too**, so tensor N starts right where tensor N−1
+ended.
 
 The padding operation is ggml's `GGML_PAD` macro, ported verbatim (`gguf.rs`
 lines 327–332):
@@ -124,19 +125,20 @@ inserted. Because the trick *requires* a power of two, the parser rejects any
 `general.alignment` that isn't one (line 1488) rather than silently rounding
 wrong.
 
-Why does the parser care at all — couldn't each consumer align itself? Because
+Why does the parser care at all? Couldn't each consumer align itself? Because
 the offsets are *stored in the file*: each tensor's `offset` field is relative
 to the (aligned) start of the data section, and tensor bytes must be found at
 exactly that offset. Three things go wrong if padding is ignored or miscomputed:
 
-1. **Wrong slices.** Offsets would drift by the pad bytes; every tensor after
-   the first misalignment would be cut from shifted bytes — a garbled model
-   that produces fluent nonsense or crashes in a kernel far from the cause.
-   Each tensor carries its own offset, and the parse does **not** require the
-   data to be contiguous or in index order: writers pad between tensors and may
-   order the blob differently (unsloth's UD quants do). What the parser proves
-   is that every tensor's range fits (`src/gguf.rs:1000-1008`); requiring
-   `offset == accumulated` rejected legal files ([#575](https://github.com/yusiwen/minfer/issues/575)).
+1. **Wrong slices.** Offsets would drift by the pad bytes, and every tensor
+   after the first misalignment would be cut from shifted bytes. The result is
+   a garbled model that produces fluent nonsense or crashes in a kernel far
+   from the cause. Each tensor carries its own offset, and the parse does
+   **not** require the data to be contiguous or in index order: writers pad
+   between tensors and may order the blob differently (unsloth's UD quants
+   do). What the parser proves is that every tensor's range fits
+   (`src/gguf.rs:1000-1008`); requiring `offset == accumulated` rejected legal
+   files ([#575](https://github.com/yusiwen/minfer/issues/575)).
 2. **Slow or faulting vector loads.** The CPU kernels read quantized blocks as
    16/32-byte SIMD chunks; a base pointer off by 3 bytes splits every chunk
    across cache lines (x86 tolerates this slowly; some aarch64 NEON loads
@@ -158,12 +160,12 @@ poison memory.
 
 ### 2.3 Quantized sizing: 32 values in 18 bytes
 
-Quantization is the reason this 630M-parameter model (its own
-`general.size_label` metadata) fits in 409 MiB of Q4_0/Q8_0 bytes instead of
-the ~2.3 GiB its f32 form would take. The scheme (fully dissected in doc 10)
-is *block quantization*: group
-values into blocks, store one shared `f16` scale per block, and store each
-value as a small integer relative to that scale. Two block shapes exist:
+Quantization is why this 630M-parameter model (its own `general.size_label`
+metadata) fits in 409 MiB of Q4_0/Q8_0 bytes instead of the ~2.3 GiB its f32
+form would take. Doc 10 dissects the scheme in full. It is *block
+quantization*: group values into blocks, store one shared `f16` scale per
+block, and store each value as a small integer relative to that scale. Two
+block shapes exist:
 
 - **32-value blocks** ("Q4_0 family"): `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`.
 - **256-value super-blocks** ("K-quants"): `Q4_K`, `Q5_K`, `Q6_K`, … — 256
@@ -197,21 +199,21 @@ lines 200–246). Every supported type, with its block arithmetic:
 | Q6_K | 256 | 210 | 6.5625 | 128 B low + 64 B high + 16 i8 scales + f16 d |
 
 (source: `gguf.rs` lines 200–283; struct comments in `block.rs` lines 16–27,
-135–167. Q8_K at 290 bytes is the *activation* format — it appears in files
-rarely and is used at runtime on CPU; doc 10 covers it.)
+135–167. Q8_K at 290 bytes is the *activation* format: it appears in files
+rarely and is used at runtime on CPU, and doc 10 covers it.)
 
-Note the two `f16` fields in a Q4_K block are the *super-block* scale and min;
-the 12-byte `scales` field packs eight 6-bit sub-block scales *and* eight
-6-bit mins (the `unpack_q4k_scales` bit-shuffling in `block.rs` lines 32–44
-decodes it). That two-level structure is the whole trick of K-quants: fine
-scales capture local variance, the super-scale keeps them honest.
+The two `f16` fields in a Q4_K block are the *super-block* scale and min. The
+12-byte `scales` field packs eight 6-bit sub-block scales *and* eight 6-bit
+mins, which the `unpack_q4k_scales` bit-shuffling in `block.rs` lines 32–44
+decodes. That two-level structure is the whole trick of K-quants: fine scales
+capture local variance, and the super-scale keeps them honest.
 
 The byte-size formula follows directly from the table: **blocks per tensor ×
-bytes per block**. `ggml_nbytes` (`src/gguf.rs:735-765`) implements it via
-the strides (next section); in its simplest one-dimensional reading it is
-`n_elements / blck_size × type_size`. Real numbers for the 0.5B model's largest
-tensor, `token_embd.weight` (shape `[896, 151936]` = 136,134,656 elements, on
-disk as Q4_0):
+bytes per block**. `ggml_nbytes` (`src/gguf.rs:735-765`) implements it via the
+strides (next section); in its simplest one-dimensional reading it is
+`n_elements / blck_size × type_size`. Here are real numbers for the 0.5B model's
+largest tensor, `token_embd.weight` (shape `[896, 151936]` = 136,134,656
+elements, on disk as Q4_0):
 
 | Layout | bytes | MiB |
 |---|---:|---:|
@@ -221,24 +223,23 @@ disk as Q4_0):
 | Q4_K | 76,575,744 | 73.0 |
 | Q6_K | 111,672,960 | 106.5 |
 
-Q4_0 and Q4_K land on the same 4.5 bits/weight — the K-quant's extra scale
+Q4_0 and Q4_K land on the same 4.5 bits/weight: the K-quant's extra scale
 structure buys *quality* at equal size, which is why Q4_K_M variants are the
-popular download. And note the file itself uses different types for different
-tensors: in this very file `output.weight` is Q8_0 (137.9 MiB — the output
-projection is quality-sensitive) while `token_embd.weight` is Q4_0 (73.0 MiB),
-and the norm vectors are F32 (896 × 4 = 3,584 bytes each). The parser never
-assumes a uniform type; it reads each tensor's type tag and computes sizes
-per tensor.
+popular download. Note also that the file itself uses different types for
+different tensors. In this very file `output.weight` is Q8_0 (137.9 MiB, since
+the output projection is quality-sensitive) while `token_embd.weight` is Q4_0
+(73.0 MiB), and the norm vectors are F32 (896 × 4 = 3,584 bytes each). The
+parser never assumes a uniform type; it reads each tensor's type tag and
+computes sizes per tensor.
 
 ### 2.4 Strides: the shape's byte-geometry, computed once in the parser
 
 A **stride** is the number of bytes you skip to move one step along a
 dimension. GGML (and therefore GGUF) stores shapes as `ne[4]` (elements per
-dimension, `ne[0]` fastest-varying — for weight matrices `ne[0]` is the input
-dim, `ne[1]` the output dim) and strides as `nb[4]` (bytes per step). Strides
-are what make a kernel able to walk a tensor without knowing what a
-"Q4_K super-block" is: a row is `nb[1]` bytes away from the previous row,
-period.
+dimension, with `ne[0]` fastest-varying; for weight matrices `ne[0]` is the
+input dim and `ne[1]` the output dim) and strides as `nb[4]` (bytes per step).
+Strides let a kernel walk a tensor without knowing what a "Q4_K super-block"
+is: a row is `nb[1]` bytes away from the previous row, period.
 
 The parser computes strides the instant it learns shape + type (`gguf.rs`
 lines 1650–1655):
@@ -254,30 +255,30 @@ for j in 2..GGML_MAX_DIMS {
 
 Read it as three claims:
 
-- `nb[0] = type_size` — the atom of dimension 0 is one *block*, not one
-  element. For F32 that's 4 bytes per step; for Q4_0 that's 18 bytes per step
+- `nb[0] = type_size`: the atom of dimension 0 is one *block*, not one
+  element. For F32 that's 4 bytes per step; for Q4_0 it is 18 bytes per step
   (one block of 32 values).
-- `nb[1] = nb[0] × ne[0]/blck_size` — one row contains `ne[0]` values, which is
+- `nb[1] = nb[0] × ne[0]/blck_size`: one row contains `ne[0]` values, which is
   `ne[0]/blck_size` blocks, so a row is that many block-sizes long. For a
   Q4_0 row of `ne[0] = 896`: `896/32 = 28` blocks × 18 B = 504 bytes per row.
 - Every higher stride multiplies: `nb[2] = nb[1] × ne[1]` (one full plane),
   `nb[3] = nb[2] × ne[2]`.
 
 `ggml_nbytes` then totals it: dimension 0 contributes `ne[0]/blck_size`
-blocks' worth (`ne[0] × nb[0] / blck_size`), each higher dimension contributes
-`(ne[i] − 1) × nb[i]` (the last step doesn't add bytes). The division-aware
-form is exactly what keeps the 4.5-bit types honest — you cannot compute this
-size without the block size, which is why the parser demands
+blocks' worth (`ne[0] × nb[0] / blck_size`), and each higher dimension
+contributes `(ne[i] − 1) × nb[i]` (the last step doesn't add bytes). The
+division-aware form is exactly what keeps the 4.5-bit types honest: you cannot
+compute this size without the block size, which is why the parser demands
 `ne[0] % blck_size == 0` (line 1627) and fails otherwise (a Q4_0 tensor with
 895 elements per row is unrepresentable, not merely odd).
 
 Two facts make this stage's stride work load-bearing. First, the *same*
 formula is reimplemented at tensor-creation time (`tensor.rs` lines 142–149,
 `loader.rs` lines 192–197), so the GGUF-parsed strides and the in-memory
-`Tensor.strides` agree by construction — kernels can be written against one
-geometry. Second, the geometry is ggml's, byte for byte, which is what allows
-minfer to consume llama.cpp-quantized files *and* to be compared against
-llama.cpp numerically (docs record the greedy-output matches).
+`Tensor.strides` agree by construction, and kernels can be written against one
+geometry. Second, the geometry is ggml's, byte for byte. That lets minfer
+consume llama.cpp-quantized files *and* compare against llama.cpp numerically
+(the docs record the greedy-output matches).
 
 ### 2.5 mmap: borrowing the file instead of owning a copy
 
@@ -288,11 +289,11 @@ slices of the *mapping*. The difference is not academic:
 1. **Load latency.** `read()` copies every byte before "Model loaded." can
    print; mmap copies no bytes at all. The kernel just installs a page table
    entry: microseconds, independent of file size.
-2. **RAM footprint vs file size.** With `read()`, RSS (resident memory, the
+2. **RAM footprint vs file size.** With `read()`, RSS (resident memory: the
    pages actually in RAM) immediately includes the whole 4 GB. With mmap, RSS
-   grows only as pages are touched — the embedding table and the layers you
-   actually use — and the OS can evict cold pages under pressure because it
-   knows they're backed by a file it can re-read.
+   grows only as pages are touched (the embedding table and the layers you
+   actually use), and the OS can evict cold pages under pressure because it
+   knows they are backed by a file it can re-read.
 3. **Page cache sharing.** The OS keeps one copy of the file's pages in its
    page cache. mmap'd readers attach to it: a second minfer process on the same
    model adds no new copies, and `download`'s freshly written file is already
@@ -300,39 +301,40 @@ slices of the *mapping*. The difference is not academic:
 4. **Zero-copy GPU mapping** (the payoff that dominates later docs). Because
    the weight bytes live in one stable, page-aligned mapping for the life of
    the process, Metal can wrap that *same* memory in a `MTLBuffer` with
-   `newBufferWithBytesNoCopy` — the GPU reads the model file through the page
-   cache with no upload step at all (doc 14). That is only possible because
-   the data was never copied into a heap allocation; the mapping *is* the
-   storage.
+   `newBufferWithBytesNoCopy`. The GPU then reads the model file through the
+   page cache with no upload step at all (doc 14). That is only possible
+   because the data was never copied into a heap allocation; the mapping *is*
+   the storage.
 
 The cost of mmap is honesty about lifetime: the mapping must outlive every
 slice borrowed from it. minfer's answer is **ownership, not a leak** ([#745],
-[ADR-0076](../adr/0076-a-tensor-s-bytes-are-a-mapping-handle-plus-a-range.md)):
-the `GgufPart` holds a `PartBytes` (a `MmapFile` handle for a path load, an owned
-buffer for a bytes load), and a weight tensor's bytes are a borrowed range
-(`TensorDataInner::Borrowed { bytes, off, len }`) — the handle and the range
-together, with no `'static` slice. The last handle left anywhere — the model, a cloned tensor, a
-Metal zero-copy part registration — is what unmaps the file and closes its
-descriptor. Dropping a model is therefore a real release, and a process that loads
-models in sequence (the tooling, the test suite, a server at model-swap time) gets
-its address space and its descriptors back. (§3.3 records why the leak was chosen
-first and what changed.)
+[ADR-0076](../adr/0076-a-tensor-s-bytes-are-a-mapping-handle-plus-a-range.md)).
+The `GgufPart` holds a `PartBytes` (a `MmapFile` handle for a path load, an
+owned buffer for a bytes load), and a weight tensor's bytes are a borrowed
+range (`TensorDataInner::Borrowed { bytes, off, len }`): the handle and the
+range together, with no `'static` slice. The last handle left anywhere (the
+model, a cloned tensor, a Metal zero-copy part registration) unmaps the file
+and closes its descriptor. Dropping a model is therefore a real release, and a
+process that loads models in sequence (the tooling, the test suite, a server
+at model-swap time) gets its address space and its descriptors back. (§3.3
+records why the leak was chosen first and what changed.)
 
 ### 2.6 Multi-part files: many GGUFs, one model
 
-Models above a few GB are published as *splits* — `name-00001-of-00002.gguf`,
-`…-00002-of-00002.gguf` — because of file-size limits on hosting platforms.
-Each part is a *complete, valid GGUF file*: own header, own (small) metadata,
-own tensor table, own data blob. The metadata in part 0 carries
-`split.no = 0`, `split.count = 2`, `split.tensors.count = 339` (verified in a
-real 7B Q4_K_M part 0). Loading = mmap and parse each part in order, then
-*concatenate the tensor catalogs*: the merged index maps every tensor name to
-"the part that lists it", and a lookup slices from that part's own mapping.
-Doc 03's loader builds exactly that map (`loader.rs` lines 329–343); this doc's
-`load_gguf_model` produces the `parts: Vec<GgufPart>` it iterates.
+Models above a few GB are published as *splits* (`name-00001-of-00002.gguf`,
+`…-00002-of-00002.gguf`) because of file-size limits on hosting platforms.
+Each part is a *complete, valid GGUF file*: its own header, its own (small)
+metadata, its own tensor table, and its own data blob. The metadata in part 0
+carries `split.no = 0`, `split.count = 2`, and `split.tensors.count = 339`
+(verified in a real 7B Q4_K_M part 0). Loading means mapping and parsing each
+part in order, then *concatenating the tensor catalogs*. The merged index maps
+every tensor name to "the part that lists it", and a lookup slices from that
+part's own mapping. Doc 03's loader builds exactly that map (`loader.rs` lines
+329–343); this doc's `load_gguf_model` produces the `parts: Vec<GgufPart>` it
+iterates.
 
 The merge rule mirrors llama.cpp: **entry = part 0**. Part 0's metadata is *the*
-model metadata (architecture, tokenizer, template — the 7B part 0 has 29 KV
+model metadata (architecture, tokenizer, template; the 7B part 0 has 29 KV
 pairs where a non-split file of the same family has 26, the extras being the
 `split.*` trio), and part 0 must be the file you point minfer at (`split.no != 0`
 is rejected, line 2020). Tensors are distributed round-robin-ish by the
@@ -366,8 +368,8 @@ Who reads what next:
 | `split.no`, `split.count` | `load_gguf_model` itself | 02 |
 | `general.alignment` | `init_from_data` (`read_alignment`) | 02 |
 
-(`general.quantization_version` is present in files — value 2 on disk — but
-minfer doesn't consult it; the ggml type tag per tensor is the operative fact.)
+(`general.quantization_version` is present in files, with value 2 on disk, but
+minfer does not consult it; the ggml type tag per tensor is the operative fact.)
 
 ## 3. Implementation
 
@@ -376,7 +378,7 @@ minfer doesn't consult it; the ggml type tag per tensor is the operative fact.)
 **In:** a `&Path` — one `.gguf` file, which is either a whole model or part
 00001 of a split. Nothing else: no config, no sidecar files.
 
-**Out:** `Result<GgufModel, GgufLoadError>` — the `Err` carries the path and the parser's own reason, a value from the first stage that refused ([#767](https://github.com/yusiwen/minfer/issues/767)); the CLI prints it once and exits (`crates/minfer-cli/src/main.rs`).
+**Out:** `Result<GgufModel, GgufLoadError>`. The `Err` carries the path and the parser's own reason, a value from the first stage that refused ([#767](https://github.com/yusiwen/minfer/issues/767)); the CLI prints it once and exits (`crates/minfer-cli/src/main.rs`).
 The two structs (`GgufPart`, `GgufModel`):
 
 ```rust
@@ -420,7 +422,7 @@ pub struct GgufModel {
 
 A `GgufKv` (`src/gguf.rs:340`) is `{ key, is_array, type_: GgufType, data: Vec<u8>,
 data_string: Vec<String> }` — scalars live in `data` as little-endian raw
-bytes, strings in `data_string`, so typed getters decode on demand.
+bytes, and strings live in `data_string`, so typed getters decode on demand.
 
 The tensor *bytes* themselves are not yet wrapped as tensors — that is doc 03.
 What this stage guarantees: for any `ti` in `ctx.info`, the bytes
@@ -450,7 +452,7 @@ const GGML_MAX_NAME: usize = 64;
 The two `MAX_` caps are not decoration: every length read from the file is
 checked against them *before* allocating (`read_string`, `read_vec`), so a
 corrupt header cannot make the parser `malloc` 2⁶⁴ bytes and die. The parser
-is, among other things, a hostile-input parser — model files come from the
+is, among other things, a hostile-input parser; model files come from the
 internet.
 
 **(b) The type table's arithmetic half** (`gguf.rs` lines 209–229). The
@@ -474,18 +476,18 @@ GgmlType::Q8_K => 290,
 
 The sibling method `blck_size()` (`src/gguf.rs:252-287`) returns values-per-block (32
 for the first family, 256 for the K family, 1 for F32/F16). `type_size` and
-`blck_size` together are the complete sizing algebra — everything in §2.3/§2.4
+`blck_size` together are the complete sizing algebra; everything in §2.3/§2.4
 derives from them. (The full enum spans all 42 ggml type discriminants, lines
-109–152, including the unsupported IQ/quaternion families — their entries
+109–152, including the unsupported IQ/quaternion families; their entries
 exist so the parser can *recognize and reject* files that need them.)
 
 **(c) The reader's primitives.** All typed reads go through one function,
 `read_val::<T>` (lines 905–918): bounds-check against `nbytes_remain`, copy
-`size_of::<T>()` bytes, then `ptr::read_unaligned` them into a `T` — unaligned
-because the *cursor* has no alignment guarantee (strings of odd length precede
-most scalars). GGUF is little-endian; x86-64 and aarch64 are little-endian
-hosts, so the byte copy *is* the decode, and the version field's own check
-(below) is the early tripwire for byte-swapped files. Strings are `u64`
+`size_of::<T>()` bytes, then `ptr::read_unaligned` them into a `T`. It is
+unaligned because the *cursor* has no alignment guarantee (strings of odd length
+precede most scalars). GGUF is little-endian, and x86-64 and aarch64 are
+little-endian hosts, so the byte copy *is* the decode. The version field's own
+check (below) is the early tripwire for byte-swapped files. Strings are `u64`
 length + bytes (`read_string`, `src/gguf.rs:857-895`): the length is checked against
 the 1 GiB cap *and* the remaining file size before any allocation, so a
 corrupt header cannot make the parser malloc itself to death.
@@ -544,8 +546,8 @@ if type_ == GgufType::Array {
 
 The 13 type tags (`GgufType`) are u8…f64 plus string and array; the `match
 type_` block that follows reads each, arrays element-wise. Duplicate keys are
-rejected as the pair is read, in the same loop — llama.cpp relies on unique
-keys and so does every consumer.
+rejected as the pair is read, in the same loop: llama.cpp relies on unique
+keys, and so does every consumer.
 
 **(f) Per-tensor type checks and stride computation** (`src/gguf.rs:1332-1363`).
 This is where §2.3 and §2.4 become code, per tensor:
@@ -575,9 +577,9 @@ for j in 2..GGML_MAX_DIMS {
 ```
 
 Before this, the shape itself is validated (`n_dims ≤ 4`, negative dims
-rejected, product-of-dims overflow); after it, the tensor's
-data-section-relative offset is read as `u64` — not computed, *read*, because
-the writer chose the layout.
+rejected, product-of-dims overflow). After it, the tensor's
+data-section-relative offset is read as `u64`; it is not computed but *read*,
+because the writer chose the layout.
 
 **(g) Alignment and total size** (`read_alignment`, `data_section_size`). The
 parse's final act pins the data section and proves the tensor table fits it:
@@ -593,12 +595,12 @@ ctx.size = data_section_size(&ctx.info, gr.data.len().saturating_sub(ctx.offset)
 
 `data_section_size` takes the furthest tensor end and refuses any range that
 runs past the part; it is **not** a running-sum equality check. Writers pad
-between tensors and may order the data section differently from the index, and
+between tensors and may order the data section differently from the index;
 requiring `offset == accumulated` rejected legal files ([#575](https://github.com/yusiwen/minfer/issues/575)). The padded
-sizes still compose exactly for the 0.5B file — `output.weight` (Q8_0) is
+sizes still compose exactly for the 0.5B file: `output.weight` (Q8_0) is
 151,936 × 896 / 32 blocks × 34 bytes = 144,643,072 bytes, and
-`token_embd.weight` starts there — but the parser's guarantee is "every range
-fits", not "the ranges are adjacent".
+`token_embd.weight` starts there. The parser's guarantee, though, is "every
+range fits", not "the ranges are adjacent".
 
 **(h) The mmap** (`gguf.rs`, `MmapFile` and `MmapFile::map`). No `memmap2`
 crate — raw libc, declared once:
@@ -668,17 +670,18 @@ pub fn map(path: &std::path::Path) -> ParseResult<Self> {
 }
 ```
 
-Three details deserve their sentence each. `_file` is kept (though unused) so
-the file descriptor cannot close — on some systems closing the fd is allowed
-while mapped, but holding it makes the lifetime story trivially airtight.
+Three details each deserve a sentence. `_file` is kept (though unused) so the
+file descriptor cannot close; on some systems closing the fd is allowed while
+mapped, but holding it makes the lifetime story trivially airtight.
 `MAP_FAILED` is `(void*)-1`, not NULL, hence the `as isize == -1` check rather
-than a null check. And the comment records a measured fact from
+than a null check. The comment also records a measured fact from
 `docs/METAL_OPTIMIZATIONS.md` (#39): the *first* GPU touch of file-backed
 pages costs ~44 ms of page/TLB setup, which Metal's `register_part` pays once
 at load, on purpose, outside the timed region. `as_slice()` turns the pointer
 into a `&[u8]` tied to the mapping, a tensor stores a **range** of it behind its
-`Arc`, and `Drop` calls `munmap` + flips the `alive` flag a gate can assert on —
-the drop that releases the descriptor is the same one that unmaps the pages.
+`Arc`, and `Drop` calls `munmap` and flips the `alive` flag a gate can assert
+on. The drop that releases the descriptor is the same one that unmaps the
+pages.
 
 **(i) The entry point: parts, ownership, merge** (`gguf.rs`, `load_gguf_model`):
 
@@ -711,16 +714,16 @@ fn load_gguf_model_inner(path: &std::path::Path) -> Result<GgufModel, String> {
 
 `Arc` is the ownership handle from §2.5: `MmapFile::map` returns an owned value,
 and the `Arc` keeps it alive as long as *anything* still holds a range of its
-pages — the model, a cloned weight tensor, a Metal zero-copy registration.
+pages (the model, a cloned weight tensor, a Metal zero-copy registration).
 Nothing is leaked, so the load path is also the drop path: when the last handle
 goes, `MmapFile::drop` runs `munmap` and closes the fd. Every refusal on the way
 out is a value too: a part that cannot be opened or parsed, or a `split.no`
-mismatch, returns its reason and the wrapper pairs it with the path — since
+mismatch, returns its reason, and the wrapper pairs it with the path. Since
 [#767](https://github.com/yusiwen/minfer/issues/767) no stage records a note for
-the outermost call to pick up. Then either the fast path
-(no split: parse and return) or the split path — checks first (`split.no` must
+the outermost call to pick up. Then either the fast path (no split: parse and
+return) or the split path runs. The split path checks first (`split.no` must
 name the first part, and the filename-derived part list must match
-`split.count`), then parse each part in order:
+`split.count`), then parses each part in order:
 
 ```rust
 let mut parts = Vec::with_capacity(split_count);
@@ -796,9 +799,9 @@ if meta_flag {
 ```
 
 For the 7B split on disk here: 3,993,201,344 + 689,872,288 = 4,683,073,632
-bytes → `File: 4683073632 bytes (4466.1 MB) in 2 part(s)`. Note the sizes
-summed are the *mmap lengths* — the whole files, data blob included — not the
-data sections; this line is honest about disk footprint, while `ctx.size`
+bytes → `File: 4683073632 bytes (4466.1 MB) in 2 part(s)`. Note that the sizes
+summed are the *mmap lengths* (the whole files, data blob included), not the
+data sections. This line reports disk footprint honestly, while `ctx.size`
 (from §3.2 g) is the tensor-data footprint.
 
 **(l) The handoff, one step further** (`models/qwen2/loader.rs` lines
@@ -824,10 +827,10 @@ let mut tensor = Tensor::from_mapped(ttype, &shape, &strides, owner.clone(), off
 ```
 
 The stride recomputation (loader lines 192–197) is deliberately identical to
-the parser's (§3.2 f) — same formula, same result, and a cross-check: if the
-two ever disagreed, tensors would be sliced with one geometry and walked with
-another. Inside `Tensor` (`tensor.rs`), the bytes are a `TensorData` range, not a
-borrowed `'static` slice:
+the parser's (§3.2 f): same formula, same result, and a cross-check. If the two
+ever disagreed, tensors would be sliced with one geometry and walked with
+another. Inside `Tensor` (`tensor.rs`), the bytes are a `TensorData` range, not
+a borrowed `'static` slice:
 
 ```rust
 pub struct TensorData {
@@ -858,8 +861,8 @@ impl std::ops::Deref for TensorData {
 `len`, indexing, `as_ptr`, `to_vec` and iteration keep their syntax, while the
 range and its `Arc` are the only way to reach the bytes. `TensorData::mapped`
 validates the range once (no overflow, no end past the mapping), so `deref` needs
-no `unsafe`. A `clone()` of a weight bumps the same `Arc`; there is no separate
-`owner` field that could be dropped on its own.
+no `unsafe`. A `clone()` of a weight bumps the same `Arc`, and there is no
+separate `owner` field that could be dropped on its own.
 
 And the final link in the zero-copy chain, doc 14's anchor
 (`src/metal/runtime.rs`, the `newBufferWithBytesNoCopy` registration):
@@ -882,39 +885,39 @@ let buf = unsafe {
 };
 ```
 
-The GPU buffer *is* the file's pages — `data` here is the part's `&[u8]`, the
+The GPU buffer *is* the file's pages: `data` here is the part's `&[u8]`, the
 same pages this doc's mmap produced, registered per part before any weight is
-wrapped as `(buffer, offset)` (loader lines 322–327). The registration stores the
-`Arc<MmapFile>` alongside the buffer, so the pages cannot be unmapped while the
-GPU reads them. mmap's page-aligned return value is what makes
+wrapped as `(buffer, offset)` (loader lines 322–327). The registration stores
+the `Arc<MmapFile>` alongside the buffer, so the pages cannot be unmapped while
+the GPU reads them. mmap's page-aligned return value is what makes
 `newBufferWithBytesNoCopy` legal; a heap `Vec` could never qualify.
 
 ### 3.3 Design choices (why this shape and not another)
 
 **mmap vs `read()`-into-heap.** §2.5 gave the four wins (latency, RSS
-tolerance, page-cache sharing, GPU mapping). The honest costs: a mapping is
-address-space (irrelevant on 64-bit), pages can fault mid-inference if the
-file is truncated underneath you (llama.cpp documents this failure mode —
-minfer's download layer size-checks resumes for the same reason, per
-`docs/ARCHITECTURE.md` §9), and lifetime needs the ownership discipline below. On
-net, for multi-GB read-only files on machines that also want GPU access to
-the same bytes, there is no contest — llama.cpp made the identical call
-(`llama_mmap`), and minfer is explicitly in that lineage.
+tolerance, page-cache sharing, GPU mapping). The honest costs are three: a
+mapping uses address space (irrelevant on 64-bit); pages can fault
+mid-inference if the file is truncated underneath you (llama.cpp documents this
+failure mode, and minfer's download layer size-checks resumes for the same
+reason, per `docs/ARCHITECTURE.md` §9); and lifetime needs the ownership
+discipline below. On net, for multi-GB read-only files on machines that also
+want GPU access to the same bytes, there is no contest. llama.cpp made the
+identical call (`llama_mmap`), and minfer is explicitly in that lineage.
 
 **Leak-for-`'static` vs an owned mapping.** The tensors that borrow the mapping
 sit inside a `ModelDef` behind `Box<dyn ModelDef>`, get cloned, and get
 registered by name in two or three registries (CPU tensors, Metal buffers,
 CUDA device copies). The first version of this page argued that threading an
 `Arc` through all of them would infect every signature with a lifetime story
-that never varies in practice — "the model lives for the whole process" — and
+that never varies in practice ("the model lives for the whole process"), and
 leaked the mapping instead. [#745] found the premise false: the tooling, the
-test suite and a reloading server all load models more than once, and each load
-kept a mapping and a descriptor until exit (macOS's 16 384-fd default makes it
-visible). [#751] removed the leak by owning the `Arc` but kept the view as a
-`'static` slice plus a public `owner` field; that still left a safe
+test suite, and a reloading server all load models more than once, and each
+load kept a mapping and a descriptor until exit (macOS's 16 384-fd default
+makes it visible). [#751] removed the leak by owning the `Arc` but kept the
+view as a `'static` slice plus a public `owner` field; that still left a safe
 use-after-free path for any caller that dropped the handle first.
 [ADR-0076](../adr/0076-a-tensor-s-bytes-are-a-mapping-handle-plus-a-range.md)
-replaced the view with a typed migration: a a `TensorDataInner::Borrowed { bytes, off, len }` over a `PartBytes`
+replaced the view with a typed migration: a `TensorDataInner::Borrowed { bytes, off, len }` over a `PartBytes`
 owns the handle and the range together, `Deref` keeps every read site's syntax,
 and neither `GgufPart` nor `Tensor` can hand out a `'static` slice of a mapping.
 The alternatives — `Tensor<'a>` through every backend, a cached slice beside the
@@ -922,23 +925,23 @@ range, a self-referential-struct crate — are in ADR-0076 beside what each woul
 cost.
 
 **Raw bytes now, decode never-at-load.** The tempting alternative is
-"dequantize everything to f32 at load" — one clean uniform representation,
-simple kernels. Why minfer doesn't: (1) it would quadruple memory (73.0 MiB →
-519.3 MiB for one 0.5B-model tensor, from §2.3's table) and add a full
-file-size pass to load time; (2) the GPU backends *want the quantized bytes* —
-Metal kernels dequantize in registers and CUDA's MMQ path (int8 matrix-multiply
-quantized, doc 15) multiplies in quantized space directly, so decoding at load
-would *force* an f32 path that is both slower and numerically a different
-model; (3) the CPU kernels' speed comes precisely from SIMT/SIMD-friendly
-block layout (doc 10), not from pre-decoded rows. The engine's actual decode
-budget is spent where it pays: on activations, per matmul, at runtime
-("Activations stay f32 … CPU quantizes to Q8_0 on the fly",
+"dequantize everything to f32 at load", which gives one clean uniform
+representation and simple kernels. minfer does not, for three reasons. (1) It
+would quadruple memory (73.0 MiB → 519.3 MiB for one 0.5B-model tensor, from
+§2.3's table) and add a full file-size pass to load time. (2) The GPU backends
+*want the quantized bytes*: Metal kernels dequantize in registers, and CUDA's
+MMQ path (int8 matrix-multiply quantized, doc 15) multiplies in quantized space
+directly, so decoding at load would *force* an f32 path that is both slower and
+numerically a different model. (3) The CPU kernels' speed comes precisely from
+SIMT/SIMD-friendly block layout (doc 10), not from pre-decoded rows. The
+engine's actual decode budget is spent where it pays: on activations, per
+matmul, at runtime ("Activations stay f32 … CPU quantizes to Q8_0 on the fly",
 `docs/ARCHITECTURE.md` §1.4).
 
 **Parser strictness as a feature.** Every length is capped, every offset is
-cross-checked, duplicates are rejected, alignment must be a power of two,
+cross-checked, duplicates are rejected, alignment must be a power of two, and
 version > 3 fails. A more permissive parser would "work" until the first
-corrupt file — and then mis-slice weights and hand the failure to a matmul
+corrupt file, and then mis-slice weights and hand the failure to a matmul
 kernel hundreds of milliseconds later, ten layers deep in a forward pass. The
 error messages (with the tensor name, the expected and found offsets) turn a
 hex-editor session into a one-line diagnosis. The cost is a few branches per
@@ -954,13 +957,13 @@ registration, from the same slices) without the parser knowing any backend
 exists.
 
 **Why strides are computed at parse time, not in the kernel.** GGUF stores
-`ne[]` (shape) but *derives* `nb[]` (strides) — they are not on disk. Computing them at parse
-time (rather than at kernel time) means every consumer agrees on geometry
-before any kernel runs, and the divisibility check (`ne[0] % blck_size == 0`)
-fails at load with the tensor's name, instead of as a mis-decoded value inside
-a dot product. ggml computes identical strides in `ggml_new_tensor`; minfer
-mirrors it in two places (parser + tensor factory) on purpose — the
-redundancy is an assertion.
+`ne[]` (shape) but *derives* `nb[]` (strides); strides are not on disk.
+Computing them at parse time rather than at kernel time means every consumer
+agrees on geometry before any kernel runs, and the divisibility check
+(`ne[0] % blck_size == 0`) fails at load with the tensor's name instead of as a
+mis-decoded value inside a dot product. ggml computes identical strides in
+`ggml_new_tensor`; minfer mirrors it in two places (parser + tensor factory) on
+purpose, and that redundancy is an assertion.
 
 ### 3.4 Pitfalls & invariants
 
@@ -978,11 +981,12 @@ redundancy is an assertion.
   and in every tensor range are load-bearing: unmap while one range is still
   reachable and the process has a use-after-free. There is no `'static` slice to
   escape with: `GgufPart::data()` borrows from the part, and a tensor's bytes are
-  a range plus the handle. Corollary: model loading is no longer one-way — a model
-  can be dropped and another loaded, and the release is observable
+  a range plus the handle. A corollary: model loading is no longer one-way. A
+  model can be dropped and another loaded, and the release is observable
   (`src/gguf/tests.rs` asserts the mapping's flag and the fd). The Metal
-  registration is model-scoped too (ADR-0077): the model + its `GraphCache` release
-  the zero-copy buffers and then the mapping; MPS itself remains process-scoped.
+  registration is model-scoped too (ADR-0077): the model and its `GraphCache`
+  release the zero-copy buffers and then the mapping; MPS itself remains
+  process-scoped.
 - **`ne[0]` must be a multiple of the block size** (`src/gguf.rs:1335`). This is why a
   model whose vocabulary isn't divisible by 32 cannot be exported as Q8_0
   without padding — `docs/QWEN3-SUPPORT-PLAN.md` records Qwen3's vocab
@@ -993,24 +997,23 @@ redundancy is an assertion.
   message.
 - **The data blob is never parsed, only addressed.** If any future code "just
   reads one tensor" during load by scanning bytes instead of seeking to
-  `ctx.offset + ti.offset`, it breaks the lazy-paging model (and on a cold
-  cache, load time). The invariant: the parser reads bytes [0, data_start) and
-  nothing beyond.
+  `ctx.offset + ti.offset`, it breaks the lazy-paging model (and load time on a
+  cold cache). The invariant: the parser reads bytes [0, data_start) and nothing
+  beyond.
 - **Part 0 is the entry, always.** Loading `…-00002-of-00002.gguf` fails by
   design (`resolve_splits` rejects non-first parts, `src/gguf.rs:1738-1740`; `split.no`
   re-checked per part, `1881-1885`), and the filename pattern must agree with
-  `split.count` (`1869-1872`). Doc 01's resolver can hand over any
-  part of a split from a cache listing — this stage is where the wrong one is
-  caught.
+  `split.count` (`1869-1872`). Doc 01's resolver can hand over any part of a
+  split from a cache listing; this stage is where the wrong one is caught.
 - **Name and key uniqueness**: duplicate metadata keys (lines 1151–1157) and
-  duplicate tensor names (lines 1531–1540) abort the parse — consumers do
-  linear scans or hash maps keyed by name, and "first match wins" would make
-  file ordering semantic. It isn't.
+  duplicate tensor names (lines 1531–1540) abort the parse. Consumers do linear
+  scans or hash maps keyed by name, so "first match wins" would make file
+  ordering semantic. It is not.
 
 ## 4. Observe & verify
 
 - **`minfer info <model>`** (`crates/minfer-cli/src/main.rs:1035`) runs this exact stage and
-  dumps its output instead of continuing: you get the full metadata KV dump
+  dumps its output instead of continuing. You get the full metadata KV dump
   (`dump_gguf_metadata`, `crates/minfer-cli/src/main.rs:2380` — every key with its type and
   value, arrays itemized) followed by `dump_key_tensors`' name/type/shape
   table (`crates/minfer-cli/src/main.rs:2435`). On the 0.5B Q4_0 file: `n_kv=26`, `n_tensors=291`,
@@ -1019,24 +1022,24 @@ redundancy is an assertion.
 - **The normal startup lines** are this stage's stdout: `Loading model: …`,
   `File: N bytes (X MB) in P part(s)` (mmap lengths summed, `main.rs:1255-1259`),
   `GGUF: 26 KV, 291 tensors` (line 634), then `Model loaded.` after doc 03.
-  On a split you'll see `in 2 part(s)`; the number printed is the sum of the
+  On a split you will see `in 2 part(s)`; the number printed is the sum of the
   parts.
 - **`--meta` takes the same printer on a normal run** (`crates/minfer-cli/src/main.rs:1257`);
   without it the run prints the one-line `GGUF: N KV, M tensors`
   (`crates/minfer-cli/src/main.rs:1259`) the transcript above shows.
 - **Unit tests**: `cargo test gguf` runs the split-pattern tests
   (`split_file_info_parses_pattern` at line 2059,
-  `resolve_splits_builds_all_parts` at line 2078) — the filename grammar and
-  part ordering, no model file needed.
+  `resolve_splits_builds_all_parts` at line 2078), which cover the filename
+  grammar and part ordering and need no model file.
 - **The failure side is observable too**: point minfer at a non-GGUF file and
   you get `GGUF: invalid magic characters: '…', expected 'GGUF'` then
-  `Error: failed to parse GGUF: …` (`main.rs:1247-1250`); at a directory you
-  get a candidate list (`main.rs:1215-1245`); at part 2 of a split, the `split.no`
-  error.
+  `Error: failed to parse GGUF: …` (`main.rs:1247-1250`). At a directory you
+  get a candidate list (`main.rs:1215-1245`), and at part 2 of a split you get
+  the `split.no` error.
 - **What you can't see directly** (by design): the mmap. `top`/Activity
   Monitor show RSS climbing *during* the first prefill as tensor pages fault
-  in, not during `Loading model` — that is §2.5's point made visible. The one
-  mmap-related timing you may notice was paid deliberately: Metal's part
+  in, not during `Loading model`; that is §2.5's point made visible. The one
+  mmap-related timing you may notice was paid deliberately. Metal's part
   warm-up (~44 ms page/TLB setup, `METAL_OPTIMIZATIONS.md` #39) happens at
   registration, outside the `Total:` timing.
 - **`MINFER_TRACE` / `--dump-graph` / debug_dump** are graph-stage tools; they

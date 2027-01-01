@@ -16,7 +16,7 @@
   `llama-bench -m <0.6B Q8_0> -p 2048 -n 0 -r 1 -ub 2048 -fa on -ctk f16 -ctv f16`.
   Built from the **campaign anchor `ca3d5a3e1`** in a throwaway worktree (Release, `GGML_CUDA=ON`,
   `GGML_CUDA_FA=ON`, `GGML_NATIVE=ON`), because the local checkout had moved on. Both were checked: the
-  anchor build reads **17 131 t/s** and the current checkout **16 667 t/s** on `pp2048`, and their sector
+  anchor build reads **17 131 t/s** and the current checkout **16 667 t/s** on `pp2048`. Their sector
   counts for the same launches agree within 1%, so the anchor is faithful and the revision is not the
   variable.
 
@@ -36,20 +36,20 @@ large ones, so its classes cannot be matched to ours by name from this capture; 
 order. That is enough for the sector ratio (both classes land on exactly 4.22×) but not for a per-class
 table on llama's side.
 
-**µs are not compared**: `ncu`'s lock inflates both engines (record 123's erratum; 247.8 µs here against
-that record's 60.7 µs for the same class is the same ~4× the erratum reported).
+**µs are not compared**: `ncu`'s lock inflates both engines (record 123's erratum). The 247.8 µs here
+against that record's 60.7 µs for the same class is the same ~4× the erratum reported.
 
 ## 3. What it means for #894
 
-1. **The instruction deficit is not a deficit.** We issue **2.17** instructions per sector, llama **4.25** —
+1. **The instruction deficit is not a deficit.** We issue **2.17** instructions per sector, llama **4.25**;
    it simply moves four times fewer sectors. That closes the question record 136 opened from the other
    direction: there is no instruction-count work to do, only a sector-count problem.
 2. **The sector gap is ~4.2×, not ~3×.** The 3.03× in record 126 was against a different llama capture
-   (pre-plane, different protocol). On this protocol the honest figure is **4.22×**, i.e. the chunk-major
-   planes did not narrow the *ratio* as much as they narrowed our own absolute counts — llama's tile reads
+   (pre-plane, different protocol). On this protocol the honest figure is **4.22×**. The chunk-major
+   planes did not narrow the *ratio* as much as they narrowed our own absolute counts; llama's tile reads
    fewer sectors per output, full stop.
 3. **The candidates must be judged by sector reduction.** The cluster-shared B panel removes the B share
-   (≈30% of our sectors for long-K classes at best) — that is a **≤1.3×** improvement on a **4.2×** gap.
+   (≈30% of our sectors for long-K classes at best), which is a **≤1.3×** improvement on a **4.2×** gap.
    Only a panel-wide staging rewrite (llama's `mmq-load-tiles` shape, which is where its 4× comes from) can
    address the bulk of it. That is the honest ordering, and #894's acceptance already says a loser is
    recorded rather than kept open.

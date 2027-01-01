@@ -17,8 +17,8 @@ Examples use the built binary (`cargo build --release` first — see the
 | Ollama | `ollama:qwen2.5:0.5b` (pull) |
 | Cached model name | `qwen2.5-0.5b-instruct-q4_0` (resolved from `~/.cache/minfer/models`, see `list`) |
 
-If `prompt` is omitted, reads from stdin. Run `minfer --help` for the full
-option list; the subcommands are:
+If `prompt` is omitted, minfer reads from stdin. Run `minfer --help` for the full
+option list. The subcommands are:
 
 | Command | Purpose |
 |---------|---------|
@@ -79,10 +79,9 @@ Sampling and runtime options:
   sampler, after the penalties/DRY and before the greedy shortcut, so `--greedy` respects it.
   `--spec-draft` cannot be combined with a grammar (a verify round samples several rows from one
   automaton state). The accepted GBNF and JSON-Schema subsets, and every construct that is
-  refused, are catalogued in [GRAMMAR-DESIGN.md](./GRAMMAR-DESIGN.md); the honest narrowing to
-  know about is that object properties are accepted in the order the compiler sees
-  the keys — `serde_json`'s map order, alphabetical unless `preserve_order` is
-  enabled — and `oneOf` is
+  refused, are catalogued in [GRAMMAR-DESIGN.md](./GRAMMAR-DESIGN.md). One narrowing is worth
+  knowing: object properties are accepted in the order the compiler sees the keys —
+  `serde_json`'s map order, alphabetical unless `preserve_order` is enabled — and `oneOf` is
   compiled as `anyOf`. Example:
   ```bash
   minfer model.gguf "Give me a person" --json-schema-str \
@@ -145,16 +144,16 @@ Three flags describe the run instead of changing how it decodes:
   prints `Graph JSON exported to <PATH> (<n> nodes, <kind>)`, where `<kind>` names the phase the
   graph was built for, and also exits before decoding.
 
-`Ctrl-C` during a run cancels it at the next token boundary: what was generated is already on
+`Ctrl-C` during a run cancels it at the next token boundary. What was generated is already on
 stdout, the run prints `[cancelled] SIGINT — N of M requested tokens` and exits **130**. The check
 is between tokens, never inside a forward pass, so a signal that arrives during one is honoured at
 the next token. An embedding host gets the same seam as `GenerateParams.cancel` (a
 `minfer::engine::CancelToken`), and `GenerateOutcome.cancelled` says the run stopped that way
 ([#796](https://github.com/yusiwen/minfer/issues/796)).
 
-`--cnv` takes the same seam with one difference, because a REPL outlives a turn: the **first**
-Ctrl-C cancels the running turn (the partial answer stays, the reply is recorded, and the next turn
-continues from it — it writes the pending end-of-turn marker first), the prompt comes back, and a
+`--cnv` takes the same seam with one difference, because a REPL outlives a turn. The **first**
+Ctrl-C cancels the running turn: the partial answer stays, the reply is recorded, and the next turn
+continues from it (it writes the pending end-of-turn marker first). The prompt comes back. A
 **second** Ctrl-C — or one at the `> ` prompt, where no turn is running — exits **130**
 ([#800](https://github.com/yusiwen/minfer/issues/800)). An embedding host drives a turn the same
 way: `TurnParams.cancel` carries the token and `TurnOutcome.cancelled` reports it.
@@ -165,8 +164,8 @@ Chat rendering uses the model's own `tokenizer.chat_template` from the GGUF. The
 published Qwen2.5/Qwen3 templates use Python string methods
 (`content.split('</think>')`, `.lstrip('\n')`) that minijinja does not provide
 natively; minfer supplies them through minijinja's unknown-method hook with
-CPython semantics, so those templates render as published (this is what makes
-Qwen3's think-block handling and tool-call formatting reach the model).
+CPython semantics, so those templates render as published. That is what makes
+Qwen3's think-block handling and tool-call formatting reach the model.
 Reference renderings — multi-turn, a system message, a generation prompt, a
 `<think>`-reasoning turn — are committed under `tests/fixtures/chat/` with their
 provenance.
@@ -190,15 +189,15 @@ unimplemented construct (see §2.2 of the design record), never silently ignored
 The CLI exits before inference, `serve`/`viz` refuse to start (checked before the
 worker thread is spawned), and a per-request refusal is an HTTP `400`. The generic
 ChatML renderer survives only for a GGUF that has no `tokenizer.chat_template` at
-all, the startup path prints a one-line notice when that happens, and **every**
+all. The startup path prints a one-line notice when that happens, and **every**
 path renders that ChatML — including the single-turn CLI.
 
 ### Overriding the template, and time-dependent templates
 
 `--chat-template <FILE>` (on the CLI and on `serve`/`viz`) reads a template file
 and uses it instead of the GGUF's own copy. The file is read and validated
-**before the model loads** — it needs no GGUF — so a broken template costs a file
-read and a non-zero exit (the CLI, `serve` and `viz` alike), with the file named:
+**before the model loads** — it needs no GGUF. A broken template therefore costs a
+file read and a non-zero exit (the CLI, `serve` and `viz` alike), with the file named:
 
 ```
 Error: chat template error — template file: /tmp/model.jinja: unsupported Python str
@@ -217,42 +216,50 @@ escaping, `indent` honoured, any other keyword refused by name. A tools-free ren
 `strftime_now(fmt)` is available to templates, with a fixed directive subset:
 `%Y %y %m %d %H %M %S %F %T %b %%`. Any other directive is refused by name rather
 than printed literally. A template that prints the current time is
-non-deterministic by nature: the conversation path detects that the turn's
-rendering does not extend the previous one and re-renders the whole history
+non-deterministic by nature. The conversation path detects when the turn's
+rendering does not extend the previous one, and re-renders the whole history
 instead of appending a delta (see `docs/CLI-CONVERSATION-PLAN.md` §5.4).
 
 The tokenizer is byte-level BPE and is equally strict about what it does not
-implement. `tokenizer.ggml.model` selects the engine — `gpt2` (byte-level BPE), `llama`
-(SentencePiece: score-driven merges over a `▁`-escaped text, `<0xXX>` byte
-fallback, no `pre` rule, no normalizer) or `bert` (WordPiece: greedy longest match
-over `▁`-prefixed words with a per-word `<unk>`, BERT's normalizer from
-`tokenizer.ggml.normalizer.*`, no `pre` rule) `t5` (unigram: the file's
-precompiled charsmap, the whitespace flags, then a score-weighted Viterbi, one
-`<unk>` per unmatched run) or `gemma4` (BPE over raw UTF-8: spaces escaped to
-`▁`, a newline-run rule derived from the model value, an all-newline-piece
-shortcut and `<0xXX>` byte fallback) `rwkv` (a greedy longest match over the
-vocabulary's decoded bytes, one `<unk>` per unmatched byte) `plamo2` (a backward DP
-over the file's own scores with `<0xXX>` byte fallback) `hybriddna` (the `gpt2`
-engine plus the `<dna>` k-mer block) or `none`/`no_vocab` (a vocabulary-less file:
-`minfer info` works, text↔id is a named refusal) — and every other value, and a
-**missing** key, **refuse the load** naming it (ADR-0045–ADR-0052). For the BPE engine `tokenizer.ggml.pre` selects the
-pre-tokenization rule — `qwen2` (alias `deepseek-r1-qwen`), `qwen35`, `llama-bpe`
-(aliases `llama3`, `llama-v3`) or `lfm2` (the last two share the Llama 3.x
-pattern, whose only difference from `qwen2` is `\p{N}{1,3}`) — and an unknown or
-missing value, an empty merge table, or a vocabulary missing any of the 256 byte
-tokens **refuses the load** with the offending value named; SentencePiece
-likewise refuses an empty score array or a missing `<0xXX>` byte token. Token ids match the reference (transformers `AutoTokenizer`, or llama.cpp
-`llama-tokenize` on the same GGUF) byte for byte over the corpus committed in
-`tests/fixtures/tokenizer/`.
+implement. `tokenizer.ggml.model` selects the engine:
 
-Special tokens are matched as single ids before BPE from the file's own
-declarations — `tokenizer.ggml.token_type` 2 (UNKNOWN) / 3 (CONTROL) / 4
+- `gpt2` — byte-level BPE.
+- `llama` — SentencePiece: score-driven merges over a `▁`-escaped text, `<0xXX>` byte
+  fallback, no `pre` rule, no normalizer.
+- `bert` — WordPiece: greedy longest match over `▁`-prefixed words with a per-word
+  `<unk>`, BERT's normalizer from `tokenizer.ggml.normalizer.*`, no `pre` rule.
+- `t5` — unigram: the file's precompiled charsmap, the whitespace flags, then a
+  score-weighted Viterbi, one `<unk>` per unmatched run.
+- `gemma4` — BPE over raw UTF-8: spaces escaped to `▁`, a newline-run rule derived
+  from the model value, an all-newline-piece shortcut and `<0xXX>` byte fallback.
+- `rwkv` — a greedy longest match over the vocabulary's decoded bytes, one `<unk>`
+  per unmatched byte.
+- `plamo2` — a backward DP over the file's own scores with `<0xXX>` byte fallback.
+- `hybriddna` — the `gpt2` engine plus the `<dna>` k-mer block.
+- `none`/`no_vocab` — a vocabulary-less file: `minfer info` works, text↔id is a
+  named refusal.
+
+Every other value, and a **missing** key, **refuse the load** naming it
+(ADR-0045–ADR-0052).
+
+For the BPE engine, `tokenizer.ggml.pre` selects the pre-tokenization rule:
+`qwen2` (alias `deepseek-r1-qwen`), `qwen35`, `llama-bpe` (aliases `llama3`,
+`llama-v3`) or `lfm2` (the last two share the Llama 3.x pattern, whose only
+difference from `qwen2` is `\p{N}{1,3}`). An unknown or missing value, an empty
+merge table, or a vocabulary missing any of the 256 byte tokens **refuses the
+load** with the offending value named; SentencePiece likewise refuses an empty
+score array or a missing `<0xXX>` byte token. Token ids match the reference
+(transformers `AutoTokenizer`, or llama.cpp `llama-tokenize` on the same GGUF)
+byte for byte over the corpus committed in `tests/fixtures/tokenizer/`.
+
+Special tokens are matched as single ids before BPE, from the file's own
+declarations: `tokenizer.ggml.token_type` 2 (UNKNOWN) / 3 (CONTROL) / 4
 (USER_DEFINED), plus every id a `tokenizer.ggml.*_token_id` role names. Nothing
 is inferred from a token's name, and no token the vocabulary lacks is ever
 matched (ADR-0043).
 
 The tokenizer applies the **NFC** normalizer when the rule's reference `tokenizer.json`
-declares one — `qwen2`/`qwen35` do, so a decomposed input (`e` + a combining accent)
+declares one. `qwen2`/`qwen35` do, so a decomposed input (`e` + a combining accent)
 tokenizes exactly like its composed form; `llama-bpe` declares none, so its input is left
 exactly as it arrived ([#132](https://github.com/yusiwen/minfer/issues/132) S1/S3,
 [#564](https://github.com/yusiwen/minfer/issues/564), ADR-0044). llama.cpp applies no
@@ -292,9 +299,9 @@ Conversation options:
   which is always correct if slower. On overflow the oldest turns are dropped
   automatically and generation continues: the dropped turn's KV rows are removed in
   place and the tail is re-based (Phase C / C2), so only the new turn's delta is
-  prefilled; `MINFER_NO_CONTEXT_SHIFT=1` forces the older, exact "drop the turns and
-  re-prefill the rest" behaviour (an engine that cannot move rows — e.g. Metal,
-  where it is Phase G — falls back to that path on its own and says so on stderr)
+  prefilled. `MINFER_NO_CONTEXT_SHIFT=1` forces the older, exact "drop the turns and
+  re-prefill the rest" behaviour; an engine that cannot move rows — e.g. Metal,
+  where it is Phase G — falls back to that path on its own and says so on stderr.
 
 Qwen3-style `<think>…</think>` reasoning blocks are gray-highlighted
 (single-shot mode too, when stdout is a terminal or `MINFER_COLOR=1`).
@@ -313,8 +320,8 @@ prompts, equal work, `--n-slots 4`, default settings).
 **Both readings are dated, and both are historical.** The CPU pair is the E2 record's step 3
 (**2026-09-17**); the GPU 1.97x is E6's re-fetch with the default and no environment variable
 (**2026-09-19**, matching E2's 1.9x of 2026-09-18 within noise). All three predate the
-cross-request prefix **sharing** described below (C8a/C8b, 2026-09-21/22), so the CPU figure
-prices a per-request prefill that sharing has since made avoidable, and the reason the E2
+cross-request prefix **sharing** described below (C8a/C8b, 2026-09-21/22). The CPU figure
+therefore prices a per-request prefill that sharing has since made avoidable, and the reason the E2
 record gave for it — concurrency forfeits the cross-request prefix reuse each slot otherwise
 keeps — no longer holds. They are history, not a current claim; the boxes, the workloads and
 the tables are in the E2 and E6 records of
@@ -324,11 +331,11 @@ the tables are in the E2 and E6 records of
 elastic* share only: the server starts from `n_ctx / n_slots` per slot, but a request's real
 bound is the whole `n_ctx`. When a request needs more than its share, admission reclaims
 cells from idle slots (releasing their cached prefixes) and the allocator moves whatever runs
-are in the way, so a busy neighbour cannot block it (C7/C7b, the same plan §5). A slot that is
-**lending** its prefix to another request is skipped: its rows are the sharer's data and its run
-stays reserved until the share ends (ADR-0083). While a slot lends, it takes only a prompt that
-reuses at least the lent rows — anything else is placed on another slot, or answered `503` with
-the lending slot named. The serial
+are in the way, so a busy neighbour cannot block it (C7/C7b, the same plan §5). Admission skips
+a slot that is **lending** its prefix to another request: its rows are the sharer's data, and
+its run stays reserved until the share ends (ADR-0083). While a slot lends, it takes only a
+prompt that reuses at least the lent rows — anything else is placed on another slot, or
+answered `503` with the lending slot named. The serial
 path (`MINFER_BATCH=0`) is the exception: its per-slot graph region really is `n_ctx /
 n_slots` cells.
 
@@ -370,9 +377,9 @@ Two fuse-related switches are easy to confuse (D3):
   hand-written fused node. It is the reference the A/B is run against, and it is
   ignored with a warning on a backend without offset views (Metal until G5).
 
-The KV cache type is its own switch (C4): `MINFER_CACHE_TYPE=f32|f16|q8_0`, strict — an
-unknown value fails the load on every device, `f16` resolves to `f32` on the CPU (no f16
-KV kernel there) and `q8_0` is refused where the attention kernel has no packed read — it is
+The KV cache type is its own switch (C4): `MINFER_CACHE_TYPE=f32|f16|q8_0`, strict. An unknown
+value fails the load on every device. `f16` resolves to `f32` on the CPU (no f16 KV kernel
+there), and `q8_0` is refused where the attention kernel has no packed read; it is
 supported on the **CPU, CUDA and Metal** (Metal since
 [#310](https://github.com/yusiwen/minfer/issues/310)). The auto policy never selects
 `q8_0` — it stays an explicit opt-in ([#849](https://github.com/yusiwen/minfer/issues/849),
@@ -398,7 +405,7 @@ Two environment switches around the GPU are easy to get wrong:
   switch), falls back to C8a's row copy — either way the arriving request prefills only its own
   suffix. A share is a **loan**: the donor's run is pinned (it cannot be released, and the donor
   slot will not take a prompt that does not reuse the lent rows) until the last sharer finishes
-  (ADR-0083), so concurrency trades a little slot elasticity for one copy of the prefix bytes.
+  (ADR-0083). Concurrency therefore trades a little slot elasticity for one copy of the prefix bytes.
 
 ### Slot saturation
 
@@ -416,7 +423,7 @@ state (`the inference worker is down: …`) rather than the old "shutting down" 
 a send error. A worker that ended with its resources intact (the counted
 no-progress bound) is **restarted** with a bounded backoff — 100 ms doubling to
 2 s, at most five attempts — so the refusal covers that window and the case where
-the cap was reached; a panic unwinds past the return and **disables** instead
+the cap was reached. A panic unwinds past the return and **disables** instead
 (there is nothing to restart from). `/metrics` exposes `minfer_worker_stops_total`
 and `minfer_worker_restarts_total`, and the log carries one `worker.stopped`,
 `worker.restarted` or `worker.disabled` event per transition
@@ -562,7 +569,7 @@ a named `400`.
 `GET /metrics` returns a [Prometheus text](https://prometheus.io/docs/instrumenting/exposition_formats/)
 snapshot (content type `text/plain; version=0.0.4; charset=utf-8`). It is served
 from its own router state, so a scrape needs neither the tokenizer nor the job
-channel and keeps answering while the model is busy; rendering only reads atomics,
+channel and keeps answering while the model is busy. Rendering only reads atomics,
 so scraping cannot perturb generation.
 
 Family names and units (every family is `minfer_`-prefixed; `*_bytes` is bytes,
@@ -632,7 +639,7 @@ Flags:
   diagnostic keeps its text as `level=<lvl> msg="…"`). At `info` a request
   produces exactly one `request.admitted` (id, slot, queue depth) and one
   `request.finished` (id, reason, tokens, ms) line, both carrying the id the
-  client's response uses; the drain produces `drain.started` / `drain.finished`,
+  client's response uses. The drain produces `drain.started` / `drain.finished`,
   and a queue-full or engine rejection its own event. The startup banner and a
   command-line error are program output, not log lines, and are printed at every
   level. `MINFER_LOG=off` therefore silences the event log while the banner still
@@ -782,9 +789,9 @@ Full contract, supported/refused sets and verification references:
 
 ## Sampler pipeline and invariants (moved from `AGENTS.md`)
 
-`sampler.rs` (#48): one `SamplerConfig` drives one pipeline — logit bias → penalties (repeat / frequency / presence, last 64 tokens) → DRY → **grammar mask (F2)** → greedy shortcut (`temp == 0`) → top-k → typical → top-p → min-p → XTC → temperature **or** mirostat v1/v2, seeded `StdRng`. Every F3 knob defaults to a no-op, so the default path is bit-identical to the pre-#48 chain (pinned by `test_default_pipeline_matches_the_pinned_pre_f3_sequence` and, through the grammar-aware entry point, by `test_default_pipeline_matches_the_pinned_pre_f2_sequence`). `SamplerConfig::validate` refuses nonsensical values at CLI startup / HTTP 400 (never clamps silently), and logit-bias token ids are checked against the vocabulary. Mirostat's `mu` is caller-owned state (`MirostatState`: one per run / session / request / batch slot); speculative decoding refuses mirostat (`--spec-draft`), because a verify round samples several rows from one shared RNG. DRY sequence breakers have two spellings that are never guessed from each other's characters: the token-id list (`--dry-sequence-breakers 198;13,2`) and llama.cpp's repeatable breaker *string* (`--dry-sequence-breaker ':'`), which `Tokenizer::resolve_sequence_breakers` maps to every overlapping token sequence once the vocabulary is loaded, refusing a breaker that matches nothing instead of skipping it ([#118](https://github.com/yusiwen/minfer/issues/118)). CLI: `--temp --greedy --top-k --top-p --repeat-penalty --frequency-penalty --presence-penalty --min-p --typical --xtc-probability --xtc-threshold --dry-multiplier --dry-base --dry-allowed-length --dry-penalty-last-n --dry-sequence-breakers --dry-sequence-breaker --mirostat --mirostat-tau --mirostat-eta --mirostat-m --logit-bias --grammar --grammar-str --json-schema --json-schema-str -n --seed -t`.
+`sampler.rs` (#48): one `SamplerConfig` drives one pipeline — logit bias → penalties (repeat / frequency / presence, last 64 tokens) → DRY → **grammar mask (F2)** → greedy shortcut (`temp == 0`) → top-k → typical → top-p → min-p → XTC → temperature **or** mirostat v1/v2, seeded `StdRng`. Every F3 knob defaults to a no-op, so the default path is bit-identical to the pre-#48 chain (pinned by `test_default_pipeline_matches_the_pinned_pre_f3_sequence` and, through the grammar-aware entry point, by `test_default_pipeline_matches_the_pinned_pre_f2_sequence`). `SamplerConfig::validate` refuses nonsensical values at CLI startup / HTTP 400 (never clamps silently), and logit-bias token ids are checked against the vocabulary. Mirostat's `mu` is caller-owned state (`MirostatState`: one per run / session / request / batch slot); speculative decoding refuses mirostat (`--spec-draft`), because a verify round samples several rows from one shared RNG. DRY sequence breakers have two spellings that are never guessed from each other's characters: the token-id list (`--dry-sequence-breakers 198;13,2`) and llama.cpp's repeatable breaker *string* (`--dry-sequence-breaker ':'`), which `Tokenizer::resolve_sequence_breakers` maps to every overlapping token sequence once the vocabulary is loaded. A breaker that matches nothing is refused instead of skipped ([#118](https://github.com/yusiwen/minfer/issues/118)). CLI: `--temp --greedy --top-k --top-p --repeat-penalty --frequency-penalty --presence-penalty --min-p --typical --xtc-probability --xtc-threshold --dry-multiplier --dry-base --dry-allowed-length --dry-penalty-last-n --dry-sequence-breakers --dry-sequence-breaker --mirostat --mirostat-tau --mirostat-eta --mirostat-m --logit-bias --grammar --grammar-str --json-schema --json-schema-str -n --seed -t`.
 
-**Constrained decoding (F2, [#47](https://github.com/yusiwen/minfer/issues/47)).** `src/grammar.rs` compiles a GBNF grammar (or a JSON Schema, through a generated GBNF) into one pushdown automaton — a flat program per rule, a set of `{rule, pc}` call stacks — and turns it into a per-state token bitset. The mask is applied **inside** `sample_with_config_grammar`, after DRY and before the greedy shortcut: every stage before it only shifts logits and every stage after it only removes candidates, so a forbidden token can never be chosen, and the mask consumes no RNG (mirostat/DRY are unperturbed). The compiled `Arc<Grammar>` is per request; the mutable `GrammarState` is per run, exactly like `MirostatState`. Token advancement is byte-level correct (a piece may be one byte of a multi-byte character); a token whose pending bytes can never complete to an accepted codepoint is rejected, EOG is legal only at an accepting state with no pending bytes, and **no allowed token** is a loud stop (`SampleError::NoAllowedToken`), never an arbitrary token. Unsupported GBNF or schema constructs are startup/`400` refusals — never a silent guess; the accepted subset and every refusal are catalogued in `docs/GRAMMAR-DESIGN.md`. Server: `response_format` (`json_object` / `json_schema`) plus a `grammar` extension field; the two together are a `400`. `--spec-draft` + a grammar is refused (a verify round samples several rows from one automaton state).
+**Constrained decoding (F2, [#47](https://github.com/yusiwen/minfer/issues/47)).** `src/grammar.rs` compiles a GBNF grammar (or a JSON Schema, through a generated GBNF) into one pushdown automaton — a flat program per rule, a set of `{rule, pc}` call stacks — and turns it into a per-state token bitset. The mask is applied **inside** `sample_with_config_grammar`, after DRY and before the greedy shortcut. Every stage before it only shifts logits and every stage after it only removes candidates, so a forbidden token can never be chosen; the mask consumes no RNG (mirostat/DRY are unperturbed). The compiled `Arc<Grammar>` is per request; the mutable `GrammarState` is per run, exactly like `MirostatState`. Token advancement is byte-level correct (a piece may be one byte of a multi-byte character). A token whose pending bytes can never complete to an accepted codepoint is rejected; EOG is legal only at an accepting state with no pending bytes, and **no allowed token** is a loud stop (`SampleError::NoAllowedToken`), never an arbitrary token. Unsupported GBNF or schema constructs are startup/`400` refusals, never a silent guess. The accepted subset and every refusal are catalogued in `docs/GRAMMAR-DESIGN.md`. Server: `response_format` (`json_object` / `json_schema`) plus a `grammar` extension field; the two together are a `400`. `--spec-draft` + a grammar is refused (a verify round samples several rows from one automaton state).
 
 
 ## Decisions governing this document

@@ -3,7 +3,7 @@
 Source basis: llama.cpp master @ commit `050dde50c` (checked out at `~/git/reading/llama.cpp`).
 Scope: `COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE` ("draft-simple") — the classic **standalone small
 draft model** speculative decoding — plus the orchestration framework it runs in. The framework
-today also hosts EAGLE-3, MTP, DFlash/DSpark and four n-gram self-speculators; this doc covers
+today also hosts EAGLE-3, MTP, DFlash/DSpark and four n-gram self-speculators. This doc covers
 what they share (the lifecycle, verification and rollback machinery) and what is specific to the
 small-draft-model path.
 
@@ -22,8 +22,8 @@ the implementation-level companion: every claim below is anchored to a `file:lin
   in one batch and the *target's own sampler chain* decides token by token; a draft token is
   kept only when the target samples the same token. Output distribution is therefore exactly the
   target sampler's, and every round produces ≥ 1 token for free (the replacement/final sample).
-- Rollback of rejected drafts is done by plain KV `seq_rm` when the memory supports partial
-  removal (unified KV cache); otherwise the code snapshots state (`common_prompt_checkpoint`)
+- Rollback of rejected drafts uses plain KV `seq_rm` when the memory supports partial
+  removal (unified KV cache). Otherwise the code snapshots state (`common_prompt_checkpoint`)
   and **replays** the accepted prefix as a "guaranteed draft" next round.
 - The draft context stays synchronized with the accepted history by replaying every target
   batch through it without logits (`process()`), so the per-round draft cost is one seed decode
@@ -54,13 +54,14 @@ the implementation-level companion: every claim below is anchored to a `file:lin
 
 `--spec-type` accepts a comma-separated list. `common_speculative_init`
 (`speculative.cpp:2602`) instantiates one impl per enabled type **in a fixed priority order**:
-all n-gram impls first (they are free lookups — if they produce a draft, the draft model never
-runs), then the draft-model impls (`draft-simple` first among them, `speculative.cpp:2619–2629`).
+all n-gram impls first, then the draft-model impls (`draft-simple` first among them,
+`speculative.cpp:2619–2629`). N-gram impls are free lookups: if one produces a draft, the draft
+model never runs.
 
 Chaining works through the per-sequence `drafting` flag
-(`common_speculative_draft_params.drafting`, `speculative.h:58`): `common_speculative_draft`
-(`speculative.cpp:2790`) walks the impl list; the first impl that fills `*dp.result` clears the
-flag, so later impls skip that sequence; empty results fall through to the next impl.
+(`common_speculative_draft_params.drafting`, `speculative.h:58`). `common_speculative_draft`
+(`speculative.cpp:2790`) walks the impl list: the first impl that fills `*dp.result` clears the
+flag, so later impls skip that sequence, while empty results fall through to the next impl.
 
 > Note: `draft-simple` is *not* auto-selected. Passing `-md` with a plain small model keeps
 > `types = {none}` → `common_speculative_init` returns `nullptr` → speculation silently off.
@@ -108,8 +109,8 @@ llama_tokens * result;         // output; caller owns the vector
 ```
 
 The outer `common_speculative` object (`speculative.cpp:2177`) is just
-`dparams[n_seq] + impls[] + impl_last[seq]` (`impl_last` routes the later `accept()` call to
-whichever impl actually produced the last draft, `speculative.cpp:2875`).
+`dparams[n_seq] + impls[] + impl_last[seq]`. `impl_last` routes the later `accept()` call to
+whichever impl actually produced the last draft (`speculative.cpp:2875`).
 
 ## 4. Draft model & context setup
 
@@ -126,11 +127,10 @@ whichever impl actually produced the last draft, `speculative.cpp:2875`).
 - `cparams.ctx_other = ctx_tgt` — cross-context linkage.
 
 Draft-side knobs are derived by `common_base_params_to_speculative`
-(`speculative.cpp:2460`): model path / `-ngld` / `-devd` / tensor-buft overrides /
-`-td` threads from the `common_params_speculative_draft` block, KV dtypes
-`cache_type_k/v` default F16 (`-ctkd/-ctvd`), and `n_outputs_max = n_parallel`
-(the draft never needs logits rows from `process()`; `draft()` requests logits per row it
-decodes).
+(`speculative.cpp:2460`): model path, `-ngld`, `-devd`, tensor-buft overrides and `-td` threads
+come from the `common_params_speculative_draft` block; KV dtypes `cache_type_k/v` default to F16
+(`-ctkd/-ctvd`); and `n_outputs_max = n_parallel`. The draft never needs logits rows from
+`process()`, and `draft()` requests logits per row it decodes.
 
 ### 4.2 Vocab compatibility (hard gate)
 
@@ -145,7 +145,7 @@ constructor and fatal on mismatch:
    even when sizes match.
 
 The draft-simple constructor also asserts `n_seq == llama_n_seq_max(ctx_dft)`
-(`speculative.cpp:247`) — the draft context must have one KV slot per target sequence.
+(`speculative.cpp:247`): the draft context must have one KV slot per target sequence.
 
 ### 4.3 Type auto-detection from GGUF metadata
 
@@ -171,9 +171,9 @@ smpl.reset(common_sampler_init(llama_get_model(ctx_dft), params));
 ```
 
 Although the explicit chain is only `TOP_K(10)`, `common_sampler_init` always appends a
-`dist` sampler at the end (`common/sampling.cpp`, "default: sample from distribution"), so
-`common_sampler_sample` computes softmax probabilities over the top-10 candidates. The draft
-loop then **ignores the sampled token** and takes the argmax instead:
+`dist` sampler at the end (`common/sampling.cpp`, "default: sample from distribution").
+`common_sampler_sample` therefore computes softmax probabilities over the top-10 candidates. The
+draft loop then **ignores the sampled token** and takes the argmax instead:
 
 ```cpp
 common_sampler_sample(smpl, ctx_dft, i_batch, true);        // populates candidates
@@ -182,7 +182,7 @@ const llama_token id = cur_p->data[0].id;                   // ← greedy argmax
 if (cur_p->data[0].p < params.p_min) { /* stop this seq */ }
 ```
 
-(`speculative.cpp:322–342`) Two consequences worth pinning down:
+(`speculative.cpp:322–342`). Two consequences are worth pinning down:
 
 - **Drafting is deterministic given the logits** (argmax), independent of RNG seed. The
   `dist` sampler runs (consuming RNG, normalizing `p`) but its pick is discarded.
@@ -206,7 +206,7 @@ bool process(const llama_batch & batch) override {
 (`speculative-simple.cpp:135`) and each verification batch
 (`speculative-simple.cpp:237`) — is replayed verbatim (same tokens, positions, seq ids) on
 the draft context. This keeps the draft KV cache identical to the target's accepted history
-without any bookkeeping; the draft never re-prefills.
+without any bookkeeping, so the draft never re-prefills.
 
 ### 5.3 `draft()`: the greedy drafting loop
 
@@ -238,16 +238,16 @@ while n_drafting > 0:
 for each seq: if result.size() < params.n_min: result.clear()   // too short → no spec
 ```
 
-Early-stop conditions: `p_min` floor, global `--draft-draft-n-max`/`--draft-max`
+Early-stop conditions: the `p_min` floor, the global `--draft-draft-n-max`/`--draft-max`
 (`params.draft.n_max`, default 3), the per-round caller cap `dp.n_max` (context / n_predict
 budget, §6.2), and decode failure. `n_min` (`--draft-min`, default 0) discards drafts
-shorter than it entirely — the round then runs as plain decoding. `accept()` and `begin()`
+shorter than it entirely; the round then runs as plain decoding. `accept()` and `begin()`
 are no-ops for this impl (`speculative.cpp:386–388, 258–260`).
 
 ### 5.4 vestigial knob
 
 `p_split` ("speculative decoding split probability", default 0.1) is still parsed
-(`arg.cpp:4209`) and documented, but **no code on this master reads it** — the old "draft only
+(`arg.cpp:4209`) and documented, but **no code on this master reads it**. The old "draft only
 with probability p_split" heuristic is gone; drafting happens every round. `backend_sampling`
 (default on, `--spec-draft-backend-sampling`) lets the draft's sampling run on the backend
 (`common_sampler_sample` short-circuits on `llama_get_sampled_token_ith`, `sampling.cpp:610`).
@@ -293,19 +293,20 @@ while true:
 
 (`speculative-simple.cpp:162–342`)
 
-Position/n_past bookkeeping: the seed sits at position `P` (`n_past++` post-increment), drafts
-at `P+1+i`. After full acceptance of all `k` drafts, `n_past = P+k+1` and `seq_rm(n_past, -1)`
-removes nothing; on partial acceptance of `a < k` drafts, it removes the rejected KV rows at
-`P+a+1 … P+k` plus the replacement token's row at `P+a+1`, which is re-evaluated as the next
-round's seed. Nothing is wasted: the replacement token *becomes* the next `id_last`.
+Position and `n_past` bookkeeping: the seed sits at position `P` (`n_past++` post-increment),
+and drafts sit at `P+1+i`. After full acceptance of all `k` drafts, `n_past = P+k+1` and
+`seq_rm(n_past, -1)` removes nothing. On partial acceptance of `a < k` drafts, it removes the
+rejected KV rows at `P+a+1 … P+k` plus the replacement token's row at `P+a+1`, which is
+re-evaluated as the next round's seed. Nothing is wasted: the replacement token *becomes* the
+next `id_last`.
 
 ### 6.2 Draft budget
 
 `n_draft_max = n_ctx − n_past − 2` (`speculative-simple.cpp:181`, server equivalent
-`server_slot::get_n_draft_max`, `server-context.cpp:483`): the `−2` reserves the seed row and
-one slot for context shift. It is additionally clamped by the remaining `n_predict` budget and
-by `dp.n_max` inside `draft()`. The target must be able to emit logits for `1 + n_draft` rows
-per sequence — `common_speculative_get_output_limits(n_batch, n_parallel, n_draft)`
+`server_slot::get_n_draft_max`, `server-context.cpp:483`). The `−2` reserves the seed row and
+one slot for context shift. The value is additionally clamped by the remaining `n_predict`
+budget and by `dp.n_max` inside `draft()`. The target must be able to emit logits for
+`1 + n_draft` rows per sequence. `common_speculative_get_output_limits(n_batch, n_parallel, n_draft)`
 (`speculative.cpp:2589`) computes `{total = min(n_batch, n_parallel·(1+n_draft)),
 per_seq = min(n_batch, 1+n_draft)}` and feeds `n_outputs_max` / `n_outputs_max_per_seq`
 (`include/llama.h:364–366`).
@@ -337,11 +338,11 @@ Semantics:
   at least the seed token even when the draft is fully rejected (`GGML_ASSERT` at
   `speculative-simple.cpp:262`).
 - With a greedy target chain this is exactly classical speculative rejection sampling. With a
-  sampled chain it is *more conservative* than the theoretical p_d/p_t accept test (a draft
-  token is kept only when the target sampler draws the identical token), trading a little
-  acceptance rate for exactness and simplicity — a deliberate llama.cpp design choice; the
-  doc comment at `speculative-simple.cpp:251–257` spells out the "the sampler would have to
-  sample that same token" contract.
+  sampled chain it is *more conservative* than the theoretical p_d/p_t accept test, because a
+  draft token is kept only when the target sampler draws the identical token. That trades a
+  little acceptance rate for exactness and simplicity, a deliberate llama.cpp design choice;
+  the doc comment at `speculative-simple.cpp:251–257` spells out the "the sampler would have
+  to sample that same token" contract.
 
 Grammar interaction: `grammar_first=true` is passed for the draft side only; on the target
 side the user's grammar applies through the normal chain (grammar-based resampling inside
@@ -360,10 +361,10 @@ The selected kernel is `kernel_mul_mv_ext_<src0>_<src1>_r1_<n>` (`kernels/mul_mv
 templated over `r1ptg`/`n`, with `nsg`/`nxpsg`/`r1ptg` chosen at `:2425+`). Its shape is
 what the whole technique depends on: **one row-block of weights stays live while an
 unrolled `n`-token inner loop accumulates**, so a verify round of `d + 1` rows pays one
-weight pass, not `d + 1`. This is the tier minfer lacks: its `_multi` kernels separate the
-per-token accumulators but still pay ≈one full pass *per row* (measured: 0.076 / 0.107 /
-0.354 ms at `nt` 2 / 3 / 8 for a 7.23 MB Q4_K matmul against ≈32 µs a pass —
-`docs/METAL_OPTIMIZATIONS.md` §0.4).
+weight pass, not `d + 1`. This is the tier minfer lacks. Its `_multi` kernels separate the
+per-token accumulators but still pay ≈one full pass *per row*: measured at 0.076 / 0.107 /
+0.354 ms for `nt` 2 / 3 / 8 on a 7.23 MB Q4_K matmul against ≈32 µs a pass
+(`docs/METAL_OPTIMIZATIONS.md` §0.4).
 
 Two facts a minfer port must take from this dispatch:
 
@@ -393,10 +394,10 @@ stashes impl-internal state (used by EAGLE-3's deferred boundary, not by draft-s
 
 The **replay trick** (`speculative-simple.cpp:267–290`, server: `slot.spec_is_replay`,
 `server-context.cpp:3922`): on partial acceptance with a non-removable memory, the context is
-restored to the pre-round checkpoint and `draft ← ids` — the already-target-approved tokens
-are re-submitted *as the next draft*. The next verification round accepts them wholesale
-(the target sampler is restored from a clone, `smpl_save`, so the draws repeat), effectively
-batch-committing the accepted prefix through the normal machinery.
+restored to the pre-round checkpoint and `draft ← ids`. The already-target-approved tokens are
+re-submitted *as the next draft*, and the next verification round accepts them wholesale. The
+target sampler is restored from a clone (`smpl_save`), so the draws repeat; the effect is to
+batch-commit the accepted prefix through the normal machinery.
 
 The draft context is always rolled back to `[0, n_past)` before the next `draft()` call
 (`speculative-simple.cpp:206–213`), because `draft()` re-seeds by decoding `id_last` and the
@@ -413,8 +414,8 @@ server flags the resulting re-evaluation as a known optimization target
 - **Drafting** (`update_slots`, `server-context.cpp:2965–3032`): every `SLOT_STATE_GENERATING`
   slot that can batch together gets its draft params filled (`id_last = slot.sampled`, the
   last accepted token); all drafts are produced by a single `common_speculative_draft` call
-  inside `queue_tasks.yield_to_queue(...)` — the draft() loop's per-seq batching (§5.3) turns
-  this into one decode per step across slots. `n_draft_max` per slot from
+  inside `queue_tasks.yield_to_queue(...)`; the draft() loop's per-seq batching (§5.3) turns
+  this into one decode per step across slots. `n_draft_max` per slot comes from
   `get_n_draft_max()` (`server-context.cpp:483`).
 - **Checkpoints** are taken per slot after drafting when the target/draft context requires it
   (`server-context.cpp:3034–3080`), including the RS-bounded rule
@@ -441,27 +442,27 @@ token-evaluations:
 | rollback | O(rejected) cell removal or snapshot restore | same |
 
 Net: each round costs the target one batched decode of `1+d` rows (≈ prefill-like efficiency)
-and yields `1+a` tokens. The draft model pays `≈ 2(1+d)` token-evals (the factor 2 is the
-re-evaluation described in §7 — flagged `TAG_SPEC_AVOID_DRAFT_REEVAL`). So the draft model
-must be several times faster per token than the target for `draft-simple` to break even;
-with GPU-offloaded target and CPU draft (or vice versa) the sequential draft decodes can hide
+and yields `1+a` tokens. The draft model pays `≈ 2(1+d)` token-evals; the factor 2 is the
+re-evaluation described in §7 (flagged `TAG_SPEC_AVOID_DRAFT_REEVAL`). The draft model must
+therefore be several times faster per token than the target for `draft-simple` to break even.
+With GPU-offloaded target and CPU draft (or vice versa), the sequential draft decodes can hide
 behind other work. Acceptance statistics (`common_speculative_print_stats`,
 `speculative.cpp:2936–2980`) report mean accepted length `1 + n_acc_tokens/n_call_accept` and
-per-position acceptance rates — the practical knob is `n_max`: beyond the position where the
+per-position acceptance rates. The practical knob is `n_max`: beyond the position where the
 per-position acceptance rate collapses, drafted tokens only cost decode steps (also
 benchmarked cheaply via synthetic acceptance, §10).
 
 **Postscript (2026-09-10, after step doc 81).** The "one batched decode ≈ prefill-like
 efficiency" assumption in the table above is *dispatch-dependent*, not a law. Measured on GB10
-with the same 7B-target/0.5B-draft pair: llama.cpp's own `speculative-simple` nets **1.00×**
-end-to-end (the draft cost eats the whole gain at real acceptance p≈0.69 — the efficiency
-ceiling holds, the win does not), while minfer's batched path is *not* prefill-like at
+with the same 7B-target/0.5B-draft pair, llama.cpp's own `speculative-simple` nets **1.00×**
+end-to-end: at real acceptance p≈0.69, the draft cost eats the whole gain, so the efficiency
+ceiling holds but the win does not. minfer's batched path is *not* prefill-like at
 nt=2–15 (legacy kernel, one weight re-stream per token → per-token amortization 0.52×) and
 would have lost 2× before drafting even started. The mechanism on both sides — llama.cpp's
 MMVQ≤8/MMQ≥9 chain vs minfer's `grid(od/4, nt)` hole — is recorded in
 [`LLAMA-CPP-MMQ-ANALYSIS.md` §12](./LLAMA-CPP-MMQ-ANALYSIS.md); the measurements are step doc
-81. Consequence: minfer's D5 campaign is closed by measurement; a future multi-token feature
-would first need the small-M dispatch fix.
+81. Consequence: minfer's D5 campaign is closed by measurement, and a future multi-token
+feature would first need the small-M dispatch fix.
 
 ## 10. Observability & benchmarking hooks
 
@@ -482,10 +483,11 @@ would first need the small-M dispatch fix.
 
 What a minfer port of draft-simple would need, mapped to the current graph architecture:
 
-1. **Two graphs, two contexts.** Target and draft are separate models → separate
-   `ComputeGraph`s / `GraphCache`s (each with its own `GraphParams` identity). The draft
-   context's `n_ctx` must match the target's (the KV regions live in the allocator, so both
-   allocators must reserve the same prompt span; `n_rs_seq = 0` analog: no snapshot path).
+1. **Two graphs, two contexts.** Target and draft are separate models, so they need separate
+   `ComputeGraph`s / `GraphCache`s, each with its own `GraphParams` identity. The draft
+   context's `n_ctx` must match the target's: the KV regions live in the allocator, so both
+   allocators must reserve the same prompt span, and the `n_rs_seq = 0` analog means no
+   snapshot path.
 2. **Vocab gate** (§4.2) is cheap metadata work over the GGUF tokenizer tables — same checks
    (vocab type, BOS/EOS, ≤128 size delta, token text equality from id 5).
 3. **`process()` = replay batch without logits.** In minfer terms: run the draft graph with
@@ -496,8 +498,8 @@ What a minfer port of draft-simple would need, mapped to the current graph archi
    the logits node; `p_min` needs the top-k renormalized probability (minfer's
    `sampler.rs` top-k path can provide it).
 5. **Rollback**: minfer's per-layer persistent KV regions make `seq_rm`-style truncation a
-   per-layer region rewrite (positions ≥ n_past dropped) — no snapshot machinery needed for
-   dense models, matching the `PART` fast path.
+   per-layer region rewrite (positions ≥ n_past dropped). Dense models therefore need no
+   snapshot machinery, matching the `PART` fast path.
 6. **Verification** is pure sampler work (`sample_and_accept_n` semantics: sample each row
    with the user chain, keep while equal, always emit ≥ 1 token) and slots naturally onto
    minfer's `sampler.rs`.

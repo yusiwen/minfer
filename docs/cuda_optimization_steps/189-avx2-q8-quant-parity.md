@@ -34,8 +34,8 @@
 ## 1. Root cause and first-difference evidence
 
 The gate compares the CUDA `store_kv_q8_0` bytes with `pack_q8_0_cell` / `quantize_row_q8_0_into`
-for the same rows. On both nuc11 cards it failed identically at `nkt=64 row 0 (cell 0)`; on GB10
-(aarch64) it passed. Adding a diagnostic to the comparison showed one word differs:
+for the same rows. Both nuc11 cards failed identically at `nkt=64 row 0 (cell 0)`, while GB10
+(aarch64) passed. Adding a diagnostic to the comparison showed one word differs:
 
 ```
 #1033 DIFF nkt=64 t=0 cell=0 word=4 got=0x1d6e3f11 exp=0x1d6e4011
@@ -56,15 +56,15 @@ two mathematically equivalent scale reciprocals round differently:
 | `127 / amax` (old AVX2) | 51.30799865722656 | `0x424d3b64` | 63.5 | **64** |
 
 CUDA `q8_0_quantize_block` (`src/cuda/kernels/kv_store.cu`) computes `d = amax / 127.0f` and
-`id = 1.0f / d`, matching CPU `quantize_scalar` (`src/quants/avx2.rs`), and GB10's aarch64 CPU has
-no AVX2 so it also uses scalar. Only the x86_64 AVX2 path used `127.0f / ms`, so only x86_64 CUDA
+`id = 1.0f / d`, matching CPU `quantize_scalar` (`src/quants/avx2.rs`). GB10's aarch64 CPU has no
+AVX2, so it also uses scalar. Only the x86_64 AVX2 path used `127.0f / ms`, so only x86_64 CUDA
 tests with a reproduced tie failed. The scale bytes and all other 31 quants of block 0 match; a
 full-row comparison after the fix is exact.
 
 ### 1.1 Why `MINFER_NO_AVX2=1` did not explain the failure away
 
 The issue noted the test still failed with `MINFER_NO_AVX2=1`. That env var is read by
-`EngineConfig::from_env`, which the CLI installs; a unit test that installs no config gets
+`EngineConfig::from_env`, which the CLI installs. A unit test that installs no config gets
 `EngineConfig::default()` (`avx2 = true`) from `config::get()`. Running the targeted test with
 `MINFER_NO_AVX2=1` still produced the same expected byte `0x40` in the first-difference
 diagnostic, confirming the test process stayed on the AVX2 path. The new regression exercises
@@ -133,7 +133,7 @@ the new x86_64-only test passes. GB10 stays 686/0/22. CPU-only x86_64 CI is expe
   [190](190-fused-rope-contraction-parity.md)), #1039 (Q4_0 raw-NB greedy). #1010 stays open for
   #1039.
 - The change can move an x86_64 CPU activation quant by one step **only** at exact round-ties-even
-  boundaries where `127/amax` and `1/(amax/127)` straddle a tie; it now agrees with scalar and
+  boundaries where `127/amax` and `1/(amax/127)` straddle a tie. It now agrees with scalar and
   CUDA, which is the documented contract. No benchmark was taken: this is a one-operation order
   fix in a CPU helper, with no change to the number of operations or memory traffic.
 - The new regression is x86_64-only (AVX2) and therefore does not move the GB10 or macOS counts.

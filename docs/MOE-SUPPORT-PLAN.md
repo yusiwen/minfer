@@ -14,7 +14,7 @@ is the plan of record, and a scope change is a PR to it.
 ## 1. The thing being aimed at
 
 The reference is Basalt's stats page ([basalt.jgulfo.com](https://basalt.jgulfo.com/)),
-and specifically its **experts panel**: a honeycomb of 640 cells sampled evenly from every
+specifically its **experts panel**: a honeycomb of 640 cells sampled evenly from every
 layer of a MoE (Mixture-of-Experts) model. Each cell is one expert, and three encodings
 carry the whole state:
 
@@ -66,13 +66,15 @@ Two consequences follow, and both shape the slices:
 - **The development visualizer is not the product surface.** `minfer viz` streams one
   event per executed graph node with lazy arming; a stats page has to be cheap while
   nobody is looking, must survive `serve`, and must not depend on a browser tab being
-  open. The page reuses that *pattern* (embedded assets, SSE) and none of its traffic.
+  open. The page reuses that *pattern* — embedded assets and server-sent events (SSE) —
+  and none of its traffic.
 
 ---
 
 ## 3. Decisions this plan defers to an ADR
 
-Four choices constrain later work and get a record before the slice that needs them.
+Four choices constrain later work, and each gets an architecture decision record (ADR)
+before the slice that needs it.
 
 **D1 — what an expert cache costs in determinism.** *ADR owed at B2.* With every routed
 expert computed on one backend, a token is bit-identical across runs and between solo and
@@ -119,8 +121,9 @@ because an acceptance criterion that cannot be turned into one is not a criterio
 | A6 | Batching: solo versus batched identity with every expert resident | `server/batch.rs` | greedy tokens equal on both paths | S |
 
 A1 exists **only** to be the oracle. Composing 128 experts into views works and is honest
-about what the IR can do, but it puts `n_expert × n_layers` views in one graph; the
-composition is the thing A2 is checked against, and nothing ships it.
+about what the intermediate representation (IR) can do, but it puts
+`n_expert × n_layers` views in one graph. A2 is checked against that composition, and
+nothing ships it.
 
 ### Part B — residency and telemetry
 
@@ -145,11 +148,10 @@ instant. The engine already carries a clock for its rate buckets.
 
 **What the panel reads in v0.0.11.** With B2 deferred, every cell is VRAM and the legend
 reads 100 % / 0 % / 0 %. That is the widget reporting a true fact about a model whose
-experts all fit, not a placeholder — and the brightness axis still answers a real
-question during A5's bring-up: *which* experts does this prompt route to, and does every
-layer use its full range or the same handful? That is the routing question that decides
-whether an expert cache is worth having at all, so the map earns its place before the
-cache exists.
+experts all fit, not a placeholder. The brightness axis still answers a real question
+during A5's bring-up: *which* experts does this prompt route to, and does every layer use
+its full range or the same handful? That is the routing question that decides whether an
+expert cache is worth having at all, so the map earns its place before the cache exists.
 
 **What must not be built.** No front-end framework, no bundler, no SPA router. One page,
 embedded, no build step; the `viz/` gate family (`scripts/check_viz_*.mjs`) is the

@@ -6,9 +6,9 @@ This is the consolidated vocabulary of the CUDA campaign corpus
 references). Every entry is corpus-verified: it appears in at least one of
 those documents.
 
-The equations themselves — one entry per formula, with the document and section
-that owns each — live in [`FORMULAS.md`](FORMULAS.md). This page keeps the names
-and the campaign's ratios; that page keeps what can be computed.
+The equations live in [`FORMULAS.md`](FORMULAS.md): one entry per formula, with
+the document and section that owns it. This page keeps the names and the
+campaign's ratios; that page keeps what can be computed.
 
 ## 0. The layer taxonomy
 

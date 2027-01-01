@@ -14,7 +14,7 @@ execute, `docs/COMPUTE-GRAPH-DESIGN.md`) on three interchangeable backends:
 | Async model | synchronous | one `MpsCommandBuffer` per split | stream + CUDA Graph capture/replay |
 | Deep dives | [walkthrough 10](./inference_e2e_walkthrough/10-cpu-matmul-kernels.md), [11](./inference_e2e_walkthrough/11-attention-vecops-kv.md), [CPU optimizations](./CPU_OPTIMIZATIONS.md) | [walkthrough 14](./inference_e2e_walkthrough/14-metal-backend.md), [Metal optimizations](./METAL_OPTIMIZATIONS.md) | [walkthrough 15](./inference_e2e_walkthrough/15-cuda-backend.md), [backend plan](./CUDA-BACKEND-DESIGN.md), [campaign](./CUDA_OPTIMIZATION.md) |
 
-The `src/<backend>/kernels/` paths and the CUDA `src/cuda/methods/*.rs` families are
+The `src/<backend>/kernels/` paths and the CUDA `src/cuda/methods/*.rs` families are part of
 [the source layout plan](./SOURCE-LAYOUT-PLAN.md) ([#261](https://github.com/yusiwen/minfer/issues/261)):
 the CUDA half has landed (`src/cuda/kernels/*.cu`, `src/cuda/methods/`, `src/quants/`,
 `src/vec_ops/`, `src/kernel/`), while the Metal split (`src/metal/kernels/*.metal`) and [#53](https://github.com/yusiwen/minfer/issues/53)'s
@@ -73,9 +73,8 @@ scheduler cuts the node list into **splits** — maximal runs of the same
 backend — and at every split boundary it synchronizes the previous backend and
 copies split inputs across (`copy_across`, a host round trip through shared
 memory; `src/graph/alloc.rs:2527`). Metal encodes one
-`MpsCommandBuffer` per split and submits it at `synchronize`. Mechanically
-this is
-[walkthrough 08](./inference_e2e_walkthrough/08-scheduler-execute.md) §3.
+`MpsCommandBuffer` per split and submits it at `synchronize`. The mechanics
+are in [walkthrough 08](./inference_e2e_walkthrough/08-scheduler-execute.md) §3.
 
 The error contract at execution time mirrors the build-time gate:
 **kernel-invariant violations return `Err` from `execute_node` — never a
@@ -114,14 +113,16 @@ return past a `threadgroup_barrier`, device limits queried at runtime).
 `4 * n_kv_embd`, so the regions are **3.76× smaller**; the store quantizes and the attention
 reads the packed blocks directly — the K score is a `Q8_0 × Q8_0` dot against the quantized
 query, V accumulates out of the cell, and S1's dequantize-into-a-scratch pass is gone).
-An unknown value is refused on every device, and a backend without a packed-read kernel refuses
-`q8_0` loudly rather than run f32 — the answer is the registry's `reads_packed_kv`, which is **true
-for the CPU (C4 S1/S2a), CUDA (C4 S2b) and Metal ([#310](https://github.com/yusiwen/minfer/issues/310) enabled Metal's
-packed read, whose attention window rides [#44](https://github.com/yusiwen/minfer/issues/44); the three C4 items left on
+An unknown value is refused on every device. A backend without a packed-read kernel refuses
+`q8_0` loudly rather than run f32; the answer is the registry's `reads_packed_kv`, which is
+**true for the CPU (C4 S1/S2a), CUDA (C4 S2b) and Metal**.
+[#310](https://github.com/yusiwen/minfer/issues/310) enabled Metal's packed read,
+whose attention window rides [#44](https://github.com/yusiwen/minfer/issues/44).
+The three C4 items left on
 [#87](https://github.com/yusiwen/minfer/issues/87) — the packed fused epilogue, the packed FA prefill
 and the dp4a packed dot — **landed** ([#144](https://github.com/yusiwen/minfer/issues/144) items 1+3, [#186](https://github.com/yusiwen/minfer/issues/186) item 2; the CUDA residual is [#212](https://github.com/yusiwen/minfer/issues/212), attributed and closed 2026-10-20 (record [110](./cuda_optimization_steps/110-c4-pack-q8-decode-stall-attribution.md))). A physical context shift
 (`kv_rm`/`kv_shift`) works on a packed region: the survivors move verbatim and are
-re-rope/re-quantized one row at a time. `MINFER_NO_FUSED_Q8_KV=1` restores the S1 read path
+re-roped and re-quantized one row at a time. `MINFER_NO_FUSED_Q8_KV=1` restores the S1 read path
 (the A/B of standing rule 3; measured 1.16× at ctx 512 and 1.31× at ctx 2048 in the fused
 read's favour). The tolerance class against f32 is named, never bitwise: see the C4 record
 in `docs/ARCHITECTURE-EXECUTION-PLAN.md` §5.
@@ -131,18 +132,19 @@ in `docs/ARCHITECTURE-EXECUTION-PLAN.md` §5.
 - Built only with `--features cuda` (plain builds never touch nvcc);
   `--features cuda,cuda_static` links cudart statically for deployment
   (`docs/BUILD.md`).
-- Prefill runs int8 **MMQ** tensor-core GEMMs; decode runs weight-streaming
-  MMVQ kernels; attention is split-KV with a combine pass — the whole arc is
-  the [CUDA optimization campaign](./CUDA_OPTIMIZATION.md) (r5–r60, D1–D4-4).
+- Prefill runs int8 **MMQ** tensor-core general matrix-multiply (GEMM) kernels;
+  decode runs weight-streaming MMVQ kernels; attention is split-KV with a combine
+  pass — the whole arc is the [CUDA optimization campaign](./CUDA_OPTIMIZATION.md)
+  (r5–r60, D1–D4-4).
 - Captures decode-shaped splits as **CUDA Graphs** and replays them
   (`graph_replay`; `MINFER_NO_CUDA_GRAPH=1` to disable) — the only backend
   with a capture/replay protocol on the trait.
 
 ### Fusion capability differs per backend
 
-The fusion pass consults `supports_fused` before producing fused IR nodes, so
-the same model builds a different graph per backend: Metal accepts
-`SwiGLU` (`metal_backend.rs:`); CUDA accepts `SwiGLU`
+The fusion pass consults `supports_fused` before producing fused intermediate
+representation (IR) nodes, so the same model builds a different graph per
+backend: Metal accepts `SwiGLU` (`metal_backend.rs:`); CUDA accepts `SwiGLU`
 (`cuda_backend.rs:`) and carries its own fused decode kernels from
 the campaign (see the CUDA docs for the inventory). The decode fusions
 (`Op::FusedQKV`, `Op::FusedFFN`) are env-revertable

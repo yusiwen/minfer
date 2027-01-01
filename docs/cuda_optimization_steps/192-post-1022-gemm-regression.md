@@ -28,17 +28,20 @@ The baseline is the last #1022 commit (`962cd67`, record 185's measured tree, wh
 record 184's Q5_K raw-NB arm). The range under test contains:
 
 - #1033 (`2f8e680`) — AVX2 Q8_0 quantizer step order: CPU-only.
-- #1034 (`2ae4e0c`) — one explicit `minfer_rope_rotate` FMA order for fused/unfused RoPE:
-  `common.cuh`, `kv_store.cu`, `ops_elementwise.cu`.
-- #1035/#1040 (`4eabdf0`) — stream-ordered oversized H2D fills: `copy.rs`; mixed-offload only.
+- #1034 (`2ae4e0c`) — one explicit `minfer_rope_rotate` fused multiply-add (FMA) order for fused
+  and unfused rotary position embeddings (RoPE): `common.cuh`, `kv_store.cu`,
+  `ops_elementwise.cu`.
+- #1035/#1040 (`4eabdf0`) — stream-ordered oversized host-to-device (H2D) fills: `copy.rs`;
+  mixed-offload only.
 - #1036/#1037 — test context/gating only.
 - #1038 (e.g. `4b1b3ff`, `6c9ffee`, `e09e232`) — E4 memory accounting and optional-plane budget:
-  `alloc.rs`, `allocplan.rs`, `weights.rs`; load-time accounting, no GEMM kernel change. On
-  GB10 every optional plane still fits, so the default plane set is unchanged.
+  `alloc.rs`, `allocplan.rs`, `weights.rs`; load-time accounting, with no general matrix-multiply
+  (GEMM) kernel change. On GB10 every optional plane still fits, so the default plane set is
+  unchanged.
 - #1039 (`6ba90b2`) — Q4_0/Q5_0 legacy raw-NB nibbles centered with `__vsubss4`, rank-1 term
   dropped: only `mmq_nb.cu` (LEG=1/3).
-- #1031 (`da00f6b`) — Q5_K `W_dsc` admission consumer/MMQ device gate; default remains opt-in and
-  the default Q5_K path adds no plane.
+- #1031 (`da00f6b`) — Q5_K `W_dsc` admission on the consumer side and the MMQ device gate;
+  default remains opt-in and the default Q5_K path adds no plane.
 - #1032/#1048/#1050/#1058 docs/scripts; #1031 fixtures/docs.
 
 Everything else is docs/tests. The cells below cover every default GEMM path those changes can
@@ -52,7 +55,7 @@ reach: Q8_0 pad48, Q4_K/Q6_K raw-NB, Q5_K raw-NB, and the four legacy raw-NB typ
 - **Commands**: Q8_0/K-quant cells `minfer bench -p 2048 -n 8 -r 3 --n-ctx 4096` (record-184/186
   protocol); legacy cells `minfer bench -p 2048 -n 0 -r 3 --n-ctx 4096` (record-185/191 protocol).
 - **Binaries** (CUDA 13.0, same build): baseline `77d6053e…` built from `962cd67`, current
-  `bd2274b7…` built from `e7f7ec6`. Model hashes are the fixture's (same cells as records
+  `bd2274b7…` built from `e7f7ec6`. The model hashes are the fixture's (same cells as records
   183/184/185/186; all `sha256_match: true`). No llama arm: this is a binary A/B.
 - **Decision rule** (pre-registered in #1064): a cell is flagged when `current/baseline < 0.98`
   or the round ranges do not overlap; bars in the fixture encode the `>= 0.98` half.
@@ -71,10 +74,10 @@ reach: Q8_0 pad48, Q4_K/Q6_K raw-NB, Q5_K raw-NB, and the four legacy raw-NB typ
 | 7B Q5_K_M | 3,381.0, 3,378.7, 3,383.1, 3,382.8, 3,381.1 | 3,381.1 | 3,378.7, 3,385.5, 3,377.2, 3,383.1, 3,385.4 | 3,383.1 | **1.0006×** | yes |
 | **7B Q4_0** | 3,957.4, 3,974.4, 3,985.8, 3,976.3, 3,971.7 | 3,974.4 | 3,940.3, 3,946.7, 3,951.1, 3,948.6, 3,949.4 | 3,948.6 | **0.9935×** | **no** |
 
-All 11 bar verdicts are **pass** (`min_ratio = 0.98`, `bar_misses = 0`; `summary.json` command/
-provenance failures 0, 110 round records). Ten cells overlap and sit within ±0.7 %. The 7B Q4_0
-cell is the single range flag: `current` stayed 13–19 tok/s below the baseline median throughout
-the alternating rounds despite the −0.65 % being below the 2 % bar.
+All 11 bar verdicts are **pass** (`min_ratio = 0.98`, `bar_misses = 0`; `summary.json` reports
+command/provenance failures 0, 110 round records). Ten cells overlap and sit within ±0.7 %. The
+7B Q4_0 cell is the single range flag: `current` stayed 13–19 tok/s below the baseline median
+throughout the alternating rounds, even though the −0.65 % is below the 2 % bar.
 
 ## 3. 7B Q4_0 attribution
 
@@ -95,25 +98,25 @@ with 0.6B Q4_0 as the opposite-shape control. Five alternating rounds, same prot
   0.9962×. The range gap in the main run does not repeat at strict separation here (baseline and
   current ranges overlap), but the direction is consistent: the centering change costs the large
   Q4_0 shape about 0.4–0.65 %.
-- **0.6B Q4_0**: `current/pre1039` **1.0071×**, `pre1039/baseline` 0.9947× — the same change
-  gains the small shape ~0.7 %. The effect is **shape-dependent** (hidden 1024 vs 3584), not a
+- **0.6B Q4_0**: `current/pre1039` **1.0071×**, `pre1039/baseline` 0.9947×. The same change gains
+  the small shape ~0.7 %, so the effect is **shape-dependent** (hidden 1024 vs 3584), not a
   uniform kernel regression.
 - **Mechanism**: #1039 replaced the rank-1 `(d, −8d)` epilogue FMA with one `__vsubss4` per B
   fragment (`mmq_nb.cu` LEG=1/3). On GB10/CUDA 13.0 the instruction-mix balance flips sign between
-  the 0.6B and 7B geometries; Q4_1/Q5_1 (LEG=2/4, unchanged arithmetic) stay at 1.0014× /
+  the 0.6B and 7B geometries. Q4_1/Q5_1 (LEG=2/4, unchanged arithmetic) stay at 1.0014× /
   0.9968×, and the pre-#1039 arm matches the baseline within 0.5 % on both Q4_0 cells. #1034
   (RoPE), #1038 (memory/plane accounting), #1035/#1040 (H2D), #1033 (CPU) and #1031 (opt-in
   Q5_K registration) show no measurable default-GEMM effect.
-- The effect is below the pre-registered 2 % bar and well below 1 %; whether to accept it as the
+- The effect is below the pre-registered 2 % bar and well below 1 %. Whether to accept it as the
   price of #1039's bitwise raw==generic parity or optimize the LEG=1/3 bias path is tracked in
   **#1065**.
 
 ## 4. Verification, artifacts and scope
 
 - **Bar mutation**: a one-cell copy with `min_ratio = 1.5` and `--strict-bars` exited 1 with
-  `bar_misses = 1` (`current/baseline = 1.0004` vs `ratio >= 1.5`), proving the bar can fail; the
-  real run's 11 bars all pass. `bench_matrix.py --selftest` parses both new configs and reports
-  0 failures.
+  `bar_misses = 1` (`current/baseline = 1.0004` vs `ratio >= 1.5`), proving the bar can fail.
+  The real run's 11 bars all pass. `bench_matrix.py --selftest` parses both new configs and
+  reports 0 failures.
 - **Artifacts**: `/tmp/bench-1022-regress/` (main summary/rounds/logs, baseline and current
   binaries), `/tmp/bench-1022-attrib/` (attribution summary/rounds/logs, pre-#1039 binary),
   `/tmp/bench-1022-mut/` (bar mutation), `/tmp/a845/1022-*.log`. Worktrees used to build the
@@ -124,8 +127,8 @@ with 0.6B Q4_0 as the opposite-shape control. Five alternating rounds, same prot
 - **No code, default, gate, kernel, layout or format changed**; no test count moved. This is a
   measurement-only record plus the two benchmark fixtures and the `bench_matrix.py` selftest
   entries. GB10 only; A2000/Turing and the 0.5B non-256 cell were not part of this regression.
-- **Follow-up**: [#1065](https://github.com/yusiwen/minfer/issues/1065) — 7B Q4_0 centering
-  cost, accept-or-optimize. #1064 closes with this record.
+- **Follow-up**: [#1065](https://github.com/yusiwen/minfer/issues/1065) tracks the 7B Q4_0
+  centering cost (accept or optimize). #1064 closes with this record.
 
 <- [191 · #1039 legacy raw-NB centering](./191-legacy-raw-centered-nibbles.md) ·
 [Index](./index.md) · [#1022](https://github.com/yusiwen/minfer/issues/1022) ·

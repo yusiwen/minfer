@@ -11,12 +11,12 @@
 
 ## 1. What changed
 
-- `quantize_q8_0_a_swz` (CUDA, `mmvq_aquant.cu`): one thread per (token, chunk) block; same q8_0 quantization
-  math, but writes
+- `quantize_q8_0_a_swz` (CUDA, `mmvq_aquant.cu`): one thread per (token, chunk) block. It runs the same q8_0
+  quantization math, but writes
   - the **swizzled qs slice** per (token block `tb`, k-tile `kt`): granule `(kd, r, h)` at
     `(kd·128 + (r & ~3))·32 + ((((r&3)<<1)+h) ^ ((r>>2)&7))·16` (the exact `qa8` XOR-swizzle),
   - the **sda slice** in the Q80 f32-scale layout (`(kd·128 + (r>>4)·8 + (r&7))·2 + ((r>>3)&1)`, f32 bits of
-    `h2f(d)` — the same value record 167's staging wrote).
+    `h2f(d)`, the same value record 167's staging wrote).
   Zero-fills the padding rows/chunks (partial token blocks).
 - `mmq_raw_wide_nt_kernel`: new `q8s` argument; for `Q80` the A staging is a linear copy
   (`((tb·nktile + kt) · KDR·128·32/16)` granules qs + `KDR·128·8/16` granules sda). The K-quant arms keep the
@@ -45,9 +45,9 @@ Bit-identical: `cuda_prefill_mmq_parity` green; full CUDA lib suite **664 passed
 
 Record [173](./173-q80-a48-uint4-negative.md) (lever A: 16-byte-aligned plane, same kernel-side swizzle) cut
 instructions 11.9 % and lost (issue-active −2.5 pp). Lever B removes the **address math and the per-element
-guards** from the kernel entirely — the copy loop has one linear index — and the swizzle cost moves into the
-prepass, which runs **once per (token, chunk)** instead of **once per (token, chunk, od-tile)** (16 od-tiles at
-`attn_q`): the work amortizes over the output rows. Measured: instructions −15.6 %, cycles −6.0 %, wall +8.3 %.
+guards** from the kernel entirely: the copy loop has one linear index. The swizzle cost moves into the prepass,
+which runs **once per (token, chunk)** instead of **once per (token, chunk, od-tile)** (16 od-tiles at
+`attn_q`), so the work amortizes over the output rows. Measured: instructions −15.6 %, cycles −6.0 %, wall +8.3 %.
 
 ## 4. State
 

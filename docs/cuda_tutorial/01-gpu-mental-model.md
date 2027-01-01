@@ -25,10 +25,10 @@ is bytes moved, not math done (doc 10 §2). A GPU's answer is not smarter
 arithmetic. Its answer is **orders of magnitude more parallel work in flight**,
 so the memory system is kept saturated instead of idling between cache misses —
 the same argument doc 14 makes for Metal on Apple silicon: thousands of GPU
-lanes keep the memory controller saturated in a way a score of CPU cores
-cannot. minfer grew a CUDA backend because on the target machine that
-parallelism is what lets the 4.4 GB weight stream run at 75–84% of the memory
-system's peak rate instead of trickling through a handful of cores.
+lanes keep the memory controller saturated in a way twenty CPU cores cannot.
+minfer grew a CUDA backend because that parallelism lets the 4.4 GB weight
+stream run at 75–84% of the memory system's peak rate on the target machine,
+instead of trickling through a handful of cores.
 
 But a GPU is a genuinely different *kind* of machine, with its own execution
 model, its own memory hierarchy, and its own ways to lose performance. So the
@@ -80,11 +80,11 @@ same model (TECH-PRIMER §6.2, step docs 01–02).
 The machine this runs on — and that this tutorial's toys run on — is an
 **NVIDIA GB10** (DGX Spark). In a few lines, from
 [docs/CUDA-TECH-PRIMER.md §1](../CUDA-TECH-PRIMER.md) (read it for the depth):
-it is a Grace-Blackwell "superchip" where a 20-core Arm CPU — the same machine
-that runs minfer's NEON+SDOT CPU backend — and a Blackwell-class GPU share one
-coherent memory pool (~128 GB, LPDDR5x). The GPU reports compute capability
-12.1 (`sm_121` in nvcc's naming; [docs/GLOSSARY.md](../GLOSSARY.md)), the
-driver here is 580.173.02. One warning the record has already paid for:
+it is a Grace-Blackwell "superchip", where a 20-core Arm CPU and a Blackwell-class
+GPU share one coherent memory pool (~128 GB, LPDDR5x). That Arm CPU is the one
+minfer's NEON+SDOT CPU backend runs on. The GPU reports compute
+capability 12.1 (`sm_121` in nvcc's naming; [docs/GLOSSARY.md](../GLOSSARY.md)),
+and the driver here is 580.173.02. One warning the record has already paid for:
 "unified memory" does **not** mean the program can treat CPU and GPU pointers
 as one — minfer deliberately uses plain `cudaMalloc` device pools and
 weight-resident uploads, never `cudaMallocManaged`. Unified *physics*, still
@@ -155,11 +155,11 @@ slots, registers, shared memory — a kernel actually uses; an SM at full
 occupancy has enough resident warps to switch to a different warp the moment
 the current one stalls (e.g. waiting on a memory load), which is how GPUs hide
 latency. **Waves** is the grid-level version: the GPU runs blocks in batches of
-"(blocks resident per SM) × (SM count)"; total blocks divided by that is the
-wave count, and a kernel whose grid is 1.5 waves wastes half of the second,
+"(blocks resident per SM) × (SM count)". Total blocks divided by that is the
+wave count, so a kernel whose grid is 1.5 waves wastes half of the second,
 nearly-empty wave (**wave quantization** — a recurring villain in the campaign
 record: a fused-kernel probe at 1.5 waves measured +28.2% slower, TECH-PRIMER
-§4). The GB10 has 48 SMs accepting up to 1536 threads each = 73,728 resident
+§4). The GB10 has 48 SMs accepting up to 1536 threads each, or 73,728 resident
 threads; with minfer's usual 256-thread blocks that is 6 blocks per SM, 288
 blocks resident at once. The toy in §3 launches 262,144 blocks — about 910
 waves. minfer's decode GEMMs at batch size 1 launch *fewer* blocks than one
@@ -168,11 +168,11 @@ well when batched (TECH-PRIMER §4).
 
 **Contrast with the CPU pool you already know** (walkthrough doc 10). minfer's
 CPU backend parallelizes a matmul with a hand-built persistent pool
-(`get_pool`, `src/kernel/pool.rs:258`): workers are OS threads spawned once because
-spawning measured ~170 µs (`src/kernel/pool.rs:7`, the file's measurement comment) — against a per-token budget of
-a few milliseconds; they spin on an atomic generation counter to wake in
-microseconds; the work unit is a *chunk of output rows*
-(`pool::chunk`, `src/kernel/pool.rs:224`); and correctness rests on
+(`get_pool`, `src/kernel/pool.rs:258`). Workers are OS threads spawned once:
+spawning measured ~170 µs (`src/kernel/pool.rs:7`, the file's measurement
+comment), against a per-token budget of a few milliseconds. They spin on an
+atomic generation counter to wake in microseconds. The work unit is a *chunk of
+output rows* (`pool::chunk`, `src/kernel/pool.rs:224`), and correctness rests on
 "each row belongs to exactly one worker", so the result is bit-identical at any
 thread count. Around 20 workers exist on dgxspark — one per core, because
 on the CPU, parallelism is expensive and scarce.
@@ -192,10 +192,10 @@ The GPU inverts nearly every line of that design:
 So when "one core becomes 48 SMs × 1536 thread slots", what changes
 conceptually is not "more threads of the same kind". It is that the *unit of
 scheduling* moves out of your hands: you stop managing workers and start
-*describing* an army of independent index-holders, then spend your effort on
-the two things the hardware will not do for you — mapping indices to memory
-locations efficiently (coalescing, §2.3) and launching enough blocks to keep
-all SMs fed (occupancy and waves).
+*describing* an army of independent index-holders. Your effort then goes to the
+two things the hardware will not do for you — mapping indices to memory
+locations efficiently (coalescing, §2.3) and launching enough blocks to keep all
+SMs fed (occupancy and waves).
 
 ### 2.3 The memory hierarchy — where the bytes actually are
 
@@ -214,7 +214,7 @@ is largely *which level its data comes from*. From the thread's point of view:
 - **Device memory** — the big pool (121.6 GiB reported), called **global
   memory** in CUDA because it is visible to every thread of every block via
   plain pointers. This is where `cudaMalloc` puts tensors, where weights and
-  KV cache live.
+  the KV (Key-Value) cache live.
 
 The magnitude table, using the latency classes TECH-PRIMER §5.1 records for
 this platform plus the two bandwidth figures this chapter can defend:
@@ -228,7 +228,7 @@ this platform plus the two bandwidth figures this chapter can defend:
 
 **Memory bandwidth** is the term for that last number: how many bytes per
 second the memory system can stream, regardless of how much compute sits
-around it. It deserves care with vocabulary, because GPUs differ wildly here.
+around it. The term matters, because GPUs differ wildly here.
 High-end datacenter GPUs stream from **HBM** — High Bandwidth Memory, DRAM
 stacks mounted beside the die — at multiple TB/s. The GB10 instead shares one
 LPDDR5x pool between CPU and GPU, spec'd at ~273 GB/s (GLOSSARY). That is the
@@ -238,7 +238,7 @@ roofline every later chapter measures against: minfer's decode kernels sustain
 *is* the decode wall, so every GPU decision in minfer is ultimately a decision
 about bytes.
 
-One paragraph preview of the most important byte-saving idea. The 32 threads of
+A one-paragraph preview of the most important byte-saving idea. The 32 threads of
 a warp execute the same load instruction; if their 32 addresses are *adjacent*
 (say 32 consecutive `float`s), the hardware folds them into the minimum number
 of wide memory transactions — 128-byte sectors. That is **coalescing**. If the
@@ -258,8 +258,8 @@ costs: the bytes it must move through the memory system (bytes ÷ bandwidth) or
 the arithmetic it must do (operations ÷ peak throughput). The ratio of
 operations to bytes — **arithmetic intensity** — decides which bound you sit
 against: low intensity means memory-bound (the memory is the bottleneck), high
-intensity means compute-bound. LLM inference has one of each phase, which is
-why minfer's two paths look so different.
+intensity means compute-bound. Large language model (LLM) inference has one of
+each phase, which is why minfer's two paths look so different.
 
 **Prefill** (walkthrough doc 09) runs the whole prompt at once: `nt` token rows
 go through every matmul together, so each matmul is a true **GEMM** (General
@@ -271,9 +271,9 @@ SM's matrix-multiply hardware) provide. minfer's prefill path is an int8
 **MMQ** GEMM — matrix-matrix quantized: weights stay quantized, activations
 are quantized on the fly to 8-bit so the integer multiply hardware multiplies
 the throughput (walkthrough doc 09 for the pipeline, TECH-PRIMER §6.2 for the
-kernel families) — plus `fa_prefill_kv`, a FlashAttention-style tiled
-attention kernel. The record's headline of what "the GPU is good at this"
-means: swapping the transfer-dominated prefill for weight-resident tensor-core
+kernel families). It also runs `fa_prefill_kv`, a FlashAttention-style tiled
+attention kernel. The record's headline answer to "the GPU is good at this":
+swapping the transfer-dominated prefill for weight-resident tensor-core
 GEMMs took 7B prefill from 30.7 to 1204 tok/s (39×, TECH-PRIMER §6.2).
 
 **Decode** (walkthrough doc 13) is the opposite regime. One token per forward:
@@ -284,9 +284,9 @@ one multiply-add — the measured class is ~0.03 FLOP per byte (step doc 74) —
 so decode is *always memory-bound*: its time is essentially "weight bytes ÷
 bandwidth", full stop. That is why minfer's decode path is a GEMV-style matvec
 family (`q*_q8_mmvq`, dp4a integer dots per weight row) whose only goal is to
-stream bytes at the highest rate the memory system allows (TECH-PRIMER §6.2),
-and why the campaign's decode attribution speaks in GB/s, not tok/s (step doc
-67). It is also why decode needs a second trick: the step is a chain of ~13
+stream bytes at the highest rate the memory system allows (TECH-PRIMER §6.2).
+For the same reason, the campaign's decode attribution speaks in GB/s, not tok/s
+(step doc 67). Decode also needs a second trick: the step is a chain of ~13
 small kernels, each costing ~2–7 µs of CPU-side launch overhead — negligible
 for one kernel, but the chain re-runs for every token, and hundreds of launches
 per step (the prefill chain runs ~380) make launch overhead a first-class cost.
@@ -500,11 +500,11 @@ kernel's time is predictable from its bytes, it is memory-bound; that one test
 is most of chapter 04's toolkit.
 
 **What breaks the simple model — the small end.** Re-run the same toy smaller
-and the model collapses honestly: at N = 2²⁰ (12 MiB of traffic), the same
-binary measured 0.127–0.155 ms — bytes shrank 64× but time only ~25×, so the
-effective bandwidth collapsed to ~80–100 GB/s; at N = 2¹² it measured
+and the model collapses honestly. At N = 2²⁰ (12 MiB of traffic), the same
+binary measured 0.127–0.155 ms: bytes shrank 64× but time only ~25×, so the
+effective bandwidth collapsed to ~80–100 GB/s. At N = 2¹² it measured
 0.057–0.105 ms on an idle GPU, where fixed path costs and clocks ramping from
-idle dominate and the "bandwidth" printed is meaningless (~1 GB/s). Below some
+idle dominate, and the "bandwidth" printed is meaningless (~1 GB/s). Below some
 size, time stops tracking bytes: launch latency, memory *latency* (not
 bandwidth — too few blocks in flight to hide it), and measurement hygiene take
 over. This is not a corner case — it is minfer's decode regime (grids at 0.14
@@ -549,9 +549,9 @@ Experiments, each one a one-line edit away:
   fault, and may not even trip the CPU check. Never trust "it divided evenly
   last time"; the guard is free insurance.
 - **See the machine, not just the timing:** `nsys profile ./toy1_vec_add` opens
-  the Nsight Systems timeline; you should see the two H2D copies, the kernel
-  (~3.5 ms), and the D2H copy as separate stream-ordered items — §2.1 and the
-  event story, drawn.
+  the Nsight Systems timeline; you should see the two H2D (host-to-device) copies,
+  the kernel (~3.5 ms), and the D2H (device-to-host) copy as separate
+  stream-ordered items — §2.1 and the event story, drawn.
 
 And the device-properties probe used in §2.1 — the 11 lines that print this
 chapter's platform table (48 SMs, warp 32, 1536 threads/SM, 48 KiB shared,

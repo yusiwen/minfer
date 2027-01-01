@@ -7,8 +7,8 @@
 ## 1. Background — what 7B Q5_K_M actually runs
 
 Qwen2.5-7B Q5_K_M was the one 7B row below llama.cpp in README Performance (39.7 tok/s, 0.951×,
-record 216). The #1107 decode gates had already admitted its small q5_K projections to MMVQ; what
-remained was the v2 kernel the `id % 256 == 0` gate selected for every q5_K shape. Two facts from
+record 216). The #1107 decode gates had already admitted its small q5_K projections to MMVQ. What
+remained was the v2 kernel that the `id % 256 == 0` gate selected for every q5_K shape. Two facts from
 the GGUF show why the earlier shape picture was incomplete:
 
 - **The file is mixed-layer.** 14 of the 28 layers carry Q5_K `attn_v`/`ffn_down`; the other 14 carry
@@ -26,10 +26,11 @@ qkv 2048+1024+1024 and fused gate+up 3072+3072). All its q5_K `id` values are �
 
 `MINFER_MMVQ_V1=1` is a clean q5_K switch on these files: the q6_K dense split-plane path returns
 before consulting `mmvq_v2`, and the trace's q6_K kernel names/times are unchanged. The probe measured
-per-launch µs, v2 → v1: 7B `id=3584` shapes **1.07–1.17×** faster on v1, Qwen3 `id=1024–3072`
-**1.16–1.34×**, but the 7B `ffn_down` shape (`id=18944`) **1.9 % faster on v2** — where v2 has
-`npair = 296` units and fills the 256-thread block, while at `id ≤ 8192` its `npair = id/64 ≤ 128`
-leaves at least half the block idle (at id 3584: 56 active lanes vs v1's 112; at id 1024: 16 vs 32).
+per-launch µs, v2 → v1: 7B `id=3584` shapes were **1.07–1.17×** faster on v1 and Qwen3
+`id=1024–3072` **1.16–1.34×**, but the 7B `ffn_down` shape (`id=18944`) was **1.9 % faster on v2**.
+There, v2 has `npair = 296` units and fills the 256-thread block, while at `id ≤ 8192` its
+`npair = id/64 ≤ 128` leaves at least half the block idle (at id 3584: 56 active lanes vs v1's 112; at
+id 1024: 16 vs 32).
 
 ## 2. Design and implementation
 
@@ -49,10 +50,10 @@ leaves at least half the block idle (at id 3584: 56 active lanes vs v1's 112; at
 
 ## 3. Why 7B reaches parity
 
-The shape table leaves the `id = 18944` `ffn_down` launches on v2 (14/token; the probe measured v2
-1.9 % faster there and the formal window's traces show 218.07 vs 217.83 µs, unchanged within noise)
-and moves the other **126 of 140** q5_K launches/token to v1. The formal window's node trace puts the
-7B q5_K family at **19,522 → 17,196 µs/forward (1.135×)**; per launch (v2 → v1, µs):
+The shape table leaves the `id = 18944` `ffn_down` launches on v2 (14/token). The probe measured v2
+1.9 % faster there, and the formal window's traces show 218.07 vs 217.83 µs, unchanged within noise.
+The table moves the other **126 of 140** q5_K launches/token to v1. The formal window's node trace puts
+the 7B q5_K family at **19,522 → 17,196 µs/forward (1.135×)**; per launch (v2 → v1, µs):
 
 | model | (od, id) | ×/fwd | v2 µs | v1 µs | v2/v1 |
 |---|---|---:|---:|---:|---:|
@@ -104,7 +105,7 @@ to two existing gates:
 
 On GB10, `q5k_decode` is **4/0** (3 new + parity), `cuda_multi_token_matmul_bitwise` **1/0** and the
 gate/table gates **1/0 + 1/0**; the A2000 run repeats 4/0, 1/0, 1/0, 1/0, 1/0. Full gate totals are in
-§4.3; the v1/v2 differentials report 1.34–2.08e-7 relative on GB10 and 1.29–2.08e-7 on A2000 (every
+§4.3. The v1/v2 differentials report 1.34–2.08e-7 relative on GB10 and 1.29–2.08e-7 on A2000 (every
 shape has differing rows), and the real-model gate reports max|Δlogit| 0.4095 on GB10 / 0.3539 on
 A2000 with default == forced-v1 bitwise.
 
@@ -194,7 +195,7 @@ Fixture: `scripts/bench_cells/1110-gb10.toml` (`77819d4`, amended `aec8a8a` for 
 
 The totals are unchanged; the candidate moves exactly the pre-registered launches: 7B 126 of 140 per token (the 14 `id = 18944` `ffn_down` launches stay v2), Qwen3 all 112, 14B 168 of 192 (the 24 `id = 13824` launches stay v2). The 14B control's shape table is `(1024,5120)×24` attn_k, `(7168,5120)×24` fused qkv, `(5120,5120)×72` attn_q+attn_output, `(27648,5120)×48` fused gate+up, `(5120,13824)×24` ffn_down; q6_K 49/token (1,666 in the window).
 
-**nsys expectation correction.** The first formal window's six nsys cases reported `q5k_v1`/`q5k_v2` as 0 and exited 1 although every launch total and every other family matched: the pre-registered custom regexes used `$`, which does not match nsys's signature-bearing kernel names, and the first fix `"…\b"` was a TOML basic string where `\b` is a backspace escape. Commit `9b55314` replaced `$` with `\b`, commit `94b00ab` made the two strings TOML literals (`'…\b'`); the raw CSVs from the first run already yielded the registered counts under the parsed config (verified case by case), and the nsys section was re-collected with `--only nsys` against the same binaries. The timing cells, identity cells, bars and candidate commit were not re-run or changed; the final summary reports **nsys_expected_failures = 0** and exit 0.
+**nsys expectation correction.** The first formal window's six nsys cases reported `q5k_v1`/`q5k_v2` as 0 and exited 1 although every launch total and every other family matched: the pre-registered custom regexes used `$`, which does not match nsys's signature-bearing kernel names, and the first fix `"…\b"` was a TOML basic string where `\b` is a backspace escape. Commit `9b55314` replaced `$` with `\b`, and commit `94b00ab` made the two strings TOML literals (`'…\b'`). The raw CSVs from the first run already yielded the registered counts under the parsed config (verified case by case), and the nsys section was re-collected with `--only nsys` against the same binaries. The timing cells, identity cells, bars and candidate commit were not re-run or changed. The final summary reports **nsys_expected_failures = 0** and exit 0.
 
 ## 6. README Performance window and SVG
 
@@ -206,7 +207,7 @@ The README Performance table's Qwen2.5-7B Q5_K_M row was refreshed from this win
 | Decode tg128 | 39.7 tok/s (0.951×, llama 41.8) | **43.8 tok/s (1.024×, llama 42.8)** |
 | Weights+planes | 8.23 GiB | 8.23 GiB (unchanged: no new plane) |
 
-The window note now records three GB10 windows (record 216 for the five remaining non-Qwen3 rows, record 218 for the two Qwen3 rows, record 219 for the 7B Q5_K_M row); the tolerance note adds the #1110 accumulation-order class and the record-219 verdicts; the narrative moves 7B Q5_K_M from the "behind" list to "ahead"; the decode mechanism and shape-floor paragraphs mention the q5_K v1/v2 table. `docs/assets/readme-performance.svg` row 4 was regenerated from the new ratios (prefill 1.094 at x=359.9, decode 1.024 at x=800.0, colour class b→a) with the aria label and footer updated; the caption's decode range is now 0.97–1.12× (min 7B Q8_0 0.975×, max 7B Q4_K_M 1.118×). SVG structure and axes are unchanged (prefill 0.95–1.35, decode 0.70–1.15); values are computed from the medians in §5.
+The window note now records three GB10 windows (record 216 for the five remaining non-Qwen3 rows, record 218 for the two Qwen3 rows, record 219 for the 7B Q5_K_M row). The tolerance note adds the #1110 accumulation-order class and the record-219 verdicts; the narrative moves 7B Q5_K_M from the "behind" list to "ahead"; the decode mechanism and shape-floor paragraphs mention the q5_K v1/v2 table. `docs/assets/readme-performance.svg` row 4 was regenerated from the new ratios (prefill 1.094 at x=359.9, decode 1.024 at x=800.0, colour class b→a) with the aria label and footer updated; the caption's decode range is now 0.97–1.12× (min 7B Q8_0 0.975×, max 7B Q4_K_M 1.118×). SVG structure and axes are unchanged (prefill 0.95–1.35, decode 0.70–1.15); values are computed from the medians in §5.
 
 ## 7. Scope, memory and follow-ups
 
@@ -219,7 +220,7 @@ The window note now records three GB10 windows (record 216 for the five remainin
   Qwen3-0.6B Q5_K_M near-tie flip is the expected accumulation-order class; no issue is filed
   because record 68/#1107 already track that class and the 7B primary is greedy-identical.
 - **Lessons.** (1) The file name's "Q5_K_M" hides a mixed-layer recipe and the graph's fusion
-  changes the launched `(od,id)` list — count from the node trace, not layer-0 tensors. (2) The
+  changes the launched `(od,id)` list: count from the node trace, not layer-0 tensors. (2) The
   baseline `MINFER_MMVQ_V1=1` probe isolated q5_K only because q6_K's dense split-plane path
   bypasses `mmvq_v2`; attribution must be checked per path, not per flag name. (3) A per-shape
   selector needs a measured exception: the `id = 18944` `ffn_down` shape keeps v2, and the

@@ -28,10 +28,10 @@ llama.cpp, and documents optimization attempts and their outcomes.
 **llama.cpp comparison:** ~60-80 tok/s on the same model.
 **Performance gap:** ~2.5-3×.
 
-**Key finding:** The codebase is already well-optimized. All major SIMD
-optimizations identified in initial analysis were already present in the
-codebase. Optimization attempts caused performance regressions due to function
-call overhead and interference with compiler auto-vectorization.
+**Key finding:** The codebase was already well-optimized: every major SIMD
+optimization the initial analysis identified was already present. Optimization
+attempts caused performance regressions because of function call overhead and
+interference with compiler auto-vectorization.
 
 ---
 
@@ -131,8 +131,8 @@ Uses `vec_silu_f32` with AVX2 implementation.
 **Goal:** Quantize activation once, reuse Q8_0 buffer for Q/K/V matmuls.
 
 **Implementation:** Added `quant_matmul_f32_batch_prequantized` and
-`quantize_activation_f32` to `kernel.rs`. Pre-allocated Q8_0 buffer outside
-layer loop.
+`quantize_activation_f32` to `kernel.rs`, and pre-allocated the Q8_0 buffer
+outside the layer loop.
 
 **Result:** 28.0 → 26.0 tok/s (**-7% regression**)
 
@@ -178,11 +178,11 @@ after further changes)
 
 **Goal:** Parallelize attention heads across CPU cores using `std::thread`.
 
-**Implementation:** Added `gqa_attn_parallel` function that splits attention heads
-across multiple threads. Each thread processes a subset of heads independently,
-with its own scores buffer to avoid contention. Used `std::mem::transmute` to
-bypass Rust's Send trait check on closures capturing raw pointers (safe because
-each thread accesses non-overlapping output regions).
+**Implementation:** Added a `gqa_attn_parallel` function that splits attention
+heads across multiple threads. Each thread processes a subset of heads
+independently, with its own scores buffer to avoid contention. The code used
+`std::mem::transmute` to bypass Rust's Send trait check on closures capturing raw
+pointers (safe because each thread accesses non-overlapping output regions).
 
 Two variants tested:
 1. **Always parallel:** Parallelize for both decode (nt=1) and prefill (nt>1)
@@ -373,17 +373,18 @@ minfer and llama.cpp is due to:
 **Difficulty:** High (requires SIMD bit manipulation).
 
 **Current state (closed):** `Q4_K`/`Q5_K`/`Q6_K × Q8_K` have AVX2+FMA kernels in
-`src/quants/avx2.rs` and AVX-512/VNNI variants in `src/quants/avx512.rs`,
-dispatched **AVX-512 → AVX2 → scalar** at runtime (`MINFER_NO_AVX512=1` drops to
-AVX2, `MINFER_NO_AVX2=1` to scalar — the x86 counterparts of `MINFER_NO_NEON`).
-`quants::avx2_correctness` gates each kernel **bitwise** against its `*_scalar`
-reference, and its `#[ignore]`d `kquant_simd_dot_speedup` harness records the dot
-ratios on a 4096-element row: AVX2 `3.39× / 2.80× / 1.79×`, AVX-512
-`3.97× / 3.23× / 2.51×` scalar for `Q4_K / Q5_K / Q6_K` (Intel `i7-11700B`,
-2026-10-08 — the post-fold numbers are in the 2026-10-29 update below). `minfer bench` on the cached Qwen2.5-0.5B Q4_K_M (16 threads, median
-of nine `-r 3` samples, `--n-ctx 656`) moves prefill `pp512` 28.59 → 32.13 tok/s
-and decode `tg128` 11.20 → 12.54 tok/s; the modest end-to-end delta is the
-weight-row re-read per token.
+`src/quants/avx2.rs` and AVX-512/VNNI variants in `src/quants/avx512.rs`.
+Dispatch runs **AVX-512 → AVX2 → scalar** at runtime: `MINFER_NO_AVX512=1`
+drops to AVX2, and `MINFER_NO_AVX2=1` drops to scalar (the x86 counterparts of
+`MINFER_NO_NEON`). `quants::avx2_correctness` gates each kernel **bitwise**
+against its `*_scalar` reference. Its `#[ignore]`d `kquant_simd_dot_speedup`
+harness records the dot ratios on a 4096-element row: AVX2
+`3.39× / 2.80× / 1.79×`, AVX-512 `3.97× / 3.23× / 2.51×` scalar for
+`Q4_K / Q5_K / Q6_K` (Intel `i7-11700B`, 2026-10-08 — the post-fold numbers are
+in the 2026-10-29 update below). `minfer bench` on the cached Qwen2.5-0.5B
+Q4_K_M (16 threads, median of nine `-r 3` samples, `--n-ctx 656`) moves prefill
+`pp512` 28.59 → 32.13 tok/s and decode `tg128` 11.20 → 12.54 tok/s; the modest
+end-to-end delta is the weight-row re-read per token.
 
 **Update 2026-10-29 (the repacking question, answered).** A four-arm probe on
 `nuc11 (x86_64, i7-11700B)` — 4096-element row, 9 interleaved rounds, medians,

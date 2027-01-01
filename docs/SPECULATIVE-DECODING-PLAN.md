@@ -76,15 +76,15 @@ batteries):
 
 ### In scope (D5-R): `draft-simple`, greedy first
 
-One draft GGUF (Qwen2.5-0.5B q4_0) drafting greedily for a target
-(Qwen2.5-14B q4_k_m primary — the 7B is marginal at d=2 — verified in one
-`nt = d+1` batched forward through the existing `forward_graph_cached`
-primitive). d=2 is the gate configuration; d=8 the end state.
+One draft GGUF (Qwen2.5-0.5B q4_0) drafts greedily for a target
+(Qwen2.5-14B q4_k_m primary; the 7B is marginal at d=2). Each round verifies in
+one `nt = d+1` batched forward through the existing `forward_graph_cached`
+primitive. d=2 is the gate configuration; d=8 is the end state.
 
 ### Deferred (not in D5-R)
 
 `draft-mtp` / `draft-eagle3` / `draft-dflash` (a trained draft is the
-obvious follow-up lever — llama.cpp natively supports all three spec types —
+obvious follow-up lever; llama.cpp natively supports all three spec types,
 but each needs target-side feature seams or new architectures); n-gram
 stretch; temp>0 target-authoritative verification; server multi-slot.
 
@@ -108,12 +108,12 @@ commit          append accepted tokens; next round seeds from the bonus
 ```
 
 **Greedy equivalence** is the primary correctness gate, re-scoped by
-measurement (doc 83 §3.4): every emitted token is the target sampler's own
+measurement (doc 83 §3.4). Every emitted token is the target sampler's own
 decision on its verify row, but the verify graph (nt=d+1, Prefill kernels)
-differs numerically from the nt=1 decode graph by ~0.01–0.05 logits, so
-sub-margin tokens may flap — both streams are valid greedy chains of the
-same model (AGENTS rule-9 class). Exact identity is gated on (a) the
-accept-rule unit tests, (b) the d=0 fallback, (c) near-tie attribution —
+differs numerically from the nt=1 decode graph by ~0.01–0.05 logits.
+Sub-margin tokens may therefore flap, and both streams are valid greedy chains
+of the same model (AGENTS rule-9 class). Exact identity is gated on (a) the
+accept-rule unit tests, (b) the d=0 fallback, and (c) near-tie attribution,
 not on bit-equality across kernel assignments.
 
 ## 4. Design — stage ① minimal loop
@@ -144,8 +144,8 @@ Deliberately smaller than the retired plan's machinery:
 | ④ kernel attack | per ③'s ledger: multi-MMVQ extended to nt=9–16 (16-lane accumulators) and/or small-M GEMM tiles; graph capture for the fixed verify shapes (kills the +1.2 ms eager round overhead) | marginal 7.8 → ≤2.5 ms/tok (14B), then → ~1.5 |
 | ⑤ d=8 + tuning | re-measure the d=8 economics; adaptive d (truncate at acceptance collapse); stretch: ngram | d=8 ≥ 1.5× end-to-end (14B) |
 
-Each stage records per `cuda_optimization_steps/STYLE.md` (English, six
-sections, real numbers) — docs 83+.
+Each stage is recorded per `cuda_optimization_steps/STYLE.md` (English, six
+sections, real numbers); see docs 83+.
 
 ## 6. Risks
 
@@ -159,10 +159,12 @@ sections, real numbers) — docs 83+.
 
 ## 7. Acceptance gates (campaign rules apply unchanged)
 
-Greedy token-identity vs the non-spec path (the spec path is an optimization,
-never a behavior change, at temp=0); full suite green; interleaved same-window
-A/B medians; acceptance-rate and tokens/round instrumentation on every round;
-every stage documented per STYLE.md.
+- Greedy token-identity vs the non-spec path (the spec path is an optimization,
+  never a behavior change, at temp=0).
+- Full suite green.
+- Interleaved same-window A/B medians.
+- Acceptance-rate and tokens/round instrumentation on every round.
+- Every stage documented per STYLE.md.
 
 ## Appendix — what the D5 closure got wrong (2026-09-10 → 09-12)
 
@@ -174,7 +176,7 @@ Kept brief; details in docs 80/81 (§4.3) / 82 (§5):
    acceptance at d=2 is far lower than the p\* = 0.73 the old model printed.
 2. **The external anchor was a measurement artifact.** The llama-cli
    batteries passed `-md` without `--spec-type draft-simple` (default
-   `none`) — the draft was silently never loaded, so "llama.cpp also lands
+   `none`); the draft was silently never loaded, so "llama.cpp also lands
    at 1.00×" was base-vs-base. Corrected: 1.53–2.43×.
 3. **The instrument's summary field was wrong** (amortization computed as
    C_T(1)/C_T(nt), missing the nt factor; fixed 2026-09-12; doc tables were

@@ -21,52 +21,58 @@
 The D-series teardown campaign reached its third stage. D1 attributed 100%
 of 7B @1641 decode's KV-scaling wall to the single split-attention kernel
 `gqa_attn_split_partial` (34.1 µs/launch, 76.5% long_scoreboard) and proved
-the ATTN_SPLITS sweep a dead end (changing the split count reorders float
-summation, no longer bitwise). D2 landed the first win with "explicit K+V
-register staging": all 8 loads of the 4-row window issued early, kernel
+the ATTN_SPLITS sweep a dead end: changing the split count reorders float
+summation, so it is no longer bitwise. D2 landed the first win with "explicit
+K+V register staging": all 8 loads of the 4-row window issued early, kernel
 34.1 → 19.4 µs, wall clock +2.0% (a bitwise-class change, cheap gates).
 
-Then D3-1 finished dismantling the 14B @3254 decode wall, where the
-attention term is bigger: split kernel **73.4 µs/layer, still 50% above the
-48.9 µs byte floor**. D3b's bitwise MMVQ levers (1a/1b/1c/2) cleared the
-GEMM side's low fruit, but the attention residual was the next big target.
-While dismantling, D3-1 had also drafted a tolerance gate for future
-non-bitwise levers: "end-to-end max\|Δlogits\| ≤ 1e-3". Nobody had validated
-that draft — this doc is its first combat test, and it lost (see §5.2).
+Then D3-1 finished dismantling the 14B @3254 decode wall, where the attention
+term is bigger: split kernel **73.4 µs/layer, still 50% above the 48.9 µs
+byte floor**. D3b's bitwise MMVQ levers (1a/1b/1c/2) cleared the
+general matrix-multiply (GEMM) side's low fruit, but the attention residual
+was the next big target. While dismantling, D3-1 had also drafted a tolerance
+gate for future non-bitwise levers: "end-to-end max\|Δlogits\| ≤ 1e-3".
+Nobody had validated that draft. This doc is its first combat test, and it
+lost (see §5.2).
 
 Lever 2's direction was written in the campaign plan long before: **change
 decode split attention from the 1-warp serial structure to llama.cpp
-`fattn-vec`'s 4-warp structure** (source-verified @ca3d5a3e1). The chain of
-assumptions at the time: the incumbent kernel is "serially dense" — every
-lane works on every row, 32 threads carrying all 128 dims; llama's 4-warp
-structure hands rows to 4 warps in 32-row windows, each window doing only
-one online-softmax rescale, with shorter latency chains and more warps per
-SM (D3a measured `__launch_bounds__(128,8)` → 32 warps/SM vs the incumbent's
-24). It looked like winning on both ends. D3a's task was to port this
-structure onto minfer's f16-KV decode path and measure what it is worth.
+`fattn-vec`'s 4-warp structure** (source-verified @ca3d5a3e1). The assumptions
+at the time: the incumbent kernel is "serially dense" — every lane works on
+every row, 32 threads carrying all 128 dims. llama's 4-warp structure hands
+rows to 4 warps in 32-row windows, with each window doing only one
+online-softmax rescale, shorter latency chains and more warps per streaming
+multiprocessor (SM) (D3a measured `__launch_bounds__(128,8)` → 32 warps/SM vs
+the incumbent's 24). It looked like winning on both ends. D3a's task was to
+port this structure onto minfer's f16-KV decode path and measure what it is
+worth.
 
-Where things stall without this step: the 14B @3254 attention residual (73.4 − 48.9 ≈ 24.5 µs/layer × 48 layers ≈ 1.2 ms/step) was the largest known single item, and D2's "issue-point hoisting" trick was already spent; the remaining levers are all structural.
+Where things stall without this step: the 14B @3254 attention residual
+(73.4 − 48.9 ≈ 24.5 µs/layer × 48 layers ≈ 1.2 ms/step) was the largest known
+single item. D2's "issue-point hoisting" trick was already spent, and the
+remaining levers are all structural.
 
 ## 2. Principle — the GPU mechanism: the rows-per-warp pathology
 
 ### 2.1 The geometry of the two generations
 
 **The incumbent 1-warp kernel** (D2-staged): grid
-`dim3(ATTN_SPLITS=32, n_head)`, each block 32 threads (1 warp) covering one
-split's `chunk = ceil(nkv/32)` rows × `hd` dims. Each lane permanently owns
-4 consecutive dims (`d0 = lane_id * 4`) and, for **every row**, does one
-"4-dim dot + full-warp butterfly reduce + online-softmax update". However
-many rows, every lane is busy — that is "serially dense": no idle slots, at
-the price of a per-row reduce dependency chain (D2 relieved the load side
-with early issue, but the softmax chain itself remains row-by-row).
+`dim3(ATTN_SPLITS=32, n_head)`, with each block running 32 threads (1 warp)
+over one split's `chunk = ceil(nkv/32)` rows × `hd` dims. Each lane
+permanently owns 4 consecutive dims (`d0 = lane_id * 4`) and, for **every
+row**, does one "4-dim dot + full-warp butterfly reduce + online-softmax
+update". However many rows there are, every lane is busy. That is "serially
+dense": no idle slots, at the price of a per-row reduce dependency chain.
+D2 relieved the load side with early issue, but the softmax chain itself
+remains row-by-row.
 
 **D3a's 4-warp structure (fattn-vec style)**: 128 threads (4 warps) per
 block; K/V stream straight from global (never into smem); Q lives in
-registers (16 dims per thread = 4 × float4); the warp's four 8-lane
-subgroups each claim a row (butterfly sums within a subgroup); each warp
-handles a 32-row window and does **exactly one** online-softmax rescale per
-window; probabilities stage into a 128-float smem row, and a final 4-warp
-LSE-merge writes one partial.
+registers (16 dims per thread = 4 × float4). The warp's four 8-lane subgroups
+each claim a row (butterfly sums within a subgroup); each warp handles a
+32-row window and does **exactly one** online-softmax rescale per window.
+Probabilities stage into a 128-float smem row, and a final 4-warp
+log-sum-exp (LSE) merge writes one partial.
 
 ### 2.2 The pathology: rpw decides slot utilization
 
@@ -77,9 +83,9 @@ chunk = ceil(nkv / 32)          # rows assigned to each split
 rpw   = ceil(chunk / 4)         # split evenly over 4 warps → rows per warp
 ```
 
-The 32-row window's lane-slot mapping is fixed: 8 passes × 4 subgroups,
+The 32-row window's lane-slot mapping is fixed: 8 passes × 4 subgroups, with
 subgroup g claiming window rows `8g..8g+7`. That is, **a window has exactly
-32 lane slots**, and when the actual live row count is rpw the slot
+32 lane slots**. When the actual live row count is rpw, the slot
 utilization = rpw/32:
 
 | Shape | nkv | chunk | rpw | Slot utilization | Consequence |
@@ -88,48 +94,51 @@ utilization = rpw/32:
 | 7B @1641 | 1641 | 52 | **13** | 41% (59% idle) | subgroups 2–3 idle as whole groups |
 | 7B tg128 | 128 | 4 | **1** | 8% | 3 of 4 warps exit outright; the live warp uses 8/32 lanes |
 
-And the per-block fixed cost is amortized over rpw rows: a 4-warp block's Q
+The per-block fixed cost is then amortized over rpw rows. A 4-warp block's Q
 preload is 128 threads × 64 B = **8 KB** (the incumbent 1-warp only 32 ×
-16 B = 512 B), plus the epilogue's syncthreads/staging and partial
-write-out. At rpw=13 these costs spread over 13 rows; at rpw=1 over 1 row —
-total collapse. Conversely the incumbent kernel has no such problem:
-0.58–0.83 waves fully resident, every lane busy on every row. **The
-fattn-vec structure has net gain only when rpw = ceil(ceil(nkv/32)/4) ≳
-16** — this doc's first conclusion, which later became D3-4 L1's dispatch
-threshold (nkv ≥ 1921) directly.
+16 B = 512 B), plus the epilogue's syncthreads/staging and partial write-out.
+At rpw=13 these costs spread over 13 rows; at rpw=1 they spread over 1 row,
+a total collapse. The incumbent kernel has no such problem: 0.58–0.83 waves
+fully resident, every lane busy on every row. **The fattn-vec structure has
+net gain only when rpw = ceil(ceil(nkv/32)/4) ≳ 16** — this doc's first
+conclusion, which directly became D3-4 L1's dispatch threshold
+(nkv ≥ 1921).
 
 ### 2.3 Why a kernel win may not be a wall-clock win
 
-In one 14B @3254 decode step attention is only 7.4%. So a kernel −6.9% folds into roughly +0.5% on the wall clock — below the +1.5% session bar and inside the ±2% A/B noise band. "A win on a kernel that is not the wall" does not reach the wall (r45's old conclusion) — the veto's second leg.
+In one 14B @3254 decode step attention is only 7.4%. A kernel at −6.9%
+therefore folds into roughly +0.5% on the wall clock, below the +1.5% session
+bar and inside the ±2% A/B noise band. "A win on a kernel that is not the
+wall" does not reach the wall (r45's old conclusion); this is the veto's
+second leg.
 
 ## 3. Implementation
 
 ### 3.1 Design choices (why this shape and not another)
 
-- **Grid untouched**: `dim3(ATTN_SPLITS, n_head)`, independent of nkv →
-  CUDA-graph capture/replay unaffected. This is D1's iron rule: the grid
+- **Grid untouched**: `dim3(ATTN_SPLITS, n_head)`, independent of nkv, so
+  CUDA-graph capture/replay is unaffected. This is D1's iron rule: the grid
   must not depend on `positions`.
 - **Occupancy first**: `__launch_bounds__(128, 8)` compiles to REG 64 /
   STACK 0 / SMEM 8960 B = **32 warps/SM** (incumbent 24). smem is only the
-  probs row (128 floats) + the epilogue's `vkq_s` (4×512 floats) +
+  probs row (128 floats) plus the epilogue's `vkq_s` (4×512 floats) and
   `mx_sh`/`s_sh`.
 - **Q all in registers**: each thread holds its own 16-dim slice (4 ×
-  float4, redundantly replicated across the 4 subgroups — llama's same
-  trick); K/V stream straight from global, saving smem K/V staging
-  bandwidth.
+  float4, redundantly replicated across the 4 subgroups — llama's same trick).
+  K/V stream straight from global, which saves smem K/V staging bandwidth.
 - **Dispatch keyed only on hd==128**: f16-KV + hd==128 (the decode shape of
-  Qwen2.5/Qwen3) takes the new kernel; hd≠128 keeps the incumbent (parity
-  fixtures undisturbed).
-- **LSE-merge epilogue**: the 4 warps each hold their own (mx, S, oc)
-  state, merged through smem into one partial — the partial layout stays
-  exactly the incumbent kernel's, so the combine kernel needs no change.
+  Qwen2.5/Qwen3) takes the new kernel; hd≠128 keeps the incumbent, leaving
+  parity fixtures undisturbed.
+- **LSE-merge epilogue**: the 4 warps each hold their own (mx, S, oc) state,
+  merged through smem into one partial. The partial layout stays exactly the
+  incumbent kernel's, so the combine kernel needs no change.
 
 ### 3.2 Key code
 
-D3a's patch lives on in the current tree inside the "hybrid kernel body"
-(when D3-4 L1 landed, it installed the D3a body verbatim as
-`gqa_attn_split_partial_hybrid`), so the excerpts below come from the
-**current tree** `src/cuda_kernels.cu`; D3a's original form of the day
+D3a's patch lives on in the current tree inside the "hybrid kernel body":
+when D3-4 L1 landed, it installed the D3a body verbatim as
+`gqa_attn_split_partial_hybrid`. So the excerpts below come from the
+**current tree** `src/cuda_kernels.cu`, while D3a's original form of the day
 (`gqa_attn_split_partial_h4w` as the sole hd==128 path) is in
 `/tmp/d3/d3a_kernel_patch.diff`.
 
@@ -230,61 +239,61 @@ if (row < wend) {                       // wrong form: lanes diverge
 ```
 
 `__shfl_xor_sync(0xFFFFFFFF, v, off, 8)`'s mask names all 32 lanes, but the
-8-lane subgroup's butterfly only needs its own subgroup present — when
+8-lane subgroup's butterfly only needs its own subgroup present. When
 different subgroups disagree on `row < wend` (inevitable when rpw does not
-divide the window; e.g. rpw=13's second window has only 5 rows), some lanes
-never reach the shuffle point, the names in the mask can never be redeemed,
-and the warp spins at the hardware level. **Symptom**: the standalone probe
-hung at nkv=3; in `cargo test` it presented as a GPU-spin hang. **The fix**
-(the comment at current-tree lines 3050–3055 is its tombstone): compute
-contributions conditionally (invalid rows default 0.0f), run the reduction
-unconditionally for all lanes, then mask invalid rows to `-INFINITY`
-afterwards:
+divide the window; for example, rpw=13's second window has only 5 rows), some
+lanes never reach the shuffle point, the names in the mask can never be
+redeemed, and the warp spins at the hardware level. **Symptom**: the
+standalone probe hung at nkv=3; in `cargo test` it presented as a GPU-spin
+hang. **The fix** (the comment at current-tree lines 3050–3055 is its
+tombstone): compute contributions conditionally (invalid rows default 0.0f),
+run the reduction unconditionally for all lanes, then mask invalid rows to
+`-INFINITY` afterwards:
 
 ```cuda
 float s = h4w_subgroup_sum8(d) * scale;  // unconditional: all lanes present
 if (row >= wend) s = -INFINITY;          // mask afterwards
 ```
 
-**Finite initial values**. An idle warp / empty stripe's `mx` must not be
-`-INFINITY` (`exp(-INF - (-INF))` produces NaN); the h4w body uses `-1e38f`
+**Finite initial values**. An idle warp's or empty stripe's `mx` must not be
+`-INFINITY` (`exp(-INF - (-INF))` produces NaN). The h4w body uses `-1e38f`
 as the base: `exp(-1e38 - gmax) == 0` holds exactly, so an empty stripe's
 warp contributes exactly zero.
 
 **V-side loads and FMAs must be masked together**. Rows at the window tail
-have probability exactly 0, but the KV bytes behind them were never written
-— "probability 0 so the product is 0" does not hold; what gets read is a NaN
+have probability exactly 0, but the KV bytes behind them were never written.
+"Probability 0 so the product is 0" does not hold; what gets read is a NaN
 from garbage bytes. When the load predicate turns off, the FMA must turn off
 too (current-tree lines 3074–3078 comment).
 
 ## 4. Verification
 
-This kernel was numerically **all-green** — every gate passed, which is why
-it later became the tolerance-gate calibration vehicle. What each gate
-defends:
+This kernel was numerically **all-green**: every gate passed, which is why it
+later became the tolerance-gate calibration vehicle. What each gate defends:
 
 - **kernel-level parity probe (defends against math errors)**: h4w vs the
   CPU reference swept over all nkv 3..4096 (including 14B's exact in-situ
   shapes and every chunk boundary) ≤ **1.3e-7**; same inputs vs the
   incumbent kernel ≤ 8.9e-8; on **real outlier-magnitude data** (residual
-  \|q\|~50, V outliers ±127) new-vs-CPU 6.5e-5 vs old-vs-CPU 3.8e-5 — the
+  \|q\|~50, V outliers ±127), new-vs-CPU is 6.5e-5 vs old-vs-CPU 3.8e-5, the
   same error class.
 - **in-situ per-layer TRACE (defends against layout/indexing errors)**:
   NO_CUDA_GRAPH + MINFER_TRACE capturing per-node attn outputs (14B):
-  prefill attention bitwise; decode per-layer deltas L0 2.4e-7, **L1–L11
-  bitwise 0.0** (the f16-KV store is a noise gate — sub-ULP reordering
-  noise is quantized away at each layer's K/V write-back), L12+ 1e-3..5e-1
-  (noise crosses the f16 rounding boundary and is amplified through
-  outlier-dim cancellation).
+  prefill attention is bitwise; decode per-layer deltas are L0 2.4e-7,
+  **L1–L11 bitwise 0.0** (the f16-KV store is a noise gate — sub-ULP
+  reordering noise is quantized away at each layer's K/V write-back), and
+  L12+ 1e-3..5e-1 (noise crosses the f16 rounding boundary and is amplified
+  through outlier-dim cancellation).
 - **argmax HARD gate (defends against sampling flips)**: every dump step's
-  argmax byte-identical, with top-2 margins 4.95 / 10.97, far from the 0.1
+  argmax is byte-identical, with top-2 margins 4.95 / 10.97, far from the 0.1
   threshold.
 - **greedy × seeds + sampling contrast (defends against distribution
   drift)**: greedy −n 256 × 5 seeds × both models, 0/10 diverged by a single
-  token; the temp 0.8 seed-7 sampling contrast fully identical.
-- **suite (defends against the regression surface)**: 169/0/3 + the FA trio
-  + split-decode parity (the parity test drives the new kernel with the
-  hd=128/n_ctx 4200 shape — reverted along with the code).
+  token; the temp 0.8 seed-7 sampling contrast is fully identical.
+- **suite (defends against the regression surface)**: 169/0/3 + the
+  flash-attention (FA) trio + split-decode parity (the parity test drives
+  the new kernel with the hd=128/n_ctx 4200 shape, reverted along with the
+  code).
 - **interleaved A/B (defends against window drift)**: same-window 3×
   interleaved medians.
 
@@ -292,7 +301,7 @@ defends:
 aliasing note):
 
 1. decode node dumps (`node{2,3,5,8,11}_decode`) read **aliased pool slots**
-   (node11 = kv_load's dump is only 20 KB, not the 16.7 MB KV region) —
+   (node11 = kv_load's dump is only 20 KB, not the 16.7 MB KV region), so
    node-level diff noise comes from slot aliasing, not values.
 2. The KV-region diff between `-n 1` and `-n 2` dumps is a **pre-existing
    per-step row rewrite**: reproducible pre-vs-pre on the incumbent binary
@@ -320,15 +329,15 @@ Wall clock (same-window interleaved 3× medians, tok/s):
 | 7B tg128 | — | — | noise-level | — | the rpw=1 pathology crushes the theoretical gain |
 
 **Veto mechanism (why reverted, when a retry is worthwhile)**: the rpw
-pathology is structural — the 32-row window's lane-slot mapping is frozen
+pathology is structural. The 32-row window's lane-slot mapping is frozen
 (8 passes × 4 subgroups); whenever rpw < ~16, idle slots and the diluted
 per-block fixed costs eat everything. This is not tunable; the geometry does
-not fit the shape. The revert followed the r44 precedent (a parity-green,
-wall-clock sub-bar kernel change is not kept). **Retry conditions** are on
-record: multi-warp decode attention must first solve the rpw pathology —
-either a subgroup-dense row mapping (letting live rows fill all 32 slots) or
-a runtime switch back to the 1-warp body by rpw. The latter is the form
-D3-4 L1 adopted (doc 69).
+not fit the shape. The revert followed the r44 precedent: a parity-green,
+wall-clock sub-bar kernel change is not kept. **Retry conditions** are on
+record: multi-warp decode attention must first solve the rpw pathology,
+either with a subgroup-dense row mapping (letting live rows fill all 32 slots)
+or with a runtime switch back to the 1-warp body by rpw. The latter is the
+form D3-4 L1 adopted (doc 69).
 
 ### 5.2 The durable output: tolerance-gate calibration
 
@@ -339,7 +348,7 @@ max\|Δlogits\| ≤ 1e-3" gate proposed at D3-1 failed:
 end-to-end logits max|Δ| = 0.376 (14B, 48 layers) vs 0.389 (7B, 28 layers)
 ```
 
-The two depths are the **same magnitude** ⇒ this is a depth-independent
+The two depths are the **same magnitude**, so this is a depth-independent
 error class, not a bug. Mechanism: a kernel-level 1e-7 accumulation-order
 difference is quantized and amplified layer by layer through f16 rounding
 boundaries (L12+ already at 5e-1), reaching O(0.4) at the logits.
@@ -350,14 +359,14 @@ r50/r57 lesson generalized to decode).
 The usable tolerance-gate package (all demonstrated green on this session's
 experimental kernel):
 
-1. kernel-level parity vs CPU ≤ ~1e-4, and it must be validated on **real
+1. kernel-level parity vs CPU ≤ ~1e-4, validated on **real
    outlier-magnitude** data;
 2. the **argmax HARD gate**: every dump step's argmax byte-identical with
    top-2 margin > 0.1 (measured margins 4.95 / 10.97);
 3. greedy −n 256 × 5 seeds × both models with 0/10 single-token divergence +
    the temp 0.8 sampling contrast;
-4. suite + FA trio + split-decode parity (new shapes must cover the new
-   dispatch path);
+4. suite + flash-attention (FA) trio + split-decode parity (new shapes must
+   cover the new dispatch path);
 5. the same-window interleaved A/B bar.
 
 This gate set was adopted directly by D3-4 L1's h4w arm (doc 69), D3-6, and
@@ -367,19 +376,19 @@ D3-7 2b.
 
 1. **Shared shape parameters decide a structural rewrite's life or death**:
    the 4-warp fattn-vec structure's efficiency is a staircase function of
-   rpw = ceil(ceil(nkv/32)/4), winning only at ≥16 — before porting any
+   rpw = ceil(ceil(nkv/32)/4), winning only at ≥16. Before porting any
    "rows-to-warps" kernel, compute the target shape's rows-per-warp; do not
    write code first.
 2. **`__shfl_sync`'s mask is a whole-warp promise**: with 0xFFFFFFFF in the
-   mask, all 32 lanes must reach the point; any lane-divergent guard must
+   mask, all 32 lanes must reach the point. Any lane-divergent guard must
    move out of the reduction, into "compute contributions conditionally,
    reduce unconditionally, mask afterwards".
 3. **A kernel-level win is not a wall-clock win**: a −6.9% kernel that is
-   7.4% of a step folds to ~+0.5%; before crossing the bar, compute "what
+   7.4% of a step folds to ~+0.5%. Before crossing the bar, compute "what
    fraction of the whole step is this kernel".
 4. **An end-to-end logits tolerance is a property of the error class, not of
    bugs**: any accumulation-order change necessarily amplifies to O(0.4)
-   across dozens of f16 store layers — tolerance gates must be pinned to
+   across dozens of f16 store layers. Tolerance gates must be pinned to
    discrete invariants like argmax/greedy/sampling, not to absolute
    thresholds on continuous quantities.
 

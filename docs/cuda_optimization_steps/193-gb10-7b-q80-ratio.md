@@ -14,8 +14,8 @@
 ## 1. Context
 
 - `#871`'s campaign ended with Q8_0 prefill at **1.19× faster than llama.cpp** on the 0.6B
-  `pp2048` cell (`27,491.5` vs `23,053.3`, records 181/192/campaign §6), and record 177 found the
-  panel kernel at instruction parity with no remaining GEMM lever.
+  `pp2048` cell (`27,491.5` vs `23,053.3`, records 181/192/campaign §6), and record 177 found
+  the panel kernel at instruction parity with no remaining general matrix-multiply (GEMM) lever.
 - The GB10 7B Q8_0 cell had only an absolute number: **3,615.99 tok/s** at `pp512` (record 187,
   one round; later 3,657.61), with no same-session llama arm. The cross-GPU matrix had 7B Q8_0
   rows for A2000 (0.2923×) and 2080 Ti (0.1912×), so the reference row was missing and `#871` was
@@ -32,10 +32,10 @@
   -fa on`.
 - Model: cached 3-part `qwen2.5-7b-instruct-q8_0` (`26e30cb4…`, `e93856ce…`, `8f29c0e4…`); all
   fixture hashes matched in `env.json`. llama.cpp build `ca3d5a3e1` (`ba18aeb9…`), expected and
-  seen in run JSON. minfer binary `bd2274b7…` built from `1e41fba`. Model load: all 28 blocks +
-  embed/output on CUDA, 7,717.7 MiB offload line; no optional-plane skip logged.
+  seen in run JSON; minfer binary `bd2274b7…` built from `1e41fba`. Model load: all 28 blocks
+  plus embed/output on CUDA, 7,717.7 MiB offload line; no optional-plane skip logged.
 - Pre-registered evidence bar: `minfer/llama >= 1.00` per cell (run without `--strict-bars`, so
-  a miss would be recorded rather than aborting). The bar-miss path was mutation-checked
+  a miss would be recorded rather than aborting the run). The bar-miss path was mutation-checked
   separately (§4).
 
 ## 3. Results
@@ -52,15 +52,15 @@
 - `pp512` minfer 3,662.9 is **+1.3 %** above record 187's 3,615.99 (which was a one-round cell on
   the pre-#1031/#1034/#1039 tree), so the absolute number reproduces and is slightly higher in
   this session. The ratio is the new information: GB10 7B Q8_0 leads by **16.0 % at pp512** and
-  **11.6 % at pp2048**; the ratio narrows with prompt length but stays above 1.0.
-- This matches the 0.6B `pp2048` lead (1.193×) and confirms the GB10 Q8_0 result is not
+  **11.6 % at pp2048**, narrowing with prompt length but staying above 1.0.
+- This matches the 0.6B `pp2048` lead (1.193×) and confirms that the GB10 Q8_0 result is not
   specific to the 0.6B model or to `pp2048`. It does **not** generalize to A2000 (`0.2923×`) or
   2080 Ti (`0.1912×`), whose different mechanisms are in records 186/187.
 
 ## 4. Verification, artifacts and scope
 
 - **Bar mutation**: a one-cell copy with `min_ratio = 1.5`, `rounds = 1`, `reps = 1` and
-  `--strict-bars` exited 1 with `bar_misses = 1` (`ratio = 1.191` vs `ratio >= 1.5`); the real
+  `--strict-bars` exited 1 with `bar_misses = 1` (`ratio = 1.191` vs `ratio >= 1.5`). The real
   fixture reports 0 misses. `bench_matrix.py --selftest` parses the new config and reports 0
   failures.
 - **No code, default, gate, kernel, layout or format changed** (only the fixture and the
@@ -68,7 +68,7 @@
   `MINFER_*` overrides).
 - **Scope**: GB10 only; 7B Q8_0 only; `pp512`/`pp2048`; llama.cpp build `ca3d5a3e1`; A2000,
   2080 Ti and other formats were not re-run here. The result closes the missing GB10 7B Q8_0
-  row; it does not alter #1031, the Q8_0 default, or any gate.
+  row; it does not alter #1031, the Q8_0 default or any gate.
 - **Artifacts**: `/tmp/bench-1067/` (`summary.md`, `summary.json`, `rounds.jsonl`, logs,
   binaries), `/tmp/bench-1067-mut/` (bar mutation), `/tmp/a845/1067-*.log`.
 - **Follow-ups**: #1067 closes; `#871` can close citing record 193 plus the handoff tickets:

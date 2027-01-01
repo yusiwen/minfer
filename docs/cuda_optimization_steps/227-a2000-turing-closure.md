@@ -36,7 +36,7 @@
 
 ## 1. Background — the two open foreign-card tickets
 
-D8's item 3 is the A2000/Turing closure: the only foreign-device data in the repo was records
+D8's item 3 is the A2000/Turing closure. The only foreign-device data in the repo was records
 [186](186-cross-gpu-matrix.md)/[187](187-memory-accounting-and-7b-default.md) (2026-12-17/18), and
 both tickets were still open:
 
@@ -68,8 +68,9 @@ posted on the issues before the windows:
   int8/MMA prefill ≥ 0.80× llama on `0.6B pp2048` and `7B Q8_0 pp512`; (b) cuBLAS fallback ≥ 1.00× /
   0.90×; (c) accept with the support statement and the 75-row provenance promoted; a decode ticket,
   if needed, against `tg128 ≥ 0.80×`.
-- Protocol for both: 5 strict alternating rounds × 3 reps, f16 KV, `n_ctx 4096`, default env, same-
-  session llama arm; no `bars` attached to the control cells (`--strict-bars` not used).
+- Protocol for both: 5 strict alternating rounds × 3 reps, f16 key-value (KV) cache, `n_ctx 4096`,
+  default env, same-session llama arm; no `bars` attached to the control cells (`--strict-bars` not
+  used).
 - **Host**: `nuc11btmi7` was upgraded from driver 595.112.07 to 595.112.13 by an `apt full-upgrade`
   at 09:25 and rebooted at 10:47 before the windows. After the upgrade and before the reboot,
   `nvidia-smi`/NVML reported `Driver/library version mismatch` while `cuInit` still enumerated both
@@ -99,19 +100,19 @@ Q5_K_M (+5.2 %) and Q4_0 (+6.6 %) and left Q4_K_M flat (+0.7 %), still below the
 Q4_K_M — total 11,905.1 MiB, `free_start` 11,798.9 MiB, plan raw 4,663.8 MiB, reserve 2,949.7 MiB,
 cap 4,185.3 MiB, planes used 4,173.2 MiB → 7 of 256 skipped (`q4k_dsc` 167 admitted, `q6k_dpl` 27,
 `q6k_dsc` 28, `q6k_exp` 27; skipped families `q4k_dsc`, `q6k_dpl`, `q6k_dsc`, `q6k_exp`). The
-no-planes decomposition arm on the same cell: 1454.39 vs **669.47 tok/s = 0.4603×** — the plane
+no-planes decomposition arm on the same cell reads 1454.39 vs **669.47 tok/s = 0.4603×**: the plane
 machinery is worth 2.17× on this card, while the 7 skipped planes are a small fraction of the 256.
 Q5_K_M/Q4_0/0.6B skip nothing.
 
 ## 4. A2000 — decomposition (why the 7B default rows are behind)
 
-**nsys per-class GEMM** — per pass (`bench -p 512 -n 0 -r 1` = 1 warmup + 1 measured pass, averaged;
-7B Q4_K_M): the prefill graph has 197 matmul nodes; per pass 193 run the raw-NB BT kernels (layers
-0–26 fully, layer 27 q/k/v/o) and the last 4 (layer 27 gate/up/down + output at `nt=1`) run MMVQ.
-Mapping the 193 launches in order to the graph nodes gives minfer's per-class time; llama's 193
-`mul_mat_q` launches map by the GGUF layer recipe (order `q, v, k, o, gate, up, down`, matched
-193/193 against the observed `(ggml_type)` sequence; its 3 tail `mul_mat_vec_q` launches excluded
-from both sides). Output/tail ~3 ms on each side.
+**nsys per-class general matrix-multiply (GEMM)** — per pass (`bench -p 512 -n 0 -r 1` = 1 warmup +
+1 measured pass, averaged; 7B Q4_K_M): the prefill graph has 197 matmul nodes. Per pass, 193 run the
+raw-NB BT kernels (layers 0–26 fully, layer 27 q/k/v/o) and the last 4 (layer 27 gate/up/down +
+output at `nt=1`) run MMVQ. Mapping the 193 launches in order to the graph nodes gives minfer's
+per-class time. llama's 193 `mul_mat_q` launches map by the GGUF layer recipe (order
+`q, v, k, o, gate, up, down`, matched 193/193 against the observed `(ggml_type)` sequence; its 3
+tail `mul_mat_vec_q` launches excluded from both sides). Output/tail ~3 ms on each side.
 
 | class | minfer ms/pass | llama ms/pass | ratio (minfer/llama) |
 |---|---:|---:|---:|
@@ -125,12 +126,12 @@ from both sides). Output/tail ~3 ms on each side.
 | **GEMM total** | **324.57** | **265.47** | **1.223×** |
 
 Plus ~3.0 ms tail (minfer MMVQ) vs ~2.6 ms (llama vec). **Non-GEMM is faster in minfer**: minfer
-~29.4 ms (swiglu 9.37, FA prefill 6.32, add 4.50, rms_norm_quant_nw 3.73, add_bias 2.53, rope 2.37,
-store_kv 0.35, embeds 0.2, prepass 0.1) vs llama ~48 ms (unary_gated 12.17, quantize_mmq_q8_1
-11.78, k_bin_bcast add 6.83, flash_attn 6.38, rms_norm 5.44, rope 2.76, fixup 2.9, set_rows 0.29,
-…). Attention itself is ~equal (minfer FA prefill 6.32 vs llama `flash_attn_ext_f16` 6.38 ms).
-So the gap is **inside the GEMM kernels**, largest on the small-out projections and smallest on the
-large FFN ones.
+~29.4 ms (swiglu 9.37, flash-attention (FA) prefill 6.32, add 4.50, rms_norm_quant_nw 3.73, add_bias
+2.53, rope 2.37, store_kv 0.35, embeds 0.2, prepass 0.1) vs llama ~48 ms (unary_gated 12.17,
+quantize_mmq_q8_1 11.78, k_bin_bcast add 6.83, flash_attn 6.38, rms_norm 5.44, rope 2.76, fixup 2.9,
+set_rows 0.29, …). Attention itself is ~equal (minfer FA prefill 6.32 vs llama
+`flash_attn_ext_f16` 6.38 ms). So the gap is **inside the GEMM kernels**, largest on the small-out
+projections and smallest on the large feed-forward network (FFN) ones.
 
 **ncu (clocks locked; first layer's 7 GEMM launches; minfer `mmq_raw_nb_bt_kernel` / `_q6k` vs
 llama `mul_mat_q`):**
@@ -145,18 +146,19 @@ llama `mul_mat_q`):**
 | up (18944×3584) | 7,010.3 | 6,261.8 | 238.66 / 199.48 | 25.76 / 19.99 | 25.31 / 15.98 |
 | down (3584×18944) | 8,044.2 | 7,265.3 | 335.16 / 227.03 | 31.22 / 30.80 | 31.13 / 17.28 |
 
-**Occupancy is not the cause**: minfer's BT kernel runs **2 blocks/SM** (43,008 B dynamic smem,
-115 registers, grid `(8, 28)` / `(8, 148)`), llama's `mul_mat_q` runs **1 block/SM** (57,856 B,
-221 registers, grid `(26, 1)` / `(592, 1)`); both `waves=1` on the small shapes. What differs is
-**instructions executed (1.19–1.48×)** and **L1/L2 sectors (L1 1.27–1.59×; L2 1.30–1.80× more per
-launch)** — i.e. the sm_86 raw-NB BT kernel does more work per weight byte and re-reads more from
-L2 than llama's tile does. The 7B W4A8 prefill path is simply less efficient per instruction on
-Ampere than llama's `mul_mat_q`, and the gap is not explained by planes (excluded above), occupancy
-(measured above), or non-GEMM overhead (minfer is faster there).
+**Occupancy is not the cause**: minfer's BT kernel runs **2 blocks per streaming multiprocessor (SM)**,
+with 43,008 B dynamic shared memory (smem), 115 registers, grid `(8, 28)` / `(8, 148)`; llama's
+`mul_mat_q` runs **1 block/SM** (57,856 B, 221 registers, grid `(26, 1)` / `(592, 1)`), and both
+`waves=1` on the small shapes. What differs is **instructions executed (1.19–1.48×)** and
+**L1/L2 sectors (L1 1.27–1.59×; L2 1.30–1.80× more per launch)**: the sm_86 raw-NB BT kernel does
+more work per weight byte and re-reads more from L2 than llama's tile does. The 7B W4A8 prefill
+path is simply less efficient per instruction on Ampere than llama's `mul_mat_q`, and the gap is not
+explained by planes (excluded above), occupancy (measured above), or non-GEMM overhead (minfer is
+faster there).
 
 ## 5. A2000 — decision: redirect (#1069 → #1170)
 
-The pre-registered bar is missed (0.9252× / 0.8890× / 0.8943× vs ≥1.00× / ≥0.95×), no contained
+The pre-registered bar is missed (0.9252× / 0.8890× / 0.8943× vs ≥1.00× / ≥0.95×). No contained
 change in this validation item addresses per-instruction/L2 efficiency of the raw-NB BT kernel, and
 a kernel/geometry change would need its own pre-registration, A2000 + GB10 + 2080 Ti non-regression
 and parity/tolerance gates. **Decision: redirect.** Filed
@@ -185,7 +187,7 @@ Same protocol; medians and round ranges:
 All ranges are separated. Prefill matches record 186/187 within a few percent (0.6B pp512 0.0947× →
 0.0958×, pp1024 0.0480× → 0.0483×, pp2048 0.0295× → 0.0295×; 7B Q4_K_M 0.2269× → 0.2283×, Q5_K_M
 0.2374× → 0.2387×, Q4_0 0.2184× → 0.2205×, Q8_0 0.1913× → 0.1918×). **Decode is the exception**:
-`tg128` is **0.8888×** today versus **0.4304×** in record 186 (150.8 tok/s, 2026-12-17); the
+`tg128` is **0.8888×** today versus **0.4304×** in record 186 (150.8 tok/s, 2026-12-17). The
 decode-campaign work since then (#1074 tail paths, #1100 remap removal, #1107/#1108 shape gates,
 #1116 planes, #1142 positions memo) more than doubled Turing decode. The 7B Q8_0 row still skips
 216 of 394 optional planes (22 GB card, 8 GB-class weight + large plane families); Q4_K_M admits
@@ -194,7 +196,7 @@ all 256.
 ## 7. Turing — decomposition
 
 **nsys kernel-time breakdown** (`bench -p pp -n 0 -r 1`, minfer 2 passes averaged; llama-bench
-`-p pp -n 0 -r 1`, kernel totals scaled by the measured wall to passes — 2 passes for 0.6B pp2048,
+`-p pp -n 0 -r 1`, kernel totals scaled by the measured wall to passes: 2 passes for 0.6B pp2048,
 1 for 7B pp512):
 
 | cell | side | total/pass | attention prefill | GEMM | dequant + convert | other |
@@ -235,24 +237,24 @@ quadratic non-FA attention dominates at pp2048, while llama's FA tile stays chea
 ## 8. Turing — decode (0.4304× → 0.8888×)
 
 `tg128` on the 0.6B Q8_0 file: **310.21 vs 349.04 tok/s = 0.8888×** (separated ranges). Node-level
-nsys on both engines: per token, minfer's kernel time is 2.98 ms (32 token-steps) vs llama's 2.71 ms
-(16 token-steps + graph replays): the MMVQ kernels are **2.20 ms/token** in minfer (`q8_0_q8_mmvq`
-1.75 + `q8_0_p32_q8_mmvq` 0.45) against llama's `mul_mat_vec_q` **1.67 ms/token** (1.31×); attention
-is comparable (minfer split partial+combine+hybrid ~0.22 ms vs llama `flash_attn_ext_f16` 0.27 ms),
-quantize/norm/rope are comparable. The window's 0.8888× residual is therefore the Q8_0 MMVQ kernel
-efficiency (not graph/launch overhead), and the issue's proposed "separate Turing decode ticket"
-(against the stale 0.4304× baseline) is **not needed**: decode is at 0.889×, with the residual
-documented here. No `mmq_available`, default or gate change.
+nsys on both engines shows that per token, minfer's kernel time is 2.98 ms (32 token-steps) vs
+llama's 2.71 ms (16 token-steps + graph replays). The MMVQ kernels are **2.20 ms/token** in minfer
+(`q8_0_q8_mmvq` 1.75 + `q8_0_p32_q8_mmvq` 0.45) against llama's `mul_mat_vec_q` **1.67 ms/token**
+(1.31×); attention is comparable (minfer split partial+combine+hybrid ~0.22 ms vs llama
+`flash_attn_ext_f16` 0.27 ms), and quantize/norm/rope are comparable. The window's 0.8888× residual
+is therefore the Q8_0 MMVQ kernel efficiency (not graph/launch overhead). The issue's proposed
+"separate Turing decode ticket" (against the stale 0.4304× baseline) is **not needed**: decode is at
+0.889×, with the residual documented here. No `mmq_available`, default or gate change.
 
 ## 9. Turing — decision: (c) accept the f16 fallback
 
 **Options against the measured decomposition:**
 
 - **(a) Turing int8/MMA prefill path** and **(b) cuBLAS/cuBLASLt prefill fallback** both replace the
-  f16 GEMM (and, for (b), overlap the dequant) — but attention prefill is **96.1 %** of the 0.6B
+  f16 GEMM (and, for (b), overlap the dequant). But attention prefill is **96.1 %** of the 0.6B
   pp2048 kernel time and **44–46 %** of 7B pp512. Even a perfect GEMM would leave 0.6B pp2048 at
-  ~1/0.03× and 7B pp512 at ~0.5×; the pre-registered targets (0.80× on both cells, 1.00×/0.90× for
-  (b)) are **unreachable without a Turing attention-prefill kernel** — which is outside both options
+  ~1/0.03× and 7B pp512 at ~0.5×. The pre-registered targets (0.80× on both cells, 1.00×/0.90× for
+  (b)) are **unreachable without a Turing attention-prefill kernel**, which is outside both options
   as scoped on #1071. (a) is also a full kernel campaign; (b) adds a dependency/build/packaging
   decision and an ADR for a legacy card that would still miss the bar.
 - **(c) accept the f16 fallback**: Turing (`sm_75`) is **correctness-supported, performance-not-

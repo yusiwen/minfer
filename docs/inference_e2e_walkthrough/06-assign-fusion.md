@@ -17,7 +17,7 @@ Doc 05 left us with a `ComputeGraph`: a plain data structure that lists every ma
 the transformer as a node, with edges pointing from each node to the nodes that produce its
 inputs. Nothing has been computed; nothing has been allocated; the graph is a *description*, not
 a program. In compiler language this description is called an **IR (intermediate
-representation)** — a neutral, engine-independent way of writing down "what should be computed"
+representation)**: a neutral, engine-independent way of writing down "what should be computed",
 so that several different engines can later agree on how to compute it.
 
 This stage performs the two transformations that turn that description into something an
@@ -25,10 +25,11 @@ engine can actually run:
 
 1. **Backend assignment.** Every node gets a **backend** — one of the engine implementations
    that can execute a node: `CPU`, `Metal` (macOS GPU), or `Cuda` (`--features cuda`, NVIDIA
-   GPU). A backend is more than a pile of math code: it owns its own **buffer pool** (its own
+   GPU). A backend is more than a pile of math code. It owns its own **buffer pool** (its own
    memory for intermediate results), its own **kernels** (the small, hand-tuned functions that
-   actually crunch numbers — a matmul kernel, a RoPE kernel, …), and the machinery to schedule
-   that work on its device. Assignment answers one question per node: *who computes this?*
+   actually crunch numbers — a matmul kernel, a rotary position embedding (RoPE) kernel, …),
+   and the machinery to schedule that work on its device. Assignment answers one question per
+   node: *who computes this?*
 2. **Fusion.** A **rewrite pass** walks the graph and looks for small, fixed *patterns* of nodes
    that some backend knows how to compute in a single kernel — a **fused op**. When both the
    pattern matches *and* the node's assigned backend says "I have a kernel for that", the pass
@@ -63,10 +64,10 @@ write + read of the intermediate buffer and one launch, per layer, per forward. 
 arithmetic with real byte counts.
 
 One piece of vocabulary before we dive in: a **dispatch** (or **launch**) is the act of handing
-one kernel invocation to an engine — on the CPU, waking the thread pool for one operation; on
-Metal, recording the kernel into a **command buffer** (a batched to-do list for the GPU; doc 08
-covers submission). Dispatches are individually cheap but never free, and decode (one token per
-forward) multiplies their cost by every layer of the model.
+one kernel invocation to an engine. On the CPU, that means waking the thread pool for one
+operation; on Metal, it means recording the kernel into a **command buffer** (a batched to-do
+list for the GPU; doc 08 covers submission). Dispatches are individually cheap but never free,
+and decode (one token per forward) multiplies their cost by every layer of the model.
 
 ## 2. Principle — how it works and why
 
@@ -81,8 +82,8 @@ The policy that assigns backends is one line long (we'll read it in §3.2):
 `bool`, implemented *by each backend about itself*. The scheduler never consults a master table
 of "which ops run where"; it just asks the engines in order. The **priority order is a number in
 the registry** (`src/graph/registry.rs:`: Metal 300, CUDA 200, CPU 100), which the allocator
-walks through `supports_for` (`src/graph/alloc.rs:403`) — the `supports` helper beside it is
-`#[cfg(test)]` since F4 — Metal is asked first because, when available, it is the fastest engine;
+walks through `supports_for` (`src/graph/alloc.rs:403`); the `supports` helper beside it is
+`#[cfg(test)]` since F4. Metal is asked first because, when available, it is the fastest engine;
 CUDA second; CPU last, and CPU is also the landing pad
 (`or(Some(CPU))`) when nothing else is enabled.
 
@@ -127,8 +128,8 @@ Three concrete consequences, all visible in the code:
 ### 2.2 What fusion is, and why elementwise fusion is a bandwidth story
 
 **Fusion** means replacing a fixed pattern of small operations with one operation that computes
-the same result. The pattern this stage actually folds today is the FFN activation of every
-Qwen2/Qwen3 layer:
+the same result. The pattern this stage actually folds today is the feed-forward network (FFN)
+activation of every Qwen2/Qwen3 layer:
 
 ```
 gate = matmul(normed, W_gate)        # [nt, nf]
@@ -185,11 +186,12 @@ clearest way to understand this stage:
   becomes the two-input `Op::RmsNorm` in place. It is small, safe, and always runs.
 - **The builder's decode fusions** (doc 05 introduced them; this doc explains the division of
   labor) go much further but only for `nt == 1` on GPU: `Op::FusedQKV` replaces 3 matmul + 3
-  bias + 2 rope + 2 KV-store dispatches with 2 dispatches (**10 → 2**, measured ~+11% decode
-  throughput on 0.5B), and `Op::FusedFFN` replaces 2 matmul + silu + mul with 2 dispatches
-  (**4 → 2**, ~+3%; `docs/COMPUTE-GRAPH-DESIGN.md` §17 rows G4/G5). Those are *built* as single
-  nodes because they need special kernels with unusual shapes (a concat weight
-  `blk.{i}.attn_qkv`, an in-place offset swiglu), not because a pattern matcher found them.
+  bias + 2 rope + 2 key-value (KV) store dispatches with 2 dispatches (**10 → 2**, measured
+  ~+11% decode throughput on 0.5B), and `Op::FusedFFN` replaces 2 matmul + silu + mul with 2
+  dispatches (**4 → 2**, ~+3%; `docs/COMPUTE-GRAPH-DESIGN.md` §17 rows G4/G5). Those are
+  *built* as single nodes because they need special kernels with unusual shapes (a concat
+  weight `blk.{i}.attn_qkv`, an in-place offset swiglu), not because a pattern matcher found
+  them.
 
 ### 2.3 The rewrite, node by node
 
@@ -245,7 +247,7 @@ The #1189 rule (`graph/add_rms.rs`) is the pass's only non-SwiGLU rewrite. It re
 node slots: the `Add` becomes the fused two-input `Op::RmsNorm` (`[2*d, 1, 1, 1]`: `y` at offset
 0, `h` at `d`), the `RmsNorm` becomes the residual window (`Op::View` at `d`, or a zero-offset `y`
 view for the output norm), `y` readers are rewired to the fused node and residual readers to the
-window — node ids, count and order stay unchanged. It fires only when the backend claims
+window. Node ids, count and order stay unchanged. It fires only when the backend claims
 `FusedOp::AddRmsNorm`, **every** non-input node is assigned CUDA, every layer-tagged activation
 node has one token row (excluding the G3-tail prefill graph), the norm's readers are the matmul
 group and the add's other readers are candidate adds. The CUDA backend preserves the `MmqCache`
@@ -314,8 +316,8 @@ mechanically:
 
 That bit-identity has one famous footnote — the `~1e-6 noise lesson` (plan doc deviation 26):
 during bring-up, a test ran the *unfused* graph **without** the FusionPass, so `silu` and `mul`
-executed as two separate kernels; the result differed from the fused path by ~1e-6 relative
-noise (two float roundings vs one, amplified across large intermediate values) and the
+executed as two separate kernels. The result differed from the fused path by ~1e-6 relative
+noise (two float roundings vs one, amplified across large intermediate values), and the
 bit-identity assertion "failed" for a reason that had nothing to do with the fused kernels.
 The resolution is a rule, not a workaround: **the real forward path always runs FusionPass** —
 the only difference between the A and B sides is which nodes the *builder* emitted, never
@@ -785,14 +787,14 @@ scheduler reads. It looks simpler and it rots faster: every new backend must be 
 the table, every new op must be threaded into the table, and the two edits happen in different
 files with no compiler help linking them. The trait inverts that: a **capability table is
 replaced by a type**. Adding the CUDA backend meant implementing `Backend` (including
-`supports_op`/`supports_fused`) and writing its registry entry — the scheduler's assignment code
+`supports_op`/`supports_fused`) and writing its registry entry. The scheduler's assignment code
 and `supports_for` have not changed for it at all since F4 (the loop reads the registry's
 priority list; the CUDA enable call is cfg-gated model-side). The compiler enforces
-completeness: a
-backend that forgets to answer for an op answers `false` via its own `match` exhaustiveness
-(and the enum's missing-arm error), never "table out of date". It also lets capability be
-*stateful in a legitimate way* — Metal's yes depends on which kernels its GPU supports at
-runtime, CUDA's RoPE answer depends on the payload style — which a static table cannot express.
+completeness: a backend that forgets to answer for an op answers `false` via its own `match`
+exhaustiveness (and the enum's missing-arm error), never "table out of date". It also lets
+capability be *stateful in a legitimate way* — Metal's yes depends on which kernels its GPU
+supports at runtime, CUDA's RoPE answer depends on the payload style — which a static table
+cannot express.
 
 **Q2: Why does fusion run *after* assignment?**
 

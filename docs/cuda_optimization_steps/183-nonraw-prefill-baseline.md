@@ -19,7 +19,7 @@ Protocol: same-session, 3 strict alternating rounds; llama.cpp build
 `ca3d5a3e10d53f7ea672cb9b6178faca3e2807bc`, `llama-bench -p 2048 -n 0 -r 3 -ngl 99 -t 20 -ub 2048 -fa on`;
 minfer code `8a3577f`, `bench -p 2048 -n 8 -r 3 --n-ctx 4096`. Same-cell Qwen3-0.6B variants are
 requantized from the cached `Qwen3-0.6B-Q8_0.gguf` with `llama-quantize --allow-requantize` (same file
-for both engines); KV is the auto f16 for this cell. Final campaign gates use 5 rounds (see §4).
+for both engines). KV is the auto f16 for this cell. Final campaign gates use 5 rounds (see §4).
 
 ### 1.1 Same-cell Qwen3-0.6B (`pp2048`, 3-round medians)
 
@@ -46,13 +46,13 @@ for both engines); KV is the auto f16 for this cell. Final campaign gates use 5 
 | Qwen2.5-0.5B Q4_K_M (f16 KV) | 28 133.8 | 14 907.0 | **0.530×** |
 | Qwen2.5-0.5B Q5_K_M (f16 KV) | 27 766.9 | 7 970.1 | **0.287×** |
 
-The 0.5B rows use `MINFER_CACHE_TYPE=f16`: its auto-selected f32 KV falls back to `gqa_attn_f32` and
+The 0.5B rows use `MINFER_CACHE_TYPE=f16`. Their auto-selected f32 KV falls back to `gqa_attn_f32` and
 makes the whole prefill attention-bound; that policy is out of scope here. The 7B Q5_K_M file was made
 for this campaign by `llama-quantize --allow-requantize <Qwen2.5-7B Q8_0> qwen2.5-7b-q5_k_m.gguf Q5_K_M`
 (5.71 bpw, SHA-256 `c2b8b90068b5167c220fce60e20402ca5a3b51b443053e472338ed890f60e732`). The 0.6B
 variants were generated from the same cached Qwen3-0.6B Q8_0 source
-(`9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`) with the same quantize command;
-their SHA-256s are: Q4_0 `6f4e8cf4…`, Q4_1 `de32bd65…`, Q4_K_M `b172ec24…`, Q5_0 `c1e8ed1b…`,
+(`9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`) with the same quantize command.
+Their SHA-256s are: Q4_0 `6f4e8cf4…`, Q4_1 `de32bd65…`, Q4_K_M `b172ec24…`, Q5_0 `c1e8ed1b…`,
 Q5_1 `65245c9d…`, Q5_K_M `8d10e536…`, Q6_K `d42b4178…`. Campaign logs are under `/tmp/a845/1022-*`
 and `/tmp/a845/871d-*` (temporary scratch, not tracked).
 
@@ -68,7 +68,7 @@ structure), so only shares and kernel identities are compared.
 | Q4_0 | `mmq_nt_kernel<2,1,1,false>` (Q4_0) | **77.3 %** | `mul_mat_q<2,128,0>` (Q4_0) | **36.7 %** |
 | Q4_1 | `mmq_nt_kernel<2,2,1,true>` (Q4_1) | **86.3 %** | `mul_mat_q<3,128,0>` (Q4_1) | **38.5 %** |
 
-The template's last bool is the min-term path: Q4_0/Q5_0 are `false`, Q4_1/Q5_1/Q5_K are `true`; the
+The template's last bool is the min-term path: Q4_0/Q5_0 are `false`, Q4_1/Q5_1/Q5_K are `true`. The
 non-min cells are ~0.40× while the min cells are ~0.25×, but both are dominated by the same generic
 64×64 kernel. Q5_K's Q6_K tensors already use the raw kernel, which is why llama's Q5_K_M profile also
 shows the `type 14` arm.
@@ -79,7 +79,7 @@ Metrics: `gpu__time_duration.sum`, `smsp__inst_executed.sum`,
 `l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum`, `l1tex__t_sectors_pipe_lsu_mem_global_op_st.sum`,
 `sm__throughput.avg.pct_of_peak_sustained_elapsed`; run with the privileged loader because this box
 denies counters to an unprivileged process. These are first matching launches, not a shape-matched pair,
-so use them as structural evidence; the matched evidence is §1 and §2.
+so use them as structural evidence. The matched evidence is §1 and §2.
 
 | cell | engine / kernel | duration | instructions | load sectors | store sectors | SM throughput |
 |---|---|---:|---:|---:|---:|---:|
@@ -99,27 +99,27 @@ gap is the 64×64 tile and its raw-block staging, not the int8 arithmetic.
 - **Q5_K (phase 1, [#1024](https://github.com/yusiwen/minfer/issues/1024))**: Q5_K is 176 B per 256 values
   with 8×32 sub-blocks, 5-bit quants (`qs` low nibbles + `qh` high bit) and 6-bit scales/mins. Decode it
   as raw blocks into the same per-32 int8 B fragments + `(d·sc, dmin·m)` scale/min pair the Q4_K raw-NB
-  kernel already consumes; reuse the transposed-A quantize prepass, MMA and 128-token tile. No full
-  weight expansion by default. Start from the Q4_K raw-NB arm; if a Q5_K-specific decode template is
+  kernel already consumes. Reuse the transposed-A quantize prepass, MMA and 128-token tile. No full
+  weight expansion by default. Start from the Q4_K raw-NB arm. If a Q5_K-specific decode template is
   cleaner, keep the same A/MMA skeleton and add it as a sibling kernel (as Q6_K does).
 - **Legacy (phase 2, [#1025](https://github.com/yusiwen/minfer/issues/1025))**: 32-value blocks; group eight
   per 256-k tile and decode Q4_0/Q4_1/Q5_0/Q5_1 raw blocks into the same int8 B + scale/min form. Q4_0
-  first (no min), then Q5_0; Q4_1/Q5_1 carry if the shared template reaches the gate, otherwise retire
+  first (no min), then Q5_0. Q4_1/Q5_1 carry if the shared template reaches the gate, otherwise retire
   explicitly.
 - **Fallback only if raw decode misses the gate**: a load-time pre-expanded int8 B plane (the Q6_K
   `W_exp` pattern) with its memory cost measured before it can be proposed as default-on. The primary
   route is memory-neutral; the user constraint is no new multi-GB resident plane by default.
 - **Shape boundary**: the raw-NB path required `id % 256 == 0` (8 chunks per tile) at phase 0. The 0.6B Qwen3
-  and 7B Qwen2.5 cells satisfy it; Qwen2.5-0.5B (hidden 896) stayed on the generic fallback at measure
+  and 7B Qwen2.5 cells satisfy it. Qwen2.5-0.5B (hidden 896) stayed on the generic fallback at measure
   time, which is why 0.5B Q4_K_M was not the K-quant reference. **Update 2026-12-19 (#1068, record
   [194](./194-05b-tail-raw-nb.md))**: legacy raw-NB and the Q8_0 panel now accept whole 32-value block K
-  (`id % 32 == 0`) with zero-padded tail k-tiles; the 0.5B Q4_0/Q4_K_M/Q5_K_M cells now reach
+  (`id % 32 == 0`) with zero-padded tail k-tiles. The 0.5B Q4_0/Q4_K_M/Q5_K_M cells now reach
   0.9834×/0.9571×/1.1439× llama on GB10 (A2000 0.879/0.875/0.927; #1074). Q5_K/Q4_K/Q6_K non-256 tails
   remain generic.
 
 Why not tune the generic kernel first: its schedule is the measured bottleneck (64×64 tile, no raw
-staging path); llama's 128-row stream-K kernel is the structural reference. Why not start with a
-pre-expanded plane: it is easier to prototype but adds weight memory to every model by default; the
+staging path), and llama's 128-row stream-K kernel is the structural reference. Why not start with a
+pre-expanded plane: it is easier to prototype but adds weight memory to every model by default. The
 raw-decode arm matches Q4_K/Q6_K's existing design and is the user-preferred direction.
 
 ## 4. Phase bars and gates
@@ -128,9 +128,9 @@ raw-decode arm matches Q4_K/Q6_K's existing design and is the user-preferred dir
   `-r 3`) for Q5_K_M, Q4_0 and Q5_0; **7B Q4_0 ≥1.00×**; native 7B Q5_K_M and 0.5B f16-KV recorded. The
   current baseline is 0.266× / 0.397× / 0.404× / 0.209×.
 - **Intermediate gate**: first correct prototype must reach ≥0.75× same-cell or show ≥1.5× over the old
-  generic path; below that, stop and record the measured ceiling/retire instead of carrying on.
+  generic path. Below that, stop and record the measured ceiling/retire instead of carrying on.
 - **Post-parity**: after parity, attribute the residual and register the next target before measuring
-  (e.g. ≥1.05×) if a candidate exists; if it misses, record the parity result and ceiling.
+  (e.g. ≥1.05×) if a candidate exists. If it misses, record the parity result and ceiling.
 - **Regression guard**: Q8_0/Q4_K_M/Q6_K stay at or above current same-session ratios; all tests and
   parity/identity gates remain green.
 - **Correctness**: `cuda_prefill_mmq_parity` for every type/shape (including Q5_K and legacy), a liveness
@@ -149,9 +149,9 @@ raw-decode arm matches Q4_K/Q6_K's existing design and is the user-preferred dir
   recorded with its hash.
 
 **Phase 1 outcome**: record [184](./184-q5k-raw-decode.md) implemented the Q5_K raw-decode arm and
-reached the parity gate default-on (0.6B 1.0177×, 7B 1.0030×); the optional W_dsc plane exceeds
+reached the parity gate default-on (0.6B 1.0177×, 7B 1.0030×). The optional W_dsc plane exceeds
 (1.0813× / 1.0317×). **Phase 2 outcome**: record [185](./185-legacy-raw-decode.md) implemented the
-legacy raw-NB arm plus producer fusion/mode-2 skip; all four formats and 7B Q4_0 clear parity
+legacy raw-NB arm plus producer fusion/mode-2 skip. All four formats and 7B Q4_0 clear parity
 default-on (1.1707× / 1.1822× / 1.1351× / 1.1342× on 0.6B, 1.0444× on 7B Q4_0), closing
 [#1025](https://github.com/yusiwen/minfer/issues/1025).
 

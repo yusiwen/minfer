@@ -38,14 +38,14 @@ acceptance `p`:
   (latency-bound; on the same GPU they are pure added latency);
 - **process re-eval**: the draft must ingest the accepted target tokens to
   sync its KV (llama's measured `≈ 2(1+d)` draft token-evaluations factor);
-- **verification**: ONE target forward at `nt = d+1` — every row needs logits
+- **verification**: ONE target forward at `nt = d+1`; every row needs logits
   (`n_out = d+1`), and because the batch rides the decode graph's BT-MMQ
-  path, its per-token cost is NOT `C_T(1)`: this is exactly the regime where
+  path, its per-token cost is NOT `C_T(1)`. This is exactly the regime where
   D4-1 measured 2.7× per-token amortization at nt=4;
 - **output**: `1 + E[a]` tokens, `E[a] = Σ_{i=1..d} p^i` for constant `p`.
 
-Round cost ≈ `C_T(d+1) + 2(d+1)·C_D(1)`; break-even against the baseline
-`1/C_T(1)` solves for the required `p` given measured `C_T`, `C_D` — or for
+Round cost ≈ `C_T(d+1) + 2(d+1)·C_D(1)`. Break-even against the baseline
+`1/C_T(1)` solves for the required `p` given measured `C_T`, `C_D`, or for
 the required verify amortization given measured `p`. Both directions are used
 below. The subtlety the gate turns on: **where between M=1 (0.14-wave
 collapse) and M=4 (2.7×) does M=3 land?** Linear interpolation of the win
@@ -67,7 +67,7 @@ No minfer code changed. The measurement harness:
    ```
 
 2. **acceptance measurement** — reused llama.cpp's binary instead of building
-   the minfer loop first (the acceptance rate is an engine-independent
+   the minfer loop first, because the acceptance rate is an engine-independent
    property of the model pair at greedy: draft argmax vs target argmax along
    the target's own trajectory):
 
@@ -78,22 +78,23 @@ No minfer code changed. The measurement harness:
    ```
 
 3. **cost model** (`/tmp/d50/cost_model.py`, ephemeral): break-even solver in
-   both directions + projection grid; key formulas inlined above and in §5.
+   both directions, plus a projection grid. Key formulas are inlined above and
+   in §5.
 
 ## 4. Verification
 
 - **Backend engagement**: 0.5B q4_0 reads 342.2 tok/s (CUDA) vs 73.3 (CPU,
-  20-thread Grace) — the 4.7× spread confirms the CUDA path was measured.
+  20-thread Grace); the 4.7× spread confirms the CUDA path was measured.
 - **Baseline cross-check**: llama-bench tg128 on the same 7B = 49.57 ± 0.09
   tok/s; minfer's 54.3 = **1.096×**, inside the campaign's post-r60 band
-  (1.074×/1.018× were the D4-4 numbers) — the baseline is trustworthy.
+  (1.074×/1.018× were the D4-4 numbers), so the baseline is trustworthy.
 - **Acceptance stability**: per-position conditional `p` back-solved from the
   aggregate rates is consistent across draft quant (q4_0 42.6% vs q4_k_m
   48.9% aggregate at d=4 → p ≈ 0.685 vs 0.68) and workload (prose 42.6% vs
-  code 44.1% aggregate) — no cherry-picked regime.
+  code 44.1% aggregate). No regime was cherry-picked.
 - **Model**: the greedy acceptance measured on llama.cpp transfers to minfer
   because minfer's 7B greedy output already matches llama's (campaign gate)
-  and the draft is the same family; residual engine differences affect the
+  and the draft is the same family. Residual engine differences affect the
   verify cost (modeled separately), not the acceptance.
 
 ## 5. Results
@@ -128,7 +129,7 @@ saturating; draft cost = 2(d+1) token-evals):
 | 8 | 0.90 | 0.65 | lose decisively |
 
 Projected d=2 wall-clock vs the 54.3 tok/s baseline, as a function of the
-(measured-later) nt=3 verify amortization:
+nt=3 verify amortization (measured later):
 
 | amortization @nt=3 | p=0.68 | p=0.69 | p=0.75 (optimistic) |
 |---|---|---|---|
@@ -137,20 +138,20 @@ Projected d=2 wall-clock vs the 54.3 tok/s baseline, as a function of the
 | 3.5× | 1.18× | 1.20× | 1.28× |
 
 **Verdict**: conditional go, d=2 only. The single gate variable is minfer's
-measured `C_T(3)` — the D5-1 phase is re-ordered to build the
+measured `C_T(3)`, so the D5-1 phase is re-ordered to build the
 `n_out = d+1` verify-batch primitive FIRST and measure it before any of the
 loop plumbing. Stop rule: if measured nt=3 amortization < 2.5×, the campaign
 stops after the primitive with the negative documented. Honest ceiling even
-on success: **~1.05–1.2×** decode tok/s — the risk the plan pre-registered.
+on success: **~1.05–1.2×** decode tok/s, the risk the plan pre-registered.
 
 ## 6. Lessons
 
 - **Measure the gate variable with someone else's binary**: the acceptance
-  rate — the number the whole gate hangs on — came from llama.cpp's
+  rate, the number the whole gate hangs on, came from llama.cpp's
   `speculative-simple` in minutes, with zero minfer code. Building the loop
   first to "find out" would have been days for the same number.
 - **The cross-device fallback died by measurement, not argument**: 73.3 vs
-  54.3 tok/s (1.35×) kills the CPU-draft idea at any acceptance — an
+  54.3 tok/s (1.35×) kills the CPU-draft idea at any acceptance. It was an
   assumption ("draft several times faster") that survived until it met a
   number.
 - **Interpolation is not measurement**: the linear interpolation of the BT-MMQ
@@ -159,8 +160,8 @@ on success: **~1.05–1.2×** decode tok/s — the risk the plan pre-registered.
   about the entire fate of the campaign, and only the primitive measurement
   arbitrates. This is why D5-1's first deliverable is a number, not a feature.
 - **Acceptance is workload-stable within a model family** (p ≈ 0.65–0.69
-  across prose/code/draft-quant here) — but it decays hard with depth
-  (aggregate 58.8% → 25.0% from d=2 to d=8), which is why deeper drafts lose
+  across prose/code/draft-quant here), but it decays hard with depth
+  (aggregate 58.8% → 25.0% from d=2 to d=8). That is why deeper drafts lose
   twice: more draft steps AND a worse mix.
 
 ← 79 · [Index](./index.md)

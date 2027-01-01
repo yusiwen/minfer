@@ -50,35 +50,36 @@ Pre-registered before the candidate runs (#1081 wording):
 - [`src/cuda/kernels/attention_prefill.cu`](../../src/cuda/kernels/attention_prefill.cu):
   `fa_prefill_kv` gains a trailing `PAD40OUT` template parameter (default
   false; existing Q8OUT/ordinary instantiations are unchanged). With
-  `PAD40OUT=true` the existing `Q8OUT` f32 output stage is quantized into the
-  pad40_t layout instead of the q8_0 panel image: each block owns its head's
+  `PAD40OUT=true`, the existing `Q8OUT` f32 output stage is quantized into the
+  pad40_t layout instead of the q8_0 panel image. Each block owns its head's
   `CH = HD/32` chunks for its 128-token tile and writes the two 64-token
   `MMQ_A_QASZ=2048` qs blocks and `MMQ_A_SDASZ=256` packed `d|ssum` blocks with
   the standalone kernel's swizzle, zero-filling rows `[nt, ntb*64)` and
   skipping rows past `ntb*64`; `SKIP_F32` compiles out the f32 output stores.
   Eight new instantiations (hd 64/128 × f16/q8_0 × mode1/skip) are prewarmed
-  and hd-128 opt-in'd. The launcher gates `(nh*hd) % 256 == 0`; non-256 widths
-  keep the standalone prepass (hand-off #1084).
+  and hd-128 opt-in'd. The launcher gates `(nh*hd) % 256 == 0`, and non-256
+  widths keep the standalone prepass (hand-off #1084).
 - [`src/cuda/methods/attention.rs`](../../src/cuda/methods/attention.rs):
   `gqa_attn_kv_prefill_pad40` allocates the `buf_qa8_t`/`buf_sda_t` plane
   (`ntb = ceil(nt/64)`, `nchunk_pad = round8(nh*hd/32)`) and records it in
-  `MmqCache` under `(o, nt, nh*hd)`; mode 2 records `dead_write=true`, mode 1
-  records false. Existing `gqa_attn_kv_prefill_once` now dispatches an
+  `MmqCache` under `(o, nt, nh*hd)`. Mode 2 records `dead_write=true`, while
+  mode 1 records false. Existing `gqa_attn_kv_prefill_once` now dispatches an
   `AttnOut::{Q8,Pad40}` enum; its fallback ladder is skip → mode 1 → ordinary.
 - [`src/graph/cuda_backend.rs`](../../src/graph/cuda_backend.rs):
   `fused_a_pad40` is built for `Op::Attn` producers that are not graph outputs
   and whose `direct_matmul_consumer_window` is entirely CUDA non-transposed
   raw-NB Q4_K/Q5_K/Q6_K/legacy MatMuls with `in_dim == n_head*hd` and
-  registered weights. The attention arm fuses only when `nt>16`, causal,
-  `hd in {64,128}`, MMQ A-fuse enabled and `mmq_raw_kd == 8`; mode 2
-  (`mmq_a_fuse_mode()==2`) selects the skip kernel, everything else keeps mode 1.
+  registered weights. The attention arm fuses only when `nt>16`, the call is
+  causal, `hd in {64,128}`, MMQ A-fuse is enabled and `mmq_raw_kd == 8`. Mode 2
+  (`mmq_a_fuse_mode()==2`) selects the skip kernel; everything else keeps mode 1.
 - [`src/cuda/methods/mmq_quant.rs`](../../src/cuda/methods/mmq_quant.rs):
   `record_mmq_cache_transposed` becomes `pub(super)` for the attention host
   wrapper.
 - Tests: [`src/graph/cuda_backend/tests/pad40_attn.rs`](../../src/graph/cuda_backend/tests/pad40_attn.rs)
   (map strictness; Q5_K/Q4_K/Q4_0 mode 0/1/2 + fallback + packed-q8_0 staged
-  KV), `src/cuda/methods/tests.rs` (full-plane byte identity, non-256 refusal),
-  `src/cuda/issue162_tests/sites.rs` + the 176-row launch fixture.
+  key-value (KV) cache), `src/cuda/methods/tests.rs` (full-plane byte identity,
+  non-256 refusal), `src/cuda/issue162_tests/sites.rs` + the 176-row launch
+  fixture.
 
 ## 3. A2000 results (RTX A2000 12 GB, 0.6B, pp2048, 5 rounds)
 
@@ -91,9 +92,9 @@ Pre-registered before the candidate runs (#1081 wording):
 | Q4_1 | 12,010.4 | 12,313.6 | 12,657.3 | +2.79 % | 1.0539× |
 | Q8_0 (control) | 12,271.2 | 13,569.6 | 13,580.1 | +0.08 % | 1.1067× |
 
-All ranges are separated except the Q8_0 control (flat, as expected — its
-attention output already takes the q8_0 `Q8OUT` epilogue). Bars: Q5_1 1.0282×
-passes >=1.015; all controls pass >=0.995.
+All ranges are separated except the Q8_0 control, which is flat as expected: its
+attention output already takes the q8_0 `Q8OUT` epilogue. Bars: Q5_1 1.0282×
+passes the >=1.015 bar; all controls pass >=0.995.
 
 ## 4. GB10 results (DGX Spark, 0.6B, pp2048, 5 rounds)
 
@@ -126,9 +127,10 @@ All bars pass (Q5_K_M 1.0346× and Q4_0 1.0405× >=1.015; controls >=0.995).
 The fused epilogue adds ~0–5 ms across 56 attention launches (the f32 skip
 recovers part of it on Q4_0) while removing the 5.3–10.1 ms prepass; the
 same-session wall numbers above are authoritative. A2000 Q5_K_M's sequential
-profile shows raw/FA drift that raises the kernel sum, while its five-round wall
-result is +2.69 % with separated ranges; GB10's kernel sum falls on all cells.
-Q5_1/Q5_0 candidate profiles also read 1,298 launches and 0 prepass launches.
+profile shows raw and flash-attention (FA) drift that raises the kernel sum,
+while its five-round wall result is +2.69 % with separated ranges; GB10's kernel
+sum falls on all cells. Q5_1/Q5_0 candidate profiles also read 1,298 launches and
+0 prepass launches.
 
 ## 6. Validation
 

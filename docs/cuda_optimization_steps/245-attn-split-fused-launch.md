@@ -31,10 +31,11 @@
 ## 1. Background — the pair that stayed two launches
 
 For f16-KV, hd-128, causal `nt == 1` decode, the split-attention path launched a partial kernel
-(one 32-thread block per split, 32 splits per head) and then a combine kernel (one block per head):
-28 partial + 28 combine = **56 launches/token** on the 28-layer Qwen3-0.6B. [#1200](./237-attn-split-live-sibling.md)
-already launched only the live sibling of the dual dispatch and [#1185](./233-attn-output-pad40-fusion.md)
-moved the attention-output pad40 quantize into the combine, but the two kernels remained separate.
+(one 32-thread block per split, 32 splits per head) and then a combine kernel (one block per head).
+That is 28 partial + 28 combine = **56 launches/token** on the 28-layer Qwen3-0.6B.
+[#1200](./237-attn-split-live-sibling.md) already launched only the live sibling of the dual dispatch,
+and [#1185](./233-attn-output-pad40-fusion.md) moved the attention-output pad40 quantize into the
+combine, but the two kernels remained separate.
 
 The issue's prototype (a different worktree build, not part of this formal window) measured the
 same shape at GB10 304.93 → 308.80 tok/s (+1.27%, +0.93% against the same binary with the fusion
@@ -46,7 +47,7 @@ the fused path.
 ## 2. Principle — the head already owns the whole reduction
 
 Each head's 32 split partials are `pstr = 4 + 128 = 132` f32 words (max, S, and the 128 output
-dims) — 16,896 B for the head, small enough for static shared memory. The combine reads exactly
+dims), 16,896 B for the head, small enough for static shared memory. The combine reads exactly
 those 32 rows, weights each split once per head (#851) and sums in ascending split order. The
 fused block is one block per head with 32 warps: warp `w` runs the shipped 1-warp body for split
 `w` into the shared partial plane, a barrier makes the plane visible, and the shipped combine
@@ -132,8 +133,8 @@ branch (binary `…/minfer-cand`, sha256 `a21fba0f…`), same-window llama.cpp `
 
 The primary's per-round candidate range is 314.79–315.97 vs baseline 311.13–312.16, unfused
 312.43–313.99 and llama 300.68–301.68: every primary bar is range-separated. The Q4_K_M control
-is the second fused-path cell and moves with the primary; the hd-64, prefill, depth-2048 (hybrid)
-and packed q8_0-KV controls do not take the fusion and sit at 1.0022–1.0059× — their prefill
+is the second fused-path cell and moves with the primary. The hd-64, prefill, depth-2048 (hybrid)
+and packed q8_0-KV controls do not take the fusion and sit at 1.0022–1.0059×; their prefill
 comparison is not separated, as expected for a decode-only change. **All nine GB10 bars pass.**
 
 Memory: primary Qwen3-0.6B Q8_0 admits 253 optional planes (56 `q80_p32` + 197 `q80_pad48`) on
@@ -168,7 +169,7 @@ floors. **All five A2000 bars pass.** Zero optional planes skipped: primary 253 
 
 Identity: 134 prompt tokens → `04c38178…`; 1,912 prompt tokens → `d44d624c8265767cd66ec7a80b8f1f3164e858e2afd8ba6ce81fa780dc30e4cb`;
 baseline, candidate and unfused are identical on both. The long-prompt hash differs from GB10's
-`6c1e7fd1…` (the two boxes' baselines differ too — a pre-existing box-to-box numerical
+`6c1e7fd1…` (the two boxes' baselines differ too, a pre-existing box-to-box numerical
 difference, not a fusion effect); each box's three arms agree bit for bit. nsys on the A2000 is
 the same census as §4.3: 9,758 → 8,806 launches.
 
@@ -223,8 +224,8 @@ boxes; the other paths' launches are unchanged.
 
 The README Qwen3-0.6B Q8_0 row moves from **304.9 tok/s / 1.048× (llama 290.8)** to **315.7
 tok/s / 1.048× (llama 301.1)**; the same-window ratio is 1.0485× and the same-binary fused gain
-is 1.0078×. The displayed ratio is unchanged because the same-window llama moved as well (the
-primary A/B baseline is the meaningful 311.99 → 315.68 = 1.0118×). The prefill column and
+is 1.0078×. The displayed ratio is unchanged because the same-window llama moved as well; the
+primary A/B baseline is the meaningful 311.99 → 315.68 = 1.0118×. The prefill column and
 `Weights+planes` (1.86 GiB) are untouched, and the README decode range stays **1.007–1.165×**.
 `docs/PERFORMANCE.md` carries the new window note, source table link and row history; the SVG
 marker stays at 1.048× and its source list gains record 245. The decode campaign ledger, record

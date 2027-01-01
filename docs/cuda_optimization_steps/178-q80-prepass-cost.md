@@ -25,20 +25,20 @@ Per pass: **12.06 ms** of a **84.6 ms** `pp2048` wall → **14.3 %**.
 ## 2. Why it costs that much
 
 - The kernel reads the f32 activations (4 B per value) and writes the swizzled q8 payload (1 B) plus the f32
-  scales (4 B per 32 values) — the input is 4× the output.
-- It runs **once per (token, chunk)** per consuming matmul; the norm/attention/swiglu producer has already
+  scales (4 B per 32 values), so the input is 4× the output.
+- It runs **once per (token, chunk)** per consuming matmul. The norm/attention/swiglu producer has already
   written the f32 tensor to memory, the prepass reads it back, and the GEMM then reads the q8 plane.
-- So the f32 activation is written and read **for the quantization alone**: the fusion opportunity is to have the
+- So the f32 activation is written and read **for the quantization alone**. The fusion opportunity is to have the
   producer write the swizzled q8 plane directly.
 
 ## 3. Fusion sketch (for the follow-up ticket)
 
-- Producers: the RMSNorm (for q/k/v/gate/up inputs), attention output (`attn_o` input), SwiGLU output (`down`
-  input). The decode path already has fused `rms_norm_quant_*` / `swiglu_quant_*` kernels, so the pattern exists
-  — the prefill path needs the swizzled q8×32 + f32-scale output of `quantize_q8_0_a_swz`.
-- Expected: removes the f32 write of the producer and the f32 read of the prepass, and one kernel launch per
-  matmul; the prepass's 12.06 ms is the upper bound of the gain, the fused producer's extra work the lower.
-- Risks: the producers are shared by other consumers (the f32 tensor may be needed elsewhere — e.g. decode
-  reuse, residual paths); a fused output adds a second output to the producer.
+- Producers: the RMSNorm (for q/k/v/gate/up inputs), attention output (`attn_o` input), and SwiGLU output (`down`
+  input). The decode path already has fused `rms_norm_quant_*` / `swiglu_quant_*` kernels, so the pattern exists;
+  the prefill path needs the swizzled q8×32 + f32-scale output of `quantize_q8_0_a_swz`.
+- Expected: removes the producer's f32 write, the prepass's f32 read, and one kernel launch per matmul. The
+  prepass's 12.06 ms is the upper bound of the gain; the fused producer's extra work is the lower bound.
+- Risks: the producers are shared by other consumers (the f32 tensor may be needed elsewhere, e.g. decode reuse
+  and residual paths); a fused output adds a second output to the producer.
 
 <- [177 · #977: what is left — GEMM at parity in instructions](./177-q80-remaining-room.md) · [Index](./index.md) · [179 · #1002: the prepass fuses into RMSNorm/SwiGLU](./179-q80-a-fuse-producers.md) ->

@@ -6,9 +6,9 @@
 ## 1. Background — where this sits
 
 Chapters 01 and 02 gave you the mental model and the language surface: a kernel
-is a function every launched thread executes, threads are grouped into blocks
-and blocks into a grid, and the first line of nearly every kernel is the same
-index formula that turns those coordinates into one flat position. Chapter 02
+is a function every launched thread executes, threads are grouped into blocks,
+and blocks into a grid. The first line of nearly every kernel is the same index
+formula that turns those coordinates into one flat position. Chapter 02
 also showed you minfer's Rust-side memory wrapper, so you know that device
 buffers are opaque `*mut c_void` handles owned by the backend.
 
@@ -107,19 +107,20 @@ if (grid > 2147483647LL) grid = 2147483647LL;   // x-dimension cap
 ```
 
 You will find that pair (or its `dim3` variant) in every launcher. Two details
-worth internalizing now. First, the launcher computes `total` in a `long long`
-— products like `od * (id / 32)` can overflow `int` for large matrices, and
-the 64-bit accumulation happens *before* the cast to the grid dimension.
-Second, the `2147483647LL` clamp is a defensive guard, not a live case in any
-verified model — the CUDA x-dimension limit is 2³¹−1 and minfer simply refuses
-to exceed it rather than launch something invalid.
+are worth internalizing now. First, the launcher computes `total` in a `long long`:
+products like `od * (id / 32)` can overflow `int` for large matrices, and the
+64-bit accumulation happens *before* the cast to the grid dimension. Second, the
+`2147483647LL` clamp is a defensive guard, not a live case in any verified
+model. The CUDA x-dimension limit is 2³¹−1, and minfer simply refuses to exceed
+it rather than launch something invalid.
 
 ### 2.3 Where the Rust side hands over
 
 `src/cuda/methods/*.rs` declares the launchers, one `extern "C"` block per
-family (the FFI surface, e.g. `launch_add_f32` (`src/cuda/methods/elementwise.rs:25`), `launch_dequant_f16` (`src/cuda/methods/prefill_f16.rs:12`))
-and wraps each in a small safe method on `CudaState`. The graph backend never
-sees kernel names; it sees graph ops. The three call sites this chapter follows:
+family, and wraps each in a small safe method on `CudaState`. This is the FFI
+surface: e.g. `launch_add_f32` (`src/cuda/methods/elementwise.rs:25`), `launch_dequant_f16` (`src/cuda/methods/prefill_f16.rs:12`).
+The graph backend never sees kernel names; it sees graph ops. The three call
+sites this chapter follows:
 
 - `Op::Add` → `CudaState::add_f32` — `src/graph/cuda_backend.rs:1861`
 - the MatMul bias epilogue → `CudaState::add_bias_f32` — `:1514`
@@ -128,17 +129,17 @@ sees kernel names; it sees graph ops. The three call sites this chapter follows:
 One safety rule from `docs/GPU_SAFETY.md` colors all of these arms: when a
 kernel's input violates its invariants (wrong sizes, unsupported layout), the
 arm returns `Err` from `execute_node`. There is no silent fallback to another
-backend mid-run — backend assignment was decided at build time.
+backend mid-run, because backend assignment was decided at build time.
 
 ## 3. In minfer's code
 
 ### 3.1 `add_f32` and `add_bias_f32` — the residual stream
 
-The transformer's residual stream ("the highway where each layer's
-contribution is an *update*, not a replacement" — walkthrough doc 11 §2.0) is
+The transformer's residual stream — "the highway where each layer's
+contribution is an *update*, not a replacement" (walkthrough doc 11 §2.0) — is
 executed by these two kernels. In the 0.5B graph the residual adds are among
 the most frequent nodes (doc 05 walks the topology; doc 11 explains the
-pre-norm layout), which makes them the right first read: they are everywhere,
+pre-norm layout). That makes them the right first read: they are everywhere,
 and they are the "hello world" shape of this codebase.
 
 The kernel — `add_f32` (`src/cuda/kernels/ops_elementwise.cu:316`):
@@ -165,8 +166,8 @@ Line by line:
   last block usually launches more threads than there are elements; the
   surplus threads exit here instead of writing past the buffer. (The
   mismatched-shape failure mode this prevents is exactly Toy #2's exercise.)
-- **`z[tid] = x[tid] + y[tid];`** — the whole "computation": one fused
-  multiply-add-free, cache-line-friendly load-load-store. The
+- **`z[tid] = x[tid] + y[tid];`** — the whole "computation": one
+  cache-line-friendly load-load-store, with no multiply-add involved. The
   `__restrict__` qualifiers promise the compiler the three buffers do not
   alias, which lets nvcc keep the loads before the store.
 
@@ -183,13 +184,13 @@ void launch_add_f32(
 }
 ```
 
-The **ceil-div is over the total element count `n`** — not over tokens, not
-over rows. 256 threads per block is the sources' default block size (a multiple
-of 32, the warp width, so no partially-filled warp). The stream argument
+The **ceil-div is over the total element count `n`**, not over tokens and not
+over rows. 256 threads per block is the sources' default block size: a multiple
+of 32, the warp width, so no warp is partially filled. The stream argument
 (`cudaStream_t` — a queue of device work; every kernel in one stream runs in
 order) is threaded through from Rust so the backend can order its own work
 without global synchronization. #162 brackets each launch with
-`minfer_launch_prelude`/`minfer_launch_ok`, which read its own error (elided above).
+`minfer_launch_prelude`/`minfer_launch_ok`, which read the launch's own error (elided above).
 
 The Rust call chain: the backend's `Op::Add` arm checks that both inputs have
 the same element count as the output and calls
@@ -214,11 +215,11 @@ Op::Add => {
 
 Note what the arm does *not* do: it does not know or care that this Add is a
 residual. Graph topology (built in `GraphBuilder`) decided the wiring; the
-backend only sees buffers and counts. And the shape mismatch is an `Err` —
-the GPU_SAFETY rule from §2.3, applied to a five-line kernel.
+backend only sees buffers and counts. The shape mismatch is an `Err`, the
+GPU_SAFETY rule from §2.3 applied to a five-line kernel.
 
-**`add_bias_f32`** looks similar but solves a different indexing problem —
-broadcasting a one-dimensional bias across token rows. Kernel,
+**`add_bias_f32`** looks similar but solves a different indexing problem:
+broadcasting a one-dimensional bias across token rows. The kernel,
 `add_bias_f32` (`src/cuda/kernels/ops_elementwise.cu:304`):
 
 ```c
@@ -258,17 +259,17 @@ self.state.add_bias_f32(self.ptr_of_ref(out_buf)?, bptr, od, nt);
 ```
 
 Pass the element count instead of the row count and `grid.x` becomes `nt * d`
-rows — the kernel indexes `y[t * d + i]` far past the buffer. The Rust
+rows, so the kernel indexes `y[t * d + i]` far past the buffer. The Rust
 wrapper's docstring `add_bias_f32` (`src/cuda/methods/elementwise.rs:`) repeats the warning. This is the
 chapter's first lesson in **grid-shape contracts**: a kernel is not just its
-body, it is the geometry its launcher assumes.
+body; it is also the geometry its launcher assumes.
 
 **CPU counterpart.** Doc 11 §2.0–§2.1 walks the same residual adds on the CPU
 (`Op::Add` nodes over the residual stream, `vec_ops/` helpers), and doc 06
 covers how the fusion pass minimizes how often they materialize. The math is
-identical; the only difference is who schedules the loop — the CPU does a
-`vec_add_f32` over one core's SIMD lanes, the GPU spreads it across 26,880
-threads (§4 does that arithmetic).
+identical; only the loop scheduler differs. The CPU runs a `vec_add_f32` over
+one core's SIMD lanes, while the GPU spreads it across 26,880 threads (§4 does
+that arithmetic).
 
 ### 3.2 `dequant_q4_0_f16` — unpacking 4-bit weights on device
 
@@ -315,7 +316,7 @@ them:
 
 #### The kernel
 
-`dequant_q4_0_f16` (`src/cuda/kernels/gemm_wmma.cu:38`) (family header + type-id table at `:10-21`):
+`dequant_q4_0_f16` (`src/cuda/kernels/gemm_wmma.cu:38`; family header + type-id table at `:10-21`):
 
 ```c
 __global__ void dequant_q4_0_f16(
@@ -355,15 +356,15 @@ grid has `od * nb` threads. Reading it line by line:
   length `id` is a multiple of 32 — the backend gates it before dispatching:
   the MatMul arm rejects `id % 32 != 0` (`src/graph/cuda_backend.rs:2809`, the quant-block gate) and the f16
   warm path requires `id % 256 == 0` (`warm_w16`, `src/cuda/methods/prefill_f16.rs:89`).
-- **`h2f(...)`** — the shared helper `h2f` (`src/cuda/kernels/common.cuh:129`): reinterpret the
-  2 scale bytes as `__half` and convert to f32. The scale is stored f16, read
-  once per block.
+- **`h2f(...)`** — the shared helper `h2f` (`src/cuda/kernels/common.cuh:129`)
+  reinterprets the 2 scale bytes as `__half` and converts them to f32. The
+  scale is stored f16 and read once per block.
 - **The unrolled loop** — each byte yields two f16 outputs: `& 0x0F` takes the
   low nibble (elements 0–15), `>> 4` the high nibble (elements 16–31),
   subtract 8, multiply by the scale, convert to half with
   `__float2half` (round-to-nearest). `#pragma unroll` tells nvcc to expand
   the 16 iterations; the loop bounds are compile-time constants, so the
-  branch-free expansion is free code size for eliminated loop overhead.
+  branch-free expansion costs code size but removes loop overhead.
 - **`o = out + row * id + (g % nb) * 32`** — the destination pointer: row
   start in the dense `[od][id]` f16 matrix, plus 32 elements per block. The
   writes of one thread are fully contiguous.
@@ -397,35 +398,34 @@ types; only the per-thread decode differs. #162 wraps each arm in
 #### Who calls it, and when — the honest picture
 
 The series shorthand is "quantized weights are dequantized to f16 on device
-at load" (`STYLE.md`, series facts). Reading the code gives you the precise
-version, which is worth knowing because it explains *when* you will see these
+at load" (`STYLE.md`, series facts). The code gives you the precise version,
+and that precision matters because it explains *when* you will see these
 kernels in a profile:
 
 - The **persistent f16 weight cache** (Phase 8p) is warmed **at load time**
   by the model loaders: `enable_w16_cache` (`src/models/qwen2/loader.rs:812`) + `warm_w16`
   (`:690`) per weight. `warm_w16` (`src/cuda/methods/prefill_f16.rs:89`) maps
-  `TensorType` → the same type ids and calls
-  `w16_get`, which launches the dequant). But only for models whose matmul
-  weights total ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:800`) = 2 GiB **and**
-  when the int8 MMQ prefill path is not active
-  (`mmq_active` (`src/models/qwen2/loader.rs:810`)). A 0.5B Q4_0 model is far below that bar (its
-  largest tensor, `tok_embd`, is 76.6 MB in Q4_0 — §4.1) and therefore runs
-  **no** dequant at load today.
+  `TensorType` → the same type ids and calls `w16_get`, which launches the
+  dequant. But this happens only for models whose matmul weights total
+  ≥ `W16_ENABLE_BYTES` (`src/cuda.rs:800`) = 2 GiB **and** when the int8 MMQ
+  prefill path is not active (`mmq_active` (`src/models/qwen2/loader.rs:810`)).
+  A 0.5B Q4_0 model is far below that bar (its largest tensor, `tok_embd`, is
+  76.6 MB in Q4_0 — §4.1), so today it runs **no** dequant at load.
 - Otherwise `launch_dequant_f16` runs **per call** into a scratch buffer,
   from the f16 prefill GEMM path
   `prefill_gemm_f16` (`src/cuda/methods.rs:330`), launch at `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
 - Why a cache at all: the two-pass prefill GEMM used to dequantize W on
-  *every* call — "288 ms per 7B @2K forward" — because weights are immutable
-  after registration, the dequant result is cached per weight pointer
+  *every* call, which cost "288 ms per 7B @2K forward". Weights are immutable
+  after registration, so the dequant result is cached per weight pointer
   (`w16_cache` (`src/cuda.rs:`)).
 
-And why dequantize at all, when the CPU side made a point of *never*
+So why dequantize at all, when the CPU side made a point of *never*
 dequantizing at load (walkthrough doc 10 §2.1's bandwidth argument)? The
-answer is the weight-residency rule plus the hardware target: weights are
+answer is the weight-residency rule plus the hardware target. Weights are
 uploaded once and stay on the GPU for the process lifetime
 (`docs/CUDA-TECH-PRIMER.md` §6.1), so an f16 copy costs device memory
-capacity but no per-token PCIe/host traffic; and the tensor-core GEMM wants
-dense f16 tiles — `wmma` fragments cannot read nibble-packed blocks. On the
+capacity but no per-token PCIe/host traffic. And the tensor-core GEMM wants
+dense f16 tiles: `wmma` fragments cannot read nibble-packed blocks. On the
 CPU, dequantizing at load would quadruple RAM and the bytes streamed per
 token; on the GPU it buys access to hardware the packed format cannot feed.
 (One line, as promised: TECH-PRIMER §6.1 + `docs/CUDA-BACKEND-DESIGN.md` hold
@@ -433,15 +433,15 @@ the full story.)
 
 An honest footnote from the same dispatch comment
 (`src/cuda/methods/dispatch.rs:`): the *default* prefill today is the int8 MMQ GEMM,
-which streams raw quantized bytes and never touches `dequant_*_f16` —
+which streams raw quantized bytes and never touches `dequant_*_f16`.
 `MINFER_MMQ=0` escapes to the f16 wmma path that does. Both paths coexist;
 §5 shows how to run each.
 
-**CPU counterpart.** Doc 10 §2.1 is the CPU-side dequant argument and §2.4
-the K-quant pairing (Q8_K activations with precomputed `bsums`); the CPU
-dequantize helpers live in `quants/` and the scalar reference formula
+**CPU counterpart.** Doc 10 §2.1 is the CPU-side dequant argument, and §2.4
+covers the K-quant pairing (Q8_K activations with precomputed `bsums`). The CPU
+dequantize helpers live in `quants/`, and the scalar reference formula
 `(nibble − 8) · d` appears in doc 10's parity notes. The GPU kernel is the
-same formula — that is the point of the parity tests.
+same formula; that is the point of the parity tests.
 
 ### 3.3 `embed_rows_q4_0` — the gather
 
@@ -494,16 +494,15 @@ what is new is the *gather* around it:
 - **`int id = __float_as_int(ids[t]);`** — the graph convention that integer
   inputs (token ids, positions) ride through f32 buffers as **bit patterns**
   (`f32::from_bits(v)` at fill time — `fill_input_i32` (`src/graph/alloc.rs:1955`)).
-  `__float_as_int` is a *bit reinterpretation*, not a
-  numeric conversion: it hands back the exact i32 that was stored. A reading
-  note in the forensics spirit: the family comment above still says "read
-  via `__float2int_rn`", but the code below it bit-casts — the comment
-  drifted, the bit-cast is the correct choice, because `__float2int_rn`
-  rounds a *float value* and would mangle any bit pattern that is not a small
-  float. When comment and code disagree, the code plus the parity tests win —
-  and you just learned why this convention exists: it lets the allocator
-  treat all inputs as bytes while keeping kernels CUDA-Graph-replayable with
-  no host sync.
+  `__float_as_int` is a *bit reinterpretation*, not a numeric conversion: it
+  hands back the exact i32 that was stored. A reading note in the forensics
+  spirit: the family comment above still says "read via `__float2int_rn`", but
+  the code below it bit-casts. The comment drifted; the bit-cast is the correct
+  choice, because `__float2int_rn` rounds a *float value* and would mangle any
+  bit pattern that is not a small float. When comment and code disagree, the
+  code plus the parity tests win. You have also just learned why this
+  convention exists: it lets the allocator treat all inputs as bytes while
+  keeping kernels CUDA-Graph-replayable with no host sync.
 - **`blk = w + ((long long)id * nb + b) * BS`** — the gather itself. `id`
   (the token) selects the row, `b` the block, `BS = 18` the block stride.
   One long multiply guards the `id * nb` product (a 151,936-row table times
@@ -513,16 +512,16 @@ what is new is the *gather* around it:
 metadata is `[in, out]`, memory is row-major `[out][in]`; activations are
 token-major `[nt][d]`. For `token_embd` the metadata shape is
 `[n_embd, n_vocab] = [896, 151936]` on 0.5B, so memory holds **151,936 rows
-of 896 contiguous values** — row `id` is exactly token `id`'s embedding
-vector. The gather is then the degenerate matmul: a one-hot times the weight
-matrix picks one row (doc 05's graph excerpt shows the node:
+of 896 contiguous values**: row `id` is exactly token `id`'s embedding
+vector. The gather is then the degenerate matmul, where a one-hot times the
+weight matrix picks one row (doc 05's graph excerpt shows the node:
 `embed(3) GetRows — h = one token_embd row per id, [896, nt]`). The output is
-token-major f32 `[nt][896]` — the layout every later kernel assumes.
+token-major f32 `[nt][896]`, the layout every later kernel assumes.
 
 **Dispatch.** The backend arm `Op::GetRows` (`src/graph/cuda_backend.rs:1820`) matches
 `Op::GetRows` on metadata: with `NodeMeta::Embed` it calls
 `embed_rows_on_gpu` (`:972`), with plain metadata it calls the generic
-`gather_rows_f32_on_gpu` (`:986`) — the same `GetRows` node serves the
+`gather_rows_f32_on_gpu` (`:986`). The same `GetRows` node serves the
 embedding *and* the tail-row selects before `lm_head` (doc 09 §2.4). The
 Rust wrapper `embed_rows_on_gpu` (`src/cuda/methods/gpu_act.rs:277`) maps `TensorType` to `(type_id,
 block_stride)` — `Q4_0 => (1, 18)` at `src/cuda/methods/gpu_act.rs:290` — and `F32` embeddings skip the
@@ -532,8 +531,8 @@ quant kernels entirely by calling the f32 gather (`src/cuda/methods/gpu_act.rs:2
 one-thread-per-32-block geometry.
 
 Note what this kernel does **not** do: it does not consult any f16 cache.
-Embedding rows are read once per token per step — a gather of `nt` rows out
-of 151,936 — so materializing the whole table as f16 would only grow the
+Embedding rows are read once per token per step, a gather of `nt` rows out
+of 151,936. Materializing the whole table as f16 would only grow the
 footprint. Matmul weights read *every* row on *every* call, which is why they
 get the cache (§3.2) and the embedding does not. Same quant format, opposite
 caching decisions, and the read pattern is why.
@@ -541,9 +540,9 @@ caching decisions, and the read pattern is why.
 **CPU counterpart.** Doc 05 introduces the `GetRows`/embedding node and its
 CPU execution (`b.embedding(...)` → `cpu_backend`'s get_rows), doc 09 §3.2
 shows the tail-row selects in the prefill path, and doc 11 §2.1 explains why
-the graph has `GetRows` nodes at the lm_head at all. The CPU path pays a
-host↔device round trip for a GPU-resident model — the family comment's
-"removes the CPU round trips" is the reason the kernel exists.
+the graph has `GetRows` nodes at the lm_head at all. For a GPU-resident model
+the CPU path pays a host↔device round trip, and the family comment's "removes
+the CPU round trips" is why the kernel exists.
 
 ### 3.4 Quick-read table — the small helpers
 
@@ -576,19 +575,19 @@ What that does to bandwidth, both directions:
 
 - **Every kernel that reads the f16 copy pays 3.56× the weight bytes** that
   the packed MMQ kernels pay (2 vs 0.5625 B/elem). That is the standing cost
-  of the f16 prefill path, and the reason the int8 MMQ GEMM — which streams
-  raw nibbles — is the default (dispatch comment, `src/cuda/methods/dispatch.rs:`).
+  of the f16 prefill path, and the reason the int8 MMQ GEMM, which streams
+  raw nibbles, is the default (dispatch comment, `src/cuda/methods/dispatch.rs:`).
 - **The one-time dequant itself moves ≈ 349 MB** (read 76.6 + write 272.3)
   per weight tensor of that size, which is why the campaign cached the
   result: doing it per call cost a measured 288 ms per 7B @2K forward before
   Phase 8p `w16_get` (`src/cuda/methods/prefill_f16.rs:119`).
 - Versus f32, the f16 copy still halves weight traffic — the same 2× argument
-  that made the *KV* cache f16 (Phase 8b).
+  that made the *KV* (Key-Value) cache f16 (Phase 8b).
 
 ### 4.2 Threads launched — three real launches
 
 Dims verified in-repo: Qwen2.5-0.5B has `n_embd = 896`, 24 layers
-(`docs/QWEN2-SUPPORT.md:79` (§4 "Verified models")), and `n_vocab = 151936` (walkthrough doc 09
+(`docs/QWEN2-SUPPORT.md:81` (§4 "Verified models")), and `n_vocab = 151936` (walkthrough doc 09
 §2.4: the 0.5B `lm_head` costs `30 × 896 × 151936`).
 
 **Embed gather, 30-token prefill** (`embed_rows_q4_0`):
@@ -596,9 +595,9 @@ Dims verified in-repo: Qwen2.5-0.5B has `n_embd = 896`, 24 layers
 threads → `grid = ceil(840 / 256) = 4` blocks → **1,024 threads launched,
 840 doing work, 184 exit at the guard**. Eight hundred threads to embed a
 whole prompt. The kernel is not bandwidth-limited here — it is
-*launch-bound*: at the campaign's "2 µs/graph-gap scale" per launch
+*launch-bound*. At the campaign's "2 µs/graph-gap scale" per launch
 (`docs/CUDA-TECH-PRIMER.md` §6.4), a launch of this size costs more than its
-memory traffic (840 × (18 B read + 128 B written) ≈ 123 KB). This is why
+memory traffic (840 × (18 B read + 128 B written) ≈ 123 KB). That is why
 fused epilogues, not gather micro-optimizations, dominate decode-step
 latency — the story chapters 05–06 continue.
 
@@ -615,7 +614,7 @@ expansion of §4.1 seen per thread.
 read 2 × 4 B + write 4 B = **12 B per element for 2 flops** — an arithmetic
 intensity of ~0.17 FLOP/byte. No amount of compute throughput rescues that
 ratio; the kernel is memory-bound by construction, and the only levers are
-moving fewer bytes (fusion — do not write `z` and re-read it) and
+moving fewer bytes (fusion: do not write `z` and re-read it) and
 coalescing (already free here: thread `tid` reads elements `tid`, fully
 contiguous).
 
@@ -633,15 +632,16 @@ contiguous).
   transactions, but consecutive threads read consecutive 18-byte blocks, so
   the hardware coalescer still streams them densely; an interleaved or
   transposed block order would destroy that.
-- **Divergence.** All three kernels guard-and-exit once, at a boundary
+- **Divergence.** All three kernels guard and exit once, at a boundary
   aligned across whole warps' worth of threads (the tail block only). There
-  is no data-dependent branching inside the loop, so the SIMT execution stays
+  is no data-dependent branching inside the loop, so the SIMT (single
+  instruction, multiple threads) execution stays
   lockstep — the divergence term from chapter 01 never comes into play here.
 
 ## 5. Try it / Observe
 
 Three commands, all from the repo root (build details and the ccbin/arch
-pitfalls: [`docs/BUILD.md`](../BUILD.md):
+pitfalls: [`docs/BUILD.md`](../BUILD.md)):
 
 ```bash
 # 1. build with the CUDA backend (needs nvcc on PATH or /usr/local/cuda/bin)
@@ -655,10 +655,10 @@ cargo build --release --features cuda
 MINFER_MMQ=0 ./target/release/minfer <model.gguf> "hi"
 ```
 
-To *see* the kernels, record a trace and open the visualizer
-(`viz/README.md` is the one-line reference: the viz page replays a recorded
-graph with per-node **real tensor statistics** — min/max/mean + a value
-heatmap — and the token/logit distributions per decode step):
+To *see* the kernels, record a trace and open the visualizer. `viz/README.md`
+is the one-line reference: the viz page replays a recorded graph with per-node
+**real tensor statistics** (min/max/mean plus a value heatmap) and the
+token/logit distributions per decode step.
 
 ```bash
 MINFER_TRACE=/tmp/t.json ./target/release/minfer <model.gguf> "hi"   # record
@@ -666,8 +666,8 @@ cd viz && python3 -m http.server 8080     # open http://localhost:8080, load /tm
 ```
 
 What to look for in the trace: the `GetRows` node that is the first real op
-(embed §3.3), the residual `Add` nodes between every sub-block (§3.1), and —
-under `MINFER_MMQ=0` — the prefill MatMuls that route through the
+(embed §3.3), the residual `Add` nodes between every sub-block (§3.1), and,
+under `MINFER_MMQ=0`, the prefill MatMuls that route through the
 dequantize-then-GEMM pair instead of MMQ. `MINFER_NO_CUDA_GRAPH=1` reverts
 CUDA Graph replay to per-kernel launches if you want launch-level visibility.
 

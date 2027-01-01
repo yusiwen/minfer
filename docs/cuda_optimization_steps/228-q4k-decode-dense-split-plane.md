@@ -34,18 +34,18 @@
 ## 1. Background — the last layout lever from record 220
 
 Record 220 (#1143) closed the Q4_K `od=1024` geometry search negative: every block/warp/load-shape
-rearrangement of the raw 144-byte super-block layout was measured and rejected, and the only
-remaining lever named there was **the layout itself** — the dense split-plane (dpl) follow-up #1151.
-The precedent exists for q6_K: record 76 (D4-4 L1) turned the padded 224-byte q6_K row (which
-streamed 14 dead bytes per super-block) into `[ql][qh][sc][d]` planes and moved ffn_down 176.5 →
-212.9 GB/s, `lm_head` 208.3 → 250.0, 14B tg128 +5.53 %, bitwise — "same values, same accumulation
+rearrangement of the raw 144-byte super-block layout was measured and rejected. The only remaining
+lever named there was **the layout itself**: the dense split-plane (dpl) follow-up #1151. The
+precedent exists for q6_K: record 76 (D4-4 L1) turned the padded 224-byte q6_K row (which streamed
+14 dead bytes per super-block) into `[ql][qh][sc][d]` planes. That moved ffn_down 176.5 → 212.9
+GB/s, `lm_head` 208.3 → 250.0, and 14B tg128 +5.53 %, bitwise: "same values, same accumulation
 order, only the memory map changed".
 
 There is also a negative precedent that shapes the method: record 100 tried a **qs-only** plane in
-front of the q4_K **prefill** BT kernel and measured **NULL** under an interleaved A/B — that BT
-kernel was latency-bound at ~27 % memory SOL, so 25–27 % fewer wasted sectors did not convert. The
-lesson recorded there is the method rule this record follows: on dgxspark, every kernel claim comes
-from interleaved / warmed captures, never sequential before/after.
+front of the q4_K **prefill** BT kernel and measured **NULL** under an interleaved A/B. That BT
+kernel was latency-bound at ~27 % memory SOL (Speed of Light), so 25–27 % fewer wasted sectors did
+not convert. The lesson recorded there is the method rule this record follows: on dgxspark, every
+kernel claim comes from interleaved / warmed captures, never sequential before/after.
 
 For **decode** the situation differs by construction: decode MMVQ streams each weight byte once per
 token at ~197 GB/s true on Q4_K (records 215/220), i.e. bandwidth-bound, so the raw layout's sector
@@ -61,9 +61,9 @@ in the real layer order — 14 mixed layers `[q, k, o, gate+up]` + 14 homogeneou
 gate+up, down]` — over distinct synthetic Q4_K weights with the real per-token byte volumes
 (66.06 MB `od=1024` group, 148.64 MB r8 group, 214.70 MB total). Baseline kernels are copied
 verbatim from master `0b6b53c`; baseline captures reproduce record 220 within 1–3 % (`od=1024`
-354.9 vs 357.2–360.2 µs; total 1,090.9 vs 1,073.8–1,080.4 µs). Timing: `nsys profile -t cuda` over
-42 tokens (2 warm-up), `cuda_gpu_trace` rows mapped to shapes by the layer pattern, baseline and
-candidate captured 2–4 times interleaved.
+354.9 vs 357.2–360.2 µs; total 1,090.9 vs 1,073.8–1,080.4 µs). Timing uses `nsys profile -t cuda`
+over 42 tokens (2 warm-up). `cuda_gpu_trace` rows are mapped to shapes by the layer pattern, and
+baseline and candidate are captured 2–4 times interleaved.
 
 **The layout.** Per row `[qs: nbe·128 B][sc: nbe·16 B]` at row stride `(nbe·144 + 31) & ~31`
 (144 B of content per 256-element block, no pad bytes inside the row). A 64-element pair's 32 qs
@@ -88,11 +88,12 @@ per kernel drops 28 → 20 (`q4_k_q8_mmvq_v2` / `_r8` → `_dpl`).
 | **Q4_K total (112)** | 1,090.9 | 988.5 | **1.10×** | **217.2** (record-215 basis **227.7**) |
 
 End-to-end projection: −102.4 µs on a ~2,584 µs token → **~1.040×** (the pre-registered e2e bar
-≥ 1.02). The **`od=1024` group's 220 GB/s target is NOT reached** — 200.4 GB/s true (210.1 on the
-record-215 accounting), and the residual is attributed: at the 249.4 GB/s streaming ceiling and
-~0.86 µs fixed cost per launch, 56 launches = 48 µs of launch overhead on top of 66.06 MB / 249.4
-= 265 µs → a physical ceiling of about **211 GB/s true** for that group's 56 launches. The
-remaining gap is launch geometry/fixed cost, not the load pattern; it stays tracked on #1151.
+≥ 1.02). The **`od=1024` group's 220 GB/s target is NOT reached**: 200.4 GB/s true (210.1 on the
+record-215 accounting). The residual is attributed as follows. At the 249.4 GB/s streaming ceiling
+and ~0.86 µs fixed cost per launch, 56 launches = 48 µs of launch overhead on top of 66.06 MB /
+249.4 = 265 µs, which gives a physical ceiling of about **211 GB/s true** for that group's 56
+launches. The remaining gap is launch geometry/fixed cost, not the load pattern; it stays tracked
+on #1151.
 (Both GB/s accountings are reported throughout, as pre-registered: "true" = decimal GB/s of
 content bytes; record-215 basis multiplies by 249.4/236.4 ≈ 1.0486 to match the #1143 accounting.)
 
@@ -123,14 +124,14 @@ candidate binary existed.
   (`release_weights` retain, like every other plane map).
 - **Fused concat weights**: `blk.{i}.attn_qkv` / `blk.{i}.ffn_gu` are registered outside the
   per-tensor rule; a new shared `weight_reg::register_cuda_concat_weight` carries the Q6_K padded /
-  raw / Q4_K dense branches for both loaders. Without it the qkv/gate+up shapes — the largest
-  microbench gains — would have run raw.
+  raw / Q4_K dense branches for both loaders. Without it the qkv/gate+up shapes (the largest
+  microbench gains) would have run raw.
 - **Shadowed-plane skip** (`weight_reg::q4k_dpl_shadowed_names`): a Q4_K tensor whose `nt == 1`
   decode matmul is served by a fused concat would get a plane no decode matmul reads. The
   predicate mirrors the loaders' concat creation (`fuse_qkv` / `fuse_ffn`, layer on device, matching
-  type + input dim, FFN `gate.ne[1] <= 16384`); the concat keeps its plane, the separate tensor
-  keeps its raw weight and prefill planes. Removes **98 planes / 132.1 MB** on 0.6B, **42 /
-  130.1 MB** on 7B, **168 / 4,317.5 MB** on 14B.
+  type + input dim, feed-forward network (FFN) `gate.ne[1] <= 16384`); the concat keeps its plane,
+  the separate tensor keeps its raw weight and prefill planes. Removes **98 planes / 132.1 MB** on
+  0.6B, **42 / 130.1 MB** on 7B, **168 / 4,317.5 MB** on 14B.
 - **Kernels** (`src/cuda/kernels/mmvq_skipwrite.cu`): `q4_k_q8_mmvq_v2_dpl` (one row per block) and
   `q4_k_q8_mmvq_r8_dpl` (half-warp per row, 16 rows per 256-thread block); `get_scale_min_k4_dpl`
   decodes the 12 scale bytes out of the `uint4` header; the pair math and accumulation order are
@@ -178,13 +179,13 @@ Fixture: `scripts/bench_cells/1151-gb10.toml` (`6633f24c`; identity prompt-count
 | Qwen2.5-7B Q4_K_M `pp512` | 4,211.8 | 4,217.2 | — | 0.9997× (0.9898–1.0154) | — | ≥0.99 — PASS |
 
 **Identity** (134-token prompt × 20 greedy tokens): Qwen3-0.6B Q4_K_M identical
-(`d3636ae6…`, 134 tokens); Qwen2.5-7B Q4_K_M identical (`03791cfc…`, 155 tokens — Qwen2.5's
-ChatML template adds its default system prompt; the fixture's `expected_prompt_tokens = 155`
+(`d3636ae6…`, 134 tokens); Qwen2.5-7B Q4_K_M identical (`03791cfc…`, 155 tokens; Qwen2.5's
+ChatML template adds its default system prompt, and the fixture's `expected_prompt_tokens = 155`
 records that). The dense kernels are bitwise by construction (`cuda_q4k_dpl_bitwise` six shapes),
 so the identity adds no new tolerance class.
 
 **nsys census** (`graph_trace="node"`, `bench -p 0 -n 16 -r 1`, `MINFER_BENCH_WARMUP_MS=0`; 34
-nt==1 forwards): both cases PASS, launch totals 14,518 in both — the dense kernels replace the raw
+nt==1 forwards): both cases PASS, launch totals 14,518 in both; the dense kernels replace the raw
 ones 1:1:
 
 | case | `q4_k_q8_mmvq_v2` | `_r8` | `_v2_dpl` | `_r8_dpl` |
@@ -193,21 +194,23 @@ ones 1:1:
 | candidate | 0 | 0 | **1,428** (o 28, down 14 / token) | **2,380** (k 14, q 14, qkv 14, gate+up 28 / token) |
 
 The 0.6B data-plane evidence: Qwen3-0.6B Q4_K_M decode admits 367 optional planes (q4k_dpl 112,
-q4k_dsc 168, q6k_dpl/dsc/exp 29 each), 0 skipped — the `q4k_dpl` count is the 112 decode-consumed
+q4k_dsc 168, q6k_dpl/dsc/exp 29 each), 0 skipped; the `q4k_dpl` count is the 112 decode-consumed
 shapes after the shadowed-plane skip (before it: 210).
 
-**End-to-end reading against the microbench.** The Q4_K bytes per token are 214.70 MB; at the microbench's launch geometry the dense kernels projected −102 µs/token ≈ +4.0 % on a
-2.584 ms token, and the formal primary reads **+3.95 %** (1.0395×). The 7B/14B Q4_K_M rows gain less in relative terms (1.0133× / 1.0077×) because their
-Q4_K share of the token is smaller (Q6_K v/down/output layers) and the baseline is already above
-parity; Qwen3 Q8_0 (same Q4_K decode but Q8_0 weights dominate) is neutral at 1.0004×, as expected.
+**End-to-end reading against the microbench.** The Q4_K bytes per token are 214.70 MB. At the
+microbench's launch geometry the dense kernels projected −102 µs/token ≈ +4.0 % on a 2.584 ms
+token, and the formal primary reads **+3.95 %** (1.0395×). The 7B/14B Q4_K_M rows gain less in
+relative terms (1.0133× / 1.0077×) because their Q4_K share of the token is smaller (Q6_K
+v/down/output layers) and the baseline is already above parity. Qwen3 Q8_0 (same Q4_K decode but
+Q8_0 weights dominate) is neutral at 1.0004×, as expected.
 
 ## 5. Memory and `Weights+planes`
 
 `Weights+planes` is `memory_report.weights_bytes` (`minfer_memory_weights_bytes` after one tiny
-request, `MINFER_CACHE_TYPE=f16`, `--n-ctx 4096`), excluding KV, the activation pool, scratch and
-runtime overhead (record 204 §4; GB10 does not expose peak VRAM through `nvidia-smi`). The load's
-own plan in `rounds.jsonl` (`optional_planes.load`) splits the number **exactly** into `raw_bytes`
-and `used_bytes`:
+request, `MINFER_CACHE_TYPE=f16`, `--n-ctx 4096`), excluding the key-value (KV) cache, the
+activation pool, scratch and runtime overhead (record 204 §4; GB10 does not expose peak VRAM
+through `nvidia-smi`). The load's own plan in `rounds.jsonl` (`optional_planes.load`) splits the
+number **exactly** into `raw_bytes` and `used_bytes`:
 
 | model | plan raw (B) | admitted planes (B) | `weights_bytes` (B) | GiB | `q4k_dpl` planes | Δ vs before |
 |---|---:|---:|---:|---:|---:|---:|
@@ -227,17 +230,17 @@ gate/up tensors the fused concats replace are not built (without the skip, 14B w
 
 The D3b brief expected A2000 to "budget-skip" the plane and keep its raw path and Q4_K floor 2048.
 The first A2000 7B Q4_K_M smoke (`a062e56f`, before the tier gate) measured what the shared
-optional-plane cap actually does: the plane is admitted tensor-by-tensor in registration order, so
+optional-plane cap actually does. The plane is admitted tensor-by-tensor in registration order, so
 on A2000 (cap 4.19 GB, already filled by the prefill/q6_K planes) the candidate admitted **69**
 `q4k_dpl` planes and skipped **71**, displacing **80 `q4k_dsc` + 42 q6_K planes** into skips
-(candidate 200 skipped vs baseline 7; admitted 196 vs 249) — while on A2000's Q4_K floor 2048 the
-only decode consumers of the plane are o and down (42 of 112 launches), and the admitted planes
+(candidate 200 skipped vs baseline 7; admitted 196 vs 249). At A2000's Q4_K floor 2048 the only
+decode consumers of the plane are o and down (42 of 112 launches), and the admitted planes
 included the 70 id=1024 shapes that card never runs through MMVQ. The decode ratios were
-0.9850 / 0.9957 / 0.9952 (median 0.9952×), identity identical — the smoke bar passed, but the
-plane had silently traded A2000's prefill planes for an unproven gain.
+0.9850 / 0.9957 / 0.9952 (median 0.9952×) and identity was identical: the smoke bar passed, but
+the plane had silently traded A2000's prefill planes for an unproven gain.
 
-**Fix**: `device_tier::q4k_dpl_available(tier)` — a pure predicate, the same pattern as
-`decode_q4k_min_id`'s #1107 row: true only for the measured GB10 row (`Nvidia`, cap key 1210),
+**Fix**: `device_tier::q4k_dpl_available(tier)` is a pure predicate, the same pattern as
+`decode_q4k_min_id`'s #1107 row. It is true only for the measured GB10 row (`Nvidia`, cap key 1210),
 where the 32-byte qs load is one `LDG.E.ENL2.256`; false on Ampere (A2000), sm_120, Orin, Turing
 and GENERIC. `CudaState` resolves it once at init; `register_weight_q4k_dpl` returns **before** the
 budget query when false, so other tiers neither build the plane nor record a skip. A `#[cfg(test)]`
@@ -261,9 +264,9 @@ engine lib (**946 / 0 / 65** all targets).
 - **Fixture/selftest**: `python3 scripts/bench_matrix.py --selftest` — **92 PASS / 0 FAIL**; the
   GB10 config parses as 7 cells / 2 identity / 2 nsys with `require_zero_plane_skips = true`; the
   A2000 smoke as 1 cell / 1 identity with plane skips allowed (recorded).
-- **Window**: exit 0 after the identity prompt-count fix (`d43951e7`; the first pass flagged
-  155 != 134 on the 7B identity arms while the outputs were already identical — the fixture error,
-  not an engine one); `checks` all zero (`command_failures` 0, `provenance_failures` 0,
+- **Window**: exit 0 after the identity prompt-count fix (`d43951e7`). The first pass flagged
+  155 != 134 on the 7B identity arms while the outputs were already identical; that was the fixture
+  error, not an engine one. `checks` all zero (`command_failures` 0, `provenance_failures` 0,
   `identity_failures` 0, `nsys_expected_failures` 0, `bar_misses` 0, `plane_skip_rounds` 0,
   `strict_planes` true, `llama_build_commits_seen = ['ca3d5a3e1']`).
 - **CUDA suite (GB10)**: `scripts/cuda_test.sh --no-fail-fast` — engine lib **730 / 0 / 23**, all
@@ -283,7 +286,7 @@ engine lib (**946 / 0 / 65** all targets).
   dead-code annotations, `git diff --check` — all green; see the PR CI.
 - **No tolerance class**: the dense kernels are bitwise (kernel-level memcmp, six-shape dense-vs-raw
   unit gate, two real-model greedy identities identical). The public claim is "bitwise vs the
-  raw Q4_K decode path" — logits/KV stay in whatever class the surrounding Qwen3/Qwen2 decode graph
+  raw Q4_K decode path"; logits/KV stay in whatever class the surrounding Qwen3/Qwen2 decode graph
   already had.
 
 ## 8. README refresh, tolerance note and ledger
@@ -320,25 +323,25 @@ and footer lines fit). The campaign ledger gains the D3b row and the README-deco
   records the tier gate + shadowed-plane admission and the alternatives (budget-order admission,
   sub-cap, opt-in, keeping shadowed planes, tolerance class).
 - **Follow-ups**: the `od=1024` group's residual (200.4 vs the 220 GB/s target; ceiling ~211 true at
-  56 launches) stays tracked on #1151 — the next lever would be launch-count/geometry, not layout;
-  a future measurement on another tier (e.g. Blackwell consumer sm_120, where the same 256-bit
-  class exists) extends `device_tier::q4k_dpl_available`; the 0.6B/7B/14B Q8_0/Q5_K_M rows keep
-  their existing windows (unchanged).
+  56 launches) stays tracked on #1151; the next lever would be launch-count/geometry, not layout. A
+  future measurement on another tier (e.g. Blackwell consumer sm_120, where the same 256-bit class
+  exists) extends `device_tier::q4k_dpl_available`; the 0.6B/7B/14B Q8_0/Q5_K_M rows keep their
+  existing windows (unchanged).
 - **Lessons**:
   1. **Microbench first paid off.** The 112-launch replay predicted +4.0 % and the formal window
      read +3.95 %; it also produced the geometry table (r8-dpl for `id ≤ 1024`, v2-dpl above) and
      the `od=1024` ceiling arithmetic before a single line of crate code existed.
   2. **A shared budget needs an explicit priority.** The first A2000 smoke showed "budget gating"
      is sequential: a large new family admitted early displaces the measured prefill/q6_K planes
-     later. A tier gate (the `decode_q4k_min_id` precedent) is both simpler and truthful — the
+     later. A tier gate (the `decode_q4k_min_id` precedent) is both simpler and truthful: the
      plane is measured only on GB10, so only GB10 builds it; other tiers keep their plane set.
   3. **Fused concat weights are a second registration path.** `attn_qkv` / `ffn_gu` bypass
      `register_cuda_weight`; the shared `register_cuda_concat_weight` now carries the planes for
      both. The shadowed-plane skip then avoids 132 MB / 4.32 GB of planes for the tensors the
      concat replaces.
   4. **Identity fixtures need the model's template.** Qwen2.5's ChatML adds a system prompt
-     (134 → 155 prompt tokens); the mismatch was caught by the smoke, not by the hash compare —
-     check `expected_prompt_tokens` per model family.
+     (134 → 155 prompt tokens); the mismatch was caught by the smoke, not by the hash compare.
+     Check `expected_prompt_tokens` per model family.
 
 ← [227 · #1069 + #1071: A2000 and Turing closure](./227-a2000-turing-closure.md) ·
 [Index](./index.md) · [#1151](https://github.com/yusiwen/minfer/issues/1151)

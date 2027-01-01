@@ -10,36 +10,40 @@
 
 ## 1. Background — where things stood
 
-2026-09-03, the P6 q4_K MMQ campaign at mid-game. The wide kernel (`mmq_raw_wide_nt_kernel`
-) had just taken two structural landings in a row: r12's 16-chain warp tile + ldmatrix
-(441 → 1020–1058, +2.3×), r14's B-fragment ldmatrix-ization + widened scale reads
-(→ 1225 @KD=4 / 1273 @KD=8), and r15's rank-1 term2 rescale added another +1.9%
-(KD=8 1295). But the front was beginning to show fatigue: r16's port of the rank-1 fold into the narrow kernel bought only
-a noise-level +1.7%; r17's pure index remap measured +0.9%/+1.0%, landed in the noise band and was reverted.
+On 2026-09-03, the P6 q4_K MMQ campaign was at mid-game. The wide kernel (`mmq_raw_wide_nt_kernel`)
+had just taken two structural landings in a row: r12's 16-chain warp tile + ldmatrix
+(441 → 1020–1058, +2.3×) and r14's B-fragment ldmatrix-ization + widened scale reads
+(→ 1225 @KD=4 / 1273 @KD=8). r15's rank-1 term2 rescale added another +1.9% (KD=8 1295). But the
+front was beginning to show fatigue: r16's port of the rank-1 fold into the narrow kernel bought only
+a noise-level +1.7%, and r17's pure index remap measured +0.9%/+1.0%, landed in the noise band and
+was reverted.
 
-The campaign's provisional bar stood at **≥1350 tok/s**, and the best config was stuck at 1295 — a gap of only
-~4%, yet three consecutive steps harvested only noise. More important than the numbers was the qualitative judgment: r13 had concluded
-(per-MAC warp instruction count is the first predictor, 10.14 vs 6.06 M/GMAC), but the IMMA
-counts were dead even on both sides — what was slow was not the tensor cores' work, but the supporting instructions and the latency structure. r17's
-revert tightened the line further: **with SM% stuck at ~30, pure instruction removal buys no wall clock**. The bottleneck
-was classified as "latency/stall structure" — something was making the 8 resident warps wait.
+The campaign's provisional bar stood at **≥1350 tok/s**, and the best config was stuck at 1295. The
+gap was only ~4%, yet three consecutive steps harvested only noise. More important than the numbers
+was the qualitative judgment. r13 had concluded that the warp instruction count per multiply-accumulate
+(MAC) is the first predictor (10.14 vs 6.06 M/GMAC), but the IMMA counts were dead even on both
+sides. What was slow was not the tensor cores' work, but the supporting instructions and the latency
+structure. r17's revert tightened the line further: **with streaming multiprocessor utilization (SM%)
+stuck at ~30, pure instruction removal buys no wall clock**. The bottleneck was classified as
+"latency/stall structure": something was making the 8 resident warps wait.
 
 r18's hypothesis came from there (labeled in the record as the Phase-7 task-1 hypothesis): the stall
-structure's suspect was **the B-side staging round trip**. Each super-block's staging is
-two-phase — first move the 144 B q4_K raw super-block (16 B header + 128 B packed
-nibbles) into smem, then use ALU to unpack/expand it in-loop into qb8 `[8][128][48]`
-(one int8 per k). This "raw moved in → ALU expand" segment happens between compute phases,
-and at 1 block/SM with 8 resident warps there is no other warp to fill the gap.
+structure's suspect was **the B-side staging round trip**. Each super-block's staging is two-phase:
+first move the 144 B q4_K raw super-block (16 B header + 128 B packed nibbles) into shared memory
+(smem), then use the arithmetic logic unit (ALU) to unpack/expand it in-loop into qb8 `[8][128][48]`
+(one int8 per k). This "raw moved in → ALU expand" segment happens between compute phases, and at
+1 block/SM with 8 resident warps there is no other warp to fill the gap.
 
-There was also an earlier seed: r9, while decoding the llama.cpp reference implementation, had written "the remaining lever is
-llama's pre-arranged mma-fragment B layout, which **can be produced at weight-load time**" —
-r18 was the first attempt to cash that sentence. (The day's box absolute values ran ~9% below the r15/r17 sessions;
-this doc takes only same-session interleaved A/B relative values.)
+There was also an earlier seed: r9, while decoding the llama.cpp reference implementation, had
+written "the remaining lever is llama's pre-arranged mma-fragment B layout, which **can be produced
+at weight-load time**". r18 was the first attempt to cash that sentence. (The day's box absolute
+values ran ~9% below the r15/r17 sessions; this doc takes only same-session interleaved A/B relative
+values.)
 
 ## 2. Principle — the GPU mechanism
 
-First quantify what "pre-expansion" is replacing. The wide kernel's thread block covers 128 od rows × 128 tokens;
-B-side staging works at super-block granularity (256 k, 8 sub-blocks of 32 k); the
+First quantify what "pre-expansion" replaces. The wide kernel's thread block covers 128 od rows × 128
+tokens; B-side staging works at super-block granularity (256 k, 8 sub-blocks of 32 k); the
 per-(super-block, od-row) cost:
 
 | Phase | Bytes/ALU |
@@ -49,30 +53,30 @@ per-(super-block, od-row) cost:
 | write smem | 256 B of payload into a 384 B padded slot (48 B/slot × 8; the excess is ldmatrix alignment padding) |
 | scale side | one header parse per chunk + `get_scale_min_k4` table lookup → `(d·sc, −dmin·m)` float2 |
 
-The key arithmetic is **how much of the instruction stream this ALU occupies** — r18's ncu gave the after-the-fact answer:
-the entire expansion is ~0.1% of the per-block warp stream (total warp instructions differ by only −0.3% before/after).
-Hoping to speed things up by "cutting the staging ALU" runs into a lever ceiling of 0.1% itself; the real
-bet was on **dependency structure**: the two-phase raw→qb8 staging strings a smem dependency chain through
-"move → expand → compute", and at 1 block/SM this chain has nowhere to hide.
+The key arithmetic is **how much of the instruction stream this ALU occupies**. r18's ncu gave the
+after-the-fact answer: the entire expansion is ~0.1% of the per-block warp stream (total warp
+instructions differ by only −0.3% before/after). Hoping to speed things up by "cutting the staging
+ALU" runs into a lever ceiling of 0.1% itself. The real bet was on **dependency structure**: the
+two-phase raw→qb8 staging strings a smem dependency chain through "move → expand → compute", and at
+1 block/SM this chain has nowhere to hide.
 
-The pre-expansion plan reshapes the bet into another form — generate two planes **once at load time**:
+The pre-expansion plan reshapes the bet into another form: generate two planes **once at load time**:
 
-- **EB plane** (expanded B): per-k int8, layout `[sb][od][8][32]`, 256 B per
-  (super-block, od-row), with slot bytes kept as element-ordered raw nibbles
-  0..15 — **byte-for-byte equal to the old in-loop expansion's output**. The core layout trick: one
-  k-tile's 128 rows × 8 slots assemble exactly into **one contiguous 32 KB global span**,
-  so staging degenerates into 2048 × 16 B LDG/STS pure bulk copies with zero unpack ALU.
-- **SB plane** (scales of B): the per-(chunk, od-row) `(d·sc, −dmin·m)`
-  float2 pairs, `[chunk][od]` layout, replacing the per-chunk header parse + table lookup.
+- **EB plane** (expanded B): per-k int8, layout `[sb][od][8][32]`, 256 B per (super-block, od-row),
+  with slot bytes kept as element-ordered raw nibbles 0..15, **byte-for-byte equal to the old
+  in-loop expansion's output**. The core layout trick: one k-tile's 128 rows × 8 slots assemble
+  exactly into **one contiguous 32 KB global span**, so staging degenerates into 2048 × 16 B
+  LDG/STS pure bulk copies with zero unpack ALU.
+- **SB plane** (scales of B): the per-(chunk, od-row) `(d·sc, −dmin·m)` float2 pairs, `[chunk][od]`
+  layout, replacing the per-chunk header parse + table lookup.
 
 The cost is VRAM: EB ≈ 1 B per weight element (raw q4_K is 0.5 B/element), and with SB roughly
-`od·id + 8·od·id/32` bytes — measured on 7B q4_k_m as **+5.8 GB** (free VRAM
-26.1 → ~20 GB of 130.6 total, verified per-tensor actual values). And the staging bytes actually
-grow: the bulk copy reads **256 B/row** (EB's 8×32 B) while the ALU path reads only
-**144 B/row** (the raw super-block) — B-side global read bytes ~2×. This is a
-trade of "bytes for ALU + for dependency depth": r13/r17's evidence points at latency (the KD=8 kernel's
-−4.5% confirms the latency gain exists), while KD=4's failure shows the price on the other side of the trade
-(see §5).
+`od·id + 8·od·id/32` bytes. Measured on 7B q4_k_m, that is **+5.8 GB** (free VRAM 26.1 → ~20 GB of
+130.6 total, verified per-tensor actual values). The staging bytes also grow: the bulk copy reads
+**256 B/row** (EB's 8×32 B) while the ALU path reads only **144 B/row** (the raw super-block), so
+B-side global read bytes are ~2×. This is a trade of "bytes for ALU + for dependency depth":
+r13/r17's evidence points at latency (the KD=8 kernel's −4.5% confirms the latency gain exists),
+while KD=4's failure shows the price on the other side of the trade (see §5).
 
 ## 3. Implementation
 
@@ -84,8 +88,8 @@ trade of "bytes for ALU + for dependency depth": r13/r17's evidence points at la
 ### 3.1 Design choices (why this shape and not another)
 
 **Expand at load time, not in the kernel.** The expansion is a per-weight invariant, while the
-in-loop version re-expands every super-block once per block that touches the weight — moving it to
-load time replaces hot-path repetitive labor with a one-time, off-hot-path cost, the same family as
+in-loop version re-expands every super-block once per block that touches the weight. Moving it to
+load time replaces hot-path repetitive work with a one-time, off-hot-path cost, the same family as
 8p's persistent f16 cache.
 
 **Two planes, not one mixed plane.** Nibble expansion and scale decoding have different
@@ -95,9 +99,10 @@ super-block and can skip the re-move; sds changes per k-tile). Splitting the lay
 with the staging loop's enumeration order.
 
 **Byte-for-byte contract alignment, not layout reshuffling.** EB's slot bytes are defined as
-element-ordered raw nibbles 0..15 — **byte-for-byte identical to the old in-loop expansion's
+element-ordered raw nibbles 0..15, **byte-for-byte identical to the old in-loop expansion's
 output**. Getting the layout change to "smem end-state byte-identical" first leaves parity with only
-one variable, copy correctness — and indeed it was green on the first build, with none of r14's bisect debugging.
+one variable, copy correctness. Indeed it was green on the first build, with none of r14's bisect
+debugging.
 
 **Registry + fallback, not a hard switch.** `register_weight_q4k_expanded` registers the EB/SB
 buffers into the new `mmq_expanded` registry keyed by the raw
@@ -135,10 +140,10 @@ for (int x = threadIdx.x; x < MMQ_WBJ * 4; x += blockDim.x) {
 } }
 ```
 
-r18's after (reconstructed per the record): the staging B section no longer reads `W` and no longer has the `& M`
-unpack; it does pure 16 B copies from the EB plane at k-tile base addresses — one super-block
-is exactly 128 od-rows × 8 slots × 32 B = 32 KB contiguous, each thread enumerating one of the 2048
-16 B moves, `LDG.128 → STS.128`, zero ALU.
+r18's after (reconstructed per the record): the staging B section no longer reads `W` and no longer
+has the `& M` unpack. It does pure 16 B copies from the EB plane at k-tile base addresses: one
+super-block is exactly 128 od-rows × 8 slots × 32 B = 32 KB contiguous, and each thread enumerates
+one of the 2048 16 B moves, `LDG.128 → STS.128`, zero ALU.
 
 The scale section likewise — this per-chunk parse:
 
@@ -160,7 +165,7 @@ for (int x = threadIdx.x; x < MMQ_WBJ * KDR; x += blockDim.x) {
 }
 ```
 
-is replaced by a direct read of the SB plane's `float2` — `(d·sc, −dmin·m)` is already a load-time
+is replaced by a direct read of the SB plane's `float2`: `(d·sc, −dmin·m)` is already a load-time
 product.
 
 **Load side** (reconstructed): one `expand_q4k_kernel` device-side launch +
@@ -170,27 +175,29 @@ up to decide between the pre-expanded path and the fallback.
 ### 3.3 Pitfalls
 
 - **No layout pit was stepped in — because the contract was nailed down first.** r14 had once silently
-  rewritten qb8 due to a uint4 tiling overrun (caught only by bisect); r18's EB was defined as "byte-for-byte equal to the old expansion output",
-  locking the layout variable away in advance, and parity was green on the first build.
-- **A hidden test-coverage trap was plugged in advance**: the expanded buffers were also registered into the parity fixture;
-  otherwise the fallback logic would have let the wide kernel quietly bypass the new path in tests — what was measured
-  would have been the fallback branch.
+  rewritten qb8 due to a uint4 tiling overrun (caught only by bisect). r18's EB was defined as
+  "byte-for-byte equal to the old expansion output", locking the layout variable away in advance, and
+  parity was green on the first build.
+- **A hidden test-coverage trap was plugged in advance**: the expanded buffers were also registered
+  into the parity fixture. Otherwise the fallback logic would have let the wide kernel quietly bypass
+  the new path in tests, and what was measured would have been the fallback branch.
 - **KD=4's variance is itself a signal**: three interleaved runs produced an outlier like 816.2 (median
-  −19%, variance out of control), meaning not a stable slowdown but hitting some resource boundary (the record
-  attributes it to the staging-byte excess, see §5 reading 2).
+  −19%, variance out of control), which means the kernel hit some resource boundary rather than
+  slowing down stably. The record attributes that to the staging-byte excess; see §5 reading 2.
 
 ## 4. Verification
 
-- **8-shape parity sweep (KD=4 + KD=8 + default + narrow-kernel control) green on first build**
-  — defends against the layout/stride-error class of "runs but computes wrongly" regression, and incidentally confirms the fallback branch
-  works.
-- **Parity fixture registers the expanded buffers** — defends against the false green of
+- **8-shape parity sweep (KD=4 + KD=8 + default + narrow-kernel control) green on first build**:
+  it defends against the layout/stride-error class of "runs but computes wrongly" regression, and
+  incidentally confirms the fallback branch works.
+- **Parity fixture registers the expanded buffers**: it defends against the false green of
   "fallback logic means the new path was never tested".
-- **3 same-session interleaved A/B runs (baseline binary vs r18 binary) + narrow-kernel control**
-  — defends against cross-session machine drift and global environment noise (both narrow-kernel pairs are in the noise band, showing
-  no environment-level discontinuity; the day's box ran ~9% low, making interleaved relative values the only trustworthy source).
+- **3 same-session interleaved A/B runs (baseline binary vs r18 binary) + narrow-kernel control**:
+  these defend against cross-session machine drift and global environment noise. Both narrow-kernel
+  pairs are in the noise band, which shows no environment-level discontinuity; the day's box ran ~9%
+  low, making interleaved relative values the only trustworthy source.
 - **ncu single-launch profiling (q-proj, launch 1, nt 2630, od=id=3584,
-  grid (21,28), per-GMAC = 33.78e9)** — separates the two opposite-direction effects of
+  grid (21,28), per-GMAC = 33.78e9)**: it separates the two opposite-direction effects of
   "latency gain" and "byte cost", grounding the wall-clock conclusion in kernel-level mechanism.
 
 ## 5. Results
@@ -214,41 +221,45 @@ up to decide between the pre-expanded path and the fallback.
 
 Three readings (summarizing the record's own text):
 
-1. **The staging-ALU cut is instruction-neutral**: the expansion ALU was only ever ~0.1% of the
-   warp stream — r15/r17's "cutting instructions at SM% 30 is useless" rule thereby extends to staging
+1. **The staging-ALU cut is instruction-neutral**: the expansion ALU was only ever ~0.1% of the warp
+   stream. r15/r17's "cutting instructions at SM% 30 is useless" rule thereby extends to staging
    instructions.
-2. **The latency gain is real but small and config-dependent**: KD=8's −4.5% kernel duration translates to only
-   +0.9% wall clock (the GEMM is only one of ~200 launches, and only the q4_K matmul benefits); KD=4
-   instead went +2.1% at the kernel level — the bulk copy reads 256 B/row while the ALU path reads 144 B (~2×
-   staging bytes), and on KD=4 the excess outweighed the removed latency.
-3. **The fourth independent confirmation that the stall structure is not in the B expansion**: SM% does not move (30–34),
-   and removing the B-expansion work did not shrink the stall — the latency binding the kernel is elsewhere (in hindsight,
-   exactly the A-side staging, r20's subject).
+2. **The latency gain is real but small and config-dependent**: KD=8's −4.5% kernel duration
+   translates to only +0.9% wall clock (the GEMM is only one of ~200 launches, and only the q4_K
+   matmul benefits). KD=4 instead went +2.1% at the kernel level: the bulk copy reads 256 B/row
+   while the ALU path reads 144 B (~2× staging bytes), and on KD=4 the excess outweighed the removed
+   latency.
+3. **The fourth independent confirmation that the stall structure is not in the B expansion**: SM%
+   does not move (30–34), and removing the B-expansion work did not shrink the stall. The latency
+   binding the kernel is elsewhere (in hindsight, exactly the A-side staging, r20's subject).
 
-**Veto mechanism**: the bar ≥1350 was decisively missed, and at every level the reason is structural rather than measurement
-fluctuation — no gain at the instruction level (ALU share 0.1%), a reversal at the kernel level on KD=4 (the bytes-for-latency trade nets
-a loss at shallow staging depth), the wall clock diluted by "one launch among many + a single weight type benefits",
-plus the permanent +5.8 GB VRAM price. Reverted to the then-HEAD (cmp-verified).
+**Veto mechanism**: the bar ≥1350 was decisively missed, and at every level the reason is structural
+rather than measurement fluctuation: no gain at the instruction level (ALU share 0.1%), a reversal
+at the kernel level on KD=4 (the bytes-for-latency trade nets a loss at shallow staging depth), the
+wall clock diluted by "one launch among many + a single weight type benefits", plus the permanent
++5.8 GB VRAM price. Reverted to the then-HEAD (cmp-verified).
 
-**Under what future conditions a retry is worthwhile**: only when the EB plane gains a consumer that is
-**not staging**, changing the trade's denominator — the record's explicit candidate is "L2-residency experiments on pre-expanded
-weights" (this is exactly why the EB/SB machinery was fully preserved). That prophecy was later partially
-cashed: the pre-expansion route revived on q6_K as the W_exp plane and landed (from r43 on), but hit
-a dense-plane stride mismatch along the way — a story for later, see docs 46/47.
+**Under what future conditions a retry is worthwhile**: only when the EB plane gains a consumer that
+is **not staging**, changing the trade's denominator. The record's explicit candidate is
+"L2-residency experiments on pre-expanded weights" (this is exactly why the EB/SB machinery was
+fully preserved). That prophecy was later partially cashed: the pre-expansion route revived on q6_K
+as the W_exp plane and landed (from r43 on), but hit a dense-plane stride mismatch along the way, a
+story for later; see docs 46/47.
 
 ## 6. Lessons
 
-1. **Staging-ALU cuts extend r17's rule**: with SM% stuck at ~30, cutting instructions
-   (staging instructions included) buys no wall clock — first ask what percentage of the instruction stream the operation
-   occupies (this time: 0.1%).
-2. **"Eliminating work" at a byte cost is a trade, not a gain**: −0.1% ALU for ~2×
-   staging bytes nets −19% at shallow staging depth (KD=4).
-3. **The arithmetic of kernel-level wins being diluted by the wall must be done in advance**: −4.5% kernel → +0.9% wall; the dilution
-   factor = the kernel's share of the wall × the share of weight types that benefit; when the bar is set at wall-clock level,
-   compute the lever's global ceiling first.
-4. **A reverted machine can be a valuable asset**: the EB/SB materialization machinery was fully preserved, becoming
-   the direct precursor of the later L2 experiments and even the q6_K W_exp route — a revert decision and asset preservation
-   are not in conflict.
+1. **Staging-ALU cuts extend r17's rule**: with SM% stuck at ~30, cutting instructions (staging
+   instructions included) buys no wall clock. First ask what percentage of the instruction stream
+   the operation occupies (this time: 0.1%).
+2. **"Eliminating work" at a byte cost is a trade, not a gain**: −0.1% ALU for ~2× staging bytes
+   nets −19% at shallow staging depth (KD=4).
+3. **The arithmetic of kernel-level wins being diluted by the wall must be done in advance**: −4.5%
+   kernel → +0.9% wall. The dilution factor = the kernel's share of the wall × the share of weight
+   types that benefit. When the bar is set at wall-clock level, compute the lever's global ceiling
+   first.
+4. **A reverted machine can be a valuable asset**: the EB/SB materialization machinery was fully
+   preserved, becoming the direct precursor of the later L2 experiments and even the q6_K W_exp
+   route. A revert decision and asset preservation are not in conflict.
 
 ---
 

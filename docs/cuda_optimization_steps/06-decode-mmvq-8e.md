@@ -6,30 +6,30 @@
 ## 1. Background — where things stood
 
 8o (chapter 04) removed the one-time decode-start stall, but decode's steady state still ran on
-the f32-activation row-wise kernel. This path has an earlier dark history: in the P4 draft era
+the f32-activation row-wise kernel. This path has an earlier dark history. In the P4 draft era
 before Phase 7 (`docs/CUDA_OPTIMIZATION.md` Part IV), a "tiled quantized matmul" had already
-been tried once, the verdict then being **negative return**, with a seemingly authoritative
-explanation — "116 GB/s = the platform's streaming bandwidth limit" — so the direction was
-buried, and llama.cpp's corresponding design was misread as "shared-memory tiling with Stream-K
+been tried once, and the verdict then was **negative return**, with a seemingly authoritative
+explanation: "116 GB/s = the platform's streaming bandwidth limit". The direction was buried,
+and llama.cpp's corresponding design was misread as "shared-memory tiling with Stream-K
 decomposition".
 
 8e began with doubt about that buried verdict, and the evidence for the doubt took only one
 control experiment: **an empty kernel that computes nothing and only reads weights reaches 252.7
-GB/s on GB10** — 93% of the theoretical 273 GB/s. So 116 GB/s could not possibly be a platform
-limit; it had to be the kernel's own geometry.
+GB/s on GB10**, which is 93% of the theoretical 273 GB/s. So 116 GB/s could not possibly be a
+platform limit; it had to be the kernel's own geometry.
 
 The disease was immediately clear. The old f32-activation kernel used a 2 warps × 4 rows layout,
-each lane serially processing an entire 144-byte block — on the 7B ffn_down shape that is only
-~28K threads in flight across the whole grid. GB10's LPDDR latency hides behind concurrency: 28K
-threads cannot spread enough outstanding loads, and the kernel actually ran at ~46% of platform
-bandwidth.
+with each lane serially processing an entire 144-byte block. On the 7B ffn_down shape that is
+only ~28K threads in flight across the whole grid. GB10's LPDDR latency hides behind
+concurrency: 28K threads cannot spread enough outstanding loads, and the kernel actually ran at
+~46% of platform bandwidth.
 
 llama.cpp's decode dot-product path `mul_mat_vec_q` (MMVQ) is a different geometry, and a
 **parameterized** one: its `MMVQ_PARAMETERS_*` gives a launch-parameter table per GPU generation
-— the GB10 entry is 8 warps, one output row per block. Porting that geometry as-is was 8e's
+, and the GB10 entry is 8 warps, one output row per block. Porting that geometry as-is was 8e's
 reversal: within a single day, the old "negative return + platform limit" verdict was overturned
 and 7B decode gained +37%. Row 6's lesson follows from it: **port the launch-table parameters,
-not just the math** — half of the original mistake lived outside the math.
+not just the math**; half of the original mistake lived outside the math.
 
 ## 2. Principle — the GPU mechanism
 
@@ -38,19 +38,19 @@ pairs of int8 products and accumulates into a 32-bit integer in one instruction 
 + a2·b2 + a3·b3 + c`. For quantized dot products it is a natural building block: one uint32
 register holds 4 bytes (4 int8 activations, or 4 unpacked 4-bit nibble components), and one dp4a
 does 4 multiply-adds. The integer pipeline's throughput far exceeds an f32 chain, and it keeps
-weight traffic at the quantized byte width (q4_K 0.5 B/weight) — the price is that activations
+weight traffic at the quantized byte width (q4_K 0.5 B/weight), at the price that activations
 must become integers too.
 
 **The q8_0 activation quantization path** (decode side): at nt==1 the activation row x (f32, id
 elements) is quantized into q8_0 in 32-element blocks before entering the matmul: per block `d =
-max|x|/127`, `q_e = rintf(x_e/d)` clamped to [-128, 127]. This matches the CPU path's
-established convention (§Core Conventions: all CPU matmuls consume Q8_0 activations) — CUDA
-decode moving from f32 activations to q8 activations is essentially pulling minfer back into
+max|x|/127`, `q_e = rintf(x_e/d)` clamped to [-128, 127]. This matches the CPU path's established
+convention (§Core Conventions: all CPU matmuls consume Q8_0 activations): CUDA decode moving
+from f32 activations to q8 activations essentially pulls minfer back into
 llama.cpp's isomorphic design. minfer uses the **pad40 layout**: each block is 40 bytes = `[f16
 d][2B pad][32B int8 payload]` (plus a 4 B sum of quantized values at the block tail, used by the
 prefill MMQ's min-term correction; the MMVQ kernel reads only d and the payload and never sees
-that word). The pad's job is to land the int8 payload on 4-byte alignment — dp4a's uint32 reads
-require it.
+that word). The pad's job is to land the int8 payload on 4-byte alignment, which dp4a's uint32
+reads require.
 
 The min term also has a non-obvious trick. A Q4_K dequantized value = `d·s·nib − dm·m` (s/m are
 the sub-block scale/min, d/dm the super-block's), so:
@@ -60,7 +60,7 @@ W·x = Σ_sub-blocks [ d·s·Σ_e(nib_e·x_e) − dm·m·Σ_e(x_e) ]
 ```
 
 The second term needs not the weight sum but the **activation sum** Σx. In the kernel it is
-accumulated per sub-block with one `__dp4a(0x01010101, xa, sx)` — four ones times four
+accumulated per sub-block with one `__dp4a(0x01010101, xa, sx)`: four ones times four
 activation bytes is an incremental update of Σx, done in one line, with no separate bsums pass.
 
 **The MMVQ geometry** (what the launch table contains): llama.cpp's `mul_mat_vec_q` for GB10 is
@@ -70,8 +70,8 @@ reduction at the end. The concurrency arithmetic: 7B ffn_down (od 3584, one row 
 3584 blocks × 256 threads ≈ **917K threads in flight**, versus the old kernel's ~28K — 32× the
 concurrency, and LPDDR latency is finally covered by outstanding loads. This is exactly what
 "launch-table parameters are part of the design" means: the same math spread as 8 warps ×
-one-row-per-block versus 2 warps × four-rows-per-block — the former +74–77%, the latter stuck at
-46% of platform bandwidth.
+one-row-per-block versus 2 warps × four-rows-per-block, with the former at +74–77% and the
+latter stuck at 46% of platform bandwidth.
 
 ## 3. Implementation
 
@@ -82,20 +82,19 @@ one-row-per-block versus 2 warps × four-rows-per-block — the former +74–77%
   block geometry, unit mapping, and reduce structure as-is, aligning only the K-quant
   block-format details (q4_K's scale/min layout, q6_K's 16-element units) to GGUF semantics.
 - **One kernel per type**: one each for q4_K / q6_K / q5_K (`1298cb2`), sharing the block shape
-  and reduce while each owning its own nibble/byte unpacking code — the K-quant super-block
+  and reduce while each owns its own nibble/byte unpacking code. The K-quant super-block
   formats differ enough that forcing an abstraction would sacrifice readability.
 - **The shape gate lives in dispatch** (`1d28235`): MMVQ does not win everywhere. Measured: at
   od·id < ~24M elements it actually loses (od 512 → 4.5× slower, 896 → 3.0×, 2048×4864 →
-  1.66×) — with too few rows each thread gets only 1–2 units and q5/q6's uncoalesced byte
-  loads are exposed; large shapes win (7B ffn_down 3584×18944 → 1.5× faster, lm_head
+  1.66×), because with too few rows each thread gets only 1–2 units and q5/q6's uncoalesced
+  byte loads are exposed. Large shapes win (7B ffn_down 3584×18944 → 1.5× faster, lm_head
   152064×3584 → 1.4×). The q4_K gate uses `id ≥ 2048 && id % 32 == 0` (below id 2048 the
   margin shrinks to launch-latency noise), the q5_K/q6_K gate uses `od·id ≥ 24M`. Tensors
-  outside the gate keep the padded-f32 kernel — **small tensors stay on the safe path**, the
-  "dispatch gated by shape" recorded in row 6.
+  outside the gate keep the padded-f32 kernel, so **small tensors stay on the safe path**; that
+  is the "dispatch gated by shape" recorded in row 6.
 - **The q8 scratch's capture constraint**: `buf_q8_decode` is sized by id, constant within a
-  graph, grown during warmup and never inside a capture window — CUDA Graph replay must
-  contain no allocation events; this is 7d's existing capture/replay discipline applied in
-  this step.
+  graph, grown during warmup and never inside a capture window. CUDA Graph replay must contain
+  no allocation events; this applies 7d's existing capture/replay discipline in this step.
 
 ### 3.2 Key code
 
@@ -162,9 +161,9 @@ if nt == 1 && od * id >= 24_000_000 && !Self::no_kq_mmvq() {
 }
 ```
 
-The q8_0 activation quantization body (per-block quantization in the pad40 layout; D3-5 later
-moved this body verbatim into the rms/swiglu producers for fusion — the quantization math is
-exactly 8e's standalone kernel):
+The q8_0 activation quantization body (per-block quantization in the pad40 layout). D3-5 later
+moved this body verbatim into the rms/swiglu producers for fusion; the quantization math is
+exactly 8e's standalone kernel:
 
 ```c
 __device__ __forceinline__ void quantize_pad40_block(
@@ -202,39 +201,39 @@ __device__ __forceinline__ void quantize_pad40_block(
 
 - **"Platform limit" was the wrong attribution.** The original 8e's 116 GB/s was recorded as the
   platform's streaming limit, fossilizing a kernel-geometry problem into a physical constant.
-  One data point — a read-only empty kernel at 252.7 GB/s (93% of theoretical bandwidth) —
+  One data point, a read-only empty kernel at 252.7 GB/s (93% of theoretical bandwidth),
   dismantled it. The lesson, mechanized: for any "XX GB/s = the limit" conclusion, run a
   ceiling probe first.
 - **A test generator's block-layout bug impersonating a kernel bug** (`1298cb2`). When q6_K
   followed, tests failed for a while and the investigation suspected the kernel had wrong high
-  bits ("wrong high bits"); the final finding: **the kernel draft was correct — it was the
-  test's generator writing d at offset 0** — a Q6_K block is `ql[128] + qh[64] + sc[16]`, 208
+  bits ("wrong high bits"). The final finding: **the kernel draft was correct; the test's
+  generator was writing d at offset 0**. A Q6_K block is `ql[128] + qh[64] + sc[16]`, 208
   bytes, and only then the 2-byte d (block 210 B). The generator did not lay out data per the
   real layout, so the bit comparisons went all red, naturally.
 - **The small-shape reversal**. MMVQ's round-robin assumes "enough units per thread to amortize
   overhead"; with few rows (od 512) each thread is left with 1–2 units and the latency of
-  q5/q6's uncoalesced byte loads is exposed directly — 4.5× slower than padded-f32. The shape
-  gate (24M / id≥2048) is not conservative decoration; it is the measured crossover.
+  q5/q6's uncoalesced byte loads is exposed directly, making it 4.5× slower than padded-f32.
+  The shape gate (24M / id≥2048) is not conservative decoration; it is the measured crossover.
 - **Allocation inside a capture window**. If the q8 scratch grows during capture it breaks
-  replay; handled by the "grow fully in warmup, constant within the graph" discipline (§3.1).
+  replay; the "grow fully in warmup, constant within the graph" discipline handles this (§3.1).
 
 ## 4. Verification
 
-- **The L2-defeated microbenchmark (bench8e2)**: 194–207 GB/s vs 112–117 GB/s on the 7B shapes —
-  L2 warmth deliberately flushed before measuring, defending against fake bandwidth from
-  "reading L2, not DRAM".
+- **The L2-defeated microbenchmark (bench8e2)**: 194–207 GB/s vs 112–117 GB/s on the 7B shapes,
+  with L2 warmth deliberately flushed before measuring. This defends against fake bandwidth
+  from "reading L2, not DRAM".
 - **Dispatch equivalence** (`1d28235`): in-gate shapes through graph dispatch are bit-identical
-  to direct kernel invocation (bit-exact 0.0000) — defends against "the shapes entering
+  to direct kernel invocation (bit-exact 0.0000). This defends against "the shapes entering
   through the gate actually running a different kernel/parameters than the directly-invoked
-  shapes that were verified"; out-of-gate sub-gate shapes (attn_v, 0.5B ffn_down) verify the
+  shapes that were verified". Out-of-gate sub-gate shapes (attn_v, 0.5B ffn_down) verify the
   kernel itself by direct invocation.
 - **The full CUDA suite**: 158 passed, 0 failed (as of `1d28235`).
 - **`MINFER_NO_KQ_MMVQ=1`** forces the f32 path back — the standing valve for A/B and
-  regression. (A semantics note: MMVQ vs the padded-f32 kernel is not a bitwise relationship —
-  q8 activation quantization vs reading f32 directly are different numerical semantics
-  classes; what it aligns with is the CPU path's Q8_0 activation convention. The later
+  regression. A semantics note: MMVQ vs the padded-f32 kernel is not a bitwise relationship,
+  because q8 activation quantization and reading f32 directly are different numerical semantics
+  classes; what MMVQ aligns with is the CPU path's Q8_0 activation convention. The later
   D-series campaign built the mature gate set of argmax/greedy/A/B for exactly this kind of
-  "quantization semantics switch" — see the decode chapters after 06.)
+  "quantization semantics switch"; see the decode chapters after 06.
 
 ## 5. Results
 
@@ -242,30 +241,30 @@ __device__ __forceinline__ void quantize_pad40_block(
   "—" (no whole-prefill comparison was recorded at the time; decode-vs-llama became an
   accounting item only in the D-series era).
 - **Kernel level**: +74–77% per matmul (194–207 vs 112–117 GB/s, L2-defeated); the old
-  f32-activation kernel's 46% of bandwidth → the MMVQ structure pushed the 7B shapes to ~200+
-  GB/s.
-- **The shape gate**: od·id ≥ 24M (q5_K/q6_K) / id ≥ 2048 (q4_K) — small tensors outside the
+  f32-activation kernel sat at 46% of bandwidth, and the MMVQ structure pushed the 7B shapes to
+  ~200+ GB/s.
+- **The shape gate**: od·id ≥ 24M (q5_K/q6_K) / id ≥ 2048 (q4_K); small tensors outside the
   gate keep padded-f32. D3-7 2b later lowered the q6_K gate to 4M for the attn_v class (a
   story for another chapter).
-- **The long tail**: this dp4a MMVQ skeleton became the foundation of all later decode work —
+- **The long tail**: this dp4a MMVQ skeleton became the foundation of all later decode work.
   R2's weight-streaming rework (tg128 +6.9%), D3b-1b's pipelining, D4-4's dense split-plane,
   D3-5's fused-producer A quantization, and D3-8's FusedQKV concat equivalence argument all
-  stack on this structure. After D4-4, 7B decode tg128 is 51.2 (1.074× vs llama) — the
-  starting point was this step's +37%.
+  stack on this structure. After D4-4, 7B decode tg128 is 51.2 (1.074× vs llama); the starting
+  point was this step's +37%.
 
 ## 6. Lessons
 
 1. **Port the launch-table parameters, not just the math** (row 6's own words): block geometry,
-   warps, and unit mapping are half the design — with the same dp4a math, 2 warps ×
+   warps, and unit mapping are half the design. With the same dp4a math, 2 warps ×
    four-rows-per-block stalls at 46% of bandwidth while 8 warps × one-row-per-block gains
    +74–77%.
-2. Run a read-only ceiling probe before believing any "bandwidth = platform limit" conclusion —
+2. Run a read-only ceiling probe before believing any "bandwidth = platform limit" conclusion:
    the 116 GB/s "limit" was dismantled in one stroke by a 252.7 GB/s empty kernel.
 3. For a latency-bound kernel, fix concurrency first (28K → 917K threads in flight), then talk
-   bytes — 32× concurrency is not tuned into existence; it is rearranged into existence by
+   bytes. 32× concurrency is not tuned into existence; it is rearranged into existence by
    geometry.
 4. When a K-quant test goes red, check the generator's block layout first (d at offset 208, not
-   0) before suspecting the kernel — fixture bugs and kernel bugs are fixed in completely
+   0) before suspecting the kernel; fixture bugs and kernel bugs are fixed in completely
    different ways.
 
 ---

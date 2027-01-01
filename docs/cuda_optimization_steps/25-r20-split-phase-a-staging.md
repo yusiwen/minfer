@@ -11,37 +11,38 @@
 ## 1. Background — where things stood
 
 2026-09-03 afternoon, the third lever round of the same day. The morning's r18 (B pre-expansion) and
-r19 (L2 residency) had been reverted one after the other, plus the previous day's r17 (warp remap); the campaign was already holding
-**four independent null results**, which together pointed at a judgment that kept being repeated but never named:
-SM% stuck at 30–34, the kernel is stall-bound, "the latency binding the kernel is elsewhere". But
-where "elsewhere" is, nobody knew.
+r19 (L2 residency) had been reverted one after the other, along with the previous day's r17 (warp
+remap). The campaign was already holding **four independent null results**, which together pointed at
+a judgment that kept being repeated but never named: SM% stuck at 30–34, the kernel is stall-bound,
+"the latency binding the kernel is elsewhere". But where "elsewhere" is, nobody knew.
 
 r13 had given a coarse localization five rounds earlier ("duration tracks instruction count 1:1"),
-but its stall table proved afterwards to be **doubly distorted** — it used the pre-r14 old kernel,
-and compared misaligned launch points, nt=2630 vs llama's nt=512. The attribution infrastructure
-itself was untrustworthy — that is the structural cause of the three nulls in a row before this: every lever was a shot fired on an
-uncalibrated map.
+but its stall table later proved to be **doubly distorted**: it used the pre-r14 old kernel and
+compared misaligned launch points, nt=2630 vs llama's nt=512. The attribution infrastructure itself
+was untrustworthy. That is the structural cause of the three nulls in a row before this: every lever
+was a shot fired on an uncalibrated map.
 
 This round's starting question was asked differently. llama.cpp's `mul_mat_q` vs minfer's
-`mmq_raw_wide_nt_kernel` at **exactly the same occupancy** (2.00 active
-warps/cyc/sched, 8 warps / 4 schedulers) have a per-scheduler issue rate of **0.42 vs
-0.26**. Same occupancy, same tensor work (IMMA counts exactly equal), yet a 1.6× issue-rate gap
-— meaning the gap is not in resource allocation but in **what the warps spend their cycles on**.
+`mmq_raw_wide_nt_kernel` at **exactly the same occupancy** (2.00 active warps/cyc/sched, 8 warps /
+4 schedulers) have a per-scheduler issue rate of **0.42 vs 0.26**. Same occupancy, same tensor work
+(IMMA counts exactly equal), yet a 1.6× issue-rate gap. The gap is therefore not in resource
+allocation but in **what the warps spend their cycles on**.
 
-That question can be answered directly with warp-state sampling: the sampler periodically snapshots each resident warp's
-PC and stall reason, turning "where did the cycles go" into a readable table. r20's session
-flow thereby rewrote the campaign methodology: **do matched-shape attribution first, calibrate the stall
-structure clearly, then decide what to move**. The matching conditions tightened to the same layer's q-proj GEMM, nt=512,
-id=od=3584, taking the launch points on both sides and comparing them one by one (llama `mul_mat_q<12,128,0>` grid
-(48,1,1) + fixup (48,4,1); minfer grid (4,28) = 112 blocks ≈ 2.33 waves).
-Falsify first, localize second, fix third — that order itself is one of this doc's main outputs.
+That question can be answered directly with warp-state sampling: the sampler periodically snapshots
+each resident warp's PC and stall reason, which turns "where did the cycles go" into a readable
+table. r20's session flow thereby rewrote the campaign methodology: **do matched-shape attribution
+first, calibrate the stall structure clearly, then decide what to move**. The matching conditions
+tightened to the same layer's q-proj GEMM, nt=512, id=od=3584, taking the launch points on both
+sides and comparing them one by one (llama `mul_mat_q<12,128,0>` grid (48,1,1) + fixup (48,4,1);
+minfer grid (4,28) = 112 blocks ≈ 2.33 waves). Falsify first, localize second, fix third: that order
+itself is one of this doc's main outputs.
 
 ## 2. Principle — the GPU mechanism
 
 ### 2.1 First establish how to read the attribution
 
-ncu's PC-sampling (warp-state sampling) records the state of resident
-warps sampled per SM cycle: if a warp cannot issue because some instruction's dependency is not ready, the sample lands on
+ncu's PC-sampling (warp-state sampling) records the state of resident warps sampled per SM cycle:
+if a warp cannot issue because some instruction's dependency is not ready, the sample lands on
 **that instruction's PC**, with the stall reason attached. How to read the common reasons:
 
 | Stall reason | Meaning |
@@ -54,10 +55,10 @@ warps sampled per SM cycle: if a warp cannot issue because some instruction's de
 | `lg_throttle` | LSU input queue/issue port saturated (request rate overloaded) |
 | `math_pipe_throttle` | compute pipeline backpressure |
 
-The critical reading (this doc's core lesson): **the sample lands on the "consumer" instruction — the one
-waiting on the dependency — not on the "producer"**. When an `LDG` is followed by the `STS` depending on it, the warp stalls on
-the `STS`, with reason `long_scoreboard`. Reading the table as "the store is slow" gets it entirely wrong;
-the store is only where the load's latency surfaces.
+The critical reading (this doc's core lesson): **the sample lands on the "consumer" instruction, the
+one waiting on the dependency, not on the "producer"**. When an `LDG` is followed by the `STS`
+depending on it, the warp stalls on the `STS`, with reason `long_scoreboard`. Reading the table as
+"the store is slow" gets it entirely wrong; the store is only where the load's latency surfaces.
 
 ### 2.2 The matched nt=512 comparison table
 
@@ -81,74 +82,79 @@ verified consistent):
 
 This table rules out four candidate explanations in one stroke:
 
-- **Barrier structure**: 4 barriers/256 k on both sides — the "their staging is less
+- **Barrier structure**: 4 barriers/256 k on both sides, so the "their staging is less
   synchronized" hypothesis is false at the source level;
 - **Tensor work**: IMMA 1,605,632 identical across all three;
 - **Occupancy**: 2.00 warps/cyc the same;
 - **Launch shape**: the stream-k vs 3-wave difference measured as a wash; llama's fixup
   +34 µs counted in does not change the conclusion.
 
-The only remaining significant difference is long_scoreboard: 6.22 vs 1.15, **97%** of the total named-stall
-difference — minfer's warps spend ~86% of their resident cycles on global load
-latency, llama only ~24%.
+The only remaining significant difference is long_scoreboard: 6.22 vs 1.15, **97%** of the total
+named-stall difference. Minfer's warps spend ~86% of their resident cycles on global load latency,
+llama only ~24%.
 
 ### 2.3 Using PC sampling to pin long_scoreboard onto an instruction
 
-The top stall site holds **16.7% of all** stalls: the **first
-STS** in the A-qs staging loop. The mechanism taken apart:
+The top stall site holds **16.7% of all** stalls: the **first STS** in the A-qs staging loop. The
+mechanism taken apart:
 
-The old staging loop interleaves "load → store"; after the compiler unrolls 4-deep into batches,
+The old staging loop interleaves "load → store". After the compiler unrolls 4-deep into batches,
 each batch = 4 `LDG` + 4 dependent `STS`. The warp issues 4 `LDG`s, and the immediately following
-`STS_0` must wait for `LDG_0`'s registers to return — the A-activation read is an 8-sector scatter pattern
-(40 B per token row: `d(2B) | qs(32B) | ssum(4B)`, 8 lanes each reading one 4 B
-word, sector efficiency 62.5%), one round trip ~600 cycles. So every batch pays one full
-memory latency, and batches serialize against each other.
+`STS_0` must wait for `LDG_0`'s registers to return. The A-activation read is an 8-sector scatter
+pattern (40 B per token row: `d(2B) | qs(32B) | ssum(4B)`, 8 lanes each reading one 4 B word,
+sector efficiency 62.5%), one round trip ~600 cycles. So every batch pays one full memory latency,
+and batches serialize against each other.
 
 Compute the per-thread batching: at KD=4 the A-qs side has 16 load words
-(`128·KDR·8 / 256 thr` = KDR·4) → 4 batches of depth 4; each batch sleeps ~600 cycles with
-an in-flight depth of only 4. The aggregate in-flight volume of 8 warps/SM cannot cover a 600-cycle latency, and the issue rate collapses to
-0.16–0.26. **Each warp's MLP (memory-level parallelism, the number of in-flight memory requests)
-depth is clamped to 4 by the dependency chain** — that is the microscopic composition of long_scoreboard 6.22.
+(`128·KDR·8 / 256 thr` = KDR·4) → 4 batches of depth 4. Each batch sleeps ~600 cycles with an
+in-flight depth of only 4. The aggregate in-flight volume of 8 warps/SM cannot cover a 600-cycle
+latency, and the issue rate collapses to 0.16–0.26. **Each warp's MLP (memory-level parallelism,
+the number of in-flight memory requests) depth is clamped to 4 by the dependency chain**. That is
+the microscopic composition of long_scoreboard 6.22.
 
 ### 2.4 The fix's shape is uniquely determined by the attribution result
 
-Since what binds is "dependency scheduling" rather than bytes, instruction count, or barriers, the minimal fix is to split the
-phases: first issue **all** staging global loads into a register array (one k-tile's worth of
-deep, independent `LDG`s), then write smem in one go. Addresses, traffic, instruction counts **unchanged item by item** —
-the only change is the dependency schedule: the warp now sleeps once per k-tile, at the first STS (by then it has
-issued 16 in-flight loads, MLP depth 4×), instead of once per batch. This is the cleanest class of diff in experiment design:
-any delta can only be attributed to the scheduling itself.
+Since what binds is "dependency scheduling" rather than bytes, instruction count or barriers, the
+minimal fix is to split the phases: first issue **all** staging global loads into a register array
+(one k-tile's worth of deep, independent `LDG`s), then write smem in one go. Addresses, traffic and
+instruction counts are **unchanged item by item**; only the dependency schedule changes. The warp
+now sleeps once per k-tile, at the first STS (by then it has issued 16 in-flight loads, MLP depth
+4×), instead of once per batch. This is the cleanest class of diff in experiment design: any delta
+can only be attributed to the scheduling itself.
 
-And one expectation that must be stated upfront: **this class of fix moves the constraint; it does not eliminate it**.
-Once the latency is hidden, the constraint that ranked second surfaces — measured here it migrated to
-`lg_throttle` (LSU queue saturation, 0.33 → 2.38): staging **latency** and **request
-rate** are serially co-bound. r21 will prove this conservation with a "fix the request side only" experiment.
+One expectation must be stated upfront: **this class of fix moves the constraint; it does not
+eliminate it**. Once the latency is hidden, the constraint that ranked second surfaces; here it
+migrated to `lg_throttle` (LSU queue saturation, 0.33 → 2.38). Staging **latency** and **request
+rate** are serially co-bound. r21 will prove this conservation with a "fix the request side only"
+experiment.
 
 ## 3. Implementation
 
 ### 3.1 Design choices (why this shape and not another)
 
-**Why not cp.async / double buffering?** The family history tried both: cp.async double
-buffering (`784786d`) measured neutral — but that experiment's interpretation needs correcting today: it moved the same
-bytes and kept the same "move while computing" interleaved structure, measuring the "prefetch depth" variable; the
-attribution pointed at **dependency scheduling**. The split-phase plan introduces no new transfer mechanism, adds no smem,
-adds no barriers — it is the only candidate that maps one-to-one onto the attribution result.
+**Why not cp.async / double buffering?** The family history tried both: cp.async double buffering
+(`784786d`) measured neutral. That experiment's interpretation needs correcting today: it moved the
+same bytes and kept the same "move while computing" interleaved structure, so it measured the
+"prefetch depth" variable, while the attribution pointed at **dependency scheduling**. The
+split-phase plan introduces no new transfer mechanism, adds no smem and adds no barriers; it is the
+only candidate that maps one-to-one onto the attribution result.
 
-**Why a register array?** The old code actually had 4-deep unrolling too — the problem is that within each unrolled batch
-loads and stores interleave, and batches serialize against each other on the first STS. The register array
-`av[KDR*4]` splits "issuing loads" and "consuming loads" into two independent loops; the compiler naturally issues
-the load loop as a whole and consumes it as a whole in the store loop; `_Pragma("unroll")` guarantees the enumeration is not
-folded back into the interleaved form.
+**Why a register array?** The old code actually had 4-deep unrolling too. The problem is that
+within each unrolled batch, loads and stores interleave, and batches serialize against each other
+on the first STS. The register array `av[KDR*4]` splits "issuing loads" and "consuming loads" into
+two independent loops. The compiler naturally issues the load loop as a whole and consumes it as a
+whole in the store loop; `_Pragma("unroll")` guarantees the enumeration is not folded back into
+the interleaved form.
 
-**Why the A side only?** The attribution's top site (16.7%) is in the A-qs loop; B-side staging
-at KDR=4 has the restage-skip guard (two k-tiles share one super-block),
-so its diluted stall share is an order of magnitude lower. Fix where the attribution points — this also lets the +7.1% gain
-be booked cleanly to the A side.
+**Why the A side only?** The attribution's top site (16.7%) is in the A-qs loop. B-side staging at
+KDR=4 has the restage-skip guard (two k-tiles share one super-block), so its diluted stall share is
+an order of magnitude lower. Fix where the attribution points; this also lets the +7.1% gain be
+booked cleanly to the A side.
 
-**Why nt=512 for the matched capture?** Both before and after use the same launch point, the same shape
-comparison (q-proj, id=od=3584), guaranteeing the longsb/duration before/after difference is not an artifact of shape drift —
-r13's lesson (nt=2630 vs llama nt=512 double distortion) converts directly into
-this round's experimental discipline.
+**Why nt=512 for the matched capture?** Both before and after use the same launch point and the
+same shape comparison (q-proj, id=od=3584), which guarantees that the longsb/duration before/after
+difference is not an artifact of shape drift. r13's lesson (nt=2630 vs llama nt=512 double
+distortion) converts directly into this round's experimental discipline.
 
 ### 3.2 Key code
 
@@ -225,44 +231,45 @@ the store addresses' swizzle):
 }
 ```
 
-The address enumeration between the two loops is identical item by item (the same linearization `x = threadIdx.x + i*256`),
-the stores are still the same 4 B/8 B writes — anything outside the diff (B side, compute section,
-barrier count) untouched.
+The address enumeration between the two loops is identical item by item (the same linearization
+`x = threadIdx.x + i*256`), and the stores are still the same 4 B/8 B writes. Anything outside the
+diff (B side, compute section, barrier count) is untouched.
 
 ### 3.3 Pitfalls
 
-- **The attribution table's reading trap**: PC sampling records the stall on the STS, and the first instinct is "optimize
-  the store" — e.g. widen the store, merge writes. Exactly backwards: the store is the victim;
-  the producer chain (interleaved scheduling + scattered loads) is the pathology. This doc's fix touches not one
-  store instruction's form.
-- **r13's old stall table is not reusable**: pre-r14 kernel + nt=2630 vs nt=512
-  launch-point misalignment, doubly distorted. Attribution must be redone on the **post-fix kernel, matched shape** —
-  an old map is more dangerous than no map.
-- **Register pressure is this plan's natural risk**: `av[16] + dv[2] + sv[2]` at KD=4
-  costs roughly a dozen extra registers; the kernel already runs at 1 block/SM occupancy, and
-  register spills would eat the gain directly. The post-landing ncu showed no spill growth
-  (warp-inst −16% is a net reduction), so the risk was covered by measurement.
-- **Hunt down where the "freed stalls" went**: after longsb −53%, without looking at lg_throttle it is easy to
-  misread it as "53% of the same problem remains"; in fact the constraint migrated — the next round's lever
-  (r21's merged uint4) was derived from exactly that reading.
+- **The attribution table's reading trap**: PC sampling records the stall on the STS, and the first
+  instinct is "optimize the store" (e.g. widen the store, merge writes). That is exactly backwards:
+  the store is the victim; the producer chain (interleaved scheduling + scattered loads) is the
+  pathology. This doc's fix touches not one store instruction's form.
+- **r13's old stall table is not reusable**: pre-r14 kernel + nt=2630 vs nt=512 launch-point
+  misalignment, doubly distorted. Attribution must be redone on the **post-fix kernel, matched
+  shape**. An old map is more dangerous than no map.
+- **Register pressure is this plan's natural risk**: `av[16] + dv[2] + sv[2]` at KD=4 costs roughly
+  a dozen extra registers. The kernel already runs at 1 block/SM occupancy, and register spills
+  would eat the gain directly. The post-landing ncu showed no spill growth (warp-inst −16% is a net
+  reduction), so the risk was covered by measurement.
+- **Hunt down where the "freed stalls" went**: after longsb −53%, without looking at lg_throttle it
+  is easy to misread the result as "53% of the same problem remains". In fact the constraint
+  migrated; the next round's lever (r21's merged uint4) was derived from exactly that reading.
 
 ## 4. Verification
 
-- **parity green KD=4 + KD=8** — split-phase only reorders independent smem writes; the end state is byte-identical;
-  the parity gate confirms the "schedule change" did not quietly become a "value change".
-- **Greedy token stream byte-identical** — the end-to-end behavior gate, defending against a kernel-level diff amplifying over
-  multi-step inference.
-- **Suite 166/0/3** — the cross-shape/cross-model regression matrix, defending the long-tail shapes outside the matched shape
-  (short prompts, nt boundaries) against enumeration-difference breakage.
-- **6/6 interleaved A/B reproducible** — +7.1%/+3.5% must hold repeatedly on a box drifting ±9% that day to be bookable
-  (the same measurement discipline as r18/r19).
-- **Matched nt=512 before/after ncu (longsb 6.22→2.92, duration
-  632.4→555 µs, warp-inst −16%, lg_throttle 0.33→2.38)** — the mechanism gate:
-  the named stall must fall as predicted, and the freed share must have a findable destination; a mismatch in direction or
-  magnitude means the attribution was wrong.
+- **parity green KD=4 + KD=8**: split-phase only reorders independent smem writes, so the end state
+  is byte-identical. The parity gate confirms the "schedule change" did not quietly become a "value
+  change".
+- **Greedy token stream byte-identical**: the end-to-end behavior gate, defending against a
+  kernel-level diff amplifying over multi-step inference.
+- **Suite 166/0/3**: the cross-shape/cross-model regression matrix, defending the long-tail shapes
+  outside the matched shape (short prompts, nt boundaries) against enumeration-difference breakage.
+- **6/6 interleaved A/B reproducible**: +7.1%/+3.5% must hold repeatedly on a box drifting ±9% that
+  day to be bookable (the same measurement discipline as r18/r19).
+- **Matched nt=512 before/after ncu (longsb 6.22→2.92, duration 632.4→555 µs, warp-inst −16%,
+  lg_throttle 0.33→2.38)**: the mechanism gate. The named stall must fall as predicted, and the
+  freed share must have a findable destination; a mismatch in direction or magnitude means the
+  attribution was wrong.
 - **The exclusion list (barrier density, IMMA count, occupancy, launch shape, memory bytes all
-  measured flat)** — the attribution's control group: without these "exclusions", "long_scoreboard is the
-  carrier" is only a correlation.
+  measured flat)**: the attribution's control group. Without these "exclusions", "long_scoreboard
+  is the carrier" is only a correlation.
 
 ## 5. Results
 
@@ -287,27 +294,30 @@ landed. Unlike r18/r19's "miss the bar, revert", r20's evidence structure is com
 3. The causal chain between mechanism and gain is closed;
 4. The residual constraint (lg_throttle/request rate) was already picked up by the next experiment (r21).
 
-The bar is a heuristic, not a mechanism — when the mechanism evidence is complete, the bar yields. This is also the prelude to the campaign's later
-"+1.5% relative bar" replacing the absolute bar (formally calibrated in r24).
+The bar is a heuristic, not a mechanism: when the mechanism evidence is complete, the bar yields.
+This is also the prelude to the campaign's later "+1.5% relative bar" replacing the absolute bar
+(formally calibrated in r24).
 
-**Follow-ups directly connected to this doc**: the lg_throttle reading directly spawned r21 (merged block-linear
-A staging, targeting sector efficiency and request count — reverted, proving stall-mass conservation);
-the split-phase structure itself became the wide kernel's permanent shape; later r22 (swizzle) and r34
-(prepass-ization) are both built on it.
+**Follow-ups directly connected to this doc**: the lg_throttle reading directly spawned r21 (merged
+block-linear A staging, targeting sector efficiency and request count; reverted, proving stall-mass
+conservation). The split-phase structure itself became the wide kernel's permanent shape; later r22
+(swizzle) and r34 (prepass-ization) are both built on it.
 
 ## 6. Lessons
 
-1. **Attribute first, shoot second**: the r17/r18/r19 triple-null were all guesses on uncalibrated maps; one
-   matched-shape PC-sampling session pinned 97% of the named-stall difference onto a single site,
-   and the fix hit in one shot for +7.1%. An attribution session costs far less than a round of blind trials.
-2. **PC-sampling names the consumer instruction**: the sites in a stall table answer "who is waiting",
-   never "who is slow" — reading the LDG's latency as the STS's fault sends you to optimize the wrong
-   instruction.
-3. **A schedule-only diff is the cleanest experiment**: when addresses, traffic, and instruction counts are unchanged item by item,
-   any delta can only come from the dependency schedule — variable isolation needs no statistics, only construction.
+1. **Attribute first, shoot second**: the r17/r18/r19 triple-null were all guesses on uncalibrated
+   maps; one matched-shape PC-sampling session pinned 97% of the named-stall difference onto a
+   single site, and the fix hit in one shot for +7.1%. An attribution session costs far less than a
+   round of blind trials.
+2. **PC-sampling names the consumer instruction**: the sites in a stall table answer "who is
+   waiting", never "who is slow". Reading the LDG's latency as the STS's fault sends you to optimize
+   the wrong instruction.
+3. **A schedule-only diff is the cleanest experiment**: when addresses, traffic and instruction
+   counts are unchanged item by item, any delta can only come from the dependency schedule;
+   variable isolation needs no statistics, only construction.
 4. **A fix moves the constraint without eliminating it**: the longsb → lg_throttle migration shows
-   staging latency and request rate are serially co-bound; before celebrating, bring back the "next binder" reading
-   (r21 immediately proved the other side of this conservation).
+   staging latency and request rate are serially co-bound; before celebrating, bring back the "next
+   binder" reading (r21 immediately proved the other side of this conservation).
 
 ---
 

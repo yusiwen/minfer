@@ -45,15 +45,15 @@
 ### 1.1 E4 on CUDA: count resident weights and KV once
 
 - `Backend::reported_free_is_remaining()` (`true` for CUDA, default `false` for Metal/CPU)
-  selects how the E4 gate reads `DeviceMemory::Reported`; the pure
+  selects how the E4 gate reads `DeviceMemory::Reported`. The pure
   `allocplan::budget_decision_accounted` computes the envelope, while `budget_decision` keeps
   its pre-#1038 two-argument shape for the Metal tests and callers without resident weights.
 - The E4 check remains `weights + pooled + request <= budget`. For a remaining-free answer the
   budget is `resident_weights + 3/4 * (free + pooled)`: the resident weights are added back once,
   the pool is added back because it has already reduced `free`, and the persistent KV is never
-  added back — it is already inside `free`'s deduction. Metal `Reported`, explicit budgets and the
-  failed-query/zero-free fallbacks keep their pre-existing rules.
-- `MemoryReport::headroom_bytes` and the refusal text are unchanged; the numbers they show now
+  added back, because it is already inside `free`'s deduction. Metal `Reported`, explicit budgets
+  and the failed-query/zero-free fallbacks keep their pre-existing rules.
+- `MemoryReport::headroom_bytes` and the refusal text are unchanged. The numbers they show now
   include the weights once instead of twice. Pure tests:
   `a_remaining_free_read_charges_resident_weights_once`,
   `optional_weight_planes_keep_a_device_quarter_reserve` (+2 unit tests).
@@ -61,24 +61,24 @@
 ### 1.2 Optional weight planes: a loader cap, not a per-tensor race
 
 The optional planes (q6_K `dpl`/`exp`/`dsc`, q4_K/q5_K `dsc`, q8_0 `p32`/`kmajor`/`pad48`) are
-caching or pre-expansion copies; every consumer has a raw fallback. Before this change they were
+caching or pre-expansion copies. Every consumer has a raw fallback. Before this change they were
 admitted by `free > extra + extra/4` per tensor, and q6_K `dpl` was not gated at all. On a
 constrained card an early plane could consume the room a later **raw** weight needed: A2000 Q8_0
-filled 11 905 MiB, failed `blk.17+` allocations and fell back to CPU after 81 s; 2080 Ti Q8_0 did
+filled 11 905 MiB, failed `blk.17+` allocations, and fell back to CPU after 81 s. 2080 Ti Q8_0 did
 the same at 22 000 MiB after 88 s.
 
 - `weight_reg::cuda_registered_weight_bytes` computes the raw/padded bytes the loader will register
   (every on-device tensor at its registered size, including q6_K's 224-byte padding and the fused
   QKV/FFN concat copies).
 - `CudaState::begin_optional_plane_plan(raw)` sets
-  `cap = free_at_load_start − raw − free_at_load_start/4`; `plane_budget_ok` charges every plane
+  `cap = free_at_load_start − raw − free_at_load_start/4`, and `plane_budget_ok` charges every plane
   against that cap. The reserve denominator is **free**, not total: GB10's unified memory reports
   only a fraction of total free under page-cache pressure (an earlier sample in this run logged
   43 366 MiB free of 124 544 MiB; the baseline error below implies ~42.1 GiB at load start), and
   a quarter of total (31 136 MiB) would have rejected planes the device can hold.
 - Direct registrations without a loader plan keep the per-plane fallback
   `free > extra + extra/4 + free/4` (`allocplan::optional_plane_admitted`). The first skip per
-  family prints the tensor, need, used/cap, raw bytes, reserve and current free; the raw path
+  family prints the tensor, need, used/cap, raw bytes, reserve and current free, and the raw path
   serves that tensor. q6_K `dpl` is now gated like the others.
 
 ### 1.3 #1036: bounded Qwen3 real-model test context
@@ -86,10 +86,10 @@ the same at 22 000 MiB after 88 s.
 `graph_cpu_self_consistency_real_model`, `forward_cached_isolates_kv_between_caches` and
 `cuda_fused::fused_qkv_norm_matches_unfused_decode_on_cuda` build two `GraphCache`s at
 `q3.hparams.max_seq_len` (40960). Two f32 KV caches at 40960 need about 18.8 GiB for Qwen3-0.6B
-alone, which cannot fit on 12 GB/22 GB cards; the allocator's double-counted weights turned that
+alone, which cannot fit on 12 GB/22 GB cards. The allocator's double-counted weights turned that
 into an OOM before the real memory limit. The Qwen3 loader now caps the **test-loaded** metadata
 for non-macOS builds (`#[cfg(all(test, not(target_os = "macos")))]`: `max_seq_len = min(value,
-4096)`); production builds always keep the GGUF value and macOS tests keep the full context and
+4096)`). Production builds always keep the GGUF value, and macOS tests keep the full context and
 are byte-identical to the base tree. 4096 still crosses 128-token blocks and covers prefill plus
 decode while leaving room for weights and the activation pool on 12 GB. The consistency and
 KV-isolation properties do not depend on `max_seq_len`; full-context KV sizing stays covered by
@@ -98,7 +98,7 @@ test files is also what lets this PR avoid touching the Metal-path test modules 
 
 ### 1.4 Measurement fixture (#1044 extension)
 
-`scripts/bench_matrix.py` gains an opt-in `peak_vram = true` cell: it runs with stdout/stderr on
+`scripts/bench_matrix.py` gains an opt-in `peak_vram = true` cell. It runs with stdout/stderr on
 the log file and polls `nvidia-smi -i <UUID> --query-gpu=memory.used` while the invocation runs,
 recording `peak_vram_mib`/`vram_samples` per round and the maximum per arm in `summary.json`/`md`.
 Timing cells stay unsampled. The selftest gained a fake `nvidia-smi` and a peak cell; all **26**
@@ -122,8 +122,8 @@ run 1 rep with sampling.
 | 7B Q8_0 pp512 | 1 624.9, 1 608.6, 1 608.1 → **1 608.6** | 471.4, 470.2, 467.7 → **470.2** | **0.2923×** | **9 805 MiB** |
 
 The 0.6B control matches record 186 (13 863.8 vs 12 526.3 = 1.1068×; this session's llama is
-164 tok/s faster and minfer 268 tok/s faster). Before #1038 the A2000 could run no default 7B cell:
-the only fallback in record 186 was Q4_K_M partial offload at 130.07 tok/s (0.0843×). The default
+164 tok/s faster and minfer 268 tok/s faster). Before #1038 the A2000 could run no default 7B cell.
+The only fallback in record 186 was Q4_K_M partial offload at 130.07 tok/s (0.0843×). The default
 Q4_K_M cell is now **11× faster than that fallback** and 0.92× of llama.
 
 Optional-plane evidence from the peak-cell logs (`raw` is `cuda_registered_weight_bytes`, which
@@ -135,7 +135,7 @@ includes fused concat copies and q6_K padding; the offload line below is the GGU
 | 7B Q8_0 | 11 798 / 11 905 MiB | 8 186 | 2 949 | 662 | 552 | 9 805 | `q80_pad48` `token_embd.weight`, `q80_p32` `output.weight` |
 
 Q5_K_M (5 186.9 MiB raw) and Q4_0 (4 220.4 MiB raw) logged no skip, so all applicable planes fit.
-The Q4_K_M offload line is 4 460.4 MiB raw; Q8_0 is 7 717.7 MiB raw — plus fused concat/padding the
+The Q4_K_M offload line is 4 460.4 MiB raw; Q8_0 is 7 717.7 MiB raw. With fused concat/padding, the
 loader registers 4 663 / 8 186 MiB, counted once in the cap. Q8_0 fits on 12 GB and runs, but with
 only 552 MiB of optional planes and 0.29× of llama; a 12 GB user should prefer Q4_K_M (0.92×) or
 Q5_K_M (0.85×). No allocation failed and no CPU fallback occurred in either run.
@@ -158,7 +158,7 @@ The three-round values for the controls: 0.6B baseline rounds 648.0, 648.7, 649.
 576.5, 575.1, 575.9 → 575.9. The 2080 Ti 0.6B control is unchanged within 0.4 tok/s from record 186
 (649.1), and all four default 7B cells now beat the explicit planes-off + no-w16cache fallbacks
 with no failed weight allocations. Optional-plane evidence: Q4_K_M, Q5_K_M and Q4_0 logged no
-skips; Q8_0's cap is 8 194 MiB (raw 8 186, reserve 5 460, load-start free 21 841 / 22 001), used
+skips. Q8_0's cap is 8 194 MiB (raw 8 186, reserve 5 460, load-start free 21 841 / 22 001), used
 8 193, and skipped `q80_p32`/`q80_pad48` from `blk.9.ffn_down.weight`; peak 18 654 MiB.
 
 ## 4. GB10 (`sm_121`) — non-regression A/B and suite
@@ -198,10 +198,10 @@ on both). Full suite, `--no-fail-fast --lib --bins --tests -- --test-threads=1`,
 | 2080 Ti | **676 / 10 / 23** | **890 / 10 / 64** | #1033, #1034, #1037 ×8 | pass |
 | GB10 | **685 / 0 / 22** | **899 / 0 / 63** | — | pass |
 
-Between record 186 and this run each nuc11 engine lib moved +5 passed and −3 failed: the three
+Between record 186 and this run, each nuc11 engine lib moved +5 passed and −3 failed: the three
 #1036 OOM tests now pass, and the two new allocator-plan tests were added (`678+5=683`,
 `671+5=676`). The remaining failure sets are exactly the open blockers outside this work:
-A2000 has #1033/#1034/#1035; 2080 Ti adds the eight #1037 Turing-gating tests. No failure is caused
+A2000 has #1033/#1034/#1035 and 2080 Ti adds the eight #1037 Turing-gating tests. No failure is caused
 by the memory accounting or the bounded test context. GB10 is fully green; `scripts/test-baselines.toml`
 and `docs/TEST-BASELINES.md` are updated for the +2 tests and the measured GB10 run.
 
@@ -219,8 +219,8 @@ and `docs/TEST-BASELINES.md` are updated for the +2 tests and the measured GB10 
   649.1; GB10 0.6B 0.9950× and 7B Q4_K_M 1.0026× (ranges overlap). The one GB10 change is a
   false OOM fixed: 7B Q8_0 now runs instead of failing at 26 796 MiB vs 11 478 MiB. ✔
 - Weights + persistent KV + activations counted once: the E4 envelope adds weights once and KV not
-  at all (it lives in `free`); the optional-plane cap subtracts raw weights before admitting
-  planes; the A2000 Q4_K_M log shows raw 4 663 + used planes 4 173 + reserve 2 949 = 11 785 MiB
+  at all (it lives in `free`). The optional-plane cap subtracts raw weights before admitting
+  planes. The A2000 Q4_K_M log shows raw 4 663 + used planes 4 173 + reserve 2 949 = 11 785 MiB
   against 11 798 MiB free at load start, and peak 10 193 MiB includes KV, activation pool and
   runtime overhead. ✔
 - Linked from #1010; related to #1036. ✔
@@ -228,7 +228,7 @@ and `docs/TEST-BASELINES.md` are updated for the +2 tests and the measured GB10 
 **#1036 acceptance**
 
 - The three tests pass at a bounded context on both 12 GB and 22 GB cards; no surprise OOM
-  remains; the full-suite counts above are recorded for #1010. ✔
+  remains. The full-suite counts above are recorded for #1010. ✔
 - If allocator accounting changed, evidence weights + persistent KV + activations are counted
   once and legitimate OOMs still fail loudly: pure tests cover explicit budgets, failed queries,
   zero free, weights-once and the plane reserve; legitimate OOM paths (explicit budget, true
@@ -236,9 +236,9 @@ and `docs/TEST-BASELINES.md` are updated for the +2 tests and the measured GB10 
 
 **Open blockers at this record's measurement:** #1033 (q8_0 KV bytes vs CPU quantizer), #1034
 (fused QKV epilogue bitwise), #1035 (A2000 14B split decode), #1037 (eight Turing suite gates),
-#1039 (Q4_0 raw-NB greedy on A2000), #1040 (partial-offload long-prompt corruption — the default
+#1039 (Q4_0 raw-NB greedy on A2000), #1040 (partial-offload long-prompt corruption; the default
 full-GPU path measured here does not take that route), #1032 (docs citation audit), #1031 (W_dsc
-promotion). **Update 2026-12-19:** #1032/#1037 landed in PR #1049/#1051, #1035/#1040 are fixed
+promotion). **Update 2026-12-19:** #1032/#1037 landed in PR #1049/#1051, and #1035/#1040 are fixed
 by record [188](188-stream-ordered-h2d-fill.md), #1033 by record
 [189](189-avx2-q8-quant-parity.md), #1034 by record
 [190](190-fused-rope-contraction-parity.md), and #1039 by record
@@ -257,7 +257,7 @@ complete**; no default or gate was changed.
   bench-1038-gb10-clean A/B, and both binaries).
 - nuc11 binaries: `bin/minfer-1038-f02159e` (the measured fix build) and
   `bin/llama-bench-ca3d5a3e1/`; earlier fix-branch builds are retained as `minfer-1038-*`. The
-  pre-fix base binary is `results/gb10-1038/minfer-gb10-base-009526d`; nuc11 pre-fix controls are
+  pre-fix base binary is `results/gb10-1038/minfer-gb10-base-009526d`. nuc11 pre-fix controls are
   record 186's `bin/minfer-current-f5718c9`.
 - Suite logs: nuc11 `logs/` and GB10 suite output archived with the artifacts; counts are also in
   `docs/TEST-BASELINES.md` / `scripts/test-baselines.toml`.

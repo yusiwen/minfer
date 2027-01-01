@@ -10,12 +10,13 @@
 
 ## 1. What was built (and reverted)
 
-Per chunk the A panel is 64 tokens × 40 B = 2 560 B; the chunk-major plane (record 127) makes it
-contiguous, so the staging becomes `MMQ_BIN × 5` 8-byte loads (five per row, consecutive threads on
+Per chunk, the A panel is 64 tokens × 40 B = 2 560 B; the chunk-major plane (record 127) makes it
+contiguous. So the staging becomes `MMQ_BIN × 5` 8-byte loads (five per row, consecutive threads on
 consecutive segments, rows individually addressable so a short tail is zero-filled), a **raw 40-B-block
-smem tile** (`qar[2][KD][64][40]`, no separate scale/sum planes — they live at offsets 0 and 36), and the
-fragment read indexes the raw block (`row*40 + {4,20} + 4·(lane&3)`, scale `h2f(u16 at row*40)`, sum at
-`+36`). Smem: 22 528 B at depth 2 (was 23 552), so four resident blocks still fit.
+shared-memory (smem) tile** (`qar[2][KD][64][40]`, with no separate scale/sum planes: they live at offsets
+0 and 36), and a fragment read that indexes the raw block (`row*40 + {4,20} + 4·(lane&3)`, scale
+`h2f(u16 at row*40)`, sum at `+36`). Smem: 22 528 B at depth 2 (was 23 552), so four resident blocks still
+fit.
 
 ## 2. The measurement
 
@@ -40,23 +41,24 @@ The A share of the sectors is exactly the 33 % that came off: the A panel was th
 
 ## 3. What this settles — and what it breaks
 
-- **Record 136's rule is wrong.** It read "time ≈ 40 µs per 1 M sectors ⇒ only fewer sectors moves the
-  wall", from a *cross-class correlation* (different shapes, different amounts of work). A 33 % sector cut
-  in a controlled intervention moved the wall **zero**, so the correlation was confounded by the shapes —
-  the wide classes both read more sectors *and* do more mma work.
+- **Record 136's rule is wrong.** It inferred "time ≈ 40 µs per 1 M sectors ⇒ only fewer sectors moves the
+  wall" from a *cross-class correlation* (different shapes, different amounts of work). A 33 % sector cut
+  in a controlled intervention moved the wall **zero**, so the shapes confounded the correlation: the wide
+  classes both read more sectors *and* do more mma work.
 - **The transport is not the binding resource**, in either direction: records 132/133 cut instructions
-  (flat), record 135 grew the tile (worse), this cut sectors a third (flat). What remains as the candidate
-  is the **shared-memory path**, and the arithmetic points at it: the raw 40-B rows put the fragment reads
-  on a **10-word bank stride** (`bank = 10·row + 1 + q`), where the old `MMQ_WS = 9` layout was chosen
-  precisely to avoid that — a 2-way conflict pattern that would eat a third of the sector win.
+  (flat), record 135 grew the tile (worse), and this record cut sectors by a third (flat). What remains as
+  the candidate is the **shared-memory path**, and the arithmetic points at it: the raw 40-B rows put the
+  fragment reads on a **10-word bank stride** (`bank = 10·row + 1 + q`), while the old `MMQ_WS = 9` layout
+  was chosen precisely to avoid that. The 2-way conflict pattern would eat a third of the sector win.
 - This record therefore also **corrects the #894 contract**: the A panel's transport was not the cost; the
   smem layout the panel forces *was*.
 
 ## 4. The next probe this implies (not taken here)
 
 **Pad the raw panel rows to 48 B** (12 words → `bank = 12·row + q`, distinct for the eight rows a warp
-touches, i.e. conflict-free) at the cost of 64 × 48 × 2 × KD = 12 288 B instead of 10 240 B — total
-24 576 B, still four resident blocks (98 304 ≤ 101 376). That is the version of this contract that keeps
-the 33 % sector win *and* the conflict-free smem, and it is the only probe left that the counters justify.
+touches, i.e. conflict-free) at the cost of 64 × 48 × 2 × KD = 12 288 B instead of 10 240 B. The total is
+24 576 B, so four resident blocks still fit (98 304 ≤ 101 376). That is the version of this contract that
+keeps the 33 % sector win *and* the conflict-free smem, and it is the only probe left that the counters
+justify.
 
 <- [138 · #894 candidate 1: the cluster panel, costed and not taken](./138-cluster-candidate-feasibility.md) · [Index](./index.md)

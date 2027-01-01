@@ -17,11 +17,11 @@
   payload as `uint2` from `pp + (j·nb32 + c)·32 + 8·half` (8-byte aligned by construction) and the
   scale from `pd` (variant A) or from the raw block (variant B).
 - The dispatch asked `q80_p32_planes(wptr)` for the pair (the map the decode path already fills), so
-  no registration change was needed; the planes exist for `id >= 2048`, i.e. `attn_o` and `ffn_down` in
-  this model — which is exactly the record-123 gate cell `ffn_down` plus `attn_o`.
+  no registration change was needed. The planes exist for `id >= 2048`, i.e. `attn_o` and `ffn_down` in
+  this model — exactly the record-123 gate cell `ffn_down` plus `attn_o`.
 - A new parity arm (`mmq_w80p`, the same bytes registered with planes) asserts **bit identity** against
-  the raw path and correctness against the CPU reference — both green, so the numbers below are a pure
-  performance comparison, not a correctness question.
+  the raw path and correctness against the CPU reference. Both are green, so the numbers below are a
+  pure performance comparison, not a correctness question.
 
 ## 2. The measurements (ncu, layer 0, locked clocks, µs/launch)
 
@@ -50,15 +50,15 @@ of payload (1 sector per row = 64) **plus** 2 B of scale from a second allocatio
 load saved instructions that were not the bottleneck, and the split stream removed the per-row locality
 the raw block had.
 
-The alternative that *would* make one wide load per row — pad the block to 48 B (payload + scale + 12
-B of pad, 16-byte aligned) — makes the weight stream **41% larger** (34 → 48 B/block), and this GEMM
-streams the whole weight matrix per launch. That is a guaranteed loss on a 273 GB/s device, so it was
-not built.
+The alternative that *would* make one wide load per row is to pad the block to 48 B (payload + scale +
+12 B of pad, 16-byte aligned). That makes the weight stream **41% larger** (34 → 48 B/block), and this
+GEMM streams the whole weight matrix per launch. On a 273 GB/s device that is a guaranteed loss, so it
+was not built.
 
 ## 4. What this changes for #871
 
 Record 123's SOL reading (memory 64-73% / compute 18-21%) is still true, but this experiment locates the
-memory side precisely: **the staging is bound by sectors/bytes, not by load-instruction count** — which
+memory side precisely: **the staging is bound by sectors/bytes, not by load-instruction count**. That
 is *not* the q6_K story (r13/r38-r41 measured an instruction-stream ratio there; q6_K's 210-byte blocks
 and nibble unpacking are a different regime). For Q8_0 the levers that survive are the ones that reduce
 bytes or raise reuse:

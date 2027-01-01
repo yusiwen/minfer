@@ -68,7 +68,7 @@ Totals per token: Q4_K 214.6 MiB, Q6_K 177.2 MiB.
 A default `nsys profile -t cuda -o <out> -- minfer bench -p 0 -n 128 -r 1` capture
 reports only **2 decode tokens** of kernel activity (`cuda_gpu_kern_sum`:
 114 `q8_0_q8_mmvq` at 2 tokens × 57/token in the Q8_0 example), even though
-`cuda_api_sum` shows all ~1,900 `cudaGraphLaunch` calls: the default graph-level
+`cuda_api_sum` shows all ~1,900 `cudaGraphLaunch` calls. The default graph-level
 trace does not expand the kernels inside CUDA Graph replays, only the un-graphed
 warmup steps. Record 214's 2-token kernel shares were therefore a warmup sample,
 and the first #1108 prototype looked *faster* in that table while the clean A/B
@@ -96,7 +96,7 @@ Q8_0 went **282.7 → 272.3 tok/s (−2.7 %)**. The Q8_0 r8 kernels were removed
 Q8_0 stays bit-for-bit on its #1107 path, and the remaining Qwen3 Q8_0 gap
 (0.964× llama in this window) is the per-head Q/K RMSNorm + RoPE/store launch
 chain (56 `rms_norm_f32` + 28 `attn_rope_store_f32` per token at id 1024), which
-is not a weight-kernel lever — filed as [#1135](https://github.com/yusiwen/minfer/issues/1135).
+is not a weight-kernel lever. It is filed as [#1135](https://github.com/yusiwen/minfer/issues/1135).
 
 ### 1.4 Q4_K: the same r8 idea, but only when the row count fills the GPU
 
@@ -113,7 +113,7 @@ trace (Qwen3-0.6B Q4_K_M, ms/token over 130 forwards):
 | k + o + down, all `od = 1024` (56) | **0.3618** | 0.4002 | (not used) |
 
 The half-warp grid has `od/16` blocks; at `od = 1024` that is 64 blocks, too few
-to fill 48 SMs, so the one-row launch's 1024 blocks win; at `od = 2048/4096/6144`
+to fill 48 SMs, so the one-row launch's 1024 blocks win. At `od = 2048/4096/6144`
 the 128/256/384 half-warp blocks win by 1.26–1.29×. The block-128 launch is never
 best for Q4_K and was dropped. (A "row-per-warp" shape table is exactly what
 issue #1108 asked for; the data says it is an `(od, id)` rule, not an `id` rule.)
@@ -151,9 +151,9 @@ place dispatch reads):
 
 - `CudaState::q4k_r8_eligible(od, id)` → `id % 256 == 0 && id <= 1024 && od >= 2048`
   (`Q4K_R8_MAX_ID = 1024`, `Q4K_R8_MIN_OD = 2048`). The `id <= 1024` guard means
-  `npair = id/64 <= 16`, so the half-warp's 16-lane shuffle (offsets 8..1)
+  `npair = id/64 <= 16`. The half-warp's 16-lane shuffle (offsets 8..1) then
   reproduces the one-row launch's warp reduce (offset 16 adds the zero lanes,
-  then 8..1) and the output is **bitwise-equal**; `od >= 2048` is the measured
+  then 8..1), so the output is **bitwise-equal**; `od >= 2048` is the measured
   crossover. The `id % 256 == 0` guard keeps partial tails on the v1 kernel.
   Shapes routed: Qwen3-0.6B Q4_K_M q / qkv concat / ffn gate+up concat (and any
   small-id large-`od` Q4_K weight). 7B/14B (`id >= 3584`), 0.5B (`id 896/4864`)
@@ -224,12 +224,12 @@ topology change; the launch-site count is the only structural surface (189).
   Release build: baseline `3a332d9e…` (master) vs candidate `c08a1664…`;
   `bench -p 0 -n 64 -r 3` with the A2000 pinned
   (`CUDA_VISIBLE_DEVICES=GPU-486e000f-…`): Qwen3-0.6B Q4_K_M **223.59 →
-  252.85 tok/s (+13.1 %)** — the A2000 Q4_K floor is 2048, so the r8 kernel
+  252.85 tok/s (+13.1 %)**. The A2000 Q4_K floor is 2048, so the r8 kernel
   does not run there; the gain is the Q6_K dpl block table (plus the SASS
   change) over 177 MiB of Q6_K weights. Qwen3-0.6B Q8_0 216.8 → 215.6 (−0.5 %,
   interleaved recheck; unchanged path, code-layout/clock class) and 0.5B
   Q4_K_M 330.9 → 329.5 (−0.4 %). A2000 is a cross-GPU correctness/sanity
-  check, not a pre-registered bar; the full-suite A2000 row is derived +2 in
+  check, not a pre-registered bar. The full-suite A2000 row is derived +2 in
   `docs/TEST-BASELINES.md` (the two new tests were measured directly; the rest
   of the suite was not re-run on nuc11 for this PR).
 - `cargo test --release --features cuda --lib cuda_small_id_mmvq` reproduces the
@@ -302,13 +302,13 @@ topology change.
 ### 4.4 Evidence that the table is load-bearing
 
 No build-time mutation was run for the shape table (a CUDA test rebuild is
-~4.5 min on this box); the evidence that the dispatch is live is (a) the
+~4.5 min on this box). The evidence that the dispatch is live is (a) the
 `MINFER_NO_SMALL_ID_MMVQ=1` control: its node trace shows `blockX=256` on every
 Q4_K/Q6_K launch and no `q4_k_q8_mmvq_r8` kernel, and its real A/B median is
 330.0 vs 355.30 tok/s for the table (355.30/330.0 = 1.077, and the control itself
-is 1.053× over baseline from the q6_K dpl SASS change; see §1.5); and (b) the
-parity test's `assert!(CudaState::q4k_r8_eligible(od, id))` plus the 27
-`shape_table` pins, which would reject a wrong edge (e.g. routing `od=1024` to
+is 1.053× over baseline from the q6_K dpl SASS change; see §1.5). (b) The parity
+test's `assert!(CudaState::q4k_r8_eligible(od, id))` plus the 27
+`shape_table` pins would reject a wrong edge (e.g. routing `od=1024` to
 the half-warp kernel). The #162 launch-site gate keeps its own injection
 mechanism and was re-run over all 189 sites.
 

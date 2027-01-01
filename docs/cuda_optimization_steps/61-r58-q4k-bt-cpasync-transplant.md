@@ -10,31 +10,32 @@
 
 ## 1. Background — where things stood
 
-By the time r57 was reverted, the q6_K line had already "closed its door": the
+By the time r57 was reverted, the q6_K line had already "closed its door". The
 r53 W_exp + cp.async B staging bundle had pushed 7B prefill to 3176.9 tok/s,
-the r56 A-side bundle (A cp.async + W_dsc plane) pushed it further to 3212.5,
-the r54 opt-out gate confirmed the plane was worth its memory, and the r55
-roofline audit showed swiglu already at 89% of the bandwidth roof with nothing
-to harvest from a prefill CUDA-Graph either — the campaign was formally
+and the r56 A-side bundle (A cp.async + W_dsc plane) pushed it further to
+3212.5. The r54 opt-out gate confirmed the plane was worth its memory, and the
+r55 roofline audit showed swiglu already at 89% of the bandwidth roof with
+nothing to harvest from a prefill CUDA-Graph either. The campaign was formally
 declared CONVERGED at r55, after which r56 still dug +2.35% out of the
-"already closed" pile. r57 (FA KV double buffer) broke byte identity and was
-reverted.
+"already closed" pile. r57, the flash-attention (FA) key-value (KV) double
+buffer, broke byte identity and was reverted.
 
 At this point vs-llama stood at 1.035× (3212.5 vs the 3324.42 clean-machine
 anchor). The last region never structurally examined was the **q4_K bt
-kernel** — the raw-nibble NB kernel shaped back in the r28 era, then widened
+kernel**: the raw-nibble NB kernel shaped back in the r28 era, then widened
 in tile. r47's converged-regime breakdown had given it a respectable number:
-the q4_K GEMM sat only 1.06× behind llama, which at first glance read as
-"already at parity". But 1.06× spread over the whole prefill is still several
-hundred milliseconds, and r56 had just proven the q6_K staging mechanism
-(cp.async + pre-expanded plane) transplants as-is onto another family.
+the q4_K general matrix-multiply (GEMM) sat only 1.06× behind llama, which
+at first glance read as "already at parity". But 1.06× spread over the whole
+prefill is still several hundred milliseconds, and r56 had just proven that
+the q6_K staging mechanism (cp.async + pre-expanded plane) transplants as-is
+onto another family.
 
-Session F's plan therefore had two steps: **Phase 1a** was pure measurement —
-take the q4_K bt kernel apart and attribute where the 1.06× actually lived;
-**Phase 2** would rank the levers by that attribution. The conclusion of the
-first step spawned this transplant experiment: since the r39+r53+r56 staging
-pipeline had scored three consecutive hits of +13.3/+5.03/+2.35% on q6_K,
-porting it to q4_K bt looked like a "free" checklist item.
+Session F's plan therefore had two steps: **Phase 1a** was pure measurement,
+taking the q4_K bt kernel apart and attributing where the 1.06× actually
+lived; **Phase 2** would rank the levers by that attribution. The conclusion
+of the first step spawned this transplant experiment: since the r39+r53+r56
+staging pipeline had scored three consecutive hits of +13.3/+5.03/+2.35% on
+q6_K, porting it to q4_K bt looked like a "free" checklist item.
 
 That "looked like" is exactly where this document's lesson lives.
 
@@ -42,8 +43,8 @@ That "looked like" is exactly where this document's lesson lives.
 
 ### 2.1 The Phase-1a structural attribution
 
-The baseline was re-measured first: 3219.6 median (consistent with the 3212.5
-recorded at the r56 landing — the window was healthy). Then a kernel-busy
+The baseline was re-measured first: 3219.6 median, consistent with the 3212.5
+recorded at the r56 landing, so the window was healthy. Then a kernel-busy
 breakdown of the landed configuration:
 
 - Whole-prefill kernel busy = 984.2 ms, of which **q4_K bt = 622.4 ms
@@ -57,10 +58,10 @@ breakdown of the landed configuration:
 | k/v (attn_k, attn_v) | 5.05 G-IMMA/s | **27.8% ceil-wave loss** |
 
 - matched-nt ncu against llama: we run 7.5 vs llama's ~6–6.5 G-IMMA/s (on the
-  major classes) — **the mma loop itself is not behind; it is ahead**. The
+  major classes), so **the mma loop itself is not behind; it is ahead**. The
   1.06× gap does not live in the IMMA.
 
-Conclusion: the q4_K residual lives in three places — (1) per-kt staging
+Conclusion: the q4_K residual lives in three places: (1) per-kt staging
 exposure in the ffn_down class (each k-tile's staging phase tops out with a
 stretch of unmasked global latency); (2) ceil-wave tail quantization (27.8%
 in the k/v class, ≈ 26.1 ms ≈ 2.6% of the whole prefill); (3) launch gaps.
@@ -70,9 +71,9 @@ in the k/v class, ≈ 26.1 ms ≈ 2.6% of the whole prefill); (3) launch gaps.
 The top delta r58 chose was to move the q6_K three-piece set over: KDR=2
 double buffering + cp.async A/sds staging + sb-parity cp.async B window
 (measured 46,080 B smem, 122 regs, LDGSTS appearing in the SASS). The
-instinct that it "should earn" came from the q6_K track record. But putting
-the two transplants side by side in the same formula exposes where the
-instinct went wrong:
+instinct that it "should earn" came from the q6_K track record. Putting the
+two transplants side by side in the same formula exposes where that instinct
+went wrong:
 
 ```
 Transplant value ≈ exposed latency hidden − pipeline cost
@@ -81,17 +82,18 @@ Pipeline cost ≈ higher barrier density + lookahead depth × issue slots + smem
 ```
 
 **The q6_K transplant (won)**: before r41, B staging was the ql+qh
-recombination (recomb ALU) + per-byte LDG + the dsc I2F conversion — the
-staging phase itself was long and expensive. KDR=2 double buffering let that
-expensive work for kt+1 overlap kt's compute, hiding a whole stretch of
-genuine ALU/latency cost in compute's shadow; r53/r56 then replaced the
-remaining pure copies with cp.async, hiding the LDG scoreboard latency.
-**Only an expensive thing-being-replaced leaves something to hide.**
+recombination (recomb arithmetic logic unit (ALU)) + per-byte LDG + the dsc
+I2F conversion, so the staging phase itself was long and expensive. KDR=2
+double buffering let that expensive work for kt+1 overlap kt's compute,
+hiding a whole stretch of genuine ALU/latency cost in compute's shadow.
+r53/r56 then replaced the remaining pure copies with cp.async, hiding the
+LDG scoreboard latency. **Only an expensive thing-being-replaced leaves
+something to hide.**
 
 **The q4_K bt side (lost)**: look at the staging macros of
-`mmq_raw_nb_bt_kernel` in the current tree (after r34's quantize-transpose
-prepass, the A side is already a pure `uint4` bulk copy; the B-side qs is
-also a pure `uint4` copy):
+`mmq_raw_nb_bt_kernel` in the current tree. After r34's quantize-transpose
+prepass, the A side is already a pure `uint4` bulk copy, and the B-side qs
+is also a pure `uint4` copy:
 
 ```cuda
 // src/cuda_kernels.cu — RAW_STAGE_NB_BT of mmq_raw_nb_bt_kernel (current tree,
@@ -121,25 +123,25 @@ also a pure `uint4` copy):
 }
 ```
 
-No recomb, no I2F, no per-byte LDG — the A-side layout transform moved into
+No recomb, no I2F, no per-byte LDG: the A-side layout transform moved into
 the prepass at r34, and the B side was confirmed a pure copy in the r18
 attempt. **The staging phase itself was already near its floor.**
 Injecting KDR=2 double buffering at this point buys:
 
 1. **4× the barrier density**: at KDR=8 you synchronize once per 8 chunks;
-   KDR=2 makes it once per 2 chunks — sync cost ×4;
+   KDR=2 makes it once per 2 chunks, so sync cost ×4;
 2. **1-deep lookahead**: double buffering can only run one tile ahead, and on
-   GB10 the global→smem round-trip latency is on the order of ~600–900 cyc;
-   the copy time of one 64-token × KDR=2 tile is far shorter than that
+   GB10 the global→smem round-trip latency is on the order of ~600–900 cyc.
+   The copy time of one 64-token × KDR=2 tile is far shorter than that
    latency, so the lookahead cannot fill the latency hole at all;
 3. **No register/ALU savings at all**: q6_K's double buffering incidentally
-   moved the recomb's register round-trip out of the compute phase; q4_K
+   moved the recomb's register round-trip out of the compute phase. q4_K
    never had that round-trip to move.
 
-The first term of the formula ≈ 0, the second is strictly positive — **net
-value negative**. −12.6% is the measured size of that negative value (much
-larger than the expected "small negative", because the 4× barrier density
-also disturbed the issue schedule that had been tracking well).
+The first term of the formula ≈ 0, while the second is strictly positive:
+**net value negative**. −12.6% is the measured size of that negative value.
+It is much larger than the expected "small negative", because the 4× barrier
+density also disturbed the issue schedule that had been tracking well.
 
 This is the mirror image of the r45 lesson: r45 said "a non-bottleneck kernel
 getting faster does not make the wall faster" (horizontal: swap in another
@@ -162,18 +164,19 @@ r53's cp.async B window + r56's cp.async A), adapting only the q4_K layout:
   decode (the W_dsc plane was then still item 1 of the r58 Phase-2 spec, not
   yet implemented);
 - smem budget: two copies of A (qa8+sda) + two B windows = 46,080 B, 122
-  regs — 0 spill, resident block count unchanged.
+  regs: 0 spill, resident block count unchanged.
 
 "Build the minimal transplant first, then measure" was itself the right call
-(all gates green, one clean measurement); the mistake was skipping §2.2's
+(all gates green, one clean measurement). The mistake was skipping §2.2's
 arithmetic.
 
 ### 3.2 Key code
 
 What the transplanted pipeline looks like (q6_K side, current tree): the
 transplanted source vanished with the revert, but its host mechanism lives on
-in the q6_K kernel — the staging macros of current-tree `mmq_raw_nb_bt_q6k_kernel`
-are exactly the set moved to q4_K (the comments show the three mechanisms layered):
+in the q6_K kernel. The staging macros of current-tree `mmq_raw_nb_bt_q6k_kernel`
+are exactly the set moved to q4_K, and the comments show the three mechanisms
+layered:
 
 ```cuda
 // src/cuda_kernels.cu — mmq_raw_nb_bt_q6k_kernel (the r39+r53+r56 combined shape)
@@ -202,28 +205,28 @@ for (int off = threadIdx.x; off < (KDR * MMQ_NBI * 32) / 16; off += blockDim.x)
 
 Note that the premise under which this code works on q6_K is precisely that
 **q6_K's staging was once expensive** (recomb + I2F), so "hiding it" had real
-value; once r53/r56 eliminated the expensive part too, the q6_K side's own
+value. Once r53/r56 eliminated the expensive part too, the q6_K side's own
 cp.async gains had already converged into the bundle's +5.03/+2.35%. Moving
 the same mechanism onto q4_K, whose staging was already cheap, makes the
 gain term vanish outright.
 
 ### 3.3 Pitfalls
 
-Three bugs the gates stopped: the transplant itself was well built — all three bugs were caught before landing:
+Three bugs the gates stopped: the transplant itself was well built, and all three bugs were caught before landing:
 
 1. **Word/byte pointer confusion (staging side)**: the sda plane's stepping
-   used a `uint32_t*` as if it were a byte pointer, jumping 4 B per step —
+   used a `uint32_t*` as if it were a byte pointer, jumping 4 B per step, so
    the sda plane was trampled at 4× stride. The parity dump exposed it.
 2. **The same confusion (compute side)**: the consumer side committed it
-   again — the r44-class stride mismatch of "bytes correct, offsets
+   again, the r44-class stride mismatch of "bytes correct, offsets
    misaligned". This time the **greedy-32 byte stream** called it first
    (output diverges from some token onward).
 3. **Wrong B-window rotation period**: the B window is a whole super-block
    (144 B, covering 8 chunks), while at KDR=2 a super-block completes only
-   every 4 kt — the window must rotate on **super-block parity (every 4
+   every 4 kt. The window must rotate on **super-block parity (every 4
    kt)**, not on kt. Rotating on kt means buffer 1 is never written and the
    compute side reads the previous round's stale data. Most insidious: **the
-   nt=13 dump looked clean** — pure stale-node luck (the reused smem happened
+   nt=13 dump looked clean**, pure stale-node luck (the reused smem happened
    to still hold the correct data). Only after fixing the rotation period did
    everything truly go green.
 
@@ -233,17 +236,17 @@ When KDR changes, every kt-periodic implicit assumption must be re-audited.
 
 ## 4. Verification
 
-- **greedy-32 byte stream**: defends against "wrong math but small deviation"
-  — it was the first to catch both pointer-confusion bugs; after the fixes,
+- **greedy-32 byte stream**: defends against "wrong math but small deviation".
+  It was the first to catch both pointer-confusion bugs; after the fixes,
   IDENTICAL.
 - **parity dump ×3** (against the CPU reference): defends against
-  "systematically wrong values that greedy happens not to trip on" — it
+  "systematically wrong values that greedy happens not to trip on". It
   exposed bug 1; after the fix, ×3 all green.
 - **nt=13 small-shape dump**: specifically defends against tail/small-shape
-  boundary errors — with the stale-node analysis it flushed out bug 3.
+  boundary errors; with the stale-node analysis it flushed out bug 3.
 - **Same-window paired A/B**: the baseline was re-measured first at 3219.6
   (consistent with the landed record), ensuring the −12.6% reading was clean
-  (no r59b-style baseline contamination — re-measured on the spot).
+  (no r59b-style baseline contamination, re-measured on the spot).
 
 After all functional gates went green the performance was still −12.6%,
 which is what made the revert legitimate: not "done wrong", but "even done
@@ -254,7 +257,7 @@ right it should not be done".
 - Transplant vs baseline: **2819.3 vs 3227.6 tok/s = −12.6%** (same-window
   paired; baseline window median 3219.6).
 - Functional state: greedy-32 IDENTICAL, parity ×3 green, 0 spill, LDGSTS
-  present in the SASS — the mechanism transplant itself fully succeeded.
+  present in the SASS: the mechanism transplant itself fully succeeded.
 - **Veto mechanism**: the second term of the value formula (4× barrier
   density + 1-deep lookahead that cannot cover a 600–900 cyc latency + zero
   ALU savings) is strictly negative, and the first term ≈ 0 (q4_K staging
@@ -262,7 +265,7 @@ right it should not be done".
 - **Retry conditions**: double buffering/cp.async re-enters the candidate
   list only if q4_K bt's staging becomes expensive again (e.g. new
   staging-phase ALU is introduced, or the A-side layout transform is forced
-  back into the kernel) — r59's W_dsc plane went the opposite direction
+  back into the kernel); r59's W_dsc plane went the opposite direction
   (eliminating the remaining staging ALU rather than hiding it).
 
 The Phase-2 spec was produced ranked by attribution (handed to r59):
@@ -282,9 +285,9 @@ concat; (4) riders (host-side small items like prewarm/pre-grow).
 3. **The rotation period of a staging window/buffer follows the data's
    coverage span (super-block), not kt**; changing KDR requires re-auditing
    every kt-periodic assumption.
-4. **"The dump looks clean" is not the same as "no stale data was read"** —
-   stale-node luck can let a wrong configuration pass a small-shape dump;
-   attack rotation/reuse bugs with shapes spanning multiple rotations.
+4. **"The dump looks clean" is not the same as "no stale data was read"**:
+   stale-node luck can let a wrong configuration pass a small-shape dump.
+   Attack rotation/reuse bugs with shapes spanning multiple rotations.
 
 ---
 ← 60 · [Index](./index.md) · 62 →

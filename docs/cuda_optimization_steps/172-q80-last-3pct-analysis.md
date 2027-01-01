@@ -22,8 +22,8 @@
 | registers / thread | 128 | 255 | — |
 | occupancy limits (reg/shared) | 2 / 2 blocks | 1 / 1 block | — |
 
-**Reading**: same issue rate, so time ∝ instructions. Ours has 16.3 % more — that is the whole remaining
-per-launch gap (the wall gap is 3 % because other kernels in the layer are closer).
+**Reading**: the issue rate is the same, so time ∝ instructions. Ours has 16.3 % more, which is the whole
+remaining per-launch gap (the wall gap is 3 % because other kernels in the layer are closer).
 
 ## 2. Where the 23.97 M instructions are (by execution frequency)
 
@@ -35,13 +35,13 @@ per-launch gap (the wall gap is 3 % because other kernels in the layer are close
 | 16 384 (per k-tile, small loop) | 32 | 524 288 | 2.2 % |
 | 4 096 | 48 | 196 608 | 0.8 % |
 
-The per-chunk body (248 instructions) is: **192 rescale** (I2FP + FMUL + FFMA, 64 each — identical in llama),
-16 IMMA, 12 LDS (scales), 9 LDSM, 4 LOP3, 2 each UISETP/BRA/USHF/MOV/IMAD, 1 ULEA, 1 S2R — **lean, and equal in
-content to llama's**.
+The per-chunk body (248 instructions) is **192 rescale** (I2FP + FMUL + FFMA, 64 each, identical in llama),
+16 IMMA, 12 LDS (scales), 9 LDSM, 4 LOP3, 2 each UISETP/BRA/USHF/MOV/IMAD, 1 ULEA, 1 S2R. It is **lean, and equal
+in content to llama's**.
 
 The **staging block (403 SASS instructions per k-tile per warp, 5.78 M total)** is the extra:
-- A qs staging: `KDR*4 = 16` iterations of `4-byte load + swizzled 4-byte store`, each with its own
-  `(u, r, kd)` decomposition, `(tok·nb32 + c)·ASTR` address and the XOR-swizzle store address;
+- A qs staging: `KDR*4 = 16` iterations of `4-byte load + swizzled 4-byte store`. Each iteration has its own
+  `(u, r, kd)` decomposition, `(tok·nb32 + c)·ASTR` address, and XOR-swizzle store address;
 - A scale staging: 2 iterations (f16 load, f32 convert, packed store);
 - B staging (4 slots): 2 iterations of `2 × uint4` loads and stores.
 
@@ -63,13 +63,13 @@ The **staging block (403 SASS instructions per k-tile per warp, 5.78 M total)** 
 | STS | 440 320 | 590 208 | −149 888 |
 
 The excess is **address arithmetic for the 4-byte-granule A staging** (IMAD/LOP3/ISETP) and the swizzle
-computation — not the math, not the MMA, not the memory bytes (we use fewer LDG/LDS/STS than llama).
+computation. It is not the math, not the MMA, and not the memory bytes (we use fewer LDG/LDS/STS than llama).
 
 ## 4. Why the staging is 4-byte granular — and the levers
 
 The activation block is 36 bytes for `Q80` (record 162: `d` f16 @0, pad, payload @4), so the 32-byte payload
-starts at offset 4 — **4-byte aligned**. The A staging therefore cannot use 16-byte loads, and every 4-byte word
-carries its own address math and XOR-swizzled store address.
+starts at offset 4: only **4-byte aligned**. The A staging therefore cannot use 16-byte loads, and every
+4-byte word carries its own address math and XOR-swizzled store address.
 
 | lever | mechanism | expected | effort |
 |---|---|---|---:|
@@ -79,9 +79,9 @@ carries its own address math and XOR-swizzled store address.
 
 ## 5. Recommendation
 
-Take **lever A** first (it is the direct consequence of the instruction attribution and is bit-identical by
-construction — the plane is a permutation of the same payload bytes), then lever B only if A's measured saving
-leaves a meaningful gap. Do **not** start P3/stream-K: the issue rates are equal and its premise (traffic) was
-falsified in record 165.
+Take **lever A** first: it follows directly from the instruction attribution, and it is bit-identical by
+construction (the plane is a permutation of the same payload bytes). Then take lever B only if A's measured
+saving leaves a meaningful gap. Do **not** start P3/stream-K: the issue rates are equal, and its premise
+(traffic) was falsified in record 165.
 
 <- [171 · #993: the q4_K wide arm at 4 slots + 2 blocks/SM](./171-q4k-wide-4slots.md) · [Index](./index.md)

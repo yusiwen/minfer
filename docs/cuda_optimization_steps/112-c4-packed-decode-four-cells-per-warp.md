@@ -46,15 +46,15 @@
 Record [111](./111-c4-packed-decode-epilogue-and-two-cell.md) left the packed decode at
 **1.0139x** f16 and named the remainder exactly: the partial kernel at **20.65 µs/layer**
 against the f16 arm's **18.27**, with the combine at parity (2.94 vs 2.82). One microsecond
-per layer is 24 µs per step; the residual step gap was 58 µs of 4 191, so the whole
+per layer is 24 µs per step, and the residual step gap was 58 µs of 4 191, so the whole
 remaining cost was that 2.38 µs/layer of split-kernel time.
 
 The kernel is **not** bandwidth-bound, and the arithmetic says so: the launch is
-`dim3(32, 14)` = **448 one-warp blocks over 48 SMs** — 9.3 warps/SM, ~19% of the 48 warp
-slots, the occupancy record 110 measured — and the work per layer at that grid is on the
-order of a microsecond of warp instructions against a 20.65 µs wall. What is left is the
-latency of each cell's serial chain, and the operand that moved it before was *cells in
-flight per warp*.
+`dim3(32, 14)` = **448 one-warp blocks over 48 streaming multiprocessors (SMs)**, 9.3
+warps/SM, ~19% of the 48 warp slots, the occupancy record 110 measured. The work per layer
+at that grid is on the order of a microsecond of warp instructions against a 20.65 µs wall.
+What is left is the latency of each cell's serial chain, and the operand that moved it
+before was *cells in flight per warp*.
 
 ## 2. The lever, and why this one
 
@@ -78,8 +78,8 @@ body and hd 128 keep their kernels:
 
 - `g = lane_id >> 3`, `li = lane_id & 7`, `d0 = li * 8`; the split's cell range divides by
   four (`quart = (chunk + 3) / 4`) instead of two.
-- The K dot is **two `dp4a`** per lane (dims `d0..d0+3`, `d0+4..d0+7`) summed in `int` —
-  exact — then one multiply by `qscale * kd`, then an **8-wide** reduction (3 `shfl_xor`
+- The K dot is **two `dp4a`** per lane (dims `d0..d0+3`, `d0+4..d0+7`) summed in `int`
+  (exact), then one multiply by `qscale * kd`, then an **8-wide** reduction (3 `shfl_xor`
   instead of 4).
 - The query quantization is unchanged **by construction**, not by luck: a Q8_0 block is
   still the same 32 dims, now four lanes instead of eight, so `amax` covers the same 32
@@ -92,7 +92,7 @@ body and hd 128 keep their kernels:
   `graph::cuda_backend::tests::attn_window::cuda_map_window_matches_the_span_over_the_same_rows`
   caught: the span path took the 4-cell body while the map path stayed on the 1-warp body,
   and the two disagree by **1.2e-7** (one fp32 ULP) on 6 of the q8_0 cases. The gate is right
-  to demand bitwise there — same bytes, same rows, one kernel — so the body took the map
+  to demand bitwise there (same bytes, same rows, one kernel), so the body took the map
   walk rather than the gate taking a tolerance.
 
 ## 4. Measured
@@ -114,9 +114,9 @@ brackets, median quoted):
 | f16 | **236.18** (236.18 / 236.79 / 236.02) | 1.0000x |
 
 4.2341 → 4.1093 ms per token: **−125 µs/step**, of which the kernel accounts for
-24 × 7.31 = 175 µs (the rest is session-to-session clock drift, which the interleaved rounds
-carry). An earlier 3-round set, taken before the `MAP` generalization, read **246.02** vs
-**238.41** = **0.9691x** — the same ratio on a ~1% faster session, which is the reason the
+24 × 7.31 = 175 µs. The rest is session-to-session clock drift, which the interleaved
+rounds carry. An earlier 3-round set, taken before the `MAP` generalization, read **246.02**
+vs **238.41** = **0.9691x**, the same ratio on a ~1% faster session; that is the reason the
 ratio, not the absolute tok/s, is the claim.
 
 Prefill is unchanged: `pp2048` 2 163.1 tok/s against f16's 2 664.6, i.e. **1.232x** (inside
@@ -176,9 +176,10 @@ numerics is a hypothesis until measured") gains a corollary: so is *unchanged* n
   ([#844](https://github.com/yusiwen/minfer/issues/844)), where the load shape is the binder.
 - **Headroom, priced** ([the ticket's analysis](https://github.com/yusiwen/minfer/issues/847#issuecomment-6975335468)):
   the packed attention reads 99.4 MB/step in 391 µs = **254 GB/s** against the GB10's ~273 GB/s
-  peak, so it sits at the memory floor; the f16 arm's 370 GB/s is the L2 reuse GQA's 7:1 head
-  sharing gives it and the packed arm does not get. Free attention would put the ratio at
-  0.878, f16's *effective* bandwidth at **0.942**, and the two remaining routes are spent
+  peak, so it sits at the memory floor; the f16 arm's 370 GB/s comes from the L2 reuse that
+  grouped-query attention (GQA) gives it through 7:1 head sharing, which the packed arm
+  does not get. Free attention would put the ratio at 0.878, f16's *effective* bandwidth at
+  **0.942**, and the two remaining routes are spent
   (eight cells per warp spills registers, more splits pays the serial combine where it saves).
   Realistic ceiling here: **0.955–0.960**. The other 88% of the step is work both arms share,
   running at ~100 GB/s — 36% of peak — i.e. a decode-occupancy campaign, not this ticket.

@@ -10,9 +10,10 @@
 ## 1. The candidate, and the price it was going to pay
 
 Record 137: llama.cpp moves **4.22×** fewer sectors, so the gap is bytes per output tile. Two blocks that
-share a `by` (same weight rows) read the same B panel; a cluster could let each stage half and map the
-other half through DSMEM, halving B sectors at unchanged occupancy. Ceiling: the **B share of our sectors**
-(≈30% for the long-K classes) — a **≤1.3×** answer to a **4.22×** gap.
+share a `by` (same weight rows) read the same B panel. A cluster could let each stage half and map the
+other half through distributed shared memory (DSMEM), halving B sectors at unchanged occupancy. Ceiling:
+the **B share of our sectors** (≈30% for the long-K classes), which is a **≤1.3×** answer to a **4.22×**
+gap.
 
 ## 2. What the feasibility probe found
 
@@ -44,14 +45,14 @@ sm_121-class, but the *binary* must still compile for the others.
 | **Per-TU arch split** | a sm_90+-only translation unit, with `build.rs` overriding the arch list for that one file | changes the build's invariants (one arch list for all TUs) and the pre-warm/opt-in plumbing that assumes it |
 
 Neither is a "small first step": both are build-and-executor work, and only then does the DSMEM staging
-design begin — for a ceiling that is **1/14th of the gap**.
+design begin. The ceiling is **1/14th of the gap**.
 
 ## 4. Decision
 
-**Candidate 1 is not taken.** The trade is: a build-system change plus a new launch mechanism plus a DSMEM
-staging rewrite, to remove at most ~30% of our sectors on long-K classes, when the measured deficit is
-4.22× and llama.cpp's advantage comes from its **panel-wide** staging (record 137) — candidate 2, which
-needs no new launch mechanism.
+**Candidate 1 is not taken.** The trade is a build-system change plus a new launch mechanism plus a DSMEM
+staging rewrite, to remove at most ~30% of our sectors on long-K classes. The measured deficit is 4.22×,
+and llama.cpp's advantage comes from its **panel-wide** staging (record 137) — candidate 2, which needs no
+new launch mechanism.
 
 If a cluster ever becomes attractive for another reason (e.g. a future kernel that *must* share a tile),
 the two paths above are recorded here, and the build's arch list is the first thing to settle.

@@ -13,10 +13,11 @@ decision reference for the next model-family work.
 
 minfer supports the Qwen2/Qwen2.5 graph (`general.architecture = "qwen2"`,
 including DeepSeek-R1-Distill-Qwen) and the Qwen3 dense graph
-(`"qwen3"`, 0.6B–32B). All dense models share one graph family; the only
+(`"qwen3"`, 0.6B–32B). All dense models share one graph family. The only
 attention-level deltas are Qwen3's decoupled head dim and per-head Q/K
-RMSNorm (`Op::QkNorm`). Backend kernels are architecture-agnostic and reused
-as-is — but on x86 five of the 8 quantized CPU dot products have AVX2 kernels
+root-mean-square normalization (RMSNorm) (`Op::QkNorm`). Backend kernels are
+architecture-agnostic and reused as-is — but on x86 five of the 8 quantized CPU
+dot products have AVX2 kernels
 (`Q4_0`/`Q8_0`, plus `Q4_K`/`Q5_K`/`Q6_K` since
 [#56](https://github.com/yusiwen/minfer/issues/56) —
 `docs/ARCHITECTURE-ROADMAP.md` §2.7), so "reused as-is" is not the same as
@@ -29,9 +30,9 @@ DeepSeek, Llama, GLM, Gemma in the first tier — and (b) how much of the
 existing Qwen2/Qwen3 graph the family reuses.
 
 Criterion (b) only dominates the cost estimate for **parameter-isomorphic**
-families. For anything needing new IR structure, the reuse is small and the
-cost is dominated by the touch sites listed below — see the next section
-before reading the effort column in the tier tables.
+families. For anything needing new intermediate representation (IR) structure,
+the reuse is small and the cost is dominated by the touch sites listed below —
+see the next section before reading the effort column in the tier tables.
 
 ## Cost model: what a port actually costs
 
@@ -53,8 +54,9 @@ Four items are **not** covered by that estimate and apply to every port:
    `models/qwen2/graph.rs`. Skip them and the port is
    still **correct**, but decode fusion silently disables: no error, just a
    slower decode path.
-2. **RoPE style.** `rope_style` is hard-coded to `NonInterleaved` in both
-   loaders (`models/qwen2/loader.rs:171`, `models/qwen3/loader.rs:178`).
+2. **RoPE (rotary position embedding) style.** `rope_style` is hard-coded to
+   `NonInterleaved` in both loaders (`models/qwen2/loader.rs:171`,
+   `models/qwen3/loader.rs:178`).
    `RopeStyle::Interleaved` exists and the CPU implements it
    (`graph/cpu_backend.rs:`), but CUDA refuses it
    (`graph/cuda_backend.rs:2341`) and no loader ever selects it. A family
@@ -122,8 +124,9 @@ instead of being hand-written per backend.
 
 ### 2. DeepSeek-V3/R1 (MLA + MoE)
 
-- MLA is a KV-cache revolution: per token it stores only the compressed
-  latent (`kv_lora_rank` 512 + RoPE 64), **not** `n_kv_heads × hd` — a
+- Multi-head Latent Attention (MLA) is a key-value (KV) cache revolution: per
+  token it stores only the compressed latent (`kv_lora_rank` 512 + RoPE 64),
+  **not** `n_kv_heads × hd` — a
   >10× KV footprint reduction at long context.
 - Needs the `wq_a / wq_b / wkv_a_mqa / wkv_b` weight chain, a new KV cache
   shape, and a matching attention kernel.
@@ -138,8 +141,8 @@ instead of being hand-written per backend.
 - Adds a sliding-window mask on top of the Qwen3 graph; the flash-attention
   kernels need mask support (the same prerequisite as Gemma 2, so the two
   share one piece of work).
-- **Prerequisites:** the SWA mask (see Tier 1, Gemma 2), plus MoE
-  (`§3 item 17`) and `§3 item 7`.
+- **Prerequisites:** the sliding-window attention (SWA) mask (see Tier 1,
+  Gemma 2), plus Mixture-of-Experts (MoE) (`§3 item 17`) and `§3 item 7`.
 
 ## Tier 3: Large Architectural Deltas (new kernels, high cost)
 
@@ -147,9 +150,10 @@ instead of being hand-written per backend.
   multimodal framework; highest cost.
 - **Llama 4 Scout**: MoE + interleaved attention; open weights but special
   training.
-- **RWKV / Mamba / Jamba**: SSM recurrence, entirely different kernels, and a
-  KV/memory model that is neither the current per-layer regions nor the
-  cell store proposed in `ARCHITECTURE-ROADMAP.md` §2.4.
+- **RWKV / Mamba / Jamba**: state-space model (SSM) recurrence, entirely
+  different kernels, and a KV/memory model that is neither the current
+  per-layer regions nor the cell store proposed in
+  `ARCHITECTURE-ROADMAP.md` §2.4.
 
 ## Suggested Order
 

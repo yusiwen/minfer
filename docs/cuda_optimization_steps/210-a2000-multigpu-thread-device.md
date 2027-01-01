@@ -34,8 +34,8 @@ had only one GPU visible:
 | full `scripts/cuda_test.sh` | lib 671/32/24 (baseline `ea7b714` and candidate `64720b5` identical) | targeted A2000 runs in #1107 passed in isolation |
 
 Record 184 had already noted the unpinned A2000 run's toy `template_e2e` failing at
-`launch:rms_norm_f32`; the campaign pinned `CUDA_VISIBLE_DEVICES=$A2000_UUID` and
-did not root-cause it. #1125/#1126 turned that workaround into two issues.
+`launch:rms_norm_f32`. The campaign pinned `CUDA_VISIBLE_DEVICES=$A2000_UUID` and
+did not root-cause it; #1125/#1126 turned that workaround into two issues.
 
 ## 2. Root cause: CUDA's current device is per host thread
 
@@ -58,7 +58,7 @@ fastest-first: 2080 Ti = 0, A2000 = 1. Auto-select therefore picks ordinal **1**
 while every later thread defaults to ordinal **0**. With `CUDA_VISIBLE_DEVICES` set
 to the A2000 UUID both become 0 and the symptoms vanish.
 
-What those threads then use is all device-1 state owned by `CudaState`:
+Those threads then use device-1 state owned by `CudaState`:
 
 - the context stream and each `CudaBackend`'s non-blocking stream (created in the
   device-1 context),
@@ -75,8 +75,8 @@ That explains the error signatures:
   `cudaErrorInvalidValue` on 87,040 B `fa_prefill_kv` opt-in (87,040 B fits the
   queried A2000 limit 101,376 B but not the 2080 Ti's 65,536 B) and the
   `cudaErrorIllegalAddress (700)` at `rms_norm_f32`.
-- The fresh RMG set's first CUDA-using test leaves later test threads on device 0;
-  the three multi-engine / long-prefill / server-adjacent tests then produce wrong
+- The fresh RMG set's first CUDA-using test leaves later test threads on device 0.
+  The three multi-engine / long-prefill / server-adjacent tests then produce wrong
   output or fail, while each passes on a thread that initialised the state.
 
 ## 3. Fix
@@ -142,7 +142,7 @@ GB10's 701+23 (x86_64-only tests), which is why the fixed A2000 lib row is 704/2
 
 **Mutation.** Making `bind_device_to` a no-op on the A2000 host (the pre-fix
 behaviour) fails the new gate at `CudaState::get()` with `left: 0`, `right: 1`
-(fresh thread default vs selected ordinal); restoring it passes 1/0. The pre-fix
+(fresh thread default vs selected ordinal). Restoring it passes 1/0. The pre-fix
 rows above are the same failure in the existing suites.
 
 **Baselines.** `docs/TEST-BASELINES.md` and `scripts/test-baselines.toml` gain an

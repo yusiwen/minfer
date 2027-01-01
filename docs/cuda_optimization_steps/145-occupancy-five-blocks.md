@@ -29,23 +29,23 @@ Both worked mechanically: the init log reports `kd=1 … 5 block(s)/SM`.
 | depth 1, **five** blocks | 10 598.5 (10 574.2 / 10 586.1 / 10 598.5 / 10 654.3 / 10 803.4) |
 | ratio | **0.9854×** |
 
-The cause is the same trade that produced the earlier gains, run in reverse: halving the depth **doubles the
-number of k-tiles**, i.e. the staging calls, the `__syncthreads()` pairs and the loop overhead, and the extra
-resident block does not pay for it. The depth curve was 8 → 4 (+8.5 %), 4 → 2 (+2.2 %), 2 → 1 (−1.5 %):
+The cause is the same trade that produced the earlier gains, run in reverse. Halving the depth **doubles the
+number of k-tiles**: the staging calls, the `__syncthreads()` pairs and the loop overhead. The extra resident
+block does not pay for that. The depth curve was 8 → 4 (+8.5 %), 4 → 2 (+2.2 %), 2 → 1 (−1.5 %), so
 **depth 2 is the minimum of that curve** and the five-block configuration cannot reach it.
 
-`__launch_bounds__(256, 5)` **alone** (four blocks, 48 registers) is neutral — 10 755.5 vs the same-session
-master baseline of ≈10 728–10 809 — so the register reduction by itself buys nothing either.
+`__launch_bounds__(256, 5)` **alone** (four blocks, 48 registers) is neutral: 10 755.5 against the same-session
+master baseline of ≈10 728–10 809. The register reduction by itself therefore buys nothing either.
 
 ## 3. What lands, and why it is worth landing
 
-The kernel and the depth stay as they are. Two things were kept and reverted around them:
+The kernel and the depth stay as they are. The changes kept and reverted around them are:
 
 - **kept**: `cuda_mmq_occupancy(kd)` — the runtime occupancy calculator, exposed to the host, now used for the
   init log line, so the reported block count is the driver's answer rather than the Rust mirror of the smem
-  formula. That mirror had to be hand-corrected in records 139, 140, 142 and 143, and a stale mirror is a
-  silent out-of-bounds smem bug (it happened: the `kd=2 (23552 B)` log against a kernel that needed 24 576 B in
-  record 140's first build).
+  formula. That mirror had to be hand-corrected in records 139, 140, 142 and 143, and a stale mirror is a silent
+  out-of-bounds smem bug. That happened: the `kd=2 (23552 B)` log against a kernel that needed 24 576 B in
+  record 140's first build.
 - **reverted**: `__launch_bounds__(256, 5)` (neutral at four blocks, and it constrains ptxas for nothing) and
   the depth-1 instantiation (1.5 % slower).
 

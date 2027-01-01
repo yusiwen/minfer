@@ -12,8 +12,8 @@
   the **f32 bits of `h2f(d)`** for `Q80` (the K-quant arms keep the packed f16|i16 layout — they need the sum).
 - The inner chunk loop for `Q80` reads `__uint_as_float(pk2.x/y)` directly: **no `h2f`, no shift/mask** — the
   16 `HADD2` per chunk per warp that record [166](./166-q80-instruction-attribution.md) counted are gone.
-- The smem layout (`KDR` × 128 × 8 B, one `LDS.64` for a token pair) is unchanged; the conversion moved to
-  where the scale is loaded once per (token, chunk) per k-tile.
+- The shared-memory (smem) layout (`KDR` × 128 × 8 B, one `LDS.64` for a token pair) is unchanged; the conversion
+  now runs where the scale is loaded, once per (token, chunk) per k-tile.
 
 ## 2. Measurements
 
@@ -32,12 +32,13 @@ Bit-identical: `cuda_prefill_mmq_parity` green; full CUDA lib suite **664 passed
 ## 3. Reading
 
 The instruction reduction (−1.02 M = the 16 HADD2/chunk/warp × 65 536 chunk-iterations) lands almost entirely in
-the fma pipe and buys +1.4 % wall — consistent with record 166's finding that the gap is bookkeeping, and with
-the fact that the kernel is not throughput-limited on a single pipe (a 4 % instruction cut is a 2 % cycle cut).
+the fma pipe and buys +1.4 % wall. That is consistent with record 166's finding that the gap is bookkeeping, and
+with the fact that the kernel is not throughput-limited on a single pipe: a 4 % instruction cut is a 2 % cycle
+cut.
 
 ## 4. What remains
 
 The second reduction target of record 166 — the per-chunk swizzle/loop arithmetic (IMAD +1.39 M, LOP3 +1.22 M,
-IADD3, ISETP) — is still open, and it is the larger of the two.
+IADD3, ISETP) — is still open. It is the larger of the two.
 
 <- [166 · #977: the 1.15× gap is +4.2 M non-rescale instructions](./166-q80-instruction-attribution.md) · [Index](./index.md)

@@ -43,7 +43,7 @@ recorded, and the node's internal concat matmul paid a standalone quantize.
 
 The baseline census (master `c38e52f6` binary `b0a13373…`, 34 decode forwards, node trace) put
 Qwen2.5-7B Q8_0 at **13,566 launches** (399/token) with `quantize_q8_0_pad40` **1,904 = 56/token**.
-Two sources: **28** `FusedQKV` misses (one per layer) and **28** `ffn_down` misses — 7B's
+Two sources: **28** `FusedQKV` misses (one per layer) and **28** `ffn_down` misses. 7B's
 `n_ff = 18944` exceeds the `FusedFFN` gate (`nf <= 16384`), so its FFN is separate gate/up matmuls
 + standalone `SwiGLU` + down matmul, and the `SwiGLU` node writes no plane (#1194). The baseline
 census for the other Qwen2.5 files matches the graph: 7B Q4_0 56/token, 7B Q4_K_M 42 (14
@@ -52,7 +52,7 @@ Q4_K_M 12 (12 `FusedQKV`).
 
 The decode graph dump also showed the one structural limit: the Qwen2 builder creates the shared
 `cells` input lazily inside `GraphBuilder::fused_qkv`, so on a homogeneous-first model the build
-order at layer 0 is `rms_norm` → `cells` Input (CPU, I32) → `fused_qkv`, and that CPU split
+order at layer 0 is `rms_norm` → `cells` Input (CPU, I32) → `fused_qkv`. That CPU split
 boundary's `retire` clears the cache. Layers 1..L-1 have no CPU node between their pre-norm (or
 its #1189 `residual_window` `Op::View`) and `FusedQKV`. Layered models (7B/14B Q4_K_M, 0.5B
 Q4_K_M) have a mixed layer 0, so the shared `cells` input is already declared before every
@@ -69,7 +69,7 @@ Q4_K_M) have a mixed layer 0, so the shared `cells` input is already declared be
   that launch stream unchanged). The next node (`Attn`/`KvcacheLoad`) is outside the preserve set
   and clears the cache as before.
 - **No builder change**: Qwen2's layer-0 `cells` split therefore remains, and that one standalone
-  quantize stays; the precreate fix touches `src/models/qwen2/graph.rs` (Metal-path trigger, #678;
+  quantize stays. The precreate fix touches `src/models/qwen2/graph.rs` (Metal-path trigger, #678;
   MacBook unreachable) and is filed as
   [#1193](https://github.com/yusiwen/minfer/issues/1193). No kernel, launch site, format, op id,
   metadata or default change; Metal is untouched (the change is CUDA execution only).
@@ -102,7 +102,7 @@ Every other kernel family count is unchanged on every model. On the 7B Q8_0 prim
 `q8_0_q8_mmvq` 952 (both baseline and candidate). Family times: the quantize family falls 123.33 →
 80.40 µs/token; the candidate pass ran ~1.7 % slower on the unchanged dominant family
 (`q8_0_p32_q8_mmvq` 29,226 → 29,734 µs/token), so single-pass family-time deltas are indicative
-only — the launch counts are exact and deterministic. The formal fixture's nsys cases pin both
+only; the launch counts are exact and deterministic. The formal fixture's nsys cases pin both
 totals and all eight families.
 
 ## 4. Formal GB10 A/B, identity and nsys
@@ -122,9 +122,9 @@ master tree binary `b0a13373…` — the #1189 candidate binary, whose `src/crat
 | Qwen3-0.6B Q8_0 tg128 (unaffected control) | 301.73 | 302.29 | 1.0019× | 290.80 | 1.0395× |
 | Qwen3-0.6B Q8_0 pp512 (prefill control) | 29,139.96 | 29,259.86 | 1.0041× | 24,450.82 | 1.1967× |
 
-Bar verdicts: the pre-registered floors are non-regression only (27 removed kernel launches ≈
+Bar verdicts: the pre-registered floors are non-regression only. 27 removed kernel launches ≈
 35–75 µs/token on a ~32 ms 7B token ≈ 0.1–0.2 %, below the ±0.4–0.5 % window noise; a captured
-decode graph pays kernel time, not per-launch host gaps — record 217): primary 0.9977×
+decode graph pays kernel time, not per-launch host gaps (record 217). Primary 0.9977×
 (≥ 0.995 **PASS**); controls 1.0017×, 1.0005×, 1.0019×, 1.0070×,
 1.0019× (all ≥ 0.995 **PASS**); prefill control 1.0041× (≥ 0.995 **PASS**); zero
 optional-plane skips (73/253/396/3/394/628 admitted on the six decode cells; 253 on the
@@ -165,13 +165,13 @@ all others identical); `expect=PASS` both.
 
 ## 6. README refresh, ledger and scope
 
-Six README decode rows refreshed from this window (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B Q8_0, Qwen2.5-7B
-Q4_K_M/Q4_0/Q8_0, Qwen2.5-14B Q4_K_M), the SVG regenerated and rendered, the README decode
-paragraph and window list updated (ten GB10 windows). `docs/TEST-BASELINES.md` +
-`scripts/test-baselines.toml` moved to 742/956 (GB10) and 744/958 (A2000) with the +1 test;
+Six README decode rows were refreshed from this window (Qwen2.5-0.5B Q4_K_M, Qwen3-0.6B Q8_0,
+Qwen2.5-7B Q4_K_M/Q4_0/Q8_0, Qwen2.5-14B Q4_K_M), the SVG regenerated and rendered, and the README
+decode paragraph and window list updated (ten GB10 windows). `docs/TEST-BASELINES.md` +
+`scripts/test-baselines.toml` moved to 742/956 (GB10) and 744/958 (A2000) with the +1 test.
 SUMMARY/index/`CUDA_OPTIMIZATION.md`/`CUDA-DECODE-CAMPAIGN.md` landed rows; `CUDA-BACKEND-DESIGN.md`
-§4.4 preserve-set rule and paragraph; shifted anchors repointed; walkthrough verification pins
-moved to the merged code commit. The #1157 branch record was renumbered 235 → 236 (branch
+§4.4 gained the preserve-set rule and paragraph; shifted anchors were repointed, and walkthrough
+verification pins moved to the merged code commit. The #1157 branch record was renumbered 235 → 236 (branch
 `fix/1157-c4-pre-divergence`, record 236) before this record took 235.
 
 ## 7. Follow-ups and lessons
@@ -179,7 +179,7 @@ moved to the merged code commit. The #1157 branch record was renumbered 235 → 
 - **#1193** — Qwen2 decode's shared `cells` input is created lazily inside `fused_qkv`, so layer 0
   of a homogeneous-first model (`7B Q8_0`, `7B Q4_0`) still has a CPU split between its pre-norm
   and `FusedQKV`; its one standalone quantize stays (29 vs 28/token). The fix mirrors Qwen3's
-  `precreate_cells_input` (#1135) but touches `src/models/qwen2/graph.rs` — the #678 Metal-path
+  `precreate_cells_input` (#1135) but touches `src/models/qwen2/graph.rs`, the #678 Metal-path
   trigger list, with the MacBook unreachable (same blocker as #1157 / #1179).
 - **#1194** — 7B's unfused FFN (`n_ff = 18944` > `FusedFFN`'s 16384 gate) pays a standalone
   `SwiGLU` + `ffn_down` quantize per layer (28/token); a decode two-input SwiGLU-quant producer
@@ -187,10 +187,10 @@ moved to the merged code commit. The #1157 branch record was renumbered 235 → 
 - #1135/#1142 remain open for the Qwen3 Q8_0 gap; #1151's `od = 1024` residual, #1170 (A2000 7B
   prefill), #1153/#856 (Metal), #1112 (TMA prefill) are unchanged.
 - **Lesson (census vs e2e)**: for launch-consolidation work on 7B-class models the e2e delta is
-  below window noise; pre-register the launch census as the primary bar (with exact expected
+  below window noise. Pre-register the launch census as the primary bar (with exact expected
   counts) and the e2e cells as non-regression floors. Measure the baseline census before fixing
   the numbers: #1190's issue text assumed the whole `quantize_q8_0_pad40` family was the
-  `FusedQKV` misses (28/token); the baseline census showed 56/token — 28 of them a second,
+  `FusedQKV` misses (28/token); the baseline census showed 56/token, 28 of them a second,
   unrelated source (#1194).
 - **Lesson (graph shape)**: a preserve-set membership is not enough if a lazily created CPU input
   sits between the producer and the node; check the built graph's node order around the producer

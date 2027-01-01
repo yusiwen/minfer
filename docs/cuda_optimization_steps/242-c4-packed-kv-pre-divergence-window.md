@@ -42,26 +42,27 @@ magnitude):
 - over the whole logit vector, `max |Δlogit|` ≤ 4.0 (the tail).
 
 The two runs do not share a generated sequence: each step feeds its own argmax. The bound is only
-meaningful while the two continuations agree — `logits[j]` is computed from the prompt plus the
+meaningful while the two continuations agree. `logits[j]` is computed from the prompt plus the
 first `j` generated tokens, so once a token differs at index `i`, every vector from `j = i + 1` on is
 a comparison of two different contexts. The original comment also said the class had been measured
 "on the 0.5B Q4_0 and on Qwen3-0.6B Q8_0", implying the whole-vector bound held on both.
 
 Record 222 recorded the failure on nuc11: with the Qwen3-0.6B Q8_0 override, the **CPU** arm fails
-while GB10 passed the same source; the CUDA arm on nuc11 was never reached because the CPU arm
+while GB10 passed the same source. The CUDA arm on nuc11 was never reached because the CPU arm
 aborted first. The #1157 ticket asked to decide whether this is a real x86_64 CPU discrepancy or a
-gate that evaluates its bound across a continuation flip, and its acceptance allowed either (a) the
+gate that evaluates its bound across a continuation flip. Its acceptance allowed either (a) the
 gate passing on both boxes with a named, pre-registered reason and the pre-divergence class asserted,
-or (b) failing for that named reason. The pre-registration on the issue wrote the in-class rule, the
-expectations for both boxes, the mutation, and the decision rule before any change: if the
+or (b) failing for that named reason. Before any change, the pre-registration on the issue wrote the
+in-class rule, the expectations for both boxes, the mutation, and the decision rule: if the
 pre-divergence window passes on both boxes while the whole-vector mutation reproduces the nuc11 red,
 the issue closes as "gate corrected; no CPU discrepancy"; if any pre-divergence step on nuc11 itself
 exceeded the bounds, it is a real discrepancy and the issue stays open.
 
-The branch then sat parked for a day: its 7-path range touches `src/models/qwen2/graph/tests/cuda_kv.rs`,
-which the MacBook-gate classifier treated as a Metal trigger (`metal=true`, #678), so
-`check_pr_body` demanded a MacBook record while the MacBook is unreachable. [#1179](https://github.com/yusiwen/minfer/issues/1179)
-(record [241](./241-metal-trigger-model-graph-tests.md)) narrowed the trigger to the documented
+The branch then sat parked for a day. Its 7-path range touches
+`src/models/qwen2/graph/tests/cuda_kv.rs`, which the MacBook-gate classifier treated as a Metal
+trigger (`metal=true`, #678), so `check_pr_body` demanded a MacBook record while the MacBook is
+unreachable. [#1179](https://github.com/yusiwen/minfer/issues/1179) (record
+[241](./241-metal-trigger-model-graph-tests.md)) narrowed the trigger to the documented
 `src/models/*/graph.rs` list; this range now classifies `metal=false` and the PR opens.
 
 ## 2. What changed — one test file, no engine code
@@ -78,7 +79,7 @@ commits rebased onto master `55309193` and squashed):
   the cross-context range is named with its max (`worst_cross`, e.g. 18.956 on nuc11 Qwen3), reported
   and never asserted.
 - The test's doc comment now states the pre-divergence rule and the x86_64 Qwen3 step-2 flip
-  (#1157) instead of implying the whole-vector bound holds on Qwen3 everywhere; the inline assertion
+  (#1157) instead of implying the whole-vector bound holds on Qwen3 everywhere. The inline assertion
   comments record the same and keep the `S2` query-quantization delta (`MINFER_NO_FUSED_Q8_KV=1`).
 - The shift arm is unchanged: it already asserts only the **first** decode step after the `kv_rm`
   shift (later steps are a different generated sequence) with its own bounds (argmax ≤ 2.0,
@@ -122,17 +123,17 @@ source `871679d3`:
 | nuc11, Qwen3-0.6B Q8_0 | **CPU** | **pass**: 2 vectors, 1/9, **1.0006194 / 0.14891434** (in-class steps 1.0006194 and 0.98463774; argmax 0.14891434 and 0.008918762); cross-context vectors 2..9 max \|Δ\| **18.956339**, reported, not asserted |
 | nuc11, Qwen3-0.6B Q8_0 | CUDA | **pass**: 9 vectors, 9/9, 1.4808788 / 0.40873718 |
 
-The `1/9` token agreement is the recorded near-tie: on nuc11's CPU arm the two engines' greedy
-argmax flips at generated token index 1 (logit vector 2), so the gate now asserts the two vectors
-that share the prompt context (1.001 / 0.985 — inside the 1.0 argmax and 4.0 tail bounds) and names
+The `1/9` token agreement is the recorded near-tie. On nuc11's CPU arm, the two engines' greedy
+argmax flips at generated token index 1 (logit vector 2). The gate now asserts the two vectors
+that share the prompt context (1.001 / 0.985, inside the 1.0 argmax and 4.0 tail bounds) and names
 the cross-context tail (18.956) without letting it fail a valid comparison. The CUDA arm on nuc11
 (measured for the first time on 2026-12-29, since the CPU arm used to abort first) agrees 9/9 and is
 inside both bounds; GB10 passes both arms and both configs as before.
 
 The shift arm was also re-run on all four configs (reported, first step asserted as before):
 GB10 0.5B CPU 2.466 / 0.064, CUDA 2.859 / 0.646; GB10 Qwen3 CPU 3.613 / 0.253, CUDA 2.979 / 0.168;
-nuc11 0.5B CPU 2.901 / 0.323, CUDA 2.461 / 0.042; nuc11 Qwen3 CPU 3.404 / 0.224, CUDA 3.094 / 0.224
-— all inside the shift bounds (argmax ≤ 2.0, tail ≤ 8.0) on both boxes.
+nuc11 0.5B CPU 2.901 / 0.323, CUDA 2.461 / 0.042; nuc11 Qwen3 CPU 3.404 / 0.224, CUDA 3.094 / 0.224;
+all inside the shift bounds (argmax ≤ 2.0, tail ≤ 8.0) on both boxes.
 
 **Verdict on the issue's decision rule**: all four configurations pass 1/0 on both boxes, the
 pre-divergence steps on nuc11 are inside the class, and the whole-vector assertion (mutation 1
@@ -165,15 +166,15 @@ Mutations re-run on master `55309193` + `871679d3`:
   `~/.cache/minfer/1157/logs/nuc11/` (`~/.cache/minfer/1157/logs/pre-*` hold the 2026-12-29
   pre-fix evidence).
 - **CUDA suite (GB10)**: `scripts/cuda_test.sh --no-fail-fast` → engine lib **751 / 0 / 23**, all
-  targets **965 / 0 / 64** (CLI bin 168 / 0 / 35, integration 46 / 0 / 6) — unchanged, as no test
-  was added and the ignored gate is outside the wrapper's default run.
+  targets **965 / 0 / 64** (CLI bin 168 / 0 / 35, integration 46 / 0 / 6), unchanged: no test was
+  added, and the ignored gate is outside the wrapper's default run.
 - **CUDA suite (nuc11)**: `scripts/cuda_test.sh --no-fail-fast` → engine lib **753 / 0 / 24**, all
-  targets **967 / 0 / 65** (CLI bin 168 / 0 / 35, integration 46 / 0 / 6) — unchanged.
+  targets **967 / 0 / 65** (CLI bin 168 / 0 / 35, integration 46 / 0 / 6), unchanged.
 - **CPU suite (GB10 aarch64)**: `cargo test --release` → unit **743 / 0 / 49** (lib 575 + bin 168),
   integration **46 / 0 / 6**, total 789 / 0 / 55 — unchanged (separate `cpu-target` dir).
 - **Formatting**: `rustfmt` 1.97.1/1.100.1 clean on the changed file; `git diff --check` clean.
 - **Docs**: record 242, SUMMARY/index, `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml`
-  device-run notes (no count move), record 222's `#1157` pointer now names record 242; the full doc
+  device-run notes (no count move), record 222's `#1157` pointer now names record 242. The full doc
   gate set (links, anchors, pins, hashes, counts, includes, copies, citations, status, baselines,
   build_book + links/coverage, figures, ADR, env vars, support matrix, dead-code annotations) runs in
   the PR's `check-docs`.
@@ -196,9 +197,9 @@ Mutations re-run on master `55309193` + `871679d3`:
      on the prompt.
   2. **A gate that passes on one architecture can hide a context bug on another.** GB10 agreed 9/9
      and never exercised the divergence path; the mutation that removes the window is invisible
-     there. The x86_64 box caught it, the pre-registered decision rule then separated "packed-KV
-     defect" from "greedy near-tie" cleanly (pre-divergence steps in class), and the CUDA arm — never
-     reached before — passes on nuc11.
+     there. The x86_64 box caught it; the pre-registered decision rule then separated "packed-KV
+     defect" from "greedy near-tie" cleanly (pre-divergence steps in class), and the CUDA arm, never
+     reached before, passes on nuc11.
   3. **Keep the diagnostics loud.** The cross-context tail (18.956) and the divergence step stay in
      the log, so the gate still shows the flip without failing; the doc comment now names the x86_64
      Qwen3 flip so a later reader does not read the class as holding across divergence.

@@ -1,8 +1,8 @@
 # Test baselines — the recorded suite measurements
 
 **Why this page exists.** `AGENTS.md` is the always-loaded agent index and has to stay
-small, but these records are long and every device run makes them longer. They live here;
-`AGENTS.md` links to them. How to run each command is in `AGENTS.md` ("Build & Run").
+small, but these records are long, and every device run makes them longer. They live
+here, and `AGENTS.md` links to them. To run a command, see `AGENTS.md` ("Build & Run").
 
 **Performance A/B measurements are not suite baselines.** Use the
 [benchmark harness](./BENCHMARK-HARNESS.md) for minfer-vs-llama or current-vs-baseline timing
@@ -10,25 +10,27 @@ cells; this page and [`scripts/test-baselines.toml`](https://github.com/yusiwen/
 remain the suite counts.
 
 **Machine-checked.** [`scripts/test-baselines.toml`](https://github.com/yusiwen/minfer/blob/master/scripts/test-baselines.toml)
-is the source of truth for every number on this page, and `scripts/check_baselines.py --check`
-(CI job `check-docs`) fails when this prose disagrees with it — naming the file, the line and both
-values. Edit *that* file, not a counter. Each record carries its date, device and command. Only the
-`x86_64 (CI runner)` row is compared **live**, by the `test-linux-cpu` job, against the cargo log it
-just collected (`scripts/check_baselines.py --check-live`); every other row
-is a **recorded measurement**, refreshed only by a real run, because CI has no GPU and no
-aarch64 runner.
+is the source of truth for every number on this page. `scripts/check_baselines.py --check`
+(CI job `check-docs`) fails when this prose disagrees with it, and names the file, the
+line and both values. Edit *that* file, not a counter. Each record carries its date,
+device and command.
+
+Only the `x86_64 (CI runner)` row is compared **live**, by the `test-linux-cpu` job,
+against the cargo log it just collected (`scripts/check_baselines.py --check-live`).
+Every other row is a **recorded measurement**, refreshed only by a real run, because CI
+has no GPU and no aarch64 runner.
 
 **The `box` label is absolute, never relative.** `dgxspark (aarch64, GB10 sm_121)` is the
-maintainer's DGX Spark — one physical machine, which is why both its CPU and CUDA rows carry
-the same label — and `x86_64 (CI runner)` is GitHub's runner. Never write `this box` or
-`local` in a record: the agent reading it may be on another machine. The convention itself is
-stated once in [gate contract rule 5](./GATE-CONTRACT.md). A record is written the moment it
-is measured, in the same commit as the run it describes.
+maintainer's DGX Spark. It is one physical machine, which is why both its CPU and CUDA
+rows carry the same label. `x86_64 (CI runner)` is GitHub's runner. Never write `this box`
+or `local` in a record: the agent reading it may be on another machine. The convention is
+stated once in [gate contract rule 5](./GATE-CONTRACT.md). A record is written the moment
+it is measured, in the same commit as the run it describes.
 
-The `cargo test --release` rows below count **both workspace packages**: since Phase 2
-([#805](https://github.com/yusiwen/minfer/issues/805)) one command runs the engine's tests and the
-application's, and the ledger keeps a single merged row (ADR-0082 decision 4), so a change that moves a
-test between the packages does not move the number.
+The `cargo test --release` rows below count **both workspace packages**. Since Phase 2
+([#805](https://github.com/yusiwen/minfer/issues/805)), one command runs the engine's tests
+and the application's. The ledger keeps a single merged row (ADR-0082 decision 4), so a
+change that moves a test between the packages does not move the number.
 
 ## CPU
 

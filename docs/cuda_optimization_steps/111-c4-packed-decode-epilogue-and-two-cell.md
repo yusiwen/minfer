@@ -32,8 +32,8 @@
 decode residual: the split kernel was 2.13x f16's duration on 1.10x its instructions, the named
 stall was long-scoreboard (10.09 vs 3.03 cycles/issued instruction), and both load-side levers
 were null. It recorded 1.230x and handed the shape levers to [#633]. #633 named option 1 (a
-4-byte-aligned block) and option 2 (more MLP: more splits, or two rows per warp with 16 lanes
-each), priced both, and left them unbuilt.
+4-byte-aligned block) and option 2: more memory-level parallelism (MLP), i.e. more splits or
+two rows per warp with 16 lanes each. It priced both and left them unbuilt.
 
 What neither measured was the rest of the step. #212's nsys regex covered
 `gqa_attn_split_partial$` only; the packed QKV epilogue was outside it.
@@ -54,7 +54,7 @@ A/B on `e844591`, 3 alternating rounds per arm (9 samples), medians: f16 **239.3
 | gap (step − kernels) | 1.467 | 1.486 | 0.019 |
 
 The 0.47 ms "rest" was the packed epilogue: 2,880 launches (24/step) at **21.6 µs median**,
-against the f16 epilogue's **1.7 µs**. Its q section's 448 threads finish in ~1.7 µs; the kernel
+against the f16 epilogue's **1.7 µs**. Its q section's 448 threads finish in ~1.7 µs. The kernel
 lasts as long as its K/V tail — **4 K threads + 4 V threads**, each running a 32-element serial
 loop (loads, `powf`/`cosf`/`sinf` for K, bias + quantize for V).
 
@@ -68,8 +68,8 @@ section is untouched. The epilogues are `attn_bias_rope_store_q8_0` (Qwen2) and
 **Why the bytes are unchanged.** `amax` is a max over the same 32 values (order-independent),
 the f16 scale and the per-element `rintf`/clamp are unchanged, and each lane writes its own
 quant byte. `__shfl_xor_sync` with a full mask + `width = 16` sums within a 16-lane group, so
-the grouping is the only structural requirement; the K/V section starts `qpairs` rounded up to
-32 so every group is one hardware warp.
+the grouping is the only structural requirement. The K/V section starts `qpairs` rounded up to
+32; every group is one hardware warp.
 
 **Measured.** epilogue median **1.92 µs/layer** (avg 2.13, 768 launches), step **1.1226x**
 (q8_0 213.35 vs f16 239.51). Bitwise: **123/123** dump files on the 0.5B, **65/65** on
@@ -78,18 +78,18 @@ Qwen3-0.6B, generated tokens identical.
 ## 4. E2 — two cells per warp (#633 option 2)
 
 **Fix.** At hd 64 the packed split body left lanes 16–31 masked off. Group A (lanes 0–15) takes
-the first half of the split's cell range, group B (16–31) the second; each lane still owns 4
-dims. The dot reduction is 16-wide (`width = 16`), and the two halves' `(mx, S, oc)` are merged
-with the split-combine formula (a group with no cells stays `mx = -INF, S = 0`; an invalid row
-is masked out of the online softmax rather than branched, so the warp stays converged — the
-first implementation produced `expf(-INF - -INF) = NaN` for an empty half and was caught by the
-logit comparison before it could land). The dispatch is compile-time
+the first half of the split's cell range, and group B (16–31) the second; each lane still owns
+4 dims. The dot reduction is 16-wide (`width = 16`), and the two halves' `(mx, S, oc)` are
+merged with the split-combine formula. A group with no cells stays `mx = -INF, S = 0`, and an
+invalid row is masked out of the online softmax rather than branched, so the warp stays
+converged. The first implementation produced `expf(-INF - -INF) = NaN` for an empty half and
+was caught by the logit comparison before it could land. The dispatch is compile-time
 `Q8DP4A && Q8WIDE && !MAP` plus a runtime `hd == 64`, so f16/f32, the bt prefill kernel and hd
 128 are untouched.
 
 **Measured.** attention median **20.58 µs/layer** (from 38.53), step **1.0139x** (q8_0 235.34 vs
 f16 238.62). The merge is a different association, so the change is tolerance-class in
-principle; on the measured cases the 8 decode-step logits are **byte-identical** to E1's
+principle. On the measured cases the 8 decode-step logits are **byte-identical** to E1's
 (0/151 936 per step), the prefill logits identical, 0.6B unchanged, and 4/4 prompts × 24 greedy
 tokens match.
 
@@ -97,7 +97,7 @@ tokens match.
 
 A 4-byte-aligned block (36 B or the `p32` plane) buys a 47% load-instruction cut, but #202 cut
 the packed kernel's L1 sectors by 74% and its load instructions by 66% for **+0.27%** on
-`tg128`; record 104 rejected the padded-36B form for q8_0 weights (+6% traffic, no gain). The
+`tg128`. For q8_0 weights, record 104 rejected the padded-36B form (+6% traffic, no gain). The
 packed kernel's cost is the per-lane V dequant chain, not the load count. The format lever's
 better-justified home is Metal, where the native packed decode is **LSU-bound** (five 2-byte
 loads vs one `half4`), tracked in #844.

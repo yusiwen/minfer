@@ -28,7 +28,7 @@ fusion), layer 0 in graph order:
 | 6 | **`ffn_down`** | 32×16 | 3 072 | **30 670 848** | **65 667 072** | n/a |
 
 `ncu` reported no duration for the last three launches (a replay-limit artefact, not a kernel difference);
-the earlier four are enough for the fits below. **The µs column is within-run only** — record 123's erratum
+the earlier four are enough for the fits below. **The µs column is within-run only**: record 123's erratum
 showed these absolute numbers inflate ~3.5× against a different lock, so nothing here is compared to
 llama.cpp.
 
@@ -45,19 +45,19 @@ llama.cpp.
 | time vs sectors | **≈ 40 µs per 1 M sectors** | 807/20.4 = 39.5; 444/10.2 = 43.5; 424/10.2 = 41.5; 787/20.4 = 38.5 |
 | instructions vs sectors | **≈ 2.17 per sector** | 44.3/20.4 = 2.17; 22.2/10.2 = 2.17; 43.9/20.4 = 2.15; 66.5/30.7 = 2.17 |
 
-Both are tight. The second one is the important one: **the instruction count is not an independent
-variable** on this kernel — it is 2.17 × the sector count, i.e. the staging loop issues a roughly fixed
+Both are tight. The second is the important one: **the instruction count is not an independent
+variable** on this kernel. It is 2.17 × the sector count, i.e. the staging loop issues a roughly fixed
 number of instructions per global sector it reads. So:
 
 - the 2.22× instruction gap and the 3.03× sector gap are **one phenomenon**, not two;
-- cutting instructions while holding sectors (records 132, 133) *cannot* help — and it did not;
+- cutting instructions while holding sectors (records 132, 133) *cannot* help, and it did not;
 - only **fewer sectors** moves both numbers, which is exactly what the two chunk-major planes did
   (10.9% per launch each, +12.9% wall in total).
 
 ## 3. The restated bar
 
-Retired (record 123 erratum): per-class absolute µs, because the same command shape reproduces 1.6–3.3×
-different numbers on this box.
+Retired (record 123 erratum): per-class absolute µs. The same command shape reproduces 1.6–3.3× different
+numbers on this box.
 
 Adopted, for #871 and #894:
 
@@ -65,17 +65,17 @@ Adopted, for #871 and #894:
 2. **`ffn_down` instructions per launch** — reference point **65 667 072**.
 3. **`pp2048` wall** — reference point **10 677.7 tok/s** (record 134's re-measure, the same box/model).
 
-A candidate step must move (1) *and* the wall; a step that moves only (2) is, by the fit above, expected to
-do nothing and should be rejected before it is implemented. This is the rule the two negative probes
-established and the fit explains.
+A candidate step must move (1) *and* the wall. By the fit above, a step that moves only (2) is expected to
+do nothing and should be rejected before it is implemented. The two negative probes established this rule,
+and the fit explains it.
 
 ## 4. What this means for #894
 
 `ffn_down` reads **30.67 M sectors per launch**. Record 123 measured llama.cpp's `mul_mat_q` at **7.3 M** for
-the same shape (its own capture, pre-plane on our side), so the ratio today is ≈4.2× on this class — worse
-than the 3.03× quoted before the chunk-major planes, which is a reminder that the per-class sector figure
-must be re-taken on the *same* protocol before it is compared. That re-take is the first task of #894; the
-two structural candidates (cluster-shared B panel, panel-wide staging) must be judged against these
-numbers, not against the retired µs bar.
+the same shape (its own capture, pre-plane on our side), so the ratio today is ≈4.2× on this class. That is
+worse than the 3.03× quoted before the chunk-major planes, which is a reminder that the per-class sector
+figure must be re-taken on the *same* protocol before it is compared. That re-take is the first task of
+#894; the two structural candidates (cluster-shared B panel, panel-wide staging) must be judged against
+these numbers, not against the retired µs bar.
 
 <- [135 · #882 phase 2c: a 128-token block — 39% slower](./135-mmq-bi128-negative.md) · [Index](./index.md)

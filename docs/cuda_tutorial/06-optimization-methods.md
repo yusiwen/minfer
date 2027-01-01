@@ -8,25 +8,26 @@
 > lives in — verified lines).
 
 Chapters 03–05 taught you to *read* minfer's CUDA backend. This chapter teaches
-you to *change* it safely. That skill is two-sided: knowing the small set of
-techniques that actually move GPU kernels (a catalog, each anchored to a real
-kernel and a real campaign record), and knowing how to *prove* that your change
-helped — because on a GPU, "it compiles and prints plausible numbers" is very far
-from "it is faster and still correct". Both halves come from minfer's own
-history: 12 optimization sessions, ~60 levers tried, every landed and reverted
-decision recorded in `docs/cuda_optimization_steps/`.
+you to *change* it safely. That skill has two halves. The first is knowing the
+small set of techniques that actually move GPU kernels: a catalog, each entry
+anchored to a real kernel and a real campaign record. The second is knowing how
+to *prove* that your change helped, because on a GPU "it compiles and prints
+plausible numbers" is very far from "it is faster and still correct". Both
+halves come from minfer's own history: 12 optimization sessions, ~60 levers
+tried, and every landed and reverted decision recorded in
+`docs/cuda_optimization_steps/`.
 
 ## 1. Background — where this sits
 
 By now you know the machinery: kernels, warps, blocks, shared memory, the CUDA
 Graph replay loop (chapter 05), and the matmul/attention kernel families
 (chapter 04). What you do not yet have is judgment: when a kernel is slow,
-*which lever do you reach for first*, and *how do you know it worked?*
+*which lever do you reach for first*? And *how do you know it worked?*
 
 minfer's answer to both questions is the same artifact: the campaign record in
-`docs/cuda_optimization_steps/` (indexed by [`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md),
-the live-status hub — its §0 master table has one row per lever with the
-measured delta and the one-line lesson). Every technique in this chapter's
+`docs/cuda_optimization_steps/`. It is indexed by [`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md),
+the live-status hub, whose §0 master table has one row per lever with the
+measured delta and the one-line lesson. Every technique in this chapter's
 catalog names the kernel it lives in, the step document(s) that used it, and the
 measurement that adjudicated it. Nothing here is folklore; every entry is a link
 into the record.
@@ -57,24 +58,28 @@ installed on dgxspark (GB10, CUDA 13.0). They answer different questions:
   for?"
 
 **What "SOL %" means.** ncu's headline section is called *GPU Speed Of Light
-Throughput* — the fraction of the hardware's theoretical peak the kernel
-achieved. Three lines matter most. **Compute (SM) Throughput** is how busy the
-arithmetic units (the SM's execution pipes) were as a share of their peak —
-low means the math units are idle. **Memory Throughput** is how busy the
-narrowest memory pipe (DRAM, L2, or L1 — the max of the three) was — low means
-the memory system is idle. **Duration** is the kernel's wall time. A kernel
-with *both* numbers low (say both under 30%) is **latency-bound**: threads are
-mostly *waiting* (on loads, on barriers, on each other), not computing and not
-streaming — and the fix is rarely "more FLOPs", it is more concurrency or
-fewer dependencies. A kernel with Memory Throughput ~90%+ is **memory-bound**:
-the only wins left are moving fewer bytes. This one-sentence triage — both low
-→ latency; memory high → bandwidth; compute high → math — decided most of the
-campaign's lever choices, and ncu prints the same advice as an `OPT` note when
-it sees the latency case.
+Throughput*, which is the fraction of the hardware's theoretical peak the kernel
+achieved. Three lines matter most:
+
+- **Compute (SM) Throughput** is how busy the arithmetic units were as a share
+  of their peak. Those units are the execution pipes inside each SM (Streaming
+  Multiprocessor); a low number means the math units are idle.
+- **Memory Throughput** is how busy the narrowest memory pipe (DRAM, L2, or L1
+  — the max of the three) was; a low number means the memory system is idle.
+- **Duration** is the kernel's wall time.
+
+A kernel with *both* throughput numbers low (say both under 30%) is
+**latency-bound**. Its threads are mostly *waiting* — on loads, on barriers, on
+each other — rather than computing or streaming, and the fix is rarely "more
+FLOPs"; it is more concurrency or fewer dependencies. A kernel with Memory
+Throughput ~90%+ is **memory-bound**, and the only wins left are moving fewer
+bytes. This one-sentence triage — both low → latency; memory high → bandwidth;
+compute high → math — decided most of the campaign's lever choices. ncu prints
+the same advice as an `OPT` note when it sees the latency case.
 
 ### 2.1 The minimal `ncu` command set
 
-Profile a real minfer build (this runs on the actual GPU — commands and
+Profile a real minfer build (this runs on the actual GPU; the commands and
 numbers below are from this chapter's authoring session):
 
 ```bash
@@ -89,18 +94,18 @@ sudo -n env LD_LIBRARY_PATH=/usr/local/cuda-13.0/lib64 \
   ./target/release/minfer ~/.cache/minfer/models/hf/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf "hi" -n 4
 ```
 
-Why `sudo -n env LD_LIBRARY_PATH=...` and not a bare `ncu`? Two GB10 facts the
-campaign paid to learn (recorded in
-[`77-verification-methodology.md`](../cuda_optimization_steps/77-verification-methodology.md) §2.5):
-bare `ncu` fails with `ERR_NVGPUCTRPERM` — the GPU's performance counters are
-permission-gated, and this is *expected*, not a broken install; and plain
-`sudo` strips environment variables, which can silently make ncu profile a
-different (legacy) code path than the one you think you are measuring — so the
-env var must be re-injected *through* sudo. Both were verified live for this
-chapter: the bare command printed `ERR_NVGPUCTRPERM`; the sudo form worked.
-(One more local gotcha observed here: `sudo` ncu creates a root-owned
+Why `sudo -n env LD_LIBRARY_PATH=...` and not a bare `ncu`? The campaign paid to
+learn two GB10 facts, recorded in
+[`77-verification-methodology.md`](../cuda_optimization_steps/77-verification-methodology.md) §2.5.
+First, bare `ncu` fails with `ERR_NVGPUCTRPERM`: the GPU's performance counters
+are permission-gated, and this is *expected*, not a broken install. Second,
+plain `sudo` strips environment variables. That can silently make ncu profile a
+different (legacy) code path than the one you think you are measuring, so the
+env var must be re-injected *through* sudo. Both facts were verified live for
+this chapter: the bare command printed `ERR_NVGPUCTRPERM`, and the sudo form
+worked. (One more local gotcha observed here: `sudo` ncu creates a root-owned
 `/tmp/nvidia/`, after which a plain-user `nsys` fails with
-`Failed to create directory "/tmp/nvidia/nsight_systems"` — run `nsys` with
+`Failed to create directory "/tmp/nvidia/nsight_systems"`. Run `nsys` with
 `TMPDIR=/tmp/yourtmp` or fix the directory ownership.)
 
 The kernel lines of the observed output (Qwen3-0.6B Q8_0, 9-token prompt,
@@ -122,15 +127,15 @@ decode `q8_0_p32_q8_mmvq` — the kernel at `q8_0_p32_q8_mmvq` (`src/cuda/kernel
     Registers Per Thread             register/thread  40
 ```
 
-Read it like this: grid 1,024 blocks × 256 threads on a 48-SM GPU, and *both*
-SOL percentages at ~8% — this decode-step kernel (profiled serialized and cold,
-on a tiny model) is nowhere near either roofline; it is dominated by latency
-and launch-size effects. That is exactly the kind of verdict ncu gives you in
+Read it like this: the grid is 1,024 blocks × 256 threads on a 48-SM GPU, and
+*both* SOL percentages are ~8%. This decode-step kernel (profiled serialized
+and cold, on a tiny model) is nowhere near either roofline; latency and
+launch-size effects dominate it. That is the kind of verdict ncu gives you in
 one command. Do **not** quote ncu's Duration as a speed claim, though: ncu
 serializes kernels and replays them several times (the output says
-`9 passes`), so its per-kernel times are distorted — the campaign's rule is
-that **ncu is for structural metrics** (occupancy, sectors, stall shares,
-register counts) and **nsys is the wall-clock authority**.
+`9 passes`), so its per-kernel times are distorted. The campaign's rule is that
+**ncu is for structural metrics** (occupancy, sectors, stall shares, register
+counts) and **nsys is the wall-clock authority**.
 
 Useful narrower invocations, all seen in the step records:
 
@@ -149,9 +154,9 @@ ncu --set full --page source ...
 ./target/release/minfer <model> "hi" -n 16` wraps the whole process and writes
 a `.nsys-rep` timeline of every kernel launch, memcpy, and gap. **Summarize**:
 `nsys stats --report cuda_gpu_kern_sum /tmp/trace.nsys-rep` prints the
-per-kernel table — total time, instance count, min/med/max per kernel — which
-is where launch-count claims come from. **Read**: sort by total time and the
-top rows *are* your optimization priority list.
+per-kernel table (total time, instance count, min/med/max per kernel), and
+that table is where launch-count claims come from. **Read**: sort by total
+time; the top rows *are* your optimization priority list.
 
 Observed on dgxspark (same 0.6B model, `nsys stats
 --report cuda_gpu_kern_sum`, top rows quoted as printed):
@@ -167,19 +172,19 @@ Observed on dgxspark (same 0.6B model, `nsys stats
       1.5          307,360        168   1,829.5   1,824.0       store_kv_f16(...)
 ```
 
-This is the instrument behind some of the campaign's most-cited numbers: the
+This is the instrument behind some of the campaign's most-cited numbers. The
 D3-8 fusion verdict "`total launches −310 per decode step`" and the D3-5
 verdict "`standalone quantize_q8_0_pad40: 4448 → 964 launches per trace`" are
 nsys instance counts, not beliefs (step docs
 [73](../cuda_optimization_steps/73-d3-8-fusedqkv-port.md) and
-[70](../cuda_optimization_steps/70-d3-5-fused-producer-a-quantize.md). When
+[70](../cuda_optimization_steps/70-d3-5-fused-producer-a-quantize.md)). When
 you propose a fusion, this table is how you measure what you deleted.
 
 ### 2.3 The evidence discipline — the 15-line version
 
 The full protocol is
 [`77-verification-methodology.md`](../cuda_optimization_steps/77-verification-methodology.md)
-(read it before your first real A/B — §4 of this chapter explains *why* each
+(read it before your first real A/B; §4 of this chapter explains *why* each
 gate exists). The tool protocol in compressed form:
 
 1. **ncu needs `sudo -n env LD_LIBRARY_PATH=...`** — plain sudo strips env vars
@@ -209,28 +214,28 @@ reference depth; item 6 is §11's.
 Ten techniques cover nearly everything the campaign did. Each entry follows the
 same fixed shape: the principle in three sentences, where it lives in minfer's
 kernels (file:line, verified on the current tree), which step record(s) used
-it, and the one measurement you would run. Links go to the step documents;
-[`CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md) §0 is the cross-reference index if
-you want the surrounding session.
+it, and the one measurement you would run. Links go to the step documents. If
+you want the surrounding session, [`CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md) §0
+is the cross-reference index.
 
 ### 3.1 Memory coalescing
 
-A warp's 32 lanes issue one memory instruction together, and the hardware
-coalesces (merges) those per-lane addresses into as few 32-byte sectors as the
-pattern allows: *consecutive lanes touching consecutive addresses* is one
-transaction per warp, while a strided or scattered pattern splits into one
-transaction per lane. Uncoalesced access therefore multiplies memory
-transactions without multiplying useful bytes — the classic silent tax. The
-first question about any data-parallel kernel is thus "what byte does lane *i*
-touch, as a function of i?"
+A warp's 32 lanes issue one memory instruction together. The hardware coalesces
+(merges) those per-lane addresses into as few 32-byte sectors as the pattern
+allows: *consecutive lanes touching consecutive addresses* is one transaction
+per warp, while a strided or scattered pattern splits into one transaction per
+lane. Uncoalesced access therefore multiplies memory transactions without
+multiplying useful bytes, which is the classic silent tax. So the first question
+about any data-parallel kernel is "what byte does lane *i* touch, as a function
+of i?"
 
-- **Where minfer uses it**: the elementwise family is written warp-dense — e.g.
-  `store_kv_f16` maps one lane to four *consecutive* floats — the load
-  `src + t*nkt + j`, `store_kv_f16` (`src/cuda/kernels/kv_store.cu:31`, the `float4` read at `:42`), and the MMVQ
-  decode kernels' shape gate explicitly protects against the uncoalesced case —
-  doc 06 records that small shapes lose because "1–2 units per thread expose
-  the uncoalesced q5/q6 byte loads" (`src/cuda/methods/dispatch.rs:`, the
-  `q5_k` MMVQ shape-gate comment).
+- **Where minfer uses it**: the elementwise family is written warp-dense; for
+  example, `store_kv_f16` maps one lane to four *consecutive* floats with the
+  load `src + t*nkt + j`, `store_kv_f16` (`src/cuda/kernels/kv_store.cu:31`, the `float4` read at `:42`).
+  The MMVQ (matrix-vector quantized) decode kernels' shape gate explicitly
+  protects against the uncoalesced case: doc 06 records that small shapes lose
+  because "1–2 units per thread expose the uncoalesced q5/q6 byte loads"
+  (`src/cuda/methods/dispatch.rs:`, the `q5_k` MMVQ shape-gate comment).
 - **Step records**: [11-p5-gemm-tiles-fa-rewrite.md](../cuda_optimization_steps/11-p5-gemm-tiles-fa-rewrite.md)
   (P5·1: the 1-element-per-thread elementwise kernels "left 15/16 of every
   transaction unused"; vectorizing to 4/8 elements per lane: 1435 → 1493 tok/s,
@@ -247,19 +252,21 @@ touch, as a function of i?"
 
 ### 3.2 Shared-memory tiling (chapter 04's GEMM)
 
-DRAM is far too slow to feed tensor cores from directly, so a GEMM block first
-stages the tile of A and B it needs into shared memory — the on-chip, per-block
-scratch — and every warp then reads its fragments from there many times. The
-tile size is the whole trade: bigger tiles cut how often each weight byte is
-re-read from DRAM/L2 but eat shared memory, and shared memory per block
-*limits how many blocks fit per SM* (occupancy, §3.4). Chapter 04 walked
-`gemm_f16_nt_kernel_t` line by line; the design arithmetic is in step doc 02.
+DRAM is far too slow to feed tensor cores directly, so a GEMM (General
+Matrix-Multiply) block first stages the tile of A and B it needs into shared
+memory, the on-chip, per-block scratch. Every warp then reads its fragments
+from there many times. The tile size is the whole trade: bigger tiles cut how
+often each weight byte is re-read from DRAM/L2, but they eat shared memory, and
+shared memory per block *limits how many blocks fit per SM* (occupancy, §3.4).
+Chapter 04 walked `gemm_f16_nt_kernel_t` line by line, and the design arithmetic
+is in step doc 02.
 
 - **Where minfer uses it**: `gemm_f16_nt_kernel_t` (`src/cuda/kernels/gemm_wmma.cu:367`) —
   TN=64 × TM tile, KS=32 k-step, dynamic smem (`extern __shared__` at `src/cuda/kernels/gemm_wmma.cu:376`);
-  the MMQ GEMM family tiles the same way with raw quantized bytes
-  (`mmq_raw_nb_kernel`, `src/cuda/kernels/mmq_nb.cu:9`, BT successor `mmq_raw_nb_bt_kernel` `:328`; q6_K variant
-  `mmq_raw_nb_bt_q6k_kernel` `src/cuda/kernels/mmq_bt_q6k.cu:42`).
+  the MMQ (matrix-matrix quantized) GEMM family tiles the same way with raw
+  quantized bytes (`mmq_raw_nb_kernel`, `src/cuda/kernels/mmq_nb.cu:9`, BT successor
+  `mmq_raw_nb_bt_kernel` `:328`; q6_K variant `mmq_raw_nb_bt_q6k_kernel`
+  `src/cuda/kernels/mmq_bt_q6k.cu:42`).
 - **Step records**: [02-wmma-f16-prefill-gemm-8m.md](../cuda_optimization_steps/02-wmma-f16-prefill-gemm-8m.md)
   (the 64×64×32 tile turned prefill from 30.7 → 1204 tok/s, 39×, by cutting
   weight re-reads from nt× to ~1×; also records the two *negative* tile
@@ -274,11 +281,11 @@ re-read from DRAM/L2 but eat shared memory, and shared memory per block
 
 A 32-bit scalar load moves 4 bytes with a full instruction and a full
 transaction slot; a 128-bit `float4`/`uint4` load moves 16 bytes in one
-instruction. Vectorizing turns N small loads into N/4 wide ones — fewer
-instructions, fewer sectors, and wider (LDG.128) transactions — *but only when
-the address is 16-byte aligned and the data layout actually puts 16 useful
-bytes together*. When it applies it is one of the cheapest levers there is;
-when the layout does not cooperate it is a parity bug factory (nibble offsets,
+instruction. Vectorizing turns N small loads into N/4 wide ones: fewer
+instructions, fewer sectors, and wider (LDG.128) transactions. It applies *only
+when the address is 16-byte aligned and the data layout actually puts 16 useful
+bytes together*. When it applies, it is one of the cheapest levers there is;
+when the layout does not cooperate, it is a parity bug factory (nibble offsets,
 alignment).
 
 - **Where minfer uses it**: `store_kv_f16` (`float4` load + two `__half2`
@@ -307,12 +314,12 @@ alignment).
 
 Occupancy is how many warps are resident per SM, and resident warps are the
 *latency cover*: when one warp stalls on a load, the SM schedules another.
-Per-SM residency is capped by three budgets — threads, registers, and shared
-memory — so "make the kernel more comfortable" (bigger smem, more registers)
-can directly *cost* performance by evicting a resident block, and "spend a
+Per-SM residency is capped by three budgets (threads, registers, and shared
+memory). So "make the kernel more comfortable" (bigger smem, more registers)
+can directly *cost* performance by evicting a resident block, while "spend a
 little" (a spill, a smaller staging buffer) can *buy* a whole block back. The
 campaign's occupancy ladder is the best-documented arc in the record: r28
-bought a 2nd block by shrinking smem, r39/40 bought a 3rd by spending
+bought a 2nd block by shrinking smem, and r39/40 bought a 3rd by spending
 registers.
 
 - **Where minfer uses it**: `__launch_bounds__(256, 3)` on the q6_K BT GEMM
@@ -343,16 +350,16 @@ registers.
 
 ### 3.5 Warp divergence in quantized kernels
 
-A warp executes *one instruction at a time for all 32 lanes*; when lanes take
-different sides of a data-dependent branch, the two sides run serially and the
+A warp executes *one instruction at a time for all 32 lanes*. When lanes take
+different sides of a data-dependent branch, the two sides run serially, and the
 warp pays for the union of both paths (divergence). In quantized kernels the
 danger looks like a per-element `switch` on block type or a per-nibble edge
-case; the structural cure is to make branch conditions *warp-uniform* (every
-lane of the warp takes the same side) — or to move the choice out of the
-kernel entirely. minfer does both: quantization types are dispatched as
-*separate per-type kernels* (the type is a template/dispatch-level constant,
-never a runtime branch inside the loop), and where a fused producer reduces
-across a warp it explicitly documents the uniformity invariant.
+case. The structural cure is to make branch conditions *warp-uniform* (every
+lane of the warp takes the same side), or to move the choice out of the kernel
+entirely. minfer does both: quantization types are dispatched as *separate
+per-type kernels* (the type is a template/dispatch-level constant, never a
+runtime branch inside the loop), and where a fused producer reduces across a
+warp it explicitly documents the uniformity invariant.
 
 - **Where minfer uses it**: the per-type kernel families
   (`q4_k_q8_mmvq`, `src/cuda/kernels/mmvq_skipwrite.cu:201`; `q5_k` at `:320`, `q6_k` at `:268`)
@@ -378,9 +385,9 @@ across a warp it explicitly documents the uniformity invariant.
 
 ### 3.6 Kernel fusion (`attn_bias_rope_store_f32`, `Op::FusedQKV`/`FusedFFN`)
 
-Every kernel launch has a fixed price — launch latency, the input/output
-round trip through memory, the scheduler gap between kernels. Fusing merges a
-chain of small kernels into one so intermediate values stay in registers or
+Every kernel launch has a fixed price: launch latency, the input/output round
+trip through memory, and the scheduler gap between kernels. Fusing merges a
+chain of small kernels into one, so intermediate values stay in registers or
 shared memory and N launches become 1. On minfer's decode path the fusion
 targets were chosen by counting launches with nsys: the per-layer chain
 add_bias×3 + rope×2 + store_kv×2 (7 launches) became one kernel, and nsys
@@ -407,19 +414,19 @@ counted the difference.
 - **How you'd measure it**: `nsys stats --report cuda_gpu_kern_sum` instance
   counts before/after (launches deleted are the point), then the A/B gate:
   `MINFER_NO_FUSE_QKV=1` / `MINFER_NO_FUSE_FFN=1` flip the same binary to the
-  unfused topology (they are part of the graph-reuse identity — the rebuild is
+  unfused topology. They are part of the graph-reuse identity, so the rebuild is
   forced for you; `try_reuse` (`src/graph/cache.rs:80`).
 
 ### 3.7 CUDA Graph launch amortization (`MINFER_NO_CUDA_GRAPH=1`)
 
-A decode step is hundreds of tiny kernels; each launch costs microseconds of
-host + driver work. CUDA Graph records the whole kernel sequence once
-(capture) and replays it with a single call — the kernels are identical, only
+A decode step is hundreds of tiny kernels, and each launch costs microseconds
+of host and driver work. CUDA Graph records the whole kernel sequence once
+(capture) and replays it with a single call. The kernels are identical; only
 the launch overhead is amortized. minfer captures the whole decode step
 (Phase 7d) and repeatedly-identical prefills (R3-B, after a 3-run
-"will this repeat?" protocol — one-shot CLI prefills never capture, and r55
-measured that capture would be a pure loss for them plus a capture-illegal
-mid-window malloc).
+"will this repeat?" protocol). One-shot CLI prefills never capture, and r55
+measured that capture would be a pure loss for them, plus a capture-illegal
+mid-window malloc.
 
 - **Where minfer uses it**: `CudaBackend` (`src/graph/cuda_backend.rs:43`) reads
   `MINFER_NO_CUDA_GRAPH` (replay off → per-kernel eager launches); the
@@ -442,14 +449,14 @@ mid-window malloc).
 
 ### 3.8 Async copy / double buffering (`cp.async`, KDR=2)
 
-`cp.async` (SASS: `LDGSTS`) copies global→shared *asynchronously*: the warp
+`cp.async` (SASS: `LDGSTS`) copies global→shared *asynchronously*. The warp
 issues the copy for the *next* tile and keeps computing the current one, with
 `commit_group`/`wait_group N` as the pacing barrier. Double buffering gives
 the pipeline two buffers per plane (fill one while computing the other), which
-turns the staging latency from a wall into overlap — *if* the kernel is
-actually staging-latency-bound, and *if* the extra smem does not cost
-occupancy (§3.4's trap: r39 notes doubling every plane at KDR=4 is exactly the
-1-block/SM mistake).
+turns the staging latency from a wall into overlap. That works *if* the kernel
+is actually staging-latency-bound, and *if* the extra smem does not cost
+occupancy (§3.4's trap: r39 notes that doubling every plane at KDR=4 is exactly
+the 1-block/SM mistake).
 
 - **Where minfer uses it**: the q6_K BT GEMM stages every per-kt plane twice
   ("r39: DOUBLE-BUFFERED staging — two copies of every per-kt plane so kt+1's
@@ -479,12 +486,12 @@ occupancy (§3.4's trap: r39 notes doubling every plane at KDR=4 is exactly the
 
 ### 3.9 f16 KV storage
 
-KV cache rows are read once per decode step per head, every step, for the
-whole context; storing them as f16 instead of f32 halves those bytes while
-attention math stays f32-accumulated. The win grows linearly with context, and
-the cost is none at the byte level — f16 KV is a pure traffic cut — but it is
-a *policy* decision (which tensors convert, who else reads the region), so it
-is gated and load-time-decided.
+KV (key/value) cache rows are read once per decode step per head, every step,
+for the whole context. Storing them as f16 instead of f32 halves those bytes,
+while the attention math stays f32-accumulated. The win grows linearly with
+context, and at the byte level there is no cost: f16 KV is a pure traffic cut.
+It is a *policy* decision, though (which tensors convert, who else reads the
+region), so it is gated and decided at load time.
 
 - **Where minfer uses it**: `store_kv_f16` (`src/cuda/kernels/kv_store.cu:31`) and
   the f16-KV attention mirror `gqa_attn_f32_f16kv` (`src/cuda/kernels/attention_decode.cu:18`); the policy
@@ -500,14 +507,14 @@ is gated and load-time-decided.
 
 ### 3.10 int8 MMQ prefill (weights quantized, activations quantized on the fly)
 
-The f16 route (§3.2) dequantizes weights once and runs one f16 GEMM; the MMQ
-route keeps weights in their quantized bytes end-to-end and quantizes the
-activations to int8 (`q8_0`) in a prepass, so the GEMM streams ~4× fewer
-weight bytes and multiplies on int8 tensor cores (`mma.m16n8k32`). That is
-what made minfer's prefill reach llama.cpp parity (1.080× at r59b) — and it is
-the single deepest line in the campaign: the design was reverse-engineered
-from llama.cpp (the MMQ analysis doc), then re-derived kernel by kernel over
-~30 rounds.
+The f16 route (§3.2) dequantizes weights once and runs one f16 GEMM. The MMQ
+(matrix-matrix quantized) route keeps weights in their quantized bytes
+end-to-end and quantizes the activations to int8 (`q8_0`) in a prepass. As a
+result, the GEMM streams ~4× fewer weight bytes and multiplies on int8 tensor
+cores (`mma.m16n8k32`). That is what made minfer's prefill reach llama.cpp
+parity (1.080× at r59b), and it is the single deepest line in the campaign: the
+design was reverse-engineered from llama.cpp (the MMQ analysis doc), then
+re-derived kernel by kernel over ~30 rounds.
 
 - **Where minfer uses it**: the A-plane prepass
   (`quantize_q8_0_pad40_t`, `src/cuda/kernels/mmvq_aquant.cu:207` — the pre-transposed,
@@ -555,29 +562,29 @@ from llama.cpp (the MMQ analysis doc), then re-derived kernel by kernel over
 ## 4. The verification discipline — why the gates exist
 
 Everything in §3 came with a measurement, and the measurements all share one
-skeleton — the campaign's gate chain, written up in full in
+skeleton: the campaign's gate chain, written up in full in
 [`77-verification-methodology.md`](../cuda_optimization_steps/77-verification-methodology.md).
-This section is the why: every gate can state in one sentence *which defect
-class it defends* — doc 77's first lesson is that a gate which cannot is
-ritual, not verification. The doc's three villain names are **phantom gain**,
-**correctness erosion**, and **baseline drift**.
+This section explains why each gate exists. Every gate can state in one
+sentence *which defect class it defends*; doc 77's first lesson is that a gate
+which cannot is ritual, not verification. The doc's three villain names are
+**phantom gain**, **correctness erosion**, and **baseline drift**.
 
 **Gate 1 — the parity trio (numeric correctness).** Three independent parity
 checks run before any landing: `cuda_prefill_mmq` (1/0, 8 quant types × 8
-shapes against the host reference — defends the quant kernels' numeric path),
-`cuda_prefill` (7/0 — the prefill graph end to end), and
+shapes against the host reference — this defends the quant kernels' numeric
+path), `cuda_prefill` (7/0 — the prefill graph end to end), and
 `cuda_fa_prefill_attention_parity` (1/0 — the attention kernel). The 1e-3
 tolerance is *informative*, not lenient: a nibble-layout error (the classic
-quantized-kernel bug) deviates at ~1e0 magnitude while legitimate f32 rounding
-noise sits at ~1e-5, so the magnitude of a failure identifies its class.
+quantized-kernel bug) deviates at ~1e0 magnitude, while legitimate f32 rounding
+noise sits at ~1e-5. The magnitude of a failure therefore identifies its class.
 Catches: wrong unpacking, wrong scale folds, misaligned loads — the "it
 produces numbers" class of bug.
 
-**Gate 2 — greedy byte-for-byte identity (end-to-end correctness).** `-n 32
+**Gate 2 — greedy byte-for-byte identity (end-to-end correctness).** Run `-n 32
 --greedy --seed 42` on a long prompt, pre-change binary vs candidate: the
 token stream must be byte-for-byte identical. This defends the class parity
-fixtures structurally cannot see — graph-level and memory-level corruption
-that happens to miss the fixture shapes: the doc's two real cases are r52's
+fixtures structurally cannot see: graph-level and memory-level corruption
+that happens to miss the fixture shapes. The doc's two real cases are r52's
 rms-kernel out-of-bounds write and r58's smem cross-write, both invisible in
 kernel tests and both fatal to a 2000-token generation. The known boundary:
 *any* change to tile size necessarily regroups float accumulation order, so
@@ -586,35 +593,35 @@ for that class the gate is swapped for a calibrated tolerance package (kernel
 D3a calibration, doc 68). Catches: correctness erosion — the sampling chain
 amplifying a numerics change into visible divergence.
 
-**Gate 3 — interleaved A/B medians (performance truth).** 3×/5× pairs, same
-binary (env-gated), same time window, alternating which side runs first;
-headline numbers require *distribution separation* (min-new > max-base), and
-the whole-prefill landing bar is +1.5% against a *re-measured* baseline.
-Alternating order is the design core: the GPU is shared, and back-to-back
-runs disguise window drift as a trend while paired medians cancel it. Catches:
-phantom gain (the fast path never actually taken — hence the liveness-label
-rule, r53/r54: an intentional fallback prints `exp=off`, an accidental one
-prints `fallback!`) and baseline drift (the r59/r59b story: a "baseline"
-binary that was actually a stale deficient build inflated a +26.2% claim down
-to its true +11.1%, doc 63).
+**Gate 3 — interleaved A/B medians (performance truth).** Run 3×/5× pairs on
+the same binary (env-gated), in the same time window, alternating which side
+goes first. Headline numbers require *distribution separation* (min-new >
+max-base), and the whole-prefill landing bar is +1.5% against a *re-measured*
+baseline. Alternating order is the design core: the GPU is shared, and
+back-to-back runs disguise window drift as a trend, while paired medians cancel
+it. Catches: phantom gain (the fast path was never actually taken — hence the
+liveness-label rule, r53/r54: an intentional fallback prints `exp=off`, an
+accidental one prints `fallback!`) and baseline drift (the r59/r59b story: a
+"baseline" binary that was actually a stale deficient build inflated a +26.2%
+claim, which fell to its true +11.1%, doc 63).
 
 **Gate 4 — the suite.** The device test suite (166 → 174+ over the campaign; 576 on 2026-10-07)
-guards collateral damage; a test that flakes under a co-tenant window is
+guards against collateral damage. A test that flakes under a co-tenant window is
 adjudicated with an isolated `--exact` rerun, never silently retried to green.
 Catches: regression in *other* kernels — the change you did not mean to make.
 
 **The rule for a new kernel variant.** A variant is not "done" when it is
-faster; it is done when it has (1) the parity trio, (2) its greedy-identity or
+faster. It is done when it has (1) the parity trio, (2) its greedy-identity or
 calibrated-tolerance verdict, (3) an interleaved same-binary A/B through an
 env gate with separation past the bar, and (4) a liveness/label check proving
 the fast path actually ran. The env-gate A/B pattern is the load-bearing
-habit: **one binary, two sides, flipped by a `MINFER_*` switch** — never
-rebuild between A and B, because a rebuild changes the baseline too. The
-campaign's full gate inventory (which switch reverts which lever) is
+habit: **one binary, two sides, flipped by a `MINFER_*` switch**. Never rebuild
+between A and B, because a rebuild changes the baseline too. The campaign's
+full gate inventory (which switch reverts which lever) is
 [`CUDA-TECH-PRIMER.md`](../CUDA-TECH-PRIMER.md) §11 and
 [`CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md) Appendix A. One-line summary of
 doc 77 §4's hard-won coda: when both sides of your A/B share the same bug, the
-comparison is bit-identical — cross-binary comparisons must anchor on a `-n 1`
+comparison is bit-identical, so cross-binary comparisons must anchor on a `-n 1`
 first-step dump (D4-2's blind-spot case).
 
 ## 5. Try it — three exercises, escalating
@@ -628,7 +635,7 @@ touching the repo (exercise (b) explicitly forbids it): work in `/tmp` copies.
 **Task.** Take a scalar elementwise kernel from your chapters 01–02 toys (the
 vector add or SiLU toy) and write a second version where each thread handles
 4 elements via one `float4` load. Time both with `cudaEvent` pairs
-(device-side timestamps — the §3.7 A/B discipline in miniature: fresh input,
+(device-side timestamps; the §3.7 A/B discipline in miniature: fresh input,
 interleaved reps, report both). A complete, compilable example is below; the
 A/B skeleton is the part to keep for your own kernels.
 
@@ -704,7 +711,7 @@ max |y - 4| = 0
 ```
 
 **What to measure, and the honest trap.** The expected lesson is *not* "float4
-wins" — this access is already dense and coalesced, every byte of every sector
+wins". This access is already dense and coalesced: every byte of every sector
 is useful, so vectorization mostly removes instructions and the time is a
 wash inside noise. That is the point: §3.3 pays when the scalar version
 *wastes* sectors (strided, or 1 useful byte per 32-byte sector). To see a real
@@ -730,17 +737,17 @@ sudo -n env LD_LIBRARY_PATH=/usr/local/cuda-13.0/lib64 \
   /usr/local/cuda-13.0/bin/ncu --set basic -k regex:dq_ /tmp/dq_gran
 ```
 
-**What to measure.** Duration is suggestive only (ncu serializes); compare
+**What to measure.** Duration is suggestive only (ncu serializes). Compare
 Memory Throughput %, L1/TEX Throughput %, and the Occupancy section's
 Theoretical Occupancy and Block Limit lines across the three granularities.
-The incumbent sits in a real sweet spot — element-parallel dequant is
-write-bound and trivially coalesced — so your most likely finding is "the
-incumbent was already right", which is itself a result (the campaign's
+The incumbent sits in a real sweet spot: element-parallel dequant is
+write-bound and trivially coalesced. So your most likely finding is "the
+incumbent was already right", which is itself a result. (The campaign's
 metadata: 8p's fused-dequant experiments live in
 [05-persistent-f16-cache-8p.md](../cuda_optimization_steps/05-persistent-f16-cache-8p.md),
-and the aligned/unaligned load subtleties of quant blocks — the Q5_0 22-byte
-block — are doc 79's 8q item). Difficulty: medium — the CUDA is easy; the
-discipline (bit-exact host check *before* trusting any timing) is the
+and the aligned/unaligned load subtleties of quant blocks, such as the Q5_0
+22-byte block, are doc 79's 8q item.) Difficulty: medium — the CUDA is easy;
+the discipline (bit-exact host check *before* trusting any timing) is the
 exercise.
 
 ### Exercise (c) — re-run one historical A/B on the current tree *(hard)*
@@ -750,25 +757,25 @@ exercise.
 and re-run *its* A/B on the current tree using *its* env gate and protocol:
 same benchmark anchor, interleaved pairs, median-vs-median, distribution
 separation. For doc 43 the modern equivalent knob is the q6_K kernel's
-`__launch_bounds__` line itself (do not modify the repo — build a scratch
-worktree copy in `/tmp` if you want to flip it); for P5·2 note the era
-shift first: `MINFER_GEMM_TM` (64/128/256, read at
-`launch_gemm_f16` (`src/cuda/kernels/gemm_wmma.cu:847`) retiles the *f16 wmma GEMM*, which is only
+`__launch_bounds__` line itself (do not modify the repo; build a scratch
+worktree copy in `/tmp` if you want to flip it). For P5·2 the era shift
+comes first: `MINFER_GEMM_TM` (64/128/256, read at
+`launch_gemm_f16` (`src/cuda/kernels/gemm_wmma.cu:847`)) retiles the *f16 wmma GEMM*, which is only
 on the hot path when you run the escape side `MINFER_MMQ=0` — exactly the A/B
 frame P5·2 was measured in. Then compare your numbers with the doc's recorded
 ones.
 
 **What to measure.** Whole-prefill tok/s (or `bench -p/-n` cells for decode),
-3+ interleaved pairs, min-new > max-base required before quoting a delta. The
-teaching payload is the *meta*-result: your absolute numbers will not match
-the doc's (the anchors moved; machine state differs — that is r59b's
-baseline-anchoring lesson, doc 63), but a healthy tree should reproduce the
-*direction* of every landed lever and the flat/negative direction of every
-reverted one. If a landed lever reads negative on your run, suspect your own
-protocol first (wrong gate value, no warmup, co-tenant window) — that
-suspicion reflex is the chapter's real deliverable. Difficulty: hard — not
-because any step is hard, but because this is the first time *you* own the
-whole gate chain; doc
+3+ interleaved pairs, and min-new > max-base required before quoting a delta.
+The teaching payload is the *meta*-result: your absolute numbers will not
+match the doc's, because the anchors moved and machine state differs. That is
+r59b's baseline-anchoring lesson (doc 63). A healthy tree should still
+reproduce the *direction* of every landed lever, and the flat or negative
+direction of every reverted one. If a landed lever reads negative on your run,
+suspect your own protocol first (wrong gate value, no warmup, co-tenant
+window); that suspicion reflex is the chapter's real deliverable. Difficulty:
+hard — not because any step is hard, but because this is the first time *you*
+own the whole gate chain; doc
 [77](../cuda_optimization_steps/77-verification-methodology.md) is the rubric.
 
 ## 6. Cross-references

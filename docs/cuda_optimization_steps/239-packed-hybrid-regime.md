@@ -42,21 +42,21 @@
 ## 1. Background — the same idle launch in the packed launcher
 
 Record [237](./237-attn-split-live-sibling.md) (#1200) added the host nkv regime for the **f16**
-`hd == 128` decode split attention: the host knows `nkv` at `nt == 1` causal decode from the #862
+`hd == 128` decode split attention. The host knows `nkv` at `nt == 1` causal decode from the #862
 positions bound (`max(position) + 1`) and launches only the live sibling of the D3-4 L1 dual
 dispatch. The **packed q8_0-KV** launcher (`launch_gqa_attn_split_q8_0`) runs the same dual form:
 since #848 it launches the 1-warp `gqa_attn_split_partial<KV_LAYOUT_Q8_0,…>` (with `rpw_gate =
 H4W_MIN_RPW`) and the 4-warp `gqa_attn_split_partial_hybrid_q8_0<…>`, and each re-reads
 `positions[0]` on every replay to self-gate on `rpw = ceil(ceil(nkv / 32) / 4) >= 16`. q8_0 KV is
 opt-in (record [223](./223-q8-0-kv-stays-opt-in.md)), so #1200 left the packed launcher alone and
-filed #1201; the census shows the same idle launch there — **952 packed-hybrid launches** (28 per
+filed #1201. The census shows the same idle launch there: **952 packed-hybrid launches** (28 per
 token, 910.6 µs over 34 forwards ≈ 26.8 µs/token) on Qwen3-0.6B Q8_0, 952 on Qwen3-0.6B Q4_K_M,
 and 448 at `bench -p 2048 -n 8 -r 1`.
 
-Two facts make the change small and safe: the regime plumbing (`regime` on `CudaState::
+Two facts make the change small and safe. The regime plumbing (`regime` on `CudaState::
 gqa_attn_split(_quant)`, `CapturedGraph::attn_regime`, `attn_regime_captured_ok` in
-`graph_replay_step`) already exists, and the launch selection cannot move a bit from the pre-#1201
-output — the regime launches the kernel the dual launch would have computed with, because the other
+`graph_replay_step`) already exists. The launch selection cannot move a bit from the pre-#1201
+output: the regime launches the kernel the dual launch would have computed with, because the other
 sibling self-gates out at that nkv (the 1-warp body at `rpw >= 16`, the hybrid below it).
 
 ## 2. Design and implementation
@@ -86,12 +86,12 @@ sibling self-gates out at that nkv (the 1-warp body at `rpw >= 16`, the hybrid b
 kernel the dual launch would have computed with (the other sibling self-gates out at that nkv, and
 the skipped launch never wrote partials), so the parity gate asserts `live == dual` at every nkv and
 the crossing gate asserts every step equals the graphs-disabled reference. The two siblings are
-**different warp geometries** — the 1-warp body walks 4-row windows, the hybrid splits each split
-into four ~16-row warp stripes merged in shared memory — so `incumbent-only == hybrid-only` is not
-a general identity. The pre-registration assumed it and the parity fixture measured `incumbent-only
-== hybrid-only == dual` at 1921/2048/4095, but mutation M1 (a stale regime-1 capture replayed at nkv
-1921) diverges bitwise from the hybrid reference; the general claim was withdrawn from the parity
-gate, whose contract is `live == dual`. The regime therefore moves the launch set only; the
+**different warp geometries**: the 1-warp body walks 4-row windows, and the hybrid splits each split
+into four ~16-row warp stripes merged in shared memory. So `incumbent-only == hybrid-only` is not
+a general identity. The pre-registration assumed it, and the parity fixture measured `incumbent-only
+== hybrid-only == dual` at 1921/2048/4095, but mutation M1 (a stale regime-1 capture replayed at
+nkv 1921) diverges bitwise from the hybrid reference; the general claim was withdrawn from the
+parity gate, whose contract is `live == dual`. The regime therefore moves the launch set only. The
 capture-invalidation gate guards the performance contract and the downward-crossing hazard (a
 hybrid-only capture replayed below 1921 self-gates and would leave stale partials).
 
@@ -137,11 +137,11 @@ idle; baseline = master `e3cebbe0` binary `e7f3f11b…`; candidate = this branch
 | Qwen3-0.6B Q8_0 pp512 q8_0 KV (prefill control) | 27,155.75 | 27,180.57 | 1.0009× | 24,509.41 | 1.1090× |
 
 Bar verdicts: the three pre-registered gain bars were Q8_0 tg128 ≥ 1.004, Q4_K_M tg128 ≥ 1.004 and
-depth-2048 ≥ 1.002; the five non-regression floors were ≥ 0.995. All eight **PASS**; per-round
-ratios of the gain cells stayed above their bars every round: Q8_0 1.0051–1.0089, Q4_K_M
+depth-2048 ≥ 1.002. The five non-regression floors were ≥ 0.995. All eight **PASS**, and the gain
+cells' per-round ratios stayed above their bars every round: Q8_0 1.0051–1.0089, Q4_K_M
 1.0094–1.0146, depth-2048 1.0031–1.0100. Planes admitted 253/367/253/253/367/394/73/253, zero
 skips. The two 0.6B f16-KV cells are the default-path controls; their values refresh the README's
-Qwen3-0.6B rows (record 239's window) — the packed-KV gains are on the opt-in path and are not in
+Qwen3-0.6B rows (record 239's window). The packed-KV gains are on the opt-in path and are not in
 the default-env table.
 
 **Greedy identity** (`.../identity/`): `gb10-1201-06b-q80-1912x40-identity-1201` — Qwen3-0.6B Q8_0,
@@ -201,15 +201,16 @@ the packed re-capture path runs mid-generation.
 
 ## 6. README refresh, ledger and scope
 
-Two README decode cells — Qwen3-0.6B Q8_0 (304.9 tok/s, 1.048× llama) and Qwen3-0.6B Q4_K_M
-(413.2 tok/s, 1.134× llama) — refresh from this window's same-protocol f16-KV controls, the SVG is
+Two README decode cells refresh from this window's same-protocol f16-KV controls: Qwen3-0.6B Q8_0
+(304.9 tok/s, 1.048× llama) and Qwen3-0.6B Q4_K_M (413.2 tok/s, 1.134× llama). The SVG is
 regenerated and rendered, and the README narrative/window list gain the record-239 paragraph
 (fourteen GB10 windows; six opt-in q8_0-KV cells + two default-path controls). `SUMMARY.md` and
 `cuda_optimization_steps/index.md`; `CUDA_OPTIMIZATION.md` §0 row `D3-4 L1c` and the D3-4 L1b
-wording; `CUDA-BACKEND-DESIGN.md` dispatch row and §4.8 capture identity; `COMPUTE-GRAPH-DESIGN.md`
-capture identity line; walkthrough 15 (#1200/#1202 paragraph extended to the packed launcher);
-`TEST-BASELINES.md` + `scripts/test-baselines.toml` (GB10 751/965, A2000 753/967, 203 sites). The
-#1157 branch record was renumbered 239 → 240 (branch `fix/1157-c4-pre-divergence`, record
+wording; `CUDA-BACKEND-DESIGN.md` gained the dispatch row and §4.8 capture identity;
+`COMPUTE-GRAPH-DESIGN.md` gained the capture identity line; walkthrough 15 (#1200/#1202 paragraph
+extended to the packed launcher); `TEST-BASELINES.md` + `scripts/test-baselines.toml` (GB10
+751/965, A2000 753/967, 203 sites). The #1157 branch record was renumbered 239 → 240 (branch
+`fix/1157-c4-pre-divergence`, record
 240) before this record took 239.
 
 ## 7. Follow-ups and lessons
@@ -220,8 +221,8 @@ capture identity line; walkthrough 15 (#1200/#1202 paragraph extended to the pac
 - **The canaries are the live-launch contract, the re-capture trace and the census — not a
   sibling inequality.** #1200's f16 gate used `incumbent-only != dual` above the boundary as its
   non-vacuity canary. The packed pre-registration assumed the hybrid was a bitwise re-geometry of
-  the 1-warp body, and the parity fixture even measured the siblings equal; mutation M1 showed that
-  was fixture-specific — the two siblings are different warp geometries and a stale regime-1
+  the 1-warp body, and the parity fixture even measured the siblings equal. Mutation M1 showed that
+  was fixture-specific: the two siblings are different warp geometries, and a stale regime-1
   capture replayed at nkv 1921 diverges from the hybrid reference. The honest invariant is
   `live == dual` (the skipped sibling self-gated out of the dual launch, so the live launch is the
   same kernel); the crossing gate catches a wrong re-capture and the launch census catches a

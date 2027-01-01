@@ -10,24 +10,24 @@
 ## 1. What changed
 
 The wide raw kernel (`mmq_raw_wide_nt_kernel`, 128-token × 128-row tile, `ldmatrix.x4` for both fragments,
-XOR-swizzled shared memory — the structure that carried q4_K/q6_K to 1.06–1.13×) gained a **`Q80` arm** that
-reads the padded plane:
+XOR-swizzled shared memory; this is the structure that carried q4_K/q6_K to 1.06–1.13×) gained a **`Q80` arm**
+that reads the padded plane:
 
 - its **48-byte slot layout is the padded block's payload**, so the B staging is **two 16-byte copies per
-  (row, chunk)** — no nibble math, no repack, no misalignment;
+  (row, chunk)**: no nibble math, no repack, no misalignment;
 - the scale pair is `(d, 0)`, from the padded block's offset 32;
 - the A side, the swizzle, the `ldmatrix` reads and the rescale are untouched.
 
-That is exactly the transport record [147](./147-q80-raw-arm-geometry.md) proved the 34-byte block could not
-have, made available by P1's plane (record [149](./149-pad48-plane-p1.md)).
+That is exactly the transport that record [147](./147-q80-raw-arm-geometry.md) proved the 34-byte block could
+not have, made available by P1's plane (record [149](./149-pad48-plane-p1.md)).
 
 ## 2. The measurement that mattered twice
 
 The first P2 attempt measured **0.9975×** and looked like another null. It was not: the dispatch gate had been
-placed inside the **q4_K-only** raw block, so the panel kernel **never launched** — `ncu` said
+placed inside the **q4_K-only** raw block, so the panel kernel **never launched**. `ncu` said
 *"No kernels were profiled"*, and the A/B had compared the native path with itself. Moving the gate to the
 q8_0-reachable point in front of `launch_mmq_nt` made the kernel appear
-(`mmq_raw_wide_nt_kernel<4, 1>`) and the numbers changed by a factor of two.
+(`mmq_raw_wide_nt_kernel<4, 1>`), and the numbers changed by a factor of two.
 
 **Lesson for the record**: a null on an opt-in arm must be preceded by a *launch* proof (`ncu --kernel-name`
 showing the kernel, or a counter), because "the flag was set" is not "the code ran".
@@ -48,12 +48,12 @@ Bit identity: `cuda_prefill_mmq_parity` green with the arm enabled across its **
 
 ## 4. What this says about the campaign's model
 
-The 4.22× sector gap was a **tile-and-transport** fact, not a tuning one: the same machine, the same arithmetic,
-a 128-row panel read as whole aligned blocks halves the per-launch cycles. And it does so at **1 block/SM**
-(73 728 B of smem at `KDR=4`) — so for *this* structure, occupancy was never the lever the campaign measured it
-to be on the native kernel.
+The 4.22× sector gap was a **tile-and-transport** fact, not a tuning one. The same machine and the same
+arithmetic, with a 128-row panel read as whole aligned blocks, halves the per-launch cycles. It does so at
+**1 block/SM** (73 728 B of smem at `KDR=4`), so for *this* structure occupancy was never the lever the campaign
+measured it to be on the native kernel.
 
-The remaining 1.52× is now the next question, and for the first time it is the *same* shape of work llama.cpp
+The remaining 1.52× is now the next question. For the first time, it is the *same* shape of work llama.cpp
 already finished: per-class tuning of a kernel that is finally the right shape.
 
 <- [149 · #955 P1: the padded plane is live and bit-identical](./149-pad48-plane-p1.md) · [Index](./index.md)

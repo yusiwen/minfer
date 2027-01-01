@@ -20,23 +20,23 @@
 | uniform | 335 872 | 0.8 % |
 
 Per warp per k-chunk (4 096 warps × 96 chunks = 393 216 warp-chunks): **36.9 FMA + 34.4 ALU + 28.7 LSU + 2.7
-tensor**. The mma is a rounding error in the instruction stream; the kernel spends *seven times* more
+tensor**. The mma is a rounding error in the instruction stream. The kernel spends *seven times* more
 instructions turning int32 accumulators into floats and computing addresses than doing the multiply-accumulate
 the tensor core exists for.
 
 ## 2. What that explains, retroactively
 
-- **Records 132/133 (cut instructions, flat)** — they cut *shared-memory* instructions, i.e. the LSU quarter,
-  which is not the dominant pipe and never was: −20 % of 25 % is −5 % of the stream.
-- **Record 133 also raised the total 4.8 %** — its `int2` addressing added ALU work to the pipe that is already
+- **Records 132/133 (cut instructions, flat)** — those cuts removed *shared-memory* instructions, i.e. the LSU
+  quarter. The LSU is not the dominant pipe and never was: −20 % of 25 % is −5 % of the stream.
+- **Record 133 also raised the total 4.8 %** — its `int2` addressing added ALU work to a pipe that is already at
   30 %.
-- **Records 139/140 (cut sectors 33 %, flat)** — sectors are consumed by the LSU quarter, so a third fewer of them
-  is a 8 % cut of the instruction stream at best.
-- **The loop rewrite (142/143, −4.6 % cycles on one class)** — it overlapped the LSU quarter with the mma, which
-  is why it moved *some* cycles and could not move the wall.
+- **Records 139/140 (cut sectors 33 %, flat)** — the LSU consumes the sectors, so a third fewer of them is at best
+  an 8 % cut of the instruction stream.
+- **The loop rewrite (142/143, −4.6 % cycles on one class)** — it overlapped the LSU quarter with the mma. That is
+  why it moved *some* cycles but could not move the wall.
 
 **The kernel is a scalar-rescale-plus-addressing machine that happens to use tensor cores.** That is the honest
-reading of the profile, and it is a different diagnosis from the campaign's earlier "instruction stream" and
+reading of the profile. It is a different diagnosis from the campaign's earlier "instruction stream" and
 "sector" framings.
 
 ## 3. Occupancy — the lever that worked, and its actual limit
@@ -48,9 +48,10 @@ reading of the profile, and it is a different diagnosis from the campaign's earl
 | `launch__occupancy_limit_warps` | 6 |
 | `launch__occupancy_limit_blocks` (hardware) | 24 |
 
-Four blocks is what the campaign tuned to (records 129/131: `KD=8→4→2`, +11 % wall) and it is **register-bound**:
-5 blocks would need ≤51 registers/thread (5 × 256 × 51 = 65 280 ≤ 65 536). `__launch_bounds__(256, 5)` forces
-ptxas to try, at the risk of spills — a one-line experiment on the only lever that has ever paid.
+The campaign tuned to four blocks (records 129/131: `KD=8→4→2`, +11 % wall), and four blocks is
+**register-bound**: 5 blocks would need ≤51 registers/thread (5 × 256 × 51 = 65 280 ≤ 65 536).
+`__launch_bounds__(256, 5)` forces ptxas to try, at the risk of spills. It is a one-line experiment on the only
+lever that has ever paid.
 
 > **Erratum (2026-12-13, [#953](https://github.com/yusiwen/minfer/issues/953)):** the table below calls
 > `ldmatrix` and 128-row tiles "untried". They are **not**: `mmq_raw_wide_nt_kernel` (`mmq_raw.cu`) has a
@@ -71,12 +72,12 @@ ptxas to try, at the risk of spills — a one-line experiment on the only lever 
 
 ## 5. Recommendation
 
-**A first** (minutes, one line, targets the proven lever), then **B** (a day, bit-identical, removes the largest
-scalar block), then a decision between **C** and **D** — C is a mechanism change with bounded upside, D is the
-only closing path and is a project.
+Do **A first** (minutes, one line, targets the proven lever), then **B** (a day, bit-identical, removes the
+largest scalar block), then decide between **C** and **D**. C is a mechanism change with bounded upside; D is the
+only closing path, and it is a project.
 
 The 2.17× `pp2048` ratio (record 871's comment, same-session pair) is not an artifact of a bad tile or a missing
-counter: it is what a 2.4 %-tensor / 63 %-scalar kernel looks like next to one whose tile is built for the
+counter. It is what a 2.4 %-tensor / 63 %-scalar kernel looks like next to one whose tile is built for the
 transport.
 
 <- [143 · #944: both panels async — the loop rewrite's ceiling](./143-loop-b-async-verdict.md) · [Index](./index.md)

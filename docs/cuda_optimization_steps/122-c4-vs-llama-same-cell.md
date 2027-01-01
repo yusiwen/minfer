@@ -34,9 +34,9 @@
 | Qwen3-0.6B Q8_0 | f16, llama `-ub 512` | 20 217.6 | — | — | reference |
 
 The `-fa off` column is **not** "attention's share": llama's non-FA attention kernel is 3.1-3.4× slower
-than its FA path, so the delta measures what FA saves llama, not what attention costs. And note the
-campaign's headline "vs-llama **1.080×**" (record 50 §140) is a *7B q4_k_m @2K* cell; on these small
-models at `pp2048` the same comparison reads **2.0-2.5×**, which is consistent with record 104's
+than its FA path, so the delta measures what FA saves llama, not what attention costs. Also note that
+the campaign's headline "vs-llama **1.080×**" (record 50 §140) is a *7B q4_k_m @2K* cell. On these
+small models at `pp2048` the same comparison reads **2.0-2.5×**, consistent with record 104's
 "prefill gap 0.21-0.24× for these types" (different ubatch, different shape).
 
 ## 3. The same session, kernel by kernel (f16 KV, one pass)
@@ -52,18 +52,18 @@ models at `pp2048` the same comparison reads **2.0-2.5×**, which is consistent 
 | norms + rope | 7.5 ms | ~4 ms | minfer ahead |
 | wall | 104.6 ms | 252 ms | llama 2.41× |
 
-With a q8_0 KV: minfer attention **533.0 µs/layer** (494.4 FA + 38.6 staging) against llama's
-**601.8 µs** (`flash_attn_ext_f16` on quantized K/V), i.e. **1.13× ahead** — the packing pass that
+With a q8_0 KV, minfer attention is **533.0 µs/layer** (494.4 FA + 38.6 staging) against llama's
+**601.8 µs** (`flash_attn_ext_f16` on quantized K/V), i.e. **1.13× ahead**. The packing pass that
 records 116-120 spent four increments shrinking does not put us behind llama even including its cost.
 
 ## 4. What this changes
 
-1. **The FA line is not where the remaining gap is.** After r48 and the C4 work the kernel beats
-   llama's at the same shape; the record-120/121 investment is visible here as the *one* slice at
-   parity. Any further attention work has to be justified by something other than the vs-llama gap.
+1. **The FA line is not where the remaining gap is.** After r48 and the C4 work, the kernel beats
+   llama's at the same shape; the record-120/121 investment shows here as the *one* slice at parity.
+   Any further attention work has to be justified by something other than the vs-llama gap.
 2. **The Q8_0 prefill GEMM is the gap** — 162 vs 921 µs per launch, 146 ms of the 147 ms wall
-   difference. That is the open front record 104 named (0.21-0.24×) and the campaign never closed for
-   Q8_0 *weights* (its q4_K/q6_K lines reached 1.06-1.13×).
+   difference. That is the open front record 104 named (0.21-0.24×), and the campaign never closed it
+   for Q8_0 *weights* (its q4_K/q6_K lines reached 1.06-1.13×).
 3. **No doc had this cell.** The 8l sheet (record 79) is decode-only; the campaign's `1.080×` is 7B.
    This record is the small-model, same-flags, kernel-level comparison.
 

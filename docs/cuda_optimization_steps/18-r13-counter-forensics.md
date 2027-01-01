@@ -13,22 +13,22 @@
 
 r12 had landed the 16-chain warp tile + ldmatrix A fragments, jumping the wide kernel from
 441–481 to 1020–1058 tok/s (~2.3×), the largest step of P6's structural rewrite. But on the
-vs-llama ruler: the same q-proj-class GEMM runs **107.7 µs/GMAC** on minfer wide KD=4 versus
-**41.1 µs/GMAC** on llama.cpp — the remaining gap is still ~2.6×, and nobody could say where
+vs-llama ruler, the same q-proj-class GEMM runs **107.7 µs/GMAC** on minfer wide KD=4 versus
+**41.1 µs/GMAC** on llama.cpp: the remaining gap is still ~2.6×, and nobody could say where
 it "lives" in the hardware.
 
 The candidate explanations were a long list, each intuitively plausible: is our L2 read
-traffic larger? Too many shared-memory bank conflicts? Low store sector efficiency on the C
-matrix? A staging barrier structure that is too synchronous? r9–r10 had already given a
-"paper" answer — llama's instruction model is ~0.018 inst/MAC/thread versus our 0.133 — but
-that was a ratio **derived** from source structure, not **read** off the hardware. Paper
+traffic larger? Are there too many shared-memory bank conflicts? Is store sector efficiency
+on the C matrix low? Is the staging barrier structure too synchronous? r9–r10 had already
+given a "paper" answer: llama's instruction model is ~0.018 inst/MAC/thread versus our 0.133.
+But that was a ratio **derived** from source structure, not **read** off the hardware. Paper
 reasoning indicates direction but carries no evidentiary force: it cannot distinguish "more
 instructions but hidden by latency" from "more instructions directly lengthening execution".
 
 An earlier step had measured and closed the whole staging-shape family: x-tile (256-token
 wide block) −9% reverted, j-tile (A reuse) +2.6% below bar reverted, cp.async double buffer
-neutral reverted. All three were "traffic shape" levers, all ineffective. The empty result
-was itself a signal — if bytes and access shape are not the binding resource, the only
+neutral reverted. All three were "traffic shape" levers, and all were ineffective. The empty
+result was itself a signal. If bytes and access shape are not the binding resource, the only
 remaining candidate on the binding-resource list is the SM-side per-MAC instruction stream.
 But "only remaining" is not "confirmed".
 
@@ -36,16 +36,16 @@ That is r13's positioning: **attribute the 2.6× gap with first-hand ncu counter
 disprove with two patches designed as mutually exclusive explanations**. If "byte theory" is
 right, the FULL patch that cuts L1 requests by 55% should win; if it loses, byte theory is
 out. Without this step, every lever after r14 would be guessing. One engineering constraint
-came attached: this was the campaign's **first working ncu session** — getting ncu running
+came attached: this was the campaign's **first working ncu session**. Getting ncu running
 on this GB10 machine and finding the right counter names was itself a pitfalls lesson (see
 §3.3).
 
 ## 2. Principle — the GPU mechanism
 
 **Why normalize per-GMAC.** The two binaries differ in tile shape, kernel count, and launch
-shape; comparing absolute counts is meaningless. Dividing every counter by the GEMM's total
-MACs (normalized to "per 10⁹ multiply-accumulates") yields **hardware resources consumed per
-unit of math work** — a measure of the kernel's "instructional structure", decoupled from
+shape, so comparing absolute counts is meaningless. Dividing every counter by the GEMM's
+total MACs (normalized to "per 10⁹ multiply-accumulates") yields **hardware resources consumed
+per unit of math work**, a measure of the kernel's "instructional structure" decoupled from
 problem size. Both engines do the same amount of math (the IMMA counts prove this below), so
 the entire difference is structural.
 
@@ -57,29 +57,29 @@ duration ≈ warp_inst / (issue_rate × SM × scheduler × clock)
 ```
 
 The converted slope measured in this session, on **both engines and all data points**, is
-the same order (~0.10–0.15 warp-inst/ns, the record's basis), i.e. duration and instruction
-count are nearly collinear on the scatter plot. llama's issue efficiency is 0.41 vs our 0.25
-— so the 1.67× instruction difference multiplied by the issue difference explains the ~2.6×
-time difference exactly. Conversely: if instruction counts were close with a 2.6× time gap,
+the same order (~0.10–0.15 warp-inst/ns, the record's basis); that is, duration and instruction
+count are nearly collinear on the scatter plot. llama's issue efficiency is 0.41 vs our 0.25,
+so the 1.67× instruction difference multiplied by the issue difference explains the ~2.6×
+time difference exactly. Conversely, if instruction counts were close with a 2.6× time gap,
 the answer would live in the stalls; if the IMMA counts differed by 1.67×, the answer would
 live in mma structure. The counter matrix turns these three hypotheses into three decidable
 readings.
 
 **GB10's counter availability (ncu device id GB20B) sets the forensics checklist.**
-- No `dram__*` metric family — the DRAM-level byte/SOL view is unreadable on this device;
+- No `dram__*` metric family: the DRAM-level byte/SOL view is unreadable on this device, and
   the deepest memory view is the L2 sector counter `lts__t_sectors_aperture_device`.
-- int8 tensor instructions do **not** enter the `hmma` (fp16 mma) counters — it reads 0 for
-  an int8 kernel; the IMMA sub-pipeline counters must be read instead.
+- int8 tensor instructions do **not** enter the `hmma` (fp16 mma) counters. Those read 0 for
+  an int8 kernel, so the IMMA sub-pipeline counters must be read instead.
 - Available and used here: warp instruction execution counts, IMMA tensor operations, shared
   load/store bank-conflict counts, L2 read/write sectors, L1 request counts, kernel
   duration.
 
 **The FULL/MINIMAL counter-evidence design.** The two patches map onto "byte theory"'s three
-sub-hypotheses: FULL = merged A staging (cuts L1 requests/L2 reads) + per-superblock
+sub-hypotheses. FULL = merged A staging (cuts L1 requests/L2 reads) + per-superblock
 register scale staging + qb8 row pitch 256→272 B (kills bank conflicts) + float2-ized C
 stores (raises store sector efficiency); MINIMAL keeps only the last two. If any of the
 three hypotheses were the binding resource, MINIMAL should show at least visible gains and
-FULL should be clearly positive. Both measured nothing — all three hypotheses out
+FULL should be clearly positive. Both measured nothing, so all three hypotheses are out
 simultaneously.
 
 ## 3. Implementation
@@ -88,30 +88,30 @@ simultaneously.
 
 **Why the q-proj-class GEMM as the alignment target.** It is a regularly-shaped near-square
 GEMM, both engines run it through the same int8 mma path, and its share of the prefill wall
-is stable — a natural "same problem" control. The llama-side alignment leans on llama-
-bench's chunking behavior: `-p 2600` is cut into a **nt=512 ubatch**, so llama's q-proj-
-class launch runs as grid (48,1,1) at 0.24–0.29 ms each — a real launch ncu can sample
-directly, comparable in size to ours, not a synthetic micro-benchmark.
+is stable, which makes it a natural "same problem" control. The llama-side alignment leans
+on llama-bench's chunking behavior: `-p 2600` is cut into a **nt=512 ubatch**, so llama's
+q-proj-class launch runs as grid (48,1,1) at 0.24–0.29 ms each. That is a real launch ncu can
+sample directly, comparable in size to ours, not a synthetic micro-benchmark.
 
 **Why two patches rather than one.** One patch mixing four sub-changes means a win cannot be
 attributed and a loss cannot be blamed. FULL/MINIMAL's set difference (merged staging,
 register scales) alone carries "byte theory"'s strong hypothesis, and the shared part (272 B
-row pitch, float2 C stores) carries the "conflicts/store efficiency" hypothesis. The two
-outcomes together (FULL slower, MINIMAL flat) carry more information than any single mixed
+row pitch, float2 C stores) carries the "conflicts/store efficiency" hypothesis. Together, the
+two outcomes (FULL slower, MINIMAL flat) carry more information than any single mixed
 patch.
 
 **Why restore immediately after measuring.** Neither patch reached the bar and both
-mechanisms were already disproven; keeping them would only pollute the next round's A/B
-"baseline" (a lesson re-validated bloodily at r59b — a stale baseline nurtured a fake +26.2%
+mechanisms were already disproven. Keeping them would only pollute the next round's A/B
+"baseline" (a lesson re-validated bloodily at r59b: a stale baseline nurtured a fake +26.2%
 reading for two weeks). Restoration was confirmed byte-for-byte against HEAD with cmp, and
 the variant code was archived in /tmp for later reference.
 
 ### 3.2 Key code
 
 r13 sampled the wide kernel's compute loop **as it then stood**. That state has no
-standalone commit (restored after measurement); the only citable real-code source is the
-**deletion side** of r14's commit `c64cd99`. First, the B-fragment read pattern the counters
-measured — 4 scalar LDS.32 per (warp, chunk):
+standalone commit (it was restored after measurement), so the only citable real-code source
+is the **deletion side** of r14's commit `c64cd99`. First, the B-fragment read pattern the
+counters measured: 4 scalar LDS.32 per (warp, chunk):
 
 ```cuda
 // git show c64cd99 deletion side (the r13-era tree; r14 replaced this segment with ldmatrix.x4)
@@ -127,8 +127,8 @@ for (int nh = 0; nh < 2; nh++) {
 }
 ```
 
-The scale and A-side d/ssum reads are likewise narrow scalar streams — the per-chunk shared-
-read instruction count was r14's target (record basis: scales 8 LDS.32 per minitile → 2
+The scale and A-side d/ssum reads are likewise narrow scalar streams. The per-chunk shared-read
+instruction count was r14's target (record basis: scales 8 LDS.32 per minitile → 2
 LDS.128; sda_q 16 LDS.32 per chunk → 8 LDS.64):
 
 ```cuda
@@ -155,8 +155,8 @@ for (int t4 = 0; t4 < 2; t4++) {
 ```
 
 **Honestly flagged**: the FULL/MINIMAL patch implementations existed only in the r13
-session's working tree, restored after measurement and never committed (`5ca037d` is docs-
-only), so per this directory's conventions no code excerpt can be provided here; their
+session's working tree. They were restored after measurement and never committed (`5ca037d` is
+docs-only), so per this directory's conventions no code excerpt can be provided here. Their
 composition is the four-item list in §2 (merged A staging, per-superblock register scale
 staging, qb8 row pitch 256→272 B, float2 C stores), with numbers in §5.
 
@@ -166,23 +166,23 @@ staging, qb8 row pitch 256→272 B, float2 C stores), with numbers in §5.
    LD_LIBRARY_PATH=... ncu ...` — sudo strips the user environment, and the CUDA toolchain's
    shared-library paths must be carried through explicitly with `env`, or ncu's injection
    fails.
-2. **The entire `dram__*` family is absent**. GB20B has no DRAM counters; a session hunting
+2. **The entire `dram__*` family is absent**. GB20B has no DRAM counters, so a session hunting
    "decisive DRAM-traffic evidence" comes back empty-handed. Forensics must land on
    `lts__t_sectors_aperture_device` (L2 sectors, split by aperture).
-3. **int8 mma is not in the hmma counters**. hmma reads 0 for both kernels — unfamiliarity
-   would misread it as "the tensor cores are idle". int8 mma volume lives under the IMMA
+3. **int8 mma is not in the hmma counters**. hmma reads 0 for both kernels. Unfamiliarity
+   would misread that as "the tensor cores are idle"; int8 mma volume lives under the IMMA
    sub-pipeline counters.
 4. **The 66 MB/GMAC L2 write-sector mystery**. The minfer side showed ~66 MB/GMAC of L2
-   write sectors with no corresponding writer findable in the source; the float2 C-store
-   patch (which explicitly changes the store shape) had zero effect on it. Suspended
-   unexplained at the time, later classified as a counter artifact / denominator effect.
+   write sectors, with no corresponding writer findable in the source. The float2 C-store
+   patch (which explicitly changes the store shape) had zero effect on it. It was suspended
+   unexplained at the time and later classified as a counter artifact / denominator effect.
    Lesson: before concluding, verify an unattributed counter reading with a patch that
    "should change it if fixed".
 
 ## 4. Verification
 
 - **Parity gate (once per patch)**: both FULL and MINIMAL passed bitwise parity before being
-  allowed into A/B — this session is a counter-evidence design; had a patch computed
+  allowed into A/B. This session is a counter-evidence design; had a patch computed
   wrongly, "slower" would no longer point at a mechanism conclusion (defends: misreading an
   implementation bug as a mechanism veto).
 - **Restoration check**: after measurement the kernel was cmp'd byte-for-byte against HEAD
@@ -219,33 +219,33 @@ tok/s):
 | FULL | merged A staging + register scale staging + qb8 272B pitch + float2 C stores | L1 requests **−55%**, L2 reads −14%, but inst 10.14 → 13.48 M/GMAC (**+33%**) | 865–871 tok/s, **−16%** |
 | MINIMAL | only qb8 272B pitch + float2 C stores | the corresponding conflict/store metrics improved | 1041–1046 tok/s, **+0.3% (noise)** |
 
-**Attribution conclusion**: L2 bytes, store sector efficiency, bank conflicts — the three
-hypotheses disproven **simultaneously** (all three fixed at once, wall clock zero effect,
-FULL even slower from instruction bloat). The gap's carrier is **the per-MAC warp
-instruction stream × issue efficiency**: 1.67× instruction difference × issue 0.25 vs 0.41 ≈
+**Attribution conclusion**: L2 bytes, store sector efficiency, and bank conflicts — the three
+hypotheses are disproven **simultaneously**: all three were fixed at once, the wall clock showed
+zero effect, and FULL was even slower from instruction bloat. The gap's carrier is **the per-MAC
+warp instruction stream × issue efficiency**: a 1.67× instruction difference × issue 0.25 vs 0.41 ≈
 the 2.6× time difference, closing against the linear law. r13 thereby pointed the campaign's
 next lever at "cut shared-read instruction count in the compute loop without adding any
-staging ALU or global traffic" — exactly the design input for r14 (B fragments via ldmatrix
+staging ALU or global traffic", exactly the design input for r14 (B fragments via ldmatrix
 + widened scale reads, +18.5%/+23–30%).
 
 **Veto mechanism (this step is MEAS-ONLY)**: the step's "product" is the attribution
-conclusion, not code; the two patches were restored (cmp-verified) for missing the bar and
+conclusion, not code. The two patches were restored (cmp-verified) for missing the bar and
 being mechanically disproven, with the command-level evidence chain recorded in `5ca037d`.
-The future retry condition for FULL-class "byte theory" levers: when the kernel leaves the
+The future retry condition for FULL-class "byte theory" levers is when the kernel leaves the
 stall-bound regime (r25's correction: the instruction stream is the first-order predictor,
 but only under issue-stall constraints), or when L2 bandwidth itself becomes the bottleneck.
 
 ## 6. Lessons
 
-1. **The per-MAC instruction stream is this kernel class's (GB10, stall-bound regime) first-
-   order predictor** — bytes, sector efficiency, and bank conflicts can all be fixed
+1. **The per-MAC instruction stream is this kernel class's (GB10, stall-bound regime) first-order
+   predictor**: bytes, sector efficiency, and bank conflicts can all be fixed
    simultaneously while the wall clock does not move.
 2. **Attribution needs a counter-evidence patch**: a patch that "removes hypothesis X"
-   measuring zero effect beats ten pages of reasoning; the preconditions are a parity-clean
+   and measures zero effect beats ten pages of reasoning; the preconditions are a parity-clean
    patch and one that genuinely hits the hypothesis's target (FULL's L1 requests −55% proved
    that).
 3. **Establish which counters the device exposes before designing the forensics**: GB20B has
-   no `dram__*`, and int8 mma sits in IMMA not hmma — get the checklist wrong and the
+   no `dram__*`, and int8 mma sits in IMMA not hmma. Get the checklist wrong and the
    session is wasted.
 4. **Flag unattributed counter readings (the 66 MB/GMAC L2 write sectors) instead of
    concluding**, and only trust them after a "fixing the write shape should change it" patch

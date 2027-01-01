@@ -1,8 +1,8 @@
 # minfer Metal Backend Design
 
-How minfer runs the compute graph on an Apple GPU: the `MetalBackend` graph executor, the `src/metal/`
-device/kernel layer, the `src/metal/kernels/` shaders, the command-buffer rhythm, and the memory and safety
-rules that hold it together.
+This chapter describes how minfer runs the compute graph on an Apple GPU. It covers the `MetalBackend`
+graph executor, the `src/metal/` device/kernel layer, the `src/metal/kernels/` shaders, the command-buffer
+rhythm, and the memory and safety rules that hold them together.
 
 > **Status.** Landed. The backend arrived with compute-graph Phase 3, and the G1–G6 wiring passes
 > plus the objc2 migration brought it to parity with the pre-graph imperative path. Every mechanism
@@ -27,10 +27,10 @@ rules that hold it together.
 
 ### 1.1 Goal
 
-Implement `MetalBackend` (`src/graph/metal_backend.rs`) as the macOS backend of the compute graph by
-**wiring the existing per-op kernels** on `MpsState` (`src/metal/`) — no new kernels required — so
-that on Apple Silicon the whole per-layer chain runs on the GPU through the standard
-`build → assign → fuse → alloc → execute` pipeline, with the same correctness contract as CPU:
+Implement `MetalBackend` (`src/graph/metal_backend.rs`) as the macOS backend of the compute graph. It
+**wires the existing per-op kernels** on `MpsState` (`src/metal/`), with no new kernels, so that on
+Apple Silicon the whole per-layer chain runs on the GPU through the standard
+`build → assign → fuse → alloc → execute` pipeline. The correctness contract is the same as CPU:
 backend placement is decided at build time, kernel-invariant violations return `Err`, and there is
 never a silent mid-run fallback.
 
@@ -51,7 +51,7 @@ never a silent mid-run fallback.
 
 - **A whole-layer `layer_gpu` fast path.** The pre-graph imperative path was removed; `src/metal/` is
   the per-op device/kernel layer only (the name survives solely in the legacy CUDA code).
-- **f16/bf16 activations.** Graph activations are f32; the f16 story is the KV cache
+- **f16/bf16 activations.** Graph activations are f32; the f16 story is the Key-Value (KV) cache
   (`MINFER_CACHE_TYPE`) and the flash-attention f16-KV kernel variants.
 - **New kernels for the graph.** The graph path is wiring plus the G2 `rms_norm_256` selection and
   the decode `*_off` kernel variants that already existed.
@@ -88,11 +88,10 @@ The split follows CUDA: `src/metal/` is the only place that touches Objective-C/
 `metal_backend.rs` is the only place that knows about graph nodes.
 
 **Build configuration.** The backend is the `metal` cargo feature
-([ADR-0080](adr/0080-the-metal-backend-is-a-cargo-feature-and-a-metal-less-build-refuses-the-name.md)):
-every site that reaches it is `cfg(all(target_os = "macos", feature = "metal"))`, `default` enables
-it, and a build without it compiles no metallib (so it never spawns `xcrun`) and refuses
-`--backend metal` by name instead of falling back to the CPU. The three layers above exist only in
-that configuration.
+([ADR-0080](adr/0080-the-metal-backend-is-a-cargo-feature-and-a-metal-less-build-refuses-the-name.md)).
+Every site that reaches it is `cfg(all(target_os = "macos", feature = "metal"))`. `default` enables it,
+and a build without it compiles no metallib, so it never spawns `xcrun` and refuses `--backend metal`
+by name instead of falling back to the CPU. The three layers above exist only in that configuration.
 
 ### 2.2 The `MetalBackend` surface
 
@@ -107,46 +106,47 @@ pub struct MetalBackend {
 }
 ```
 
-Pool buffers are `StorageModeShared` MTLBuffers — host and GPU see the same memory — so
-`read_host`/`write_host` are direct memory views and a cross-backend copy is a host round trip, not a
-staged transfer. The command buffer is stored as a leaked box pointer because
-`MpsCommandBuffer` is `!Send`/`!Sync`; all access happens sequentially through `&self`/`&mut self`,
+Pool buffers are `StorageModeShared` MTLBuffers, so host and GPU see the same memory.
+`read_host`/`write_host` are therefore direct memory views, and a cross-backend copy is a host round
+trip rather than a staged transfer. The executor stores the command buffer as a leaked box pointer
+because `MpsCommandBuffer` is `!Send`/`!Sync`. All access is sequential through `&self`/`&mut self`,
 and the struct is `unsafe impl Send/Sync` on that basis.
 
 ### 2.3 Weight residency and registry
 
 - **Zero-copy parts.** `MpsState::register_part` wraps an mmap'd GGUF part with
-  `newBufferWithBytesNoCopy` (`StorageModeShared`). The base must be page-aligned (16 KiB on Apple
-  Silicon); mmap guarantees it, and the code `debug_assert!`s it. [#39](https://github.com/yusiwen/minfer/issues/39)
-  audited the remaining `debug_assert!`s and kept this one deliberately: it is an **OS contract on a
-  stdlib call** (`mmap`'s guarantee), not a shape or kernel invariant, and `register_part` returns
-  `()` so there is no `Result` for the value to travel in — the one asymmetry the release-build rule
-  allows.
+  `newBufferWithBytesNoCopy` (`StorageModeShared`). The base must be page-aligned, which is 16 KiB on
+  Apple Silicon; mmap guarantees it, and the code `debug_assert!`s it.
+  [#39](https://github.com/yusiwen/minfer/issues/39) audited the remaining `debug_assert!`s and kept
+  this one deliberately. It is an **OS contract on a stdlib call** (`mmap`'s guarantee), not a shape
+  or kernel invariant, and `register_part` returns `()` so there is no `Result` for the value to
+  travel in. That is the one asymmetry the release-build rule allows.
 - **Model-scoped release ([ADR-0077](adr/0077-a-metal-registration-is-released-with-its-model.md)).**
-  The loader creates one `ModelRegistration` before the first registration; the registry tags every
-  part and weight with its id. The model owns the `Arc`, and the last clone's drop removes the weight
-  buffers first, then the part buffers and their `Arc<MmapFile>` handles. A `GraphCache` may reference
-  a registered buffer by name, so it must be dropped with the model — the cache belongs to the engine.
+  The loader creates one `ModelRegistration` before the first registration, and the registry tags
+  every part and weight with its id. The model owns the `Arc`. When the last clone drops, it removes
+  the weight buffers first, then the part buffers and their `Arc<MmapFile>` handles. A `GraphCache`
+  may reference a registered buffer by name, so it must be dropped with the model; the cache belongs
+  to the engine.
 - **Per-weight offsets.** `register_weight(name, data)` records `(part buffer, byte offset)`; the
   executor resolves any weight through `state.weight_buf(name) -> Option<(MetalBuffer, u64)>` and
   passes the offset to the kernel. `MINFER_WEIGHT_COPY=1` forces a copy per weight for A/B.
 - **Load-time warm-up.** The first GPU access to file-backed (mmap) pages costs a one-time
-  page/TLB setup (~44 ms measured); a dummy full-buffer read at model load moves that cost out of
+  page/TLB setup, measured at ~44 ms. A dummy full-buffer read at model load moves that cost out of
   the first prefill (`METAL_OPTIMIZATIONS.md` §0 Done #39).
 - **KV element type (per engine, #44 part (b)).** `models::load_model_configured` resolves
-  `MINFER_CACHE_TYPE` once (`kvformat::auto_device_format` picks f16 when
-  `n_layers × n_kv_embd >= 8192` — the 7B class, measured ~−1 ms/token at 2K context — and f32
-  otherwise; f16 measured ~3% slower on the 0.5B, dispatch-latency-bound). The answer is stored on
-  `MetalBackend` as `kv_format`, stamped through `GraphAllocator::set_kv_format`, and passed as an
-  explicit `f16` argument to every store/attention/fused decode. There is **no** process-wide
-  Metal tag any more ([ADR-0005](adr/0005-metal-becomes-a-first-class-backend.md),
+  `MINFER_CACHE_TYPE` once. `kvformat::auto_device_format` picks f16 when
+  `n_layers × n_kv_embd >= 8192`, the 7B class, measured ~−1 ms/token at 2K context; it picks f32
+  otherwise, because f16 measured ~3% slower on the 0.5B, which is dispatch-latency-bound. The
+  answer is stored on `MetalBackend` as `kv_format`, stamped through `GraphAllocator::set_kv_format`,
+  and passed as an explicit `f16` argument to every store, attention and fused decode call. There is
+  **no** process-wide Metal tag any more ([ADR-0005](adr/0005-metal-becomes-a-first-class-backend.md),
   [ADR-0006](adr/0006-kv-format-is-a-per-engine-gate.md)): two engines with different dims hold
-  different layouts in one process. A third value, `q8_0`, is the packed cache the CPU, CUDA and Metal kernels read;
-  Metal's packed path is **enabled** ([#310](https://github.com/yusiwen/minfer/issues/310)):
-  `READS_PACKED_KV` is `true`, two read mechanisms cover every shape (mechanism A native packed
-  decode, mechanism B an f32 staging window for the fast prefill/window families), and the classic
-  packed kernels stay the fallback — `MINFER_CACHE_TYPE=q8_0` loads and runs. `f16` remains the
-  device default.
+  different layouts in one process. A third value, `q8_0`, is the packed cache that the CPU, CUDA and
+  Metal kernels read. Metal's packed path is **enabled**
+  ([#310](https://github.com/yusiwen/minfer/issues/310)): `READS_PACKED_KV` is `true`, two read
+  mechanisms cover every shape (mechanism A: native packed decode; mechanism B: an f32 staging
+  window for the fast prefill and window families), and the classic packed kernels stay the fallback.
+  `MINFER_CACHE_TYPE=q8_0` loads and runs. `f16` remains the device default.
 
 ### 2.4 Command buffers and submission
 
@@ -158,21 +158,21 @@ One `MpsCommandBuffer` is kept for the current split:
   one command buffer see each other's writes.
 - `synchronize()` submits it; the scheduler calls that at split boundaries and once at the end.
 - `Drop` submits a pending buffer so an unterminated encoder can never be left behind.
-- `MpsCommandBuffer::submit()` commits with a dispatch-semaphore completion handler (avoiding the
-  ~20 ms scheduler wakeup of `waitUntilCompleted`), **waits with a bound** and checks the command
+- `MpsCommandBuffer::submit()` commits with a dispatch-semaphore completion handler, which avoids the
+  ~20 ms scheduler wakeup of `waitUntilCompleted`. It **waits with a bound** and checks the command
   buffer status. On a failure it returns `Err`; the backend `expect`s it, and device-configuration
   problems go through `gpu_abort` instead.
 
 ### 2.5 Legacy surface
 
-The pre-graph whole-layer `layer_gpu` path was removed when the graph became the default: there is
-no `layer_gpu` function in `src/metal/` (the name survives only in the legacy CUDA code), and
+The pre-graph whole-layer `layer_gpu` path was removed when the graph became the default. There is no
+`layer_gpu` function in `src/metal/` (the name survives only in the legacy CUDA code), and
 `src/graph/metal_backend.rs` is the only live consumer of the device layer. What remains is a
 `#[allow(dead_code)]` block in `src/metal/` holding the old-forward scaffolding and a few methods kept
 for tests (e.g. `matmul_on_gpu_buf`); the loaders, the graph backend and the kernel tests are the
-live callers. (The legacy `KVCache` type in `src/cache.rs` was likewise unused by the graph path; KV
-lives in the allocator's persistent regions, and the type — with the `ModelDef::forward` argument
-that kept it alive — was deleted in [#252](https://github.com/yusiwen/minfer/issues/252).)
+live callers. The legacy `KVCache` type in `src/cache.rs` was likewise unused by the graph path. KV
+lives in the allocator's persistent regions, and the type, with the `ModelDef::forward` argument
+that kept it alive, was deleted in [#252](https://github.com/yusiwen/minfer/issues/252).
 
 ---
 
@@ -200,9 +200,9 @@ what it deliberately does not do:
 
 ### 4.1 `MetalBackend` lifecycle and state
 
-`new()` returns `None` when MPS is unavailable or `MINFER_DISABLE_MPS` is set (both handled inside
-`MpsState::try_new`); otherwise it stores the `'static` singleton reference and starts with an empty
-pool and a null command-buffer pointer. `MpsState::init()` runs once at model load.
+`new()` returns `None` when MPS is unavailable or `MINFER_DISABLE_MPS` is set; both cases are handled
+inside `MpsState::try_new`. Otherwise it stores the `'static` singleton reference and starts with an
+empty pool and a null command-buffer pointer. `MpsState::init()` runs once at model load.
 
 Pool rules:
 
@@ -215,27 +215,29 @@ Pool rules:
 - **No generation counter.** Unlike CUDA there is no captured-exec cache, so no pointer
   invalidation machinery is needed.
 
-Capture staging (`staging` / `free_staging`) exists only for trace/viz: `staging_alloc` reuses an
-exact-length staging buffer or allocates one, `capture_split(src_ids)` encodes blits at the **end**
-of the split's command buffer (after all kernels, so the staging holds this step's output) and
-returns ids valid only after the next submit, `read_staging(id)` reads them back, and
+Capture staging (`staging` / `free_staging`) exists only for trace/viz. `staging_alloc` reuses an
+exact-length staging buffer or allocates one. `capture_split(src_ids)` encodes blits at the **end**
+of the split's command buffer, after all kernels, so the staging holds this step's output. It
+returns ids valid only after the next submit. `read_staging(id)` reads them back, and
 `release_staging_all()` returns them to the free list after that split's readback.
 
 In-place aliasing is the allocator's decision (sole consumer + same backend). The executor calls
-`copy_in(dst, src)` **only when `in_bufs[0] != out_buf`** — the non-aliased case — so an in-place
-kernel runs directly on `out_buf`, which for an aliased node is the producer's buffer.
+`copy_in(dst, src)` **only when `in_bufs[0] != out_buf`**, which is the non-aliased case. An
+in-place kernel then runs directly on `out_buf`, which for an aliased node is the producer's buffer.
 
-`MINFER_OP_PROFILE=1` accumulates host encode time per op label and per-submit GPU wait; the first
-submit prints a top-20 table, later submits print one line each; zero overhead when unset. `Drop`
-submits any pending command buffer (never leaving an unterminated encoder) and prints the profile.
+`MINFER_OP_PROFILE=1` accumulates host encode time per op label and per-submit GPU wait. The first
+submit prints a top-20 table; later submits print one line each. It has zero overhead when unset.
+`Drop` submits any pending command buffer, so an unterminated encoder is never left behind, and
+prints the profile.
 
 Those numbers are **host encode time**, because the graph encodes its ~170 nodes into one command
 buffer. `MINFER_METAL_SYNC_OPS=1` makes them device time: it submits and waits after every node, so
-the per-op row is that node's own GPU cost (same order, same buffers — the results are unchanged).
-The price is one submit+wait per node, which lands in every row equally, so an A/B is two runs at
-different `nt` with the same latch on, compared per call. Both latches are diagnostic only: do not
-quote a throughput number from a run with either set. First use and the subtraction of the ~0.14 ms
-per-call submit floor: [`METAL_OPTIMIZATIONS.md`](METAL_OPTIMIZATIONS.md) §0.9.
+each per-op row is that node's own GPU cost. The order and the buffers are the same, and the results
+are unchanged. The price is one submit+wait per node, which lands in every row equally. An A/B is
+therefore two runs at different `nt` with the same latch on, compared per call. Both latches are
+diagnostic only: do not quote a throughput number from a run with either set. First use and the
+subtraction of the ~0.14 ms per-call submit floor:
+[`METAL_OPTIMIZATIONS.md`](METAL_OPTIMIZATIONS.md) §0.9.
 
 ### 4.2 Backend trait mapping
 
@@ -273,14 +275,15 @@ Two layers of checks are deliberately elsewhere:
 
 1. **Weight-type eligibility is a model-level all-or-nothing gate** (`weights_on_gpu`, §4.6): either
    every graph-referenced weight is registered on the GPU, or the model runs entirely on CPU.
-2. **Shape invariants are enforced in `execute_node`** and return `Err`: attention requires
+2. **Shape invariants are enforced in `execute_node`** and return `Err`. Attention requires
    `nkt == n_head_kv * hd` (the kernel strides KV by `nk*hd`) and `hd == hd_kv` (it uses the query
-   head dim); the KV pair must exist; a missing weight is an error; the fast attention paths are
+   head dim), and the KV pair must exist. A missing weight is an error. The fast attention paths are
    limited to `hd ∈ {64, 128}` and fall back to the classic kernel otherwise.
 
-One Metal/CUDA divergence worth stating: `Op::RoPE` carries the style into the kernel
-(`rope_style` 0 = non-interleaved/Qwen2, 1 = interleaved/LLaMA), so Metal supports both styles;
-CUDA's `supports_op` gates RoPE to `NonInterleaved` only. All supported models are non-interleaved.
+One Metal/CUDA divergence is worth stating. `Op::RoPE` carries the style into the kernel
+(`rope_style` 0 = non-interleaved/Qwen2, 1 = interleaved/LLaMA), so Metal supports both styles.
+CUDA's `supports_op` gates RoPE (Rotary Position Embedding) to `NonInterleaved` only. All supported
+models are non-interleaved.
 
 ### 4.4 Execution dispatch
 
@@ -308,95 +311,98 @@ CUDA's `supports_op` gates RoPE to `NonInterleaved` only. All supported models a
 | `Scale` / `Softmax` / `BatchMatMul` | `Err("op ... unsupported on Metal (Phase 3)")` |
 | `QkvBiasRopeStore` | `Err("op ... unsupported on Metal (CUDA-only)")` — reaching it is a scheduling invariant violation |
 
-**MatMul tiers** (`quant_matmul_f32_on_gpu_buf`): a simdgroup **GEMM** kernel (64×32 tile,
-128 threads, 8 KiB threadgroup scratch) when `policy::gemm_preferred(nt, od, arm) &&
-policy::gemm_enabled()`, i.e. `od >= 2048` and `nt` at or above that family's row floor —
-`nt >= 4` for the `_multi` arm, `nt >= 6` for the two families with a single-grid arm
-(Q4_K/Q6_K, `BandArm`); otherwise, for **`nt <= 8`**, the
-**single-token** kernel dispatched with `grid.y = nt` (one threadgroup per output row tile per
-token — the waves share the weight stream through L2, 1.3-1.9× faster than looping the tokens
-inside one threadgroup and bitwise identical; Q4_K/Q6_K only at `nt = 4, 5`); and for
-**`nt > 8`** the **`_multi`** kernel with
-`grid.y = 1`, so the `MINFER_GEMM=0` long-prefill route is never charged `nt` threadgroups.
-`nt == 1` is the plain single-token dispatch. The boundary is one authority
-(`src/metal/policy.rs`, `src/metal/policy/gate_tests.rs`) and both axes are measured — rows
-because the 32-row M tile pads, width because the 64-wide N tile under-fills (the 0.5B's
-`od` 896-1152 rows lose 1.56× through the GEMM at `nt = 4..8`); see
-[`METAL_OPTIMIZATIONS.md`](METAL_OPTIMIZATIONS.md) §0.4 and, for the matvec band's
-`grid.y = nt` change and its two-row floor extension, §0.6-§0.7. Every supported quant type has the
-tiers that matter, and `_multi` keeps the decode kernel's per-row arithmetic bitwise (gated
-by `small_batch_matvec_is_per_row_exact_for_every_quant`). Guards: K-quant `id % 256 != 0` aborts via
-`gpu_abort`; the GEMM checks the threadgroup-memory request against the device limit queried at
+**MatMul tiers** (`quant_matmul_f32_on_gpu_buf`). The executor uses a simdgroup general
+matrix-multiply (**GEMM**) kernel (64×32 tile, 128 threads, 8 KiB threadgroup scratch) when
+`policy::gemm_preferred(nt, od, arm) &&
+policy::gemm_enabled()`, i.e. `od >= 2048` and `nt` at or above that family's row floor:
+`nt >= 4` for the `_multi` arm, and `nt >= 6` for the two families
+with a single-grid arm (Q4_K/Q6_K, `BandArm`). When that condition does not hold, it uses the
+**single-token** kernel for
+**`nt <= 8`**, dispatched with `grid.y = nt` (one threadgroup per output row tile per token; the
+waves share the weight stream through L2, which is 1.3-1.9× faster than looping the tokens inside
+one threadgroup and bitwise identical; Q4_K/Q6_K only at `nt = 4, 5`). For **`nt > 8`** under the
+same condition it uses the **`_multi`** kernel with `grid.y = 1`, so the `MINFER_GEMM=0` long-prefill
+route is never charged `nt` threadgroups. `nt == 1` is the plain single-token dispatch. The boundary is one authority
+(`src/metal/policy.rs`, `src/metal/policy/gate_tests.rs`), and both axes are measured: rows because
+the 32-row M tile pads, width because the 64-wide N tile under-fills (the 0.5B's `od` 896-1152 rows
+lose 1.56× through the GEMM at `nt = 4..8`). See
+[`METAL_OPTIMIZATIONS.md`](METAL_OPTIMIZATIONS.md) §0.4, and §0.6-§0.7 for the matvec band's
+`grid.y = nt` change and its two-row floor extension. Every supported quant type has the tiers that
+matter. `_multi` keeps the decode kernel's per-row arithmetic bitwise, which
+`small_batch_matvec_is_per_row_exact_for_every_quant` gates. Guards: K-quant `id % 256 != 0` aborts
+via `gpu_abort`; the GEMM checks the threadgroup-memory request against the device limit queried at
 init. `MINFER_GEMM=0` disables the GEMM tier for A/B. An **unregistered weight dtype** is refused
 with `Err` (#329) — the catch-all `_` arm is a guard, not a fallback (see the f32 paragraph below).
 
-**f16 weights run on the device (#164, landed on a Mac 2026-10-06).** The tiers above exist for
-the quantized types; f16 and f32 have their own single-token arms. The loader registers
-`TensorType::F16` raw (2
-B/element — no registration-time f32 copy) via the Metal branch's `matches!(ttype, F32 | F16 | BF16)`, and
-`quant_matmul_f32_on_gpu_buf`'s `TensorType::F16` arm dispatches `kernel_f16_f32_matmul`
-(`src/metal/kernels/f16.metal`), a f32-activation matmul that promotes each `half` weight in-register
-over NR0*NSG = 8 output rows per 64-thread threadgroup (grid `(ceil(od/8), 1)`, the token loop
-inside so a prefill re-streams a weight row once per threadgroup). The embedding gather is the
-sibling `kernel_get_rows_f16`, selected by `embed_tokens_gpu`'s F16 arm (one element per thread,
-`nb = ne`). Both are listed in `build.rs`'s `SHADER_SOURCES` and their pipelines (`pl_f16_f32`,
-`pl_get_rows_f16`) are built in `try_new`, so `Qwen2Graph::weights_on_gpu` passes and an f16 GGUF is
-a Metal model. Like CUDA, an f16 prefill runs this f32-activation kernel, not a simdgroup GEMM; 1-D
-norms/biases stay f32 (the file contract), so an f16 norm can never reach a kernel. Before #164 the
-type was refused here — registering a weight type a kernel cannot consume would make the device
-claim true while the op silently ran the wrong (or no) kernel, exactly what the registration gate
-exists to prevent. A second 2 B/element dtype (bf16, [#208](https://github.com/yusiwen/minfer/issues/208))
-is the subject of the paragraph after the f32 one. Per `docs/SUPPORT-MATRIX.md`, `f16` is on both device columns.
+**f16 weights run on the device (#164, landed on a Mac 2026-10-06).** The tiers above exist for the
+quantized types; f16 and f32 have their own single-token arms. The loader registers
+`TensorType::F16` raw, at 2 B/element with no registration-time f32 copy, through the Metal branch's
+`matches!(ttype, F32 | F16 | BF16)`. `quant_matmul_f32_on_gpu_buf`'s `TensorType::F16` arm
+dispatches `kernel_f16_f32_matmul` (`src/metal/kernels/f16.metal`), a f32-activation matmul that
+promotes each `half` weight in-register over NR0*NSG = 8 output rows per 64-thread threadgroup (grid
+`(ceil(od/8), 1)`, with the token loop inside, so a prefill re-streams a weight row once per
+threadgroup). The embedding gather is the sibling `kernel_get_rows_f16`, selected by
+`embed_tokens_gpu`'s F16 arm (one element per thread, `nb = ne`). Both are listed in `build.rs`'s
+`SHADER_SOURCES`, and their pipelines (`pl_f16_f32`, `pl_get_rows_f16`) are built in `try_new`, so
+`Qwen2Graph::weights_on_gpu` passes and an f16 GGUF is a Metal model. Like CUDA, an f16 prefill runs
+this f32-activation kernel, not a simdgroup GEMM. 1-D norms and biases stay f32 (the file contract),
+so an f16 norm can never reach a kernel. Before #164 the type was refused here: registering a weight
+type a kernel cannot consume would make the device claim true while the op silently ran the wrong
+kernel, or none at all, which is exactly what the registration gate exists to prevent. A second
+2 B/element dtype, bf16 ([#208](https://github.com/yusiwen/minfer/issues/208)), is the subject of
+the paragraph after the f32 one. Per `docs/SUPPORT-MATRIX.md`, `f16` is on both device columns.
 
 **f32 weights run on the device too (#317, landed on a Mac 2026-10-06).** The loader's
-`matches!(ttype, F32 | F16 | BF16)` branch registers an f32 2-D weight raw (4 B/element), and
+`matches!(ttype, F32 | F16 | BF16)` branch registers an f32 2-D weight raw, at 4 B/element, and
 `quant_matmul_f32_on_gpu_buf`'s `TensorType::F32` arm dispatches `kernel_f32_f32_matmul`
-(`src/metal/kernels/f32.metal`, the `pl_f32_f32` pipeline) — the f32 twin of the f16 kernel and the
-peer of CUDA's `launch_f32_f32_matmul`. Before #317 an f32 weight had no arm and hit the catch-all
-`_` arm (the Q4_0 kernel): `kernel_q4_0_f32_matmul` reads the f32 bytes as Q4_0 blocks (the first two
-bytes of `1.0f32` are `0x0000`, an f16 scale of 0) and writes zeros. The gap was invisible because
-the reporting test, `graph::op_matrix::matrix_cases_match_their_reference`, only ran its Metal column
-when some earlier test in the process had already initialized `MpsState`; its Metal arm now calls
-`MpsState::init()` explicitly, exactly as its CUDA arm calls `CudaState::init()`, so the column no
-longer depends on test order. **The embedding half of the same type was still missing until #660**
-(2026-10-23): `embed_tokens_gpu` had arms for the quants and for f16/bf16 but none for `F32`, so an
-f32 GGUF — `minfer convert --outtype f32`, or the checked-in `tests/fixtures/toy/toy-qwen2-f32.gguf`
-— panicked on its first forward on a Mac with a device (`unreachable!` in the catch-all arm). CI
-could not see it: its macOS runner has no Metal device, the binary then takes the CPU path, and every
-`tests/template_e2e.rs` case passing there was proving a different backend. The arm is
-`kernel_get_rows_f32_embed` (`src/metal/kernels/f32.metal`, `pl_get_rows_f32_embed`) — the flat 1-D
-twin of `kernel_get_rows_f16` (`nt * ne` threads, one element each, no conversion), gated by
-`f32_embed_gather_matches_the_reference`. The catch-all is now `gpu_abort` with the type named, not
-an `unreachable!`, so the next registered-but-unserved type fails loudly. That silent-wrong-kernel fallback is the registration-gate failure the
-f16 paragraph above describes, and `docs/SUPPORT-MATRIX.md`'s footnote 2 is updated to match. Two
-scope notes: **no model in the gate set carries a 2-D f32 weight**, so this path is covered by the
-synthetic `metal_matmul_f32_matches_cpu` gate and the op-matrix case only; and the catch-all `_` arm
-that silently ran the Q4_0 kernel is gone — since
+(`src/metal/kernels/f32.metal`, the `pl_f32_f32` pipeline). That kernel is the f32 twin of the f16
+kernel and the peer of CUDA's `launch_f32_f32_matmul`. Before #317 an f32 weight had no arm and hit
+the catch-all `_` arm (the Q4_0 kernel): `kernel_q4_0_f32_matmul` reads the f32 bytes as Q4_0 blocks
+(the first two bytes of `1.0f32` are `0x0000`, an f16 scale of 0) and writes zeros. The gap was
+invisible because the reporting test, `graph::op_matrix::matrix_cases_match_their_reference`, only
+ran its Metal column when some earlier test in the process had already initialized `MpsState`. Its
+Metal arm now calls `MpsState::init()` explicitly, exactly as its CUDA arm calls
+`CudaState::init()`, so the column no longer depends on test order. **The embedding half of the same
+type was still missing until #660** (2026-10-23): `embed_tokens_gpu` had arms for the quants and for
+f16/bf16 but none for `F32`, so an f32 GGUF (`minfer convert --outtype f32`, or the checked-in
+`tests/fixtures/toy/toy-qwen2-f32.gguf`) panicked on its first forward on a Mac with a device,
+through `unreachable!` in the catch-all arm. CI could not see it: its macOS runner has no Metal
+device, the binary then takes the CPU path, and every `tests/template_e2e.rs` case passing there was
+proving a different backend. The arm is `kernel_get_rows_f32_embed`
+(`src/metal/kernels/f32.metal`, `pl_get_rows_f32_embed`), the flat 1-D twin of `kernel_get_rows_f16`
+(`nt * ne` threads, one element each, no conversion), gated by `f32_embed_gather_matches_the_reference`.
+The catch-all is now `gpu_abort` with the type named, not an `unreachable!`, so the next
+registered-but-unserved type fails loudly. That silent-wrong-kernel fallback is the registration-gate
+failure the f16 paragraph above describes, and `docs/SUPPORT-MATRIX.md`'s footnote 2 is updated to
+match. Two scope notes: **no model in the gate set carries a 2-D f32 weight**, so this path is
+covered only by the synthetic `metal_matmul_f32_matches_cpu` gate and the op-matrix case; and the
+catch-all `_` arm that silently ran the Q4_0 kernel is gone. Since
 [#329](https://github.com/yusiwen/minfer/issues/329) it returns `Err` naming the node, the observed
 dtype and the kernel that would have run (`pl_q4_0_f32` / `_multi`), so the next unregistered dtype
-aborts instead of repeating #317's silent zero. That refusal is driven through the **production**
-dispatch by `graph::metal_backend::tests::metal_matmul_refuses_an_unkerneled_weight_dtype`, whose
-control arm builds the same graph with an `F32` weight and asserts it still computes, so the dtype is
-the only difference (rule 2).
+aborts instead of repeating #317's silent zero. The **production** dispatch drives that refusal
+through `graph::metal_backend::tests::metal_matmul_refuses_an_unkerneled_weight_dtype`; its control
+arm builds the same graph with an `F32` weight and asserts it still computes, so the dtype is the
+only difference (rule 2).
 
-**bf16 weights run on the device too (#208, landed on a Mac 2026-10-06).** The second 2 B/element
-dtype — the Metal half of the ticket whose CUDA half is PR [#321](https://github.com/yusiwen/minfer/pull/321).
-`kernel_bf16_f32_matmul` + `kernel_get_rows_bf16` (`src/metal/kernels/bf16.metal`, the `pl_bf16_f32`
-/ `pl_get_rows_bf16` pipelines built in `try_new` and listed in `build.rs`'s `SHADER_SOURCES`) are
-dispatched by the `TensorType::BF16` arms of `quant_matmul_f32_on_gpu_buf` / `embed_tokens_gpu` — the
-f16 pair's geometry with an in-register `as_type<float>(bits << 16)` promotion (the device twin of
-`crate::block::bf16_to_f32`, exact for every value including NaNs). **Its own kernel, not a dtype flag
-on the f16 one** — the same decision #208's CUDA half made: bf16 and f16 are different 2 B/element
-layouts, so a shared kernel would branch per element in the hottest device kernel. Both loaders'
-Metal arm (`matches!(ttype, F32 | F16 | BF16)`) registers it raw (2 B/element, no f32 copy), so
-`weights_on_gpu` passes and both architectures are Metal models; 1-D norms/biases stay f32. The
-kernel-exactness gates `bf16_matmul_matches_the_exact_shift_reference` /
-`bf16_embed_gather_matches_the_reference` assert bitwise against `crate::block::bf16_to_f32` (a wrong
-kernel — the f16 or f32 one — is red), and the ignored real-model gate
+**bf16 weights run on the device too (#208, landed on a Mac 2026-10-06).** This is the second
+2 B/element dtype and the Metal half of the ticket whose CUDA half is
+PR [#321](https://github.com/yusiwen/minfer/pull/321). `kernel_bf16_f32_matmul` +
+`kernel_get_rows_bf16` (`src/metal/kernels/bf16.metal`, the `pl_bf16_f32` / `pl_get_rows_bf16`
+pipelines built in `try_new` and listed in `build.rs`'s `SHADER_SOURCES`) are dispatched by the
+`TensorType::BF16` arms of `quant_matmul_f32_on_gpu_buf` / `embed_tokens_gpu`. They use the f16
+pair's geometry with an in-register `as_type<float>(bits << 16)` promotion, the device twin of
+`crate::block::bf16_to_f32`, exact for every value including NaNs. **Its own kernel, not a dtype flag
+on the f16 one**: that is the same decision #208's CUDA half made, because bf16 and f16 are different
+2 B/element layouts, and a shared kernel would branch per element in the hottest device kernel. Both
+loaders' Metal arm (`matches!(ttype, F32 | F16 | BF16)`) registers it raw (2 B/element, no f32
+copy), so `weights_on_gpu` passes and both architectures are Metal models; 1-D norms and biases stay
+f32. The kernel-exactness gates `bf16_matmul_matches_the_exact_shift_reference` /
+`bf16_embed_gather_matches_the_reference` assert bitwise against `crate::block::bf16_to_f32`, so a
+wrong kernel (the f16 or f32 one) is red. The ignored real-model gate
 `f208_bf16_weights_run_on_the_metal_device` measures 169 bf16 matmul + 1 embed nodes all on
-`Backend::METAL`, 942.4 MiB of device weights, max |Δlogit| **1.889e-3** absolute / **1.025e-4**
-relative (bar 0.05 / 5e-3) with an identical greedy continuation. Per `docs/SUPPORT-MATRIX.md`, bf16
-is now on both device columns.
+`Backend::METAL`, 942.4 MiB of device weights, and max |Δlogit| **1.889e-3** absolute / **1.025e-4**
+relative (bar 0.05 / 5e-3), with an identical greedy continuation. Per `docs/SUPPORT-MATRIX.md`,
+bf16 is now on both device columns.
 
 **Aliasing.** Only `Silu`, `RoPE` and the view ops call `copy_in(dst, src)`, and only when the
 allocator did *not* alias them; an aliased node runs its in-place kernel directly on `out_buf`.
@@ -418,34 +424,34 @@ Pre-dispatch guards return `Err`: `nkt == n_head_kv * hd` (the classic kernel st
 **Window modes (E1, issue #44 part (a), landed on a Mac 2026-10-06).** The dispatch above is the
 **causal** path: every kernel derives token `t`'s window from `positions`
 (`nkv = positions[t] + 1`, or a host `max_pos + 1` for prefill). When the node is
-`Op::Attn { explicit_span: true }` — more than one sequence in a batch, or a run that does not start
-at cell 0 — the arm selects the mode from the **size** of the window input (topology, fixed at build
-time), mirroring CUDA's arm:
+`Op::Attn { explicit_span: true }` (more than one sequence in a batch, or a run that does not start
+at cell 0), the arm selects the mode from the **size** of the window input. That size is topology,
+fixed at build time, and the selection mirrors CUDA's arm:
 
 - `in_bufs[3].len == 2 * nt` → the **`attn_span`** layout (one `[lo, hi)` pair per query). A
   **prefill** (`nt > 1`) at `hd ∈ {64,128}` with `MINFER_NO_WINDOW_FLASH` unset takes the fast
   windowed family `kernel_flash_attn_window_blk_{f32,f16}` / `_hd128_{f32,f16}`
-  (`src/metal/kernels/fa_window.metal`, issue [#359](https://github.com/yusiwen/minfer/issues/359)):
-  a copy of the causal `kernel_flash_attn_blk_*` tile structure (Q=8 × C=64 simdgroup GEMM, inline
-  online softmax, the `kernel_kv_tail_pad` tail) whose mask reads each query's explicit
-  `[window[t], window[nt+t])` instead of the causal `[0, positions[t] + 1)`. The threadgroup
+  (`src/metal/kernels/fa_window.metal`, issue [#359](https://github.com/yusiwen/minfer/issues/359)).
+  That family is a copy of the causal `kernel_flash_attn_blk_*` tile structure (Q=8 × C=64 simdgroup
+  GEMM, inline online softmax, the `kernel_kv_tail_pad` tail), with a mask that reads each query's
+  explicit `[window[t], window[nt+t])` instead of the causal `[0, positions[t] + 1)`. The threadgroup
   processes the launch's global `[lo_min, hi_max)` union; the host advances K/V by `lo_min` for the
   tail pad and passes `lo_min` for the mask, so a windowed prefill does the causal tile work with
-  extra blocks masked out. Every other shape — `nt == 1` decode, any `hd` outside {64,128}, the
-  opt-out — keeps the **correctness** kernel `gqa_attn_window_f32` / `_f16`
+  extra blocks masked out. Every other shape (`nt == 1` decode, any `hd` outside {64,128}, the
+  opt-out) keeps the **correctness** kernel `gqa_attn_window_f32` / `_f16`
   (`src/metal/kernels/attn_window.metal`), which reads K/V at the run's cells `[lo, hi)` with the
-  classic kernel's `Bc = 32` tiling (the CPU gather `cpu_gqa_attn_runs` is the structural
-  reference). f32/f16 is selected from the engine's KV format for both families; the fast family is
-  the one measured below, the correctness family stays its reference.
+  classic kernel's `Bc = 32` tiling; the CPU gather `cpu_gqa_attn_runs` is the structural reference.
+  Both families select f32 or f16 from the engine's KV format; the fast family is the one measured
+  below, and the correctness family stays its reference.
 - `in_bufs[3].len == nt * KV_MAP_MAX_SPANS * 2` → the **`kv_map`** layout (a list of `(cell, len)`
   runs per query, C8b S2/S4). A **prefill** (`nt > 1`) at `hd ∈ {64,128}` with
   `MINFER_NO_WINDOW_FLASH` unset takes the fast map family
   `kernel_flash_attn_window_map_{f32,f16}` / `_hd128_{f32,f16}` (also in
-  `src/metal/kernels/fa_window.metal`, issue [#369](https://github.com/yusiwen/minfer/issues/369)):
-  the same Q=8 × C=64 tile over the launch's global `[lo_min, hi_max)` union, with the mask a
-  **run-membership** walk (`fwin_map_has`, ≤ `KV_MAP_MAX_SPANS` runs) instead of `[lo, hi)` — the
-  arithmetic CUDA does in `attn_map_nkv` / `kv_cell`. Every other shape — `nt == 1`, any `hd`
-  outside {64,128}, the opt-out — keeps the #362 **correctness** kernels `gqa_attn_map_f32` / `_f16`
+  `src/metal/kernels/fa_window.metal`, issue [#369](https://github.com/yusiwen/minfer/issues/369)).
+  It uses the same Q=8 × C=64 tile over the launch's global `[lo_min, hi_max)` union, but the mask
+  is a **run-membership** walk (`fwin_map_has`, ≤ `KV_MAP_MAX_SPANS` runs) instead of `[lo, hi)`;
+  that is the arithmetic CUDA does in `attn_map_nkv` / `kv_cell`. Every other shape (`nt == 1`, any
+  `hd` outside {64,128}, the opt-out) keeps the #362 **correctness** kernels `gqa_attn_map_f32` / `_f16`
   (also in `src/metal/kernels/attn_window.metal`), which resolve each flat window row to a cell by
   walking the ≤ 4 runs instead of the window's `lo + ki`. The correctness one-range and map kernels
   are a **separate family** on purpose: their instruction streams are the #315 measured contract,
@@ -460,43 +466,43 @@ explicit window, so a single-sequence causal forward keeps its previous numbers.
 
 **Packed `q8_0` KV is enabled ([#310](https://github.com/yusiwen/minfer/issues/310)).** Metal reads a
 packed region: `READS_PACKED_KV = true` (the registry's `reads_packed_kv`, which
-`GraphAllocator::ensure_kv` and `KvFormat::Q8_0::supports` read), so `MINFER_CACHE_TYPE=q8_0` loads
-and runs on Metal and a C5 session file carries `FLAG_PACKED`. The store
-(`kernel_store_kv_q8_0`, byte-identical to the CPU quantizer) and **two read mechanisms** cover every
-attention shape, selected by the pure `crate::metal::packed_attn_route`:
+`GraphAllocator::ensure_kv` and `KvFormat::Q8_0::supports` read). Therefore
+`MINFER_CACHE_TYPE=q8_0` loads and runs on Metal, and a C5 session file carries `FLAG_PACKED`. The
+store (`kernel_store_kv_q8_0`, byte-identical to the CPU quantizer) and **two read mechanisms** cover
+every attention shape; the pure `crate::metal::packed_attn_route` selects between them:
 
 - **Mechanism A — native packed reads in the decode flash family.** `kernel_flash_attn_ext_q8_0` and
-  `kernel_flash_attn_ext_hd128_q8_0` (`fa_decode.metal`) are the f16 kernels' twins — the same
+  `kernel_flash_attn_ext_hd128_q8_0` (`fa_decode.metal`) are the f16 kernels' twins: the same
   threadgroup layout, chunk loop, barriers, `MINF_MAXHALF` masking and `partial` buffer, so the shared
-  `kernel_gqa_attn_combine_f32` merges them unchanged. Only the per-lane K/V read changes: one 34-byte
-  block's four dequantized elements via `dequant_q8_0_kv4` (`dequantize.h`, four scalar byte loads —
-  a block begins at `row*row_bytes + 34*b`, and `34*b` is `2 mod 4` for odd `b`, so no vector load is
-  alignment-safe). `row_bytes` is the one added argument (buffer 11), so buffers 0..10 keep their
-  indices. `nt == 1`, `hd ∈ {64,128}`, causal.
+  `kernel_gqa_attn_combine_f32` merges them unchanged. Only the per-lane K/V read changes: one
+  34-byte block's four dequantized elements via `dequant_q8_0_kv4` (`dequantize.h`, four scalar byte
+  loads; a block begins at `row*row_bytes + 34*b`, and `34*b` is `2 mod 4` for odd `b`, so no vector
+  load is alignment-safe). `row_bytes` is the one added argument (buffer 11), so buffers 0..10 keep
+  their indices. `nt == 1`, `hd ∈ {64,128}`, causal.
 - **Mechanism B — an f32 staging window for every other packed path.** `kernel_dequant_kv_q8_0_to_f32`
   (`kv.metal`) dequantizes the needed window of packed cells into a transient, arena-addressed **f32**
-  scratch buffer (row `i` = cell `i`), then the *unchanged* f32 prefill (`kernel_flash_attn_blk_*`) or
-  windowed-flash (`kernel_flash_attn_window_{blk,map}_*`) family runs against it with `f16 = false`.
-  Because the stage is arena-addressed, the windowed kernels keep their absolute `lo_min` addressing
-  and the tail-pad kernel its relative offset — no kernel in those families is edited. `nt > 1` causal
-  prefill and every `nt > 1` explicit window.
-- Anything neither covers — a small/odd `hd`, an `nt == 1` explicit window, any `MINFER_NO_*` opt-out
-  — keeps the classic packed kernels `kernel_gqa_attn_q8_0` / `kernel_gqa_attn_window_q8_0` /
+  scratch buffer (row `i` = cell `i`). The *unchanged* f32 prefill (`kernel_flash_attn_blk_*`) or
+  windowed-flash (`kernel_flash_attn_window_{blk,map}_*`) family then runs against it with
+  `f16 = false`. Because the stage is arena-addressed, the windowed kernels keep their absolute
+  `lo_min` addressing and the tail-pad kernel its relative offset, so no kernel in those families is
+  edited. This covers `nt > 1` causal prefill and every `nt > 1` explicit window.
+- Anything neither covers (a small/odd `hd`, an `nt == 1` explicit window, any `MINFER_NO_*` opt-out)
+  keeps the classic packed kernels `kernel_gqa_attn_q8_0` / `kernel_gqa_attn_window_q8_0` /
   `kernel_gqa_attn_map_q8_0`, still reachable and still the correctness fallback.
 
 `MINFER_PACKED_KV_STAGE=1` routes a shape mechanism A would take through mechanism B, so the decode
-A/B is measurable; the differential gate (`metal_packed_decode_stage_matches_the_native_read`) drives
+A/B is measurable. The differential gate (`metal_packed_decode_stage_matches_the_native_read`) drives
 that switch through a `#[cfg(test)]` thread-local rather than the environment.
 
 **Why f32 staging, not f16.** Staging to f16 would round every already-Q8_0-dequantized cell element a
 **second** time. The extra rounding is small per element, but on Qwen3-0.6B it is amplified through 8
-decode steps: the interleaved f16-stage run measured **max |Δlogit| 16.9** (at the argmax 9.46) against
+decode steps. The interleaved f16-stage run measured **max |Δlogit| 16.9** (at the argmax 9.46) against
 the f32 engine, over the same prompt where the classic f32-dequant packed path measures **1.29 / 0.43**
-and the f16 cache measures **0.011**. The prefill-step delta is tiny (0.19) but compounds; the
+and the f16 cache measures **0.011**. The prefill-step delta is tiny (0.19) but compounds. The
 mechanism is the decode trajectory's sensitivity to the specific error realization, not a kernel
 fault. f32 staging removes the second rounding and restores the classic / CUDA class
 (`docs/SUPPORT-MATRIX.md`): the ignored real-model gate measures **1.28 / 0.36** on Qwen3-0.6B and
-**2.37 / 0.46** on Qwen2.5-0.5B, both inside the inherited ≤ 4.0 tail / ≤ 1.0 argmax bars — at
+**2.37 / 0.46** on Qwen2.5-0.5B, both inside the inherited ≤ 4.0 tail / ≤ 1.0 argmax bars, and at
 **parity speed** (below).
 
 **Measured (issue [#310], `macbook (macOS 27.0.1, Apple M4 Pro)`, hostname `macbookpro-ysw`,
@@ -509,18 +515,18 @@ medians):
 | Qwen3-0.6B Q8_0 (`hd` 128) | 58 720 256 B → 15 597 568 B (**3.76×**) | 4 844 → 4 683 tok/s (**0.967×**) | 193.5 → 176.6 tok/s (**0.913×**) |
 | Qwen2.5-0.5B Q4_0 (`hd` 64) | 6 291 456 B → 1 671 168 B (**3.76×**) | 6 175 → 6 154 tok/s (**0.997×**) | 295.7 → 245.5 tok/s (**0.830×**) |
 
-The memory win is 3.76×. Prefill (mechanism B) lands within noise of f16 (0.997× / 0.967×); decode
-(mechanism A) was **1.20× / 1.10× slower** than f16 on that day, and the attribution written here —
+The memory win is 3.76×. Prefill (mechanism B) lands within noise of f16 (0.997× / 0.967×). Decode
+(mechanism A) was **1.20× / 1.10× slower** than f16 on that day. The attribution written here —
 "the native packed kernel issues five 2-byte loads per lane against f16's one vectorized `half4`, so
 at these short, dispatch-bound contexts it is LSU-bound" — **was wrong**. It is kept because the
 correction is the useful part: [#844] priced the whole *step* instead of the kernel and found that
 **82 % of the gap was the QKV fusion a packed cache could not have** (turning the fusion off in the
-*f16* arm costs 556 of the packed arm's 679 µs), while widening those five loads bought 1–2 % and a
-`simdgroup` store 11 %. The `-p 1024` numbers above are therefore history, not the current state; the
-CUDA precedent after [#144](https://github.com/yusiwen/minfer/issues/144) (1.01–1.24×) still frames
-the class.
+*f16* arm costs 556 of the packed arm's 679 µs). Widening those five loads bought 1–2 %, and a
+`simdgroup` store bought 11 %. The `-p 1024` numbers above are therefore history, not the current
+state; the CUDA precedent after [#144](https://github.com/yusiwen/minfer/issues/144) (1.01–1.24×)
+still frames the class.
 
-**Since [#844] (2026-11-24).** Both decode epilogues fuse on Metal — the concat class
+**Since [#844] (2026-11-24).** Both decode epilogues fuse on Metal: the concat class
 (`Op::FusedQKV`) and, since the mixed-quant arm landed, class 2 (`Op::QkvBiasRopeStore`, dispatched
 as the same store-epilogue kernel once per q/k/v section). The packed cache's remaining cost against
 f16 (`bench -p <n> -n 64 -r 3 --n-ctx 4096`, 3 interleaved rounds, medians):
@@ -533,14 +539,14 @@ f16 (`bench -p <n> -n 64 -r 3 --n-ctx 4096`, 3 interleaved rounds, medians):
 | | 2048 | 5 633.8 | 5 644.3 | **1.002×** | 1.078× |
 
 The fused path is **bit-equal** to the unfused chain for f32, f16 and q8_0 (0 of 121 / 91 comparable
-dump files with a non-zero delta), which cost one deliberate numeric change: every Metal rope output
+dump files with a non-zero delta). That cost one deliberate numeric change: every Metal rope output
 re-rounds by ≤ 1 ulp, because the fused epilogue and `kernel_rope_f32` now share one `rope_rotate`
-with an explicit `fma` (before that they differed by exactly one rounding unit, 2⁻²⁴, in the rotated
-words only). The residual is the packed **read** path, not node count —
+with an explicit `fma`. Before that change they differed by exactly one rounding unit, 2⁻²⁴, in the
+rotated words only. The residual is the packed **read** path, not node count;
 [#1153](https://github.com/yusiwen/minfer/issues/1153) tracks that residual. Full record:
 [`cuda_optimization_steps/113`](./cuda_optimization_steps/113-c4-packed-decode-metal-fused-epilogue.md). `MINFER_PACKED_KV_STAGE=1` on the 0.5B
 `tg64` shape (mechanism B decode: dequantize, then the f32 flash) measures **238.8 tok/s**, ~2.7%
-below mechanism A's 245.5 — the stage cost is small and the mechanism-A decode is the slower one. The
+below mechanism A's 245.5. The stage cost is small, and mechanism A's decode is the slower one. The
 gate `metal_packed_decode_stage_matches_the_native_read` pins A vs B at max |Δ| **1.7e-8** (f32
 reduction order). This is the enabled behaviour, not a refusal.
 
@@ -573,15 +579,16 @@ exercises the **f16** windowed kernel and `hd = 128`, the first the f32 kernel a
 | **shape-matched** — one causal sequence vs the same sequence behind a 128-cell holder, same `nt`/`n_out`/tokens, only the kernel differs | **0.376x** (0.375 / 0.377 / 0.376) | **0.096x** (0.096 / 0.097 / 0.095) |
 
 So the windowed kernel runs at ~0.54x / ~0.16x the causal prefill's tokens/s for the two-sequence
-batch (**~1.9x / ~6.3x** slower) and ~0.38x / ~0.10x at the same shape (**~2.7x / ~10.4x** slower);
-the f16/`hd = 128` instantiation is the worse of the two.
+batch (**~1.9x / ~6.3x** slower) and at ~0.38x / ~0.10x for the same shape (**~2.7x / ~10.4x**
+slower). The f16/`hd = 128` instantiation is the worse of the two.
 
-The causal kernel and code path are untouched (the round adds only the harness); the gap is the
+The causal kernel and code path are untouched; the round adds only the harness. The gap is the
 simple windowed kernel's serial per-(query, KV-head) walk over the run, which the tuned
-`attn_flash_prefill` tiles. A windowed **fast** path — tiling the run list the way
+`attn_flash_prefill` tiles. A windowed **fast** path was therefore warranted and is filed as
+[#359](https://github.com/yusiwen/minfer/issues/359): it tiles the run list the way
 `fa_prefill.metal` tiles a contiguous window, without disturbing the causal kernels (the
-[#137](https://github.com/yusiwen/minfer/issues/137) lesson) — was therefore warranted and is filed
-as [#359](https://github.com/yusiwen/minfer/issues/359); the correctness kernel stays the reference.
+[#137](https://github.com/yusiwen/minfer/issues/137) lesson). The correctness kernel stays the
+reference.
 
 **Measured (issue [#359], `macbook (macOS 27.0.1, Apple M4 Pro)`, hostname `macbookpro-ysw`,
 2026-10-07).** Same harness, bar and `n_ctx`/`n_total` as the #315 run above (median of 5
@@ -618,17 +625,17 @@ fast map kernel.
 
 Both reach the **>= 0.8x** bar (0.5B 0.942 / 0.947 / 0.943; Qwen3-0.6B 0.912 / 0.915 / 0.914).
 `MINFER_NO_WINDOW_FLASH=1` restores the before numbers on **both** layouts (map 0.229x, one-range
-primary 0.539x / shape 0.378x), the A/B control the win is attributed through. The map arm's
-residual gap to the causal prefill is the adjacent shared run (the subject's attention window is
-`N_TOTAL/2` rows wider than a causal query at the same position), not the run walk: the union is
-contiguous, so `fwin_map_has` runs over the same tiles the one-range kernel would.
+primary 0.539x / shape 0.378x); that is the A/B control through which the win is attributed. The map
+arm's residual gap to the causal prefill is the adjacent shared run, not the run walk: the subject's
+attention window is `N_TOTAL/2` rows wider than a causal query at the same position, and because the
+union is contiguous, `fwin_map_has` runs over the same tiles the one-range kernel would.
 
 **Measured: the map's remaining shape limit.** A window whose runs are *far apart* pays the gap
-between them — the fast map kernel tiles the global `[lo_min, hi_max)` union, while the correctness
-kernel walks just the runs; a map whose shared prefix and private run are non-adjacent would
-therefore do the union's tile work, not the runs'. The harness's first-fit layout (the production
-server's) is adjacent and does not pay it; a `kv_defrag`-spread layout could. This is the recorded
-tradeoff, not a silent one.
+between them: the fast map kernel tiles the global `[lo_min, hi_max)` union, while the correctness
+kernel walks just the runs. A map whose shared prefix and private run are non-adjacent would
+therefore do the union's tile work, not the runs'. The harness's first-fit layout, which the
+production server uses, is adjacent and does not pay it; a `kv_defrag`-spread layout could. This is
+the recorded tradeoff, not a silent one.
 
 Gate: `metal::tests::window_map_flash_matches_the_cpu_reference` drives the fast map kernel directly
 at `hd 64` / `hd 128` (f32 and f16), with a shared run plus a growing private run, both adjacent
@@ -652,58 +659,59 @@ one cell changes the output (the rule-2 control). The #44 correctness gates
 
 #### 4.4.2 KV write/move side (issue #44 part (b), landed on a Mac 2026-10-06)
 
-- **C3 row move — `Backend::copy_cells`.** CUDA-rejecting on **both** directions
-  (`dst_row` above *or* below `src_row`, overlapping): the arm opens **one**
+- **C3 row move — `Backend::copy_cells`.** This is CUDA-rejecting in **both** directions
+  (`dst_row` above *or* below `src_row`, overlapping). The arm opens **one**
   `MTLBlitCommandEncoder` in the current command buffer and copies row by row in the
-  overlap-safe order — ascending when the run slides down, descending when it slides up
-  (`dst_row <= src_row`), the mirror of CUDA's `kv_move_rows`. A bulk blit is not an option:
-  Apple documents an overlapping same-buffer copy as undefined, and a separate submission
+  overlap-safe order: ascending when the run slides down, descending when it slides up
+  (`dst_row <= src_row`), the mirror of CUDA's `kv_move_rows`. A bulk blit is not an option,
+  because Apple documents an overlapping same-buffer copy as undefined, and a separate submission
   would overlap the producer split ([#137](https://github.com/yusiwen/minfer/issues/137)).
-  **f16** halves `elems_per_cell` (`half[cell * nkt]` is `nkt / 2` f32 words apart); a packed
+  **f16** halves `elems_per_cell` (`half[cell * nkt]` is `nkt / 2` f32 words apart). A packed
   Q8_0 cell is already whole f32 words including padding and is passed through unchanged (the
   caller passes `region.elems / n_ctx`, which `ensure_kv` sized to `KvFormat::Q8_0.row_elems`),
   so the move is a plain whole-word copy that keeps every packed block and its padding verbatim
   ([#310](https://github.com/yusiwen/minfer/issues/310)). Gates: `metal_copy_cells_moves_overlapping_rows_in_both_directions`,
   `metal_f16_kv_cell_move_strides_by_row_bytes`.
 - **C2 shift / C5 sessions — `GraphAllocator::copy_kv_to_cpu`.** The `CPU || CUDA` hardcode is
-  gone; the read goes through the registry `host_read` hook for every backend, so a Metal
+  gone. The read goes through the registry `host_read` hook for every backend, so a Metal
   session **shifts** (`kv_rm`/`kv_shift`) and saves (`kv_save*`) instead of re-rendering. The
-  read is ordered after the split's submission (`copy_kv_to_cpu` takes `&mut self` and calls
-  `sync_backend` first — `MetalBackend::read_host` takes `&self` and does not submit, so a
-  pending buffer would be read stale, the [#301](https://github.com/yusiwen/minfer/issues/301)
+  read is ordered after the split's submission: `copy_kv_to_cpu` takes `&mut self` and calls
+  `sync_backend` first, because `MetalBackend::read_host` takes `&self` and does not submit, so a
+  pending buffer would be read stale (the [#301](https://github.com/yusiwen/minfer/issues/301)
   shape). Gate `metal_copy_kv_to_cpu_reads_after_the_pending_split` leaves a real store dispatch
   un-submitted and reads through `copy_kv_to_cpu`: without the flush the read is the region's zeros.
   The C2 re-rope stays **f32-only**: an f16 region has no host map (the raw halves
-  would be rotated as f32), so `kv_rm` — and its `start == 0` spelling `kv_shift` —
+  would be rotated as f32), so `kv_rm` (and its `start == 0` spelling `kv_shift`)
   refuses it loudly, naming [#306](https://github.com/yusiwen/minfer/issues/306); CUDA is
   exposed too and is not fixed here. That refusal is the recorded end state, pinned by
   `graph::alloc::tests::kv_shift::an_f16_region_refuses_the_physical_shift_and_the_other_formats_take_it`
   (a genuine `set_kv_format(F16)` region, with f32 and packed q8_0 controls that do shift on
-  the same fixture), and the caller re-renders the retained window instead — measured on
+  the same fixture). The caller re-renders the retained window instead; measured on
   `dgxspark (aarch64, GB10 sm_121)`, 2026-10-07, 7B Q4_K_M `--cnv` overflow at `--n-ctx 512`:
   499–505 tokens / 0.30–0.35 s re-prefilled per overflow, against the shift's 22-token /
   0.26 s delta.
 - **Per-engine `kv_format`.** `MetalBackend` now carries its own `KvFormat`, stamped from
-  `GraphAllocator::set_kv_format` (and read from the allocator stamp on `enable_metal`), and
-  every attention/store dispatch takes it as an explicit `f16` argument instead of reading a
+  `GraphAllocator::set_kv_format` and read from the allocator stamp on `enable_metal`. Every
+  attention and store dispatch takes it as an explicit `f16` argument instead of reading a
   process-wide tag. The old `metal::KV_F16` `OnceLock`, `kv_cache_is_f16`, `set_kv_cache_type`
-  and the `#[cfg(test)]` override are deleted: two engines in one process now hold their own
-  layouts and a C5 session header is described under the width its region really uses (the
+  and the `#[cfg(test)]` override are deleted. Two engines in one process now hold their own
+  layouts, and a C5 session header is described under the width its region really uses. The
   registry `kv_format` hook reads the allocator's stamp so it answers before the pool is
-  enabled — the CUDA hook's shape). Gate `metal_kv_format_is_per_engine`.
+  enabled, which is the CUDA hook's shape. Gate `metal_kv_format_is_per_engine`.
 - **Packed `q8_0`** is enabled since [#310](https://github.com/yusiwen/minfer/issues/310)
   (`READS_PACKED_KV = true`); §4.4 records the two mechanisms and the measurements, and
   `docs/SUPPORT-MATRIX.md` carries the format row.
 
-The decode chunk count is `MINFER_ATTN_CHUNKS` or `((max_pos + 1 + 31) / 32).clamp(1, 16)` — one
-chunk per 32 KV rows, capped at 16. `nkv` for the prefill kernels and the chunk count come from a
-host read of the positions buffer; that is safe because positions are host-written input data, never
-GPU-computed. The read is bounded by the node's **logical** length (`positions_max(positions, nt)`,
-`BufRef::len`), not the class-rounded pool buffer: a recycled positions buffer keeps a prior graph's
-tail, and scanning it derived a stale `max_pos` that made a causal prefill attend past its own
-window — the `reused_cache_across_prompts_matches_a_fresh_cache` failure fixed in #44 part (b).
-(CUDA instead derives the bound on device so nothing host-side enters a captured graph; Metal has no
-replay to protect, so the host read is free.)
+The decode chunk count is `MINFER_ATTN_CHUNKS` or `((max_pos + 1 + 31) / 32).clamp(1, 16)`, which is
+one chunk per 32 KV rows, capped at 16. `nkv` for the prefill kernels and the chunk count come from
+a host read of the positions buffer. That is safe because positions are host-written input data,
+never GPU-computed. The read is bounded by the node's **logical** length
+(`positions_max(positions, nt)`, `BufRef::len`), not the class-rounded pool buffer. A recycled
+positions buffer keeps a prior graph's tail, and scanning it derived a stale `max_pos` that made a
+causal prefill attend past its own window; that was the
+`reused_cache_across_prompts_matches_a_fresh_cache` failure fixed in #44 part (b). CUDA instead
+derives the bound on device so nothing host-side enters a captured graph; Metal has no replay to
+protect, so the host read is free.
 
 **One measured order-dependence.** `a_compaction_between_steps_keeps_the_continuation` compares two
 paths (a prefill whose KV is compacted mid-session against one that is not); the two take different
@@ -714,26 +722,27 @@ recorded here so a future full-suite run does not read it as new.
 
 #### 4.4.3 Prefill flash tail-pad overlap (issue #314, landed on a Mac 2026-10-06)
 
-The flash prefill kernel (`kernel_flash_attn_blk_f32/_f16`, incl. the `hd=128` variants) tiles KV into
-`C = 64` blocks. For a partial last block (`nkv % C != 0`) it read the **last `C` rows**
+The flash prefill kernel (`kernel_flash_attn_blk_f32/_f16`, including the `hd=128` variants) tiles KV
+into `C = 64` blocks. For a partial last block (`nkv % C != 0`) it read the **last `C` rows**
 (`pos0 = nkv - C`) from the `[2][64][nkt]` tail pad. That window overlaps the previous full block
-whenever `nkv % C != 0 && nkv > C` (e.g. `nkv = 72`: block 0 covers rows 0–63, the "partial" block
-covers 8–71), so the online softmax counted the overlapped rows twice — a real attention error
-(measured 0.05–0.16 on a synthetic reference), which surfaced as a **1.445** (Qwen2.5-0.5B) /
-**0.382** (Qwen3-0.6B) chunked-vs-unchunked logit drift because every chunk > 64 tokens hit it, and
-as a wrong answer for **any** >64-token prefill. The fix: the partial block reads its own
-`[ic, ic + C)` window (`pos0 = ic`) and `kernel_kv_tail_pad` pads from `ic = (nkv / 64) * 64`, so the
-rows past `nkv` are zero+masked (`kpos0 <= qpos`) instead of the leading rows being double-counted.
-CPU is bitwise across chunk shapes; after the fix Metal's residual drift is the ordinary cross-shape
-accumulation class (named **0.1**, measured **0.0087** on the 0.5B and **0.0078** on Qwen3-0.6B),
-which the `a_chunked_prefill_answers_like_an_unchunked_one` gate now carries alongside CUDA. **Why
-no gate caught it for so long**: the only cross-shape Metal gate was
-`graph_metal_matches_cpu_logits`, whose prompt is 33 tokens — below `C = 64`, so it never reached a
-partial block, and the drift was invisible by construction. The isolating experiment named the
-kernel rather than an accumulation-order effect: `MINFER_NO_PREFILL_FLASH=1` (the 3-pass parallel
-attention) drops the drift from 1.445 to **0.007**, and a chunk sweep (1.71 / 1.61 / 1.68 / 1.45 for
-different chunk counts) is **not** proportional to the number of chunks, which rules out
-accumulation order and leaves the flash-prefill kernel as the entry. Gates:
+whenever `nkv % C != 0 && nkv > C`; for example, at `nkv = 72`, block 0 covers rows 0–63, and the
+"partial" block covers 8–71. The online softmax therefore counted the overlapped rows twice. That is
+a real attention error (measured 0.05–0.16 on a synthetic reference), and it surfaced as a **1.445**
+(Qwen2.5-0.5B) / **0.382** (Qwen3-0.6B) chunked-vs-unchunked logit drift, because every chunk > 64
+tokens hit it. It also produced a wrong answer for **any** >64-token prefill. The fix: the partial
+block reads its own `[ic, ic + C)` window (`pos0 = ic`) and `kernel_kv_tail_pad` pads from
+`ic = (nkv / 64) * 64`, so the rows past `nkv` are zero+masked (`kpos0 <= qpos`) instead of the
+leading rows being double-counted. CPU is bitwise across chunk shapes; after the fix Metal's
+residual drift is the ordinary cross-shape accumulation class (named **0.1**, measured **0.0087** on
+the 0.5B and **0.0078** on Qwen3-0.6B), which the
+`a_chunked_prefill_answers_like_an_unchunked_one` gate now carries alongside CUDA. **Why no gate
+caught it for so long**: the only cross-shape Metal gate was `graph_metal_matches_cpu_logits`, whose
+prompt is 33 tokens, below `C = 64`. It never reached a partial block, so the drift was invisible by
+construction. The isolating experiment named the kernel rather than an accumulation-order effect:
+`MINFER_NO_PREFILL_FLASH=1` (the 3-pass parallel attention) drops the drift from 1.445 to **0.007**,
+and a chunk sweep (1.71 / 1.61 / 1.68 / 1.45 for different chunk counts) is **not** proportional to
+the number of chunks, which rules out accumulation order and leaves the flash-prefill kernel as the
+entry. Gates:
 `flash_prefill_matches_the_cpu_reference_at_every_kv_tail` (nkv 72/96/98 red before at 0.164, all
 ≤ 2e-4 after) and the real-model chunked gate.
 
@@ -780,8 +789,9 @@ CParams.gpu = metal_on || cuda_on
   the unfused chain on macOS. Gates: `CParams.fuse_qkv` / `fuse_ffn` (Qwen3's `fuse_qkv` is
   `metal_on`-only), so no CUDA presence enables a Metal-incompatible fusion.
 - **FusionPass** gets `[cpu, metal, maybe cuda]` and a `backend_of` that maps CPU→0, Metal→1 and
-  CUDA→the index found by name; the SwiGLU rewrite is gated by `supports_fused(SwiGLU)` and applies
-  to the unfused FFN path (when `FusedFFN` is built, silu+mul are inside the fused kernel).
+  CUDA→the index found by name. The SwiGLU rewrite is gated by `supports_fused(SwiGLU)` and applies
+  to the unfused feed-forward network (FFN) path; when `FusedFFN` is built, silu+mul are inside the
+  fused kernel.
 
 ### 4.7 Memory, residency and staging
 
@@ -795,14 +805,14 @@ CParams.gpu = metal_on || cuda_on
 - **E4 charges the registered weights ([#299](https://github.com/yusiwen/minfer/issues/299)).** The
   registry (`MpsStateInner::weights`) stores each weight's own byte extent, and
   `MpsState::weights_bytes` sums it (recovering a poisoned lock rather than reporting `0`, the CUDA
-  twin); `MetalBackend::weights_bytes` forwards it, so `weights + pooled + request > budget` is the
+  twin). `MetalBackend::weights_bytes` forwards it, so `weights + pooled + request > budget` is the
   one comparison on Metal too. Until #299 the trait-default `0` let the E4 gate ignore the resident
-  weights the E5 `auto` fit already charged from the GGUF index — it could admit weights against a
-  budget that never counted them. The recorded Mac measurement is in the plan's #299 entry. The gate is
-  `graph::alloc::tests::budget::metal_registered_weights_are_charged_in_the_budget_gate`; with
-  `weights_bytes` forced back to `0` its budget refusal does not happen and the gate fails at the
-  `unwrap_err`. The per-weight extent is `tensor.data().len()`: 2 B/element for f16/bf16, the block
-  size for a quant — the same bytes CUDA's registry sums.
+  weights that the E5 `auto` fit already charged from the GGUF index; it could admit weights against
+  a budget that never counted them. The recorded Mac measurement is in the plan's #299 entry. The
+  gate is `graph::alloc::tests::budget::metal_registered_weights_are_charged_in_the_budget_gate`;
+  with `weights_bytes` forced back to `0` its budget refusal does not happen and the gate fails at
+  the `unwrap_err`. The per-weight extent is `tensor.data().len()`: 2 B/element for f16/bf16, the
+  block size for a quant, which is the same bytes CUDA's registry sums.
 - **KV element type.** The persistent regions stay f32-shaped in the IR, but the engine's per-instance
   `kv_format` picks f16 for the 7B class (KV-bandwidth-bound; measured ~−1 ms/token at 2K) and f32
   for small models (f16 measured ~3% slower there); `MINFER_CACHE_TYPE` overrides. The arm is
@@ -947,7 +957,7 @@ The graph-era details live in `docs/COMPUTE-GRAPH-DESIGN.md` §17 (Phases 1–11
 | Prefill-GEMM investigation | Grid-shape probe, exact-shape replay, 7B decomposition, structural-equivalence audit, gap acceptance | §3.6 (§4.3.1–§4.3.10) | `6205f7e`, `9a201b5`, `c900127`, `89e2468` |
 | Compute-graph IR + allocator | Phases 1–6 of the rewrite (IR/builder/allocator, CPU backend, Metal backend, scheduler/fusion/cache, Qwen2 graph build) | `COMPUTE-GRAPH-DESIGN.md` §17.1 | `a163a07`, `308cc74`, `be35b1b`, `8091b61`, `941d34f`, `e54070c` |
 
-Numbers like `#27` are local to a `METAL_OPTIMIZATIONS.md` §0 table — always qualify them, because
+Always qualify numbers like `#27`: they are local to a `METAL_OPTIMIZATIONS.md` §0 table, because
 the Done / To-do / Decided tables reuse the same numbers.
 
 ---
@@ -1013,16 +1023,17 @@ none needs an external dump:
 - **CPU-vs-Metal logits**: [#324](https://github.com/yusiwen/minfer/issues/324) restored the
   model-level `graph_metal_matches_cpu_logits`. The pre-#324 body compared `ModelDef::forward` with
   `ModelDef::forward_graph`, but in the graph era both route through `Qwen2Graph::forward` under the
-  same device decision, so its `max |Δ| = 0` compared the Metal graph with itself — a vacuous gate.
-  It now loads the same cached 0.5B Q4_0 twice — a `Layers(0)` CPU engine and an explicit full-plan
-  Metal engine — drives the same greedy continuation through `forward_graph_cached`, asserts the two
-  built graphs genuinely differ in backend assignment (metal arm 248 `METAL` / 0 CPU nodes; cpu arm
-  0 `METAL` / 440 CPU nodes), pins the greedy continuation to a literal, and compares the final-step
-  logits. Bar named before measuring: **1.0 absolute** (the q8_0 weight-quantisation class of
-  `docs/GGUF-TOOLING.md`, 3× the observed) and **5e-2 relative**. Measured on `macbook (macOS 27.0.1,
+  same device decision, so its `max |Δ| = 0` compared the Metal graph with itself: a vacuous gate.
+  It now loads the same cached 0.5B Q4_0 twice, as a `Layers(0)` CPU engine and an explicit
+  full-plan Metal engine. It drives the same greedy continuation through `forward_graph_cached`,
+  asserts that the two built graphs genuinely differ in backend assignment (metal arm 248 `METAL` /
+  0 CPU nodes; cpu arm 0 `METAL` / 440 CPU nodes), pins the greedy continuation to a literal, and
+  compares the final-step logits. Bar named before measuring: **1.0 absolute** (the q8_0
+  weight-quantisation class of `docs/GGUF-TOOLING.md`, 3× the observed) and **5e-2 relative**.
+  Measured on `macbook (macOS 27.0.1,
   Apple M4 Pro)`, 2026-10-07, `cargo test --release --bin minfer -- --nocapture
   graph_metal_matches_cpu_logits`: max |Δlogit| **0.347** absolute / **1.57e-2** relative against
-  max |logit| 22.04, greedy `[12095, 11, 323, 432]` identical. The class is quantization, not
+  max |logit| 22.04, with greedy `[12095, 11, 323, 432]` identical. The class is quantization, not
   accumulation order: the CPU quantizes activations to Q8_0 while Metal reads f32 (rule 9), which is
   why the bar is looser than the f16 #164 gate's 0.05. The row is still backed more widely by the
   per-op `metal_*_matches_cpu` gates and the external oracle `graph_metal_matches_llama_reference`.

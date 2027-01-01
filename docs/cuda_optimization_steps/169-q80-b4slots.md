@@ -13,7 +13,8 @@
 - `constexpr int NSLOT = (Q80 && KDR == 4) ? 4 : 8;` — the `Q80` `KDR = 4` instantiation holds one k-tile's
   chunks; every other instantiation keeps the 8-slot super-block layout.
 - The Q80 B staging now runs **every k-tile** (it used to restage only at super-block boundaries), copies
-  `WBJ × NSLOT` blocks, and writes slot `sg = (kt·KDR + sg)` — the smem `sds` pointer follows `NSLOT`.
+  `WBJ × NSLOT` blocks, and writes slot `sg = (kt·KDR + sg)`. The shared-memory (smem) `sds` pointer follows
+  `NSLOT`.
 - The launcher's smem formula takes the slot count: `KDR = 4` + Q80 = 49 152 B, everything else unchanged.
 
 ## 2. Measurements (`attn_q`, same session)
@@ -33,20 +34,21 @@ Bit-identical: `cuda_prefill_mmq_parity` green; full CUDA lib suite **664 passed
 
 ## 3. Why this works where record 153 failed
 
-Record [153](./153-q80-tile64-negative.md) reached two blocks/SM by halving the **od-row tile** — and lost 1.3 %
-because each output-row tile re-stages its own A panel (duplicate activation traffic). This halves the **B
-slots** instead: the 128-row tile is unchanged, the A panel is read once, and the extra cost is one more B
-staging pass per k-tile (instructions +0.2 %). The occupancy doubles — the only lever that keeps paying in this
-line.
+Record [153](./153-q80-tile64-negative.md) reached two blocks per streaming multiprocessor (SM) by halving the
+**od-row tile**, and lost 1.3 % because each output-row tile re-stages its own A panel (duplicate activation
+traffic). This halves the **B slots** instead: the 128-row tile is unchanged, the A panel is read once, and the
+extra cost is one more B staging pass per k-tile (instructions +0.2 %). The occupancy doubles — the only lever
+that keeps paying in this line.
 
 ## 4. What else was tried in the same session
 
-- `MINFER_MMQ_KD=8` (`KDR = 8`, llama's `K_vram = 256`): instructions −14 % but cycles and wall **within noise**
-  (`attn_q` 711 136 vs 717 718, pp2048 20 648 vs 20 894). Not kept — the current device default stays.
+- `MINFER_MMQ_KD=8` (`KDR = 8`, llama's `K_vram = 256`): instructions −14 %, but cycles and wall stayed **within
+  noise** (`attn_q` 711 136 vs 717 718, pp2048 20 648 vs 20 894). It was not kept; the current device default
+  stays.
 - The chunk-loop bound-check removal and the `qat` pointer walk (records
-  [168](./168-q80-kd-hoist-negative.md) and #977 notes): both reverted (ptxas codegen regression).
-- A `#pragma unroll` of the chunk loop: instructions **−11.5 %** but wall **0.9885×** (code bloat / scheduling),
-  reverted — a second data point that the kernel does not track instruction count linearly.
+  [168](./168-q80-kd-hoist-negative.md) and #977 notes): both were reverted (ptxas codegen regression).
+- A `#pragma unroll` of the chunk loop gave instructions **−11.5 %** but wall **0.9885×** (code bloat /
+  scheduling); it was reverted — a second data point that the kernel does not track instruction count linearly.
 
 ## 5. State
 

@@ -45,15 +45,14 @@ branch commits in their `#` headers, which a rebase merge had rewritten:
   134" (the #851 branch label; merged twin `02642f4`, record 221's window).
 
 These tokens are **bare** words in `#` comments, neither backticked nor in a markdown file, so the
-markdown scope never saw them. The #1155 ticket offered three routes (extend the gate to fixture
-comments; or teach the classifier that a comment-only fixture edit is docs and repoint; or state
-the boundary in `docs/GATE-CONTRACT.md`); this record takes the first, which is also the only one
-that keeps a future stale fixture from landing silently. The pre-registered decision on the issue
-was to keep the gate's existing ledger/marker grammar wherever it applies and to keep the rule
-mechanical.
+markdown scope never saw them. The #1155 ticket offered three routes: extend the gate to fixture
+comments, teach the classifier that a comment-only fixture edit is docs and repoint, or state the
+boundary in `docs/GATE-CONTRACT.md`. This record takes the first, which is also the only one that
+keeps a future stale fixture from landing silently. The pre-registered decision on the issue was to
+keep the gate's existing ledger/marker grammar wherever it applies and to keep the rule mechanical.
 
 A survey of the 44 tracked fixtures found 43 distinct hex-like tokens in full-line comments before
-writing any code (142 occurrences); under the token rules the gate reads 29 distinct tokens in 88
+writing any code (142 occurrences). Under the token rules, the gate reads 29 distinct tokens in 88
 citations: reachable-commit citation styles (backticked and bare),
 truncated `sha256`/`binary` prefixes (`ff81f03f…`, `98f1fe50…`, …), `GPU-<uuid>` device ids in
 `--gpu` commands, the foreign llama.cpp build `ca3d5a3e1` (already ledgered as `foreign`), and the
@@ -76,7 +75,7 @@ the token rules below exist rather than "any hex word".
     `sha256` or `binary` is a truncated artifact checksum and is skipped. Every other token is a
     `Citation` and goes through the same `resolve()` batch as the markdown tokens.
   - **Shared accounting**: fixture citations count in `report.seen`, `report.resolved`,
-    `report.unresolved`, `--list`, and in the ledger's "is this entry cited?" ratchet; a fixture
+    `report.unresolved`, `--list`, and in the ledger's "is this entry cited?" ratchet. A fixture
     failure's message says "repoint it to the merged tree-twin, or pin it in
     `scripts/doc-hashes.toml` (a fixture comment has no history marker)".
   - The module docstring, `--help` text and the fixture-scope line announce the second scope
@@ -93,7 +92,7 @@ the token rules below exist rather than "any hex word".
   `[[exempt]]` entry for `45cf462` (`kind = "pre-rewrite"`, source
   `minfer (pre-rewrite #1068 label)`, reason names the `minfer-1068-45cf462` artifact directory in
   the two #1074 commands and its tree-twin `f4bfc5d`).
-- **`docs/GATE-CONTRACT.md` §Citations** — one paragraph states the fixture scope, the two
+- **`docs/GATE-CONTRACT.md` §Citations**: one paragraph states the fixture scope, the two
   non-locator rules, the lack of a fixture marker, and which non-markdown ledgers keep their own
   gates (`status.toml` / `test-baselines.toml`); SUMMARY/index gain record 230.
 - No runtime, engine, kernel, fixture value, suite count, benchmark or default changed. The
@@ -129,11 +128,11 @@ fixture scope: 44 bench fixture(s) under scripts/bench_cells — their `#` comme
 check_doc_hashes: 1573 hash token(s) seen, 1253 resolve, 320 unresolvable, 0 unexcused, 0 stale ledger entry/entries, 0 stale marker(s)
 ```
 
-Against `master`'s markdown scope (1,422 tokens, 1,184 resolve, 238 unresolvable) the fixture scope
+Against `master`'s markdown scope (1,422 tokens, 1,184 resolve, 238 unresolvable), the fixture scope
 adds 88 citations: 47 resolve (reachable commits) and 41 unresolvable (39 occurrences of the foreign
 `ca3d5a3e1`, already ledgered, and 2 of the pinned `45cf462`). The docs' own tokens rose to 1,485
 with record 230, the GATE-CONTRACT paragraph and the SUMMARY/index rows. The foreign llama.cpp build is exempt through the **existing** ledger entry,
-which is why the two scopes share one file; the `45cf462` entry is cited only by fixtures and
+which is why the two scopes share one file. The `45cf462` entry is cited only by fixtures and
 counts as live, so the "an entry nothing cites is stale" ratchet stays quiet.
 
 ## 4. Mutation evidence
@@ -152,7 +151,7 @@ counts as live, so the "an entry nothing cites is stale" ratchet stays quiet.
   `sha256`/`binary` prefixes (`ff81f03f`, `98f1fe50`, `925946ab`, `2aaf0c7b`, `ea1288cb`,
   `bde89c34`, `17a3e3ee`, `43401a8e`) fail as unresolvable tokens; restored → clean. This is the
   false-positive class the rule exists for.
-- **M4 — the GPU-UUID strip removed**: `46` fixture failures — every UUID segment on the 23
+- **M4 — the GPU-UUID strip removed**: `46` fixture failures: every UUID segment on the 23
   `--gpu` comment lines (`2645914f`, `589aa581df2c`, `486e000f`, `d4543516f352`, `5e8c7119`,
   `2c8f1ce0a66f`; six distinct tokens); restored → clean.
 - The selftest's own cases cover each rule in both directions (a stale fixture token still fails,
@@ -197,7 +196,7 @@ counts as live, so the "an entry nothing cites is stale" ratchet stays quiet.
   3. **`#1068`'s artifact label is history, not a typo.** `45cf462` is a real pre-merge commit
      (same tree as `f4bfc5d`) that names an archived binary directory; repointing it to the merged
      twin would make the recorded command disagree with the artifact on disk, so it belongs in the
-     ledger with its reason — the distinction the ledger exists for.
+     ledger with its reason, which is the distinction the ledger exists for.
   4. **One ledger, two scopes.** Sharing `scripts/doc-hashes.toml` between markdown and fixtures
      keeps the foreign `ca3d5a3e1` exemption in one place and makes the "nothing cites it" ratchet
      honest for both scopes; a second ledger would have needed its own stale check.

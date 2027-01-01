@@ -57,9 +57,9 @@ non-weight families are:
 
 Every layer has two residual boundaries: `h = residual + wo` (before the FFN norm) and
 `h = residual + ffn_out` (before the next layer's attention norm, or the output norm at the last
-layer). Each is a flat `add_f32` copy of the hidden state, and the next
-`rms_norm_quant_pad40` immediately re-reads that vector to reduce it and write the q8_0 pad40
-plane. Fusing the two removes one launch per boundary and one full read+write of `h` per pair
+layer). Each is a flat `add_f32` copy of the hidden state. The next `rms_norm_quant_pad40`
+immediately re-reads that vector to reduce it and write the q8_0 pad40 plane. Fusing the two
+removes one launch per boundary and one full read+write of `h` per pair
 (the producer still writes `h`, because the residual stream is read again by the following add and
 by the output norm).
 
@@ -161,9 +161,10 @@ master tree binary `ca5298b4…` — the #1185 candidate, whose `src/crates` tre
 | Qwen3-0.6B Q8_0 pp512 (prefill control) | 29,226.30 | 29,300.83 | 1.0026× | 24,455.78 | 1.1981× |
 
 Bar verdicts: primary 301.31 → 304.15 = **1.0094×** (bar ≥ 1.005 **PASS**; floor ≥ 0.995
-**PASS**); every control ≥ 0.995 → all PASS (0.9990× 7B Q8_0, 1.0019× 14B Q4_K_M, 1.0017× 8B Q8_0, 1.0049× 7B Q4_K_M, 1.0135× 0.6B Q4_K_M, 1.0256× 0.5B Q4_K_M); prefill control ≥ 0.995 →
-PASS (1.0026×; the non-decode graph is unchanged — topology gate); zero optional-plane skips (73/253/367/394/396/506/628 admitted on the seven decode
-cells).
+**PASS**). Every control ≥ 0.995, so all pass (0.9990× 7B Q8_0, 1.0019× 14B Q4_K_M, 1.0017×
+8B Q8_0, 1.0049× 7B Q4_K_M, 1.0135× 0.6B Q4_K_M, 1.0256× 0.5B Q4_K_M). The prefill control ≥ 0.995
+also passes (1.0026×; the non-decode graph is unchanged, as the topology gate shows). Zero optional-plane skips
+(73/253/367/394/396/506/628 admitted on the seven decode cells).
 
 **Greedy identity** (`.../identity/`): Qwen3-0.6B Q8_0 (134 prompt tokens) and Qwen2.5-0.5B Q4_K_M
 (155 prompt tokens) produce identical 20-token greedy continuations on baseline, candidate and
@@ -175,8 +176,9 @@ cells).
 **10,710** launches (`add_f32` **0**, `rms_norm_quant_pad40` **34**,
 `add_rms_norm_quant_pad40` **1,904**, `gqa_attn_split_combine` 952, `quantize_q8_0_pad40` 0).
 Family times: `add_f32` 44.77 → 0 µs/token, `add_rms_norm_quant_pad40` 0 → 118.62
-µs/token, `rms_norm_quant_pad40` 104.35 → 2.14 µs/token (layer 0 only); combined
-add + rms 149.12 → 120.76 µs/token; total kernel 3,145.8 → 3,153.4 µs/token (single-pass census, within the ±1 % cross-family noise — the add+rms families are the targeted pair).
+µs/token, `rms_norm_quant_pad40` 104.35 → 2.14 µs/token (layer 0 only). Combined add + rms
+149.12 → 120.76 µs/token; total kernel 3,145.8 → 3,153.4 µs/token (single-pass census, within the
+±1 % cross-family noise; the add+rms families are the targeted pair).
 
 ## 5. Verification — tests, mutations, suites, A2000
 
@@ -210,12 +212,13 @@ add + rms 149.12 → 120.76 µs/token; total kernel 3,145.8 → 3,153.4 µs/toke
 
 ## 6. README refresh, ledger and scope
 
-Seven README decode rows refreshed from this window (0.5B Q4_K_M, 0.6B Q8_0/Q4_K_M, 7B
-Q4_K_M/Q8_0, 8B Q8_0, 14B Q4_K_M), the SVG regenerated and rendered, the README decode paragraph
-and window list updated; `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml` moved to
-741/955 (GB10) and 743/957 (A2000); SUMMARY/index/`CUDA_OPTIMIZATION.md`/`CUDA-DECODE-CAMPAIGN.md`
-landed rows; shifted anchors repointed; walkthrough verification pins; the #1157 branch record was
-renumbered 234 → 235 (branch `fix/1157-c4-pre-divergence`, record 235) before this record took 234.
+Seven README decode rows were refreshed from this window (0.5B Q4_K_M, 0.6B Q8_0/Q4_K_M, 7B
+Q4_K_M/Q8_0, 8B Q8_0, 14B Q4_K_M), the SVG regenerated and rendered, and the README decode
+paragraph and window list updated. `docs/TEST-BASELINES.md` + `scripts/test-baselines.toml` moved
+to 741/955 (GB10) and 743/957 (A2000). SUMMARY/index/`CUDA_OPTIMIZATION.md`/
+`CUDA-DECODE-CAMPAIGN.md` landed rows, shifted anchors were repointed, and walkthrough
+verification pins were updated. The #1157 branch record was renumbered 234 → 235 (branch
+`fix/1157-c4-pre-divergence`, record 235) before this record took 234.
 
 ## 7. Follow-ups and lessons
 
@@ -230,12 +233,12 @@ renumbered 234 → 235 (branch `fix/1157-c4-pre-divergence`, record 235) before 
   24-cell README window are unchanged.
 - Lesson: the two-input form's `h` half has to be windowed **after** the `y` consumers. An earlier
   builder-side wiring created the View eagerly, which would have cleared the `MmqCache` plane the
-  fused node had just recorded and silently paid the standalone quantize back; the final design
+  fused node had just recorded and silently paid the standalone quantize back. The final design
   instead puts `Op::View` into the preserve set (a view writes nothing) and lets the in-place
   `FusionPass` rule place the window in the norm slot. The FusedQKV finding is the same window
   question one layer down.
 - Lesson (process): the first draft edited `src/models/{qwen2,qwen3}/graph.rs`, which made
-  `classify_changes` report `metal=true` — a CUDA-decode-only change would have needed a MacBook
+  `classify_changes` report `metal=true`: a CUDA-decode-only change would have needed a MacBook
   record for the Metal-path gate (#678) with the MacBook unreachable. Moving the fusion into a
   CUDA-only `FusionPass` rule (and the gates into `graph/cuda_backend/tests/`) keeps the change in
   non-Metal-trigger paths: the builders still emit the exact unfused graph on every backend, and
