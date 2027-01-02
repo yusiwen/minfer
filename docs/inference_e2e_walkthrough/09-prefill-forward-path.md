@@ -241,7 +241,7 @@ let ctx = p.n_ctx.max(p.tokens.len());
 
 and passes that single number to *every* forward of the run — prefill at
 `src/engine/generate.rs:128`, each decode step at `:384`. The comment above it
-(`:90-98`) records the three facts that make this the right shape:
+(`:109-115`) records the three facts that make this the right shape:
 
 1. `n_ctx` **sizes the graph's KV regions**. The allocator carves each layer's
    K and V regions as `row_elems × n_ctx` words (the engine's `KvFormat`:
@@ -393,7 +393,7 @@ zero after that. Doc 13 picks this thread up from the decode side.
 
 ### 3.2 Key code
 
-#### The prefill stage (`src/engine/generate.rs:` L75–126)
+#### The prefill stage (`src/engine/generate.rs:90-138`)
 
 The CLI builds `GenerateParams`, hands in the tokenizer and two closures, and
 calls `engine::generate` (`crates/minfer-cli/src/main.rs:1673`). Everything
@@ -443,17 +443,17 @@ Segment by segment, with the names the engine uses (`p.tokens` is the CLI's
 - the `infer_start` line starts the prefill stopwatch after tokenization, so
   the tokenize cost is *not* in the prefill number;
 - the `positions` line builds `0..nt` (§2.2);
-- the comment block (`:90-98`) documents `n_out` (and its llama.cpp analogue
+- the comment block (`:105-115`) documents `n_out` (and its llama.cpp analogue
   `inp_out_ids`), the `n_ctx` sizing policy, and the compute-once rule; the
   next line applies the double clamp (§2.5);
-- the `trace_on` block (`:100-106`) opens the `prefill` phase; it is
+- the `trace_on` block (`:120-124`) opens the `prefill` phase; it is
   `MINFER_TRACE` only, with one env read per run, hoisted;
-- **the `model.forward(...)` call is the stage itself**: one call, all prompt
-  tokens, `n_out = 1`. In speculative mode the branch at `:108-119` drives
-  `forward_graph_cached` instead, so the verify rounds reuse the target's cache;
+- **the `forward_graph_cached` call is the stage itself**: one call, all prompt
+  tokens, `n_out = 1`; the speculative branch at `:129-131` only prefills the
+  draft, while the target's KV sits in the caller's cache for the verify rounds;
 - `last_logits` renames the result and, under `trace_on`, attaches its top-5 to
-  the prefill step (`:120-122`);
-- `on_prefill` (`:125-126`) hands the logits and the elapsed time back to the
+  the prefill step (`:132-135`);
+- `on_prefill` (`:137-138`) hands the logits and the elapsed time back to the
   caller. The CLI prints `Prefill: …` there
   (`crates/minfer-cli/src/main.rs:1570-1576`) and, with `--dump-graph`, exits
   after exporting the graph (`crates/minfer-cli/src/main.rs:1577-1646`).
@@ -654,7 +654,7 @@ Three stopwatches and three printed calibers, and the differences between them
 are the point:
 
 ```rust
-    let prefill_time = infer_start.elapsed();       // generate.rs:137 (started :88)
+    let prefill_time = infer_start.elapsed();       // generate.rs:137 (started :103)
     on_prefill(&last_logits, prefill_time.as_secs_f64()); // → the caller's print
 
     let gen_start = Instant::now();                 // generate.rs:159, "pure-decode start"
