@@ -179,8 +179,9 @@ delta −12.6%. A −12% denominator defect amplifies a true +11.1% into +26%:
   note added in place — history is not erased; the correction is overlaid as
   a bound annotation so later readers see the full shape of the error.
 - **campaign headline finalized**: 7B pp3314 **~3581 tok/s** (combined median
-  3580.7), **1.080×** vs llama-bench 3323.29 @pp3314 — the "verified 1.080×
-  path" crowned at r60 refers to this pair of numbers.
+  3580.7; the **1.080×** vs llama-bench 3323.29 @pp3314 is the same-window
+  3590.8 / 3323.29 ratio) — the "verified 1.080× path" crowned at r60 refers to
+  this pair of numbers.
 - **Protocol output** (row 74's one-line lesson): **every A/B baseline must
   first be behaviorally anchored in the same window** — re-measure a binary
   with a known record, or `git worktree`-rebuild the baseline commit — before

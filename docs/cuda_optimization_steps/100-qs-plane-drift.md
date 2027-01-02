@@ -25,7 +25,7 @@ on the 14B), which VRAM headroom makes affordable.
 ## 2. The measurement trap this experiment sprang
 
 - Sequential comparison #1: the qs-plane build measured 161.5/120.0 µs against
-  the doc-99 baseline 184.2/142.5, which looked like **−12.4%/−15.8%**. pp512
+  the doc-99 baseline 184.2/142.5, which looked like **−12.3%/−15.8%**. pp512
   also drifted (2064 → 1890 tok/s) over the same period.
 - **Interleaved A/B** (same minutes, same machine state, 2 rounds, -n 64 d=8
   run): q4_K BT totals were 141.97/141.31 ms (off) vs 141.88/141.60 ms (on),

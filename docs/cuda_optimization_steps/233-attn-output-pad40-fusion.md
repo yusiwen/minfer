@@ -52,12 +52,12 @@ decode combine writes `o[h*hd + i]` but records no `MmqCache` plane, so the MatM
 quantizes the attention-output row itself. The prefill analog already landed in #1081/#1084 (the
 pad40_t prepass inside the causal FA prefill epilogue, records 198/199). Decode had no epilogue.
 
-The geometry is 28 layers at `n_head*hd = 2048` for Qwen3-0.6B Q8_0 (16 heads × hd 128), with 24
-layers at 896 (14×64, Qwen2.5-0.5B), 28 at 3584 (28×128, Qwen2.5-7B), 36 at 4096 (32×128,
-Qwen3-8B) and 48 at 5120 (40×128, Qwen2.5-14B). The `attn_output` weight types in the measured set
-are Q8_0 (Qwen3-0.6B Q8_0, Qwen2.5-7B Q8_0, Qwen3-8B Q8_0), Q4_K (Qwen3-0.6B/4B/8B Q4_K_M,
-Qwen2.5-7B/14B Q4_K_M) and Q5_0 (Qwen2.5-0.5B Q4_K_M). Every one of them takes a pad40
-decode-MMVQ arm, so every one is inside the producer window.
+The geometry is set by the layer count and `n_head*hd` width: Qwen2.5-0.5B has 24 layers at 896
+(14 heads × hd 64), Qwen3-0.6B 28 at 2048 (16×128), Qwen2.5-7B 28 at 3584 (28×128), Qwen3-4B and
+Qwen3-8B 36 at 4096 (32×128), and Qwen2.5-14B 48 at 5120 (40×128). The `attn_output` weight types
+in the measured set are Q8_0 (Qwen3-0.6B Q8_0, Qwen2.5-7B Q8_0, Qwen3-8B Q8_0), Q4_K
+(Qwen3-0.6B/4B/8B Q4_K_M, Qwen2.5-7B/14B Q4_K_M) and Q5_0 (Qwen2.5-0.5B Q4_K_M). Every one of
+them takes a pad40 decode-MMVQ arm, so every one is inside the producer window.
 
 ## 2. Microbenchmark — captured graph replay, every variant bitwise
 

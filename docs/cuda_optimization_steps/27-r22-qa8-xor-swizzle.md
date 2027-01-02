@@ -63,14 +63,6 @@ byte offsets {0, 128, 256, 384}, all ≡ 0 (mod 128B), same bank phase. With swi
 they are scattered by masks 0/1/2/3 into 4 different granule slots, and the phase's 8 lanes each land on a
 distinct phase.
 
-### 2.4 Why these 16.86 M wavefronts are worth fixing
-
-r20/r21's stall chain already showed that this kernel's issue slots are a scarce resource, and every MIO-side wavefront has to
-compete with LDG/STS issue. One 2-way-conflicted ldmatrix phase means the same bytes cross the LSU pipe **twice**;
-16.86 M extra wavefronts are pure issue-slot rent. It also satisfies two "worth fixing" criteria:
-**(a) an exact zero is reachable** (the conflict counter can be verified to 0, not "reduced a bit"); **(b) the fix can
-amortize the ALU cost outside the loop** (r21's lesson absorbed head-on).
-
 ### 2.3 The XOR swizzle: putting 8 granules into 8 phases
 
 r22 makes every **4 consecutive 32B rows form a 128B super-row**, with the 8 16B
@@ -87,6 +79,14 @@ Two row numbers 4 apart always differ in `(row>>2)&7` (bit 2 flips) → their gr
 scrambled by different masks → ldmatrix's 8 row addresses per phase scatter into **8 distinct bank phases**
 → conflicts to zero, with **zero smem growth** (only a permutation inside the 128B). The store side and the
 ldmatrix side use **the same mapping**: whichever slot the data lands in is the slot it is read from; the two ends just have to agree.
+
+### 2.4 Why these 16.86 M wavefronts are worth fixing
+
+r20/r21's stall chain already showed that this kernel's issue slots are a scarce resource, and every MIO-side wavefront has to
+compete with LDG/STS issue. One 2-way-conflicted ldmatrix phase means the same bytes cross the LSU pipe **twice**;
+16.86 M extra wavefronts are pure issue-slot rent. It also satisfies two "worth fixing" criteria:
+**(a) an exact zero is reachable** (the conflict counter can be verified to 0, not "reduced a bit"); **(b) the fix can
+amortize the ALU cost outside the loop** (r21's lesson absorbed head-on).
 
 ## 3. Implementation
 

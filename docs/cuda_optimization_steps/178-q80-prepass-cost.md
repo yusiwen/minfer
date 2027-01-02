@@ -20,6 +20,10 @@
 Sequence per layer: `256, 512, 256, 768` (q/k/v & gate/up share an `id = 1024` input; `attn_o` is `id = 2048`;
 `down` is `id = 3072`).
 
+The 330 launches over 3 passes are 110 per pass, two short of 4 × 28: the last layer's FFN runs on the single
+output row (the G3 tail reduction), so its pre-FFN RMSNorm and SwiGLU prepasses fall below the producers'
+`n >= 16` token-row gate.
+
 Per pass: **12.06 ms** of a **84.6 ms** `pp2048` wall → **14.3 %**.
 
 ## 2. Why it costs that much

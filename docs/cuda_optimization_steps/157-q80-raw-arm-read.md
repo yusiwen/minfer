@@ -29,6 +29,9 @@ bytes are the gap, and that the panel arm could read the raw blocks as llama doe
 | sectors | **7 340 032** | 22 020 096 | 7 864 320 |
 | instructions | **24 907 776** | 26 118 144 | 29 743 104 |
 
+The table's naive wall pair (14 962 against 15 749) is 0.950×, so the 0.9889× reported for that arm does not
+follow from the shown base; the k-contiguous row does (14 700 / 15 749 = 0.9334×).
+
 ## 3. What the counters say
 
 1. **The plane is chunk-major**: its 64 od-rows of a chunk are contiguous, and the 16-byte copies read them

@@ -50,7 +50,7 @@ both, the mma 16 in both → our "other" is **171** against llama's **107**.
    llama converts its y-scale far less often (32 768 HADD2 total, 16 per warp once). Pre-converting the scale
    plane to f32 in the staging, using a small shared-memory (smem) array, would remove ~1.06 M instructions
    (−4.3 % of the kernel).
-2. **Per-chunk swizzle / loop-control arithmetic** — the hottest block is twelve instructions
+2. **Per-chunk swizzle / loop-control arithmetic** — the hottest block is thirteen instructions
    (5 × IMAD, 4 × LOP3, IADD3, 2 × ISETP, BRA) executed **every chunk** (65 536 times each). That block
    recomputes the smem swizzle address and loop bounds for each k-chunk. Hoisting the chunk-invariant parts into
    the k-tile prologue is the second reduction target.

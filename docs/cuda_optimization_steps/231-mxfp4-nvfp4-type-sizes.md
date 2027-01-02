@@ -87,8 +87,9 @@ and 2.2× on NVFP4, and blocked later FP4 work.
   parse at the 512-byte data-section check, and the truncated case at its expected `0..136` span;
   restored → 3/0.
 - **CPU suite (GB10 aarch64)**: `cargo test --release` — unit **743 / 0 / 49** (lib 575 + CLI bin
-  168), integration **46 / 0 / 6**, 791 / 0 / 55 in all (+3 tests; the x86_64 row moves 742 → 745 by
-  derivation, macOS 777 → 780).
+  168), integration **46 / 0 / 6**, **789 / 0 / 55** in all (+3 tests; the x86_64 row moves 742 → 745
+  by derivation, macOS 777 → 780). The Result blockquote's 791 / 0 / 55 does not follow from these
+  rows: 743 + 46 = 789.
 - **CUDA suite (GB10)**: `scripts/cuda_test.sh --no-fail-fast` — engine lib **735 / 0 / 23**, all
   targets **949 / 0 / 64** (CLI bin 168 / 0 / 35, integration 46 / 0 / 6); the +3 is the same
   platform-neutral tests.

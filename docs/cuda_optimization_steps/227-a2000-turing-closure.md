@@ -150,7 +150,7 @@ llama `mul_mat_q`):**
 with 43,008 B dynamic shared memory (smem), 115 registers, grid `(8, 28)` / `(8, 148)`; llama's
 `mul_mat_q` runs **1 block/SM** (57,856 B, 221 registers, grid `(26, 1)` / `(592, 1)`), and both
 `waves=1` on the small shapes. What differs is **instructions executed (1.19–1.48×)** and
-**L1/L2 sectors (L1 1.27–1.59×; L2 1.30–1.80× more per launch)**: the sm_86 raw-NB BT kernel does
+**L1/L2 sectors (L1 0.99–1.29×; L2 1.41–1.80× more per launch)**: the sm_86 raw-NB BT kernel does
 more work per weight byte and re-reads more from L2 than llama's tile does. The 7B W4A8 prefill
 path is simply less efficient per instruction on Ampere than llama's `mul_mat_q`, and the gap is not
 explained by planes (excluded above), occupancy (measured above), or non-GEMM overhead (minfer is
@@ -220,7 +220,7 @@ the MMQ kernels.)
   instructions**, **5.996 G L1 sectors**, **2.333 G L2 sectors** per layer.
 - llama `flash_attn_ext_f16` (0.6B pp2048): **102 µs/launch**, grid `(256, 1)`, 128 threads,
   198 regs, 3 blocks/SM, **6.12 M instructions**, **2.56 M L1 sectors**, **2.18 M L2 sectors** per
-  layer. → minfer's fallback attention is ~**1100× the instructions** and ~**2300× the L1 traffic**
+  layer. → minfer's fallback attention is ~**209× the instructions** and ~**2300× the L1 traffic**
   of llama's flash-attention tile per layer.
 - minfer `gemm_f16_nt_kernel_t<128,32,0>` (7B Q4_K_M pp512): gate 4,248 µs, 218.2 M instructions,
   51.7 M L1 sectors, 52.1 M L2 sectors, 32 KB smem, 2 blocks/SM; llama `mul_mat_q<12,128,0>`:
@@ -329,14 +329,14 @@ is therefore the Q8_0 MMVQ kernel efficiency (not graph/launch overhead). The is
 - **Lessons**:
   1. **Decompose before choosing a remedy.** #1071's premise was "our f16 GEMM vs their int8 MMQ",
      but nsys/ncu show the dominant Turing prefill term is the non-FA attention fallback (96 % of
-     0.6B pp2048; ~1100× llama's instructions), so (a) and (b) could not reach the pre-registered
+     0.6B pp2048; ~209× llama's instructions), so (a) and (b) could not reach the pre-registered
      targets. The decision changed because of the decomposition, not because of a prior.
   2. **Re-measure stale baselines before opening tickets.** Turing decode moved from 0.4304× (record
      186) to 0.8888× on current master; the "separate decode ticket" the issue suggested is
      unnecessary, and the residual is now attributed (MMVQ kernels 2.20 vs 1.67 ms/token).
   3. **Planes and occupancy were not the A2000 cause — instructions and L2 traffic were.** Planes
      disabled drops Q4_K_M to 0.4603× (they are essential); minfer's BT kernel has *higher*
-     occupancy than llama's `mul_mat_q`; the gap is 1.19–1.48× instructions and 1.3–1.6× L2 sectors.
+     occupancy than llama's `mul_mat_q`; the gap is 1.19–1.48× instructions and 1.41–1.80× L2 sectors.
      Redirect with numbers beats a guessed fix.
   4. **A driver upgrade without a reboot poisons NVML but not CUDA.** nuc11 ran `cuInit` on both
      cards while `nvidia-smi` reported `Driver/library version mismatch`; the reboot loaded the

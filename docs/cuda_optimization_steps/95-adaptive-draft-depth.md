@@ -103,6 +103,11 @@ adaptive (which visits nt 2..8) as the standing check.
 | prose, q4_K_M draft | 35.6 (d=2) | **35.6** (dmean 2.1) | ≥ 33.8 | ✅ = static |
 | code, q4_K_M draft | 46.6 (d=8) | **48.4** (dmean 3.4–3.5) | ≥ 44.3 | ✅ +3.9% |
 
+Doc 94's table lists the prose q4_0 d=2 (35.9), code q4_K_M d=8 (46.6),
+code q4_0 d=2 (42.5) and prose q4_K_M d=8 (24.5) cells; the code q4_0 d=8
+(43.9) and prose q4_K_M d=2 (35.6) best-static baselines are the pre-registered
+static values behind §1's gates.
+
 The controller did not merely track the best static depth; it found a better operating point
 (dmean ≈ 3.5) that the static sweep had never measured. It beat static d=8 on both code cells while
 staying identity-safe. Identity battery (adaptive vs sequential, −n 200): prose / code /

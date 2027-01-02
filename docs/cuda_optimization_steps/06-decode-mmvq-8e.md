@@ -7,11 +7,11 @@
 
 8o (chapter 04) removed the one-time decode-start stall, but decode's steady state still ran on
 the f32-activation row-wise kernel. This path has an earlier dark history. In the P4 draft era
-before Phase 7 (`docs/CUDA_OPTIMIZATION.md` Part IV), a "tiled quantized matmul" had already
-been tried once, and the verdict then was **negative return**, with a seemingly authoritative
-explanation: "116 GB/s = the platform's streaming bandwidth limit". The direction was buried,
-and llama.cpp's corresponding design was misread as "shared-memory tiling with Stream-K
-decomposition".
+before Phase 7 (`docs/CUDA_OPTIMIZATION.md` Appendix C, the "Part IV" legacy history), a "tiled
+quantized matmul" had already been tried once, and the verdict then was **negative return**,
+with a seemingly authoritative explanation: "116 GB/s = the platform's streaming bandwidth
+limit". The direction was buried, and llama.cpp's corresponding design was misread as
+"shared-memory tiling with Stream-K decomposition".
 
 8e began with doubt about that buried verdict, and the evidence for the doubt took only one
 control experiment: **an empty kernel that computes nothing and only reads weights reaches 252.7

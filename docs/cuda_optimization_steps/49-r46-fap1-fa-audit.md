@@ -19,7 +19,7 @@ One easily overlooked piece of context on the timeline: by 2026-09-05 three roun
 
 ### 1.2 FAP1's project shape: audit first
 
-So FAP1's first step was not writing code but **auditing**: what is this kernel now? The audit also had to answer a second question: what share of the wall does the FA slice hold now, and is the lever's ceiling enough to clear the bar? The two answers together decide whether FAP1 "acts" or "books and moves on". In hindsight, this project order saved the session. Of the audit's three findings, the first (the structure is innocent) closed an imagined rewrite, the third (the slice's ceiling) vetoed the day's lever, and the second (the mechanism list of occupancy + conflicts) was inherited verbatim by FAP2 two months later. Each finding paid for itself, but only together did they constitute a complete decision.
+So FAP1's first step was not writing code but **auditing**: what is this kernel now? The audit also had to answer a second question: what share of the wall does the FA slice hold now, and is the lever's ceiling enough to clear the bar? The two answers together decide whether FAP1 "acts" or "books and moves on". In hindsight, this project order saved the session. Of the audit's three findings, the first (the structure is innocent) closed an imagined rewrite, the third (the slice's ceiling) vetoed the day's lever, and the second (the mechanism list of occupancy + conflicts) was inherited verbatim by FAP2 the next day (r48). Each finding paid for itself, but only together did they constitute a complete decision.
 
 ## 2. Principle — the GPU mechanism
 

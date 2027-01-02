@@ -15,7 +15,7 @@ and the GEMM reads the f16 panels on wmma. This path was working on 7B: by P5's 
    q4_0 blocks are 18 B, q8_0 34 B, K-quants 18–34 B per 32-k block. Resident f16 makes weight
    DRAM traffic 2–4× the raw bytes, and the panel is the operand the GEMM re-reads over and
    over.
-2. **Dequant is a one-time tax, but memory is a permanent tax**. The 2–4 GB of extra resident
+2. **Dequant is a one-time tax, but memory is a permanent tax**. The ~14 GB of extra resident
    plane buys only "reads fast", while for llama.cpp this plane does not exist at all. Its MMQ
    (matrix-multiplication with quantized weights) feeds int8 straight to the tensor cores:
    weights stay raw nibbles, activations are quantized to q8, int8×int8 accumulates exactly in
@@ -109,7 +109,8 @@ row of raw weight bytes, against the f16 cache path's 64 B/row, so **weight traf
 outright**. But R1's staging is synchronous (`cp.async` cannot carry quantized bytes;
 quantization must happen before the move), so each chunk's load latency is exposed directly on
 the critical path. The kernel comments recorded the numbers: staging one 32-k chunk at a time
-gives 2.5 TMAC/s, and batching 8 chunks amortizes it 8×. This "staging depth vs exposed latency"
+gives 2.5 TMAC/s; staging 8 chunks per tile (KD=8) raises the landed kernel to ~2.9 TMAC/s,
+still ~8× behind llama.cpp's ~24 TMAC/s. This "staging depth vs exposed latency"
 contradiction is the target the whole later raw line (r12/r14/r20/r34) would shoot at; R1 stood
 the target up rather than breaking through it on the spot.
 
@@ -286,8 +287,9 @@ The reference implementation is the CPU-side per-32-block q8_0-activation dot pr
 
 - **Synchronous staging's exposed latency**. Quantized bytes cannot ride `cp.async` (it moves
   but does not unpack), so the first version synchronized once per chunk, exposing global-load
-  latency in full on the mma critical path: 2.5 TMAC/s. Batching 8 chunks (KD=8) amortized it 8×
-  to reach usable. This pitfall defined the shape of the entire campaign that followed.
+  latency in full on the mma critical path: 2.5 TMAC/s. Batching 8 chunks (KD=8) cuts the
+  exposed latency to one load per 8 chunks, and the landed kernel reaches ~2.9 TMAC/s. This
+  pitfall defined the shape of the entire campaign that followed.
 - **The q6_K per-16 loop is a 4× trap**. Cutting the chunk into k16 along "the scales live on
   16-element sub-blocks" doubles the mma count and halves the staging rhythm; end to end it is
   4× slower. The correct shape is k32 staging + one m16n8k16 each for the low/high k halves,
@@ -329,8 +331,8 @@ Kernel level and wall-clock level (7B q4_k_m, DGX Spark GB10):
   unattributable in that window** (ncu `ERR_NVGPUCTRPERM`). Fixed overhead is ~0.6 ms per
   prefill (launch + quantization).
 - **Shape conclusions**: KD=8 (1 block/SM deep staging) beat KD=4 (2 blocks/SM) under load; the
-  per-chunk latency exposure of synchronous staging was the largest single item (2.5 TMAC/s →
-  KD=8 amortizes 8×).
+  per-chunk latency exposure of synchronous staging was the largest single item (per-chunk
+  staging 2.5 TMAC/s; the landed KD=8 kernel ~2.9 TMAC/s).
 - **The landing**: `MINFER_MMQ=1` opt-in, the default stays f16 (a 3.5× regression cannot be the
   default). The master table's status reads **LANDED (opt-in; superseded by raw line)**: from r7
   on, the raw-byte line rebuilt the kernel on this scaffold (raw-byte smem, ldmatrix, 2

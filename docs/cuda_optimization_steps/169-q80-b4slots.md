@@ -13,8 +13,8 @@
 - `constexpr int NSLOT = (Q80 && KDR == 4) ? 4 : 8;` — the `Q80` `KDR = 4` instantiation holds one k-tile's
   chunks; every other instantiation keeps the 8-slot super-block layout.
 - The Q80 B staging now runs **every k-tile** (it used to restage only at super-block boundaries), copies
-  `WBJ × NSLOT` blocks, and writes slot `sg = (kt·KDR + sg)`. The shared-memory (smem) `sds` pointer follows
-  `NSLOT`.
+  `WBJ × NSLOT` blocks, and writes chunk `c = kt·KDR + sg` into slot `sg`. The shared-memory (smem) `sds`
+  pointer follows `NSLOT`.
 - The launcher's smem formula takes the slot count: `KDR = 4` + Q80 = 49 152 B, everything else unchanged.
 
 ## 2. Measurements (`attn_q`, same session)

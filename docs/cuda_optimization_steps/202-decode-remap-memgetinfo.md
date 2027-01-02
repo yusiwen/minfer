@@ -57,9 +57,10 @@ such query.
 | `cudaMemGetInfo` time | 20 µs | 531.5 ms (20.4 % of API time) | 2.5 ms (0.1 %) |
 
 With `MINFER_BENCH_WARMUP_MS=0` the pre-fix run drops to 1,156 calls, so the marginal
-cost is per decode step (~239 calls/token). Fitting the per-layer count to the measured
-drops (0.5B +1.5 ms/token, 7B +2.1 ms, 14B +3.2 ms) gives ~1.1 ms/token for 7B/0.5B and
-~3 ms for 14B, the same magnitude as the regression.
+cost is per decode step (~239 calls/token, ≈1.1 ms/token at 4.76 µs per call on the
+0.5B). The per-token drops from the table above are ~1.55 ms (0.5B), ~2.32 ms (7B
+Q4_K_M) and ~3.49 ms (14B Q4_K_M); scaling the 0.5B's drop with the layer count
+(24 → 28 and 48) gives ~1.8 ms and ~3.1 ms, the same magnitude as the regression.
 
 ## 3. Fix
 
@@ -107,10 +108,11 @@ CUDA 13.0); llama binary `17a3e3ee…`; pre-fix binary `3c8e0066…`. Artifacts:
 
 The issue's pre-fix acceptance was 7B Q4_K_M ≥ 53, 0.5B ≥ 340, 7B Q4_0 ≥ 57, 14B ≥ 25.
 7B Q4_K_M and 14B pass clearly. 7B Q4_0 is 56.99 (0.02 % under the bar) and 0.5B is
-339.6 (0.1 % under, 96 % of `a77fa01`'s 352.7); 7B Q8_0 is 0.93 % below its pre-fix
-value. The residual 0.5B gap is not a per-step query: post-fix `nsys` shows 427
-`cudaMemGetInfo` calls for the whole 0.5B run, not per token. What remains is other
-post-September work and ambient variation (not attributed here).
+339.6 (0.1 % under, 96 % of `a77fa01`'s 352.7); 7B Q8_0 reads 30.08 tok/s, 6.2 % above
+its pre-fix 28.32 and 2.97 % below `a77fa01`'s 31.0. The residual 0.5B gap is not a
+per-step query: post-fix `nsys` shows 427 `cudaMemGetInfo` calls for the whole 0.5B run,
+not per token. What remains is other post-September work and ambient variation (not
+attributed here).
 
 ## 5. Verification and scope
 

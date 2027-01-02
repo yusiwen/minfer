@@ -33,6 +33,11 @@
 | Qwen2.5-0.5B q4_0 | q8_0 | **25 851.1** | — | 11 006.0 | **2.35×** |
 | Qwen3-0.6B Q8_0 | f16, llama `-ub 512` | 20 217.6 | — | — | reference |
 
+The Result line's Qwen3-0.6B numbers (19 571.6 / 15 337.7 vs 8 123.4 / 7 817.4 → 2.41× / 1.96×)
+are the record's first reading — its f16 pair is the §3 wall row (104.6 vs 252 ms) converted to
+tok/s — while this table's 19 012.2 / 16 586.5 vs 8 128.8 / 7 971.8 (2.34× / 2.08×) are the medians
+of the two interleaved rounds. The 0.5B rows agree in both, and the 2.0-2.5× band holds either way.
+
 The `-fa off` column is **not** "attention's share": llama's non-FA attention kernel is 3.1-3.4× slower
 than its FA path, so the delta measures what FA saves llama, not what attention costs. Also note that
 the campaign's headline "vs-llama **1.080×**" (record 50 §140) is a *7B q4_k_m @2K* cell. On these

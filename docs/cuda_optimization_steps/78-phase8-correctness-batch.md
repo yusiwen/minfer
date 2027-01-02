@@ -63,6 +63,7 @@ From the independent Phase-8 review of `4fcd0d8..5cbb4ca`:
    intent).
 9. A stray 7 MB trace file removed from the tree.
 10. Dump/trace/viz `fuse_ffn` gating aligned with the engine's actual gate.
+11. End-of-capture failure comment corrected: it no longer claims a poisoned-error mechanism that does not exist.
 
 Suites re-verified after the batch: cuda 147/0, plain 133/0, fmt clean. 7B and
 0.5B end-to-end greedy output was coherent.

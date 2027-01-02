@@ -58,7 +58,8 @@ side pays. For these shapes the activation panel, not the weight panel, is the t
   of multicast, sharing A across the row of blocks).
 
 Both are cluster-sized changes with a bounded ceiling, while the campaign's measured gains so far
-(+26.4%, records 129–131) came from layout and occupancy. **Recommendation: pause the general
+(+26.4 %: ≈13 % from the layout planes of records 126/127 and ≈12 % from the occupancy of records
+129–131) came from layout and occupancy. **Recommendation: pause the general
 matrix-multiply (GEMM) micro-optimization here** and spend the next effort on the open tracker items with
 known payoff (#849's key-value (KV) default decision, #856's Metal correctness bug). Return to cluster
 multicast only if the prefill GEMM becomes the priority again.

@@ -92,7 +92,8 @@ scratch is *ours*, produced by our own quantize kernel, so a **chunk-major A lay
 chunk's 64 token blocks contiguously (~80 sectors at 40 B/row) and take another ~15-20% of the total.
 That is the next increment: the same idea applied to the operand we control.
 
-The `ffn_down` bar (1 600 → ≤ 730 µs) is still not met. At +4.4% wall this step moves it to ~1 510 µs
-of a needed 730, so the structural gap (llama's 3× fewer total instructions) remains the bigger half.
+The `ffn_down` bar (1 600 → ≤ 730 µs) is still not met. At +4.4% wall this step moves it to
+~1 533 µs (1 600 / 1.0435) of a needed 730, so the structural gap (llama's 2.22× fewer total
+instructions, 3.03× fewer global-load sectors) remains the bigger half.
 
 <- [125 · #871 step 3: the aligned p32 payload plane](./125-q80-gemm-p32-plane.md) · [Index](./index.md)

@@ -97,6 +97,11 @@ The nt==1 MMVQ kernels map one output row per 256-thread block; active lanes are
 | q6_K v2/DPL/pf | `id/32` | id 1024 → 32, id 3072 → 96, id 3584 → 112, id 18944 → 592 |
 | q8_0 / q8_0 p32 | `id/32` | id 896 → 28, id 1024 → 32, id 2048 → 64, id 3584 → 112 |
 
+The counts are the active units per row (`npair` = `id/64` or `id/32`); while a count is at or below 256, one
+unit owns one lane, so the active-lane count equals it. At `id = 18944` the 296 (q4_K/q5_K) and 592 (q6_K)
+units exceed the 256-thread block: all 256 lanes are active and the `u += 256` loop gives some lanes a second
+or third unit.
+
 This is why the historical gates (record [06](./06-decode-mmvq-8e.md): od 512 → 4.5× slower, 896 →
 3.0×, 2048×4864 → 1.66× vs the 8e-era MMVQ) existed, and why lowering them is only the first step.
 After gates, Qwen3 Q4_K_M still runs 16–32 active lanes/block on hidden-1024 shapes, and its tied
@@ -115,7 +120,7 @@ warmup) gives the composition:
 The `rope_f32`/`store_kv_f16` presence is consistent with the unfused mixed-quant QKV chain; its
 launch-count and kernel-time cost is what #1109 must quantify before implementing a class-2 epilogue.
 The probe's graph dump (pre-fusion) for Qwen3 is 571 nodes for both quants (197 matmul, 57 rms_norm, 56
-qk_norm, 56 rope, 28 kvcache_store, 28 kvcache_load, 28 attn, 56 add, 28 silu/swiglu, 3 get_rows, 6
+qk_norm, 56 rope, 28 kvcache_store, 28 kvcache_load, 28 attn, 56 add, 28 silu + 28 swiglu, 3 get_rows, 6
 input), showing how much fusion a decode graph has to buy back.
 
 ## 4. What this does not prove

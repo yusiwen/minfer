@@ -75,8 +75,9 @@ Isolated-bench detail (the useful part):
   the rows' 80-lane groups) — irreducible in the dp4a design family.
   The doc 89 menu re-prices: small-M tensor-core mma is the only remaining
   lever of size. Chain hygiene de-prices: the norm/quant bucket scales
-  linearly with nt, and the fuse saves only ~0.1 ms/row (measured nt=1
-  fused 0.67 ms/row vs nt=3 unfused 0.55 ms/row, already honest).
+  linearly with nt, and the measured fuse comparison shows no saving — nt=1
+  fused 0.67 ms/row against nt=3 unfused 0.55 ms/row, a ~0.1 ms/row gap with
+  the fused path heavier.
 - The `-r < 5` specverify gate exits silently before touching CUDA — two
   plausible-looking but empty nsys profiles were produced before checking
   the captured kernel count.

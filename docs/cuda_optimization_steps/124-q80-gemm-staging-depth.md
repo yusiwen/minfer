@@ -62,10 +62,11 @@ The campaign has the template: the q6_K line solved the same thing with a **repa
 possible. For q8_0 the equivalent is a load-time repack to a 36-byte block (or a split
 scale-plane/payload-plane layout) and a `bstride` that the kernel already accepts as a parameter:
 
-- 36-byte blocks put each payload at a 4-byte-aligned offset (`36·x + 2` is not aligned either — so the
-  repack should put the **scale last** (32-byte payload first, then the f16 scale), giving a naturally
-  aligned 32-byte payload per block: `uint4` loads and `cp.async` both legal, and the A-side staging
-  style already in the kernel (`mmq_stage_a` uses 4-byte loads);
+- A 36-byte block with the current scale-first layout does not align the payload either (`36·x + 2`
+  is still 2 mod 4), so the repack should put the **scale last** (32-byte payload first, then the f16
+  scale). The payload then starts at `36·x`, which is 4-byte aligned: `uint4` loads and `cp.async`
+  are both legal, and the A-side staging style already in the kernel (`mmq_stage_a` uses 4-byte
+  loads);
 - That is a weight-registration change (one repack pass at load, like the q6_K raw path); the kernel
   gains a `TYPE == 0` raw branch, and the parity gates compare it against the existing reference.
 

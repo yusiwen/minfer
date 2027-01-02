@@ -12,7 +12,7 @@ two-pass GEMM re-dequantizes W into an f16 scratch **on every matmul call**; the
 reads that scratch.
 
 How expensive is "every call"? At 7B q4_k_m @2K it measured **288 ms/call**: dequantizing the
-4.4 GB of quantized weights (read 4.4 GB + write ~8.8 GB f16) plus scheduling for all 28 layers
+4.4 GB of quantized weights (read 4.4 GB + write ~14 GB f16) plus scheduling for all 28 layers
 × 7 matrices. The 1204 tok/s prefill forward itself is no longer slow, but every forward first
 pays this fixed 288 ms tax. It was also one of the main components of the then ~2.8× gap to
 llama.cpp on prefill.
@@ -20,7 +20,9 @@ llama.cpp on prefill.
 Dequantization has an obvious asymmetry: **weights are immutable after load** (reuse consistency
 is guarded by `weights_version`), yet the two-pass GEMM re-derives their values on every
 forward. The only defense of "dequant per call" is saving VRAM: holding an f16 copy on 7B costs +2
-B/element ≈ **+8.6 GB**. 8p was built around this time-vs-memory triangle:
+B/element ≈ **+14 GB**. The Result line's ~8.6 GB is too small: the warmed 7B q4_k_m matmul
+weights are ~7.1 B elements at 2 B each, about 14 GB. 8p was built around this time-vs-memory
+triangle:
 
 1. **Persistent f16 cache (the default path)**: each weight is dequantized once at load, the f16
    copy stays resident in VRAM, and the GEMM reads it directly, so the per-call 288 ms goes to
@@ -39,16 +41,17 @@ the skeleton this step built.
 
 ## 2. Principle — the GPU mechanism
 
-Let W be quantized weights (q4_K-class, 0.5 B/element), id×od elements, f16 copy 2 B/element.
+Let W be the 7B q4_k_m matmul weights (~7.1 B elements, ~4.4 GB quantized), id×od elements, f16
+copy 2 B/element.
 The relative per-forward costs of the three shapes:
 
-- **Dequant per call (pre-8p)**: the dequant pass reads 4.4 GB of quantized bytes and writes 8.8
+- **Dequant per call (pre-8p)**: the dequant pass reads 4.4 GB of quantized bytes and writes ~14
   GB of f16 scratch, which the GEMM then reads. **The dequant pass alone is one full-weight
-  DRAM sweep**, 288 ms/call. The scratch's write traffic (8.8 GB) is generated for nothing,
+  DRAM sweep**, 288 ms/call. The scratch's write traffic (~14 GB) is generated for nothing,
   and every GEMM B-panel re-read hits this scratch.
 - **Persistent f16 cache (8p default)**: the dequant's read+write each happen **once** (at
   load); from then on every forward's B panel reads only the f16 copy. The full 288 ms per call
-  is saved, in exchange for +8.6 GB resident. The GEMM's byte footprint is unchanged (the same
+  is saved, in exchange for +14 GB resident. The GEMM's byte footprint is unchanged (the same
   f16 as before); what is saved is the dequant ALU plus the wholesale in/out of the intermediate
   scratch.
 - **Fused dequant-in-GEMM (`MINFER_FUSED_B=1`)**: B tiles are staged into smem as quantized
@@ -87,7 +90,7 @@ Alignment depends on "stride × g + offset", not on provenance.
   settings, where it stays as the "zero VRAM delta" alternative.
 - **The gate lives in the loader's warm pass** (`W16_ENABLE_BYTES = 2 << 30`), not in runtime
   adaptation. The total bytes of quantized matmul weights are known the moment the model loads,
-  which makes the check O(1), and "should we occupy 8.6 GB more" is fundamentally a model-level
+  which makes the check O(1), and "should we occupy 14 GB more" is fundamentally a model-level
   decision that should not fluctuate with load.
 - **Dequantization happens at load (`warm_w16`), not lazily at the first GEMM**: the load path
   already registers weight by weight, so warming in passing lets the very first forward run at
@@ -98,7 +101,7 @@ Alignment depends on "stride × g + offset", not on provenance.
 - **The guard added from R1 on**: the int8 MMQ prefill GEMM (R1, later made default via r60)
   streams raw quantized bytes directly, so the f16 cache is dead weight while it is active —
   the loader's warm condition gains `!cuda.mmq_active()` (visible in the current tree), and
-  MMQ models no longer pay 8.6 GB for nothing.
+  MMQ models no longer pay 14 GB for nothing.
 
 ### 3.2 Key code
 
@@ -279,7 +282,7 @@ the precondition for fused passing the bitparity gate.
   llama-bench 3401 @2K figure as denominator).
 - **Component level**: the 288 ms per-forward dequant pass → 0 (paid once at load).
 - **Decode**: unchanged (40.8 vs 40.6 A/B) — the cache serves only the prefill GEMM.
-- **VRAM**: +2 B/element, ~8.6 GB on 7B q4_k_m; the fused alternate (`MINFER_FUSED_B=1`) adds
+- **VRAM**: +2 B/element, ~14 GB on 7B q4_k_m; the fused alternate (`MINFER_FUSED_B=1`) adds
   nothing but is slower at large nt, positioned as the memory-constrained escape hatch.
 - Later evolution: once R1's int8 MMQ path became the default, the f16 cache retreated to being
   the skeleton of the `MINFER_MMQ=0` escape path (§1.1: ~2353 tok/s, ~20.5 GB). The

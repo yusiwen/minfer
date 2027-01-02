@@ -31,10 +31,10 @@ Bit-identical: `cuda_prefill_mmq_parity` green; full CUDA lib suite **664 passed
 
 ## 3. Reading
 
-The instruction reduction (−1.02 M = the 16 HADD2/chunk/warp × 65 536 chunk-iterations) lands almost entirely in
-the fma pipe and buys +1.4 % wall. That is consistent with record 166's finding that the gap is bookkeeping, and
-with the fact that the kernel is not throughput-limited on a single pipe: a 4 % instruction cut is a 2 % cycle
-cut.
+The instruction reduction (−1.02 M, close to the 16 HADD2/chunk/warp × 65 536 chunk-iterations = 1.05 M) lands
+almost entirely in the fma pipe and buys +1.4 % wall. That is consistent with record 166's finding that the gap
+is bookkeeping, and with the fact that the kernel is not throughput-limited on a single pipe: a 4 % instruction
+cut is a 2 % cycle cut.
 
 ## 4. What remains
 

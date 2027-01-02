@@ -113,9 +113,12 @@ brackets, median quoted):
 | q8_0, 4-cell | **243.35** (243.35 / 243.65 / 242.65) | **0.9705x** |
 | f16 | **236.18** (236.18 / 236.79 / 236.02) | 1.0000x |
 
-4.2341 → 4.1093 ms per token: **−125 µs/step**, of which the kernel accounts for
-24 × 7.31 = 175 µs. The rest is session-to-session clock drift, which the interleaved
-rounds carry. An earlier 3-round set, taken before the `MAP` generalization, read **246.02**
+Step times from the table: q8_0 2-cell **4.2521** ms/token, 4-cell **4.1093** (**−143
+µs/step**); f16 **4.2341**, so the 4-cell arm is **−125 µs/step** faster than f16. The
+nsys kernel medians (partial 20.65 → 13.34 µs/layer, × 24 layers = 175 µs/step) belong to
+the q8_0 2-cell → 4-cell pair and exceed that pair's 143 µs bench delta; the bench step
+times and the kernel medians each carry their own round-to-round spread. An earlier
+3-round set, taken before the `MAP` generalization, read **246.02**
 vs **238.41** = **0.9691x**, the same ratio on a ~1% faster session; that is the reason the
 ratio, not the absolute tok/s, is the claim.
 

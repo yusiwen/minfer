@@ -32,7 +32,10 @@ Depth 4 gives two blocks per SM; depth 2 halves the tile again (23 552 B) and fi
 | **2** | **4** | **10 567.2** |
 
 Clean 5-round A/B for the last step: depth 2 **10 567.2** vs depth 4 **10 340.5** = **1.0219×** (depth 2's
-four non-outlier rounds: 10 360.8 / 10 567.2 / 10 582.3 / 10 610.3, all above depth 4's maximum 10 370.1).
+four non-outlier rounds: 10 360.8 / 10 567.2 / 10 582.3 / 10 610.3 — three above depth 4's maximum
+10 370.1, the fourth 9.3 below it). The Result line's 10 590.8 tok/s is the three-round default
+measurement (10 591.1 / 10 560.1 / 10 590.8); the 1.0219× ratio is the five-round pair above, and
+10 590.8 / 10 340.5 would read 1.0242×.
 
 The curve flattens: one→two blocks is +8.5% (record 129), two→four is +2.2%. Four is the last step worth
 taking at this tile size, which is why the rule caps the target there.

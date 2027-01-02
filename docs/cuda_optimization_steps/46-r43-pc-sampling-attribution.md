@@ -80,7 +80,7 @@ lever. That is §3.2's trial.
 
 ### 3.2 The trial: pre-expand B at registration (the W_exp plane)
 
-The idea is isomorphic to what r38 did, moving the recomb out of the `mma` inner loop, but goes further: out of the **entire kernel**. At load time, expand the padded raw-W once into a
+The idea is isomorphic to what r38 did, moving the recomb out of the `mma` inner loop, but goes further: out of the **entire kernel**. At registration time, expand the padded raw-W once into a
 **centered-int8 dense plane `W_exp` (od × id, row pitch = id, super-block pitch = 256)**. The kernel's B staging then degenerates from "read ql/qh + recomb" into a **pure bulk copy** (same shape
 as the A side), and the 45% LOP3/SHF samples should vanish wholesale.
 

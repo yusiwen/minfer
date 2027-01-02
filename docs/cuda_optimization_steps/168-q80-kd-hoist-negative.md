@@ -12,7 +12,8 @@
 
 1. `if constexpr (!Q80) { if (c >= nchunk) break; }` — the panel arm only launches when `(id/32) % 8 == 0`
    and `KDR` divides 8, so the bound check never triggers; removing it should drop the `ISETP.GE` + branch per
-   chunk.
+   chunk. The Result prints the guard as `if constexpr (Q80)`, its inverse: `!Q80` keeps the check for the
+   non-Q80 arms and removes it only for `Q80`, where the launch invariant makes it dead.
 2. additionally use `const uint8_t* qat = qa8;` with `qat += MMQ_WBI*32` per iteration (a pointer walk instead
    of `qa8 + kd*4096`).
 
@@ -23,6 +24,9 @@
 | **master (record 167)** | **23 808 000** | **700 034** |
 | bound-check guard only | 24 905 728 | 713 247 |
 | guard + pointer walk | 25 139 200 | 719 319 |
+
+The master row is this record's capture of the record-167 build: the instructions match record 167 exactly
+(23 808 000), while the cycles read 700 034 here against 706 287 in record 167.
 
 Both variants are bit-identical (parity green) — the regression is pure codegen.
 

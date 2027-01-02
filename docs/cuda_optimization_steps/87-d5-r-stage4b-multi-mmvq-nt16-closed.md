@@ -7,7 +7,7 @@
 
 The doc 85 ledger's item ② priced a gap: at nt=9 the matmuls leave
 multi-MMVQ (cap nt ≤ 8) for the padded GEMM `mmq_raw_nb_bt` (M=9 < tile
-16), costing 84.9 ms where the multi row slope projected ~72.7. That ~14 ms
+16), costing 84.9 ms where the multi row slope projected ~72.7. That ~12 ms
 prize would make d=8 speculative decoding viable. This stage implements the
 extension and tests the projection.
 

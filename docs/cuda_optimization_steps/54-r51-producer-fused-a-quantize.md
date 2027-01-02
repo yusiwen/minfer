@@ -227,7 +227,7 @@ if dim > 0 && n == dim * rows && rows >= 16 && dim % 256 == 0 {
 ## 5. Results
 
 - **prepass**: launches 110 → **28** (only wo remains; its producer is the FA kernel, deliberately untouched in v1); time 83.0 → **10.1 ms**.
-- **kernel level** (whole-prefill totals): fused rms 54 × 0.77 ms (vs 0.77 wash); fused swiglu 27 × 4.09 ms (vs 5.46 ms for the original swiglu+quantize pair, **−25%**). Net kernel time **−31 ms**.
+- **kernel level** (whole-prefill totals): fused rms 55 × 0.77 ms (vs 0.77 wash); fused swiglu 27 × 4.09 ms (vs 5.46 ms for the original swiglu+quantize pair, **−25%**). Net kernel time **−31 ms**.
 - **wall clock** (7B @3325 tok): 2803.4 → **2856.4 (+1.89%)**, A/B distributions fully separated; vs-llama **1.18× → 1.16×**. Gain composition: the swiglu→down fusion (−1.37 ms per launch) plus scheduling savings on the scale of halving the launch count.
 - **the wall after landing** (the signpost for the next round):
 

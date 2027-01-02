@@ -34,6 +34,9 @@ confirms it across the eight-shape sweep).
 | panel kernel, with `dmv` | 15 335.4 | 1.419× |
 | **panel kernel, `dmv` skipped** | **15 809.7** | **1.481×** |
 
+The 1.419× in the table is record 150's figure against its own 10 807 tok/s base; against this table's
+10 676.3 base the panel arm with `dmv` is 1.436×.
+
 The skip is worth **+3.1 %** over the same kernel with the term and **+48.1 %** over the native path. Against
 llama.cpp's same-session **23 295** tok/s the engine gap is now **1.47×**; the campaign opened at 2.17×.
 

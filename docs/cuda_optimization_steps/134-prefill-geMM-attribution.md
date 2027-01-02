@@ -20,9 +20,14 @@ consistent. That is what this table uses.
 
 Two corrections to the campaign's working assumption follow.
 
-1. **`ffn_down` is not where the time is.** It was the worst class *per launch* (record 123) and it is one
-   of four classes inside the 22.1% group. The time is in the **wide** shapes: `ffn_gate`/`ffn_up`
-   (`od = 3 072`, K = 1 024) carry **47%**, and `attn_q` (`od = 2 048`, K = 1 024) another **31%**.
+The table's share column divides the three per-launch medians and ignores the launch counts. Weighted by
+launches (648 / 336 / 1 332), the family's time splits **43.2% / 14.9% / 41.9%**.
+
+1. **`ffn_down` is not where the time is.** It was the worst class *per launch* (record 123), and it is
+   one of four classes in the `(32,16)` group. Launch-weighted, the **wide** shapes still carry the
+   larger share: `ffn_gate`/`ffn_up` (`od = 3 072`, K = 1 024) 43.2% and `attn_q` (`od = 2 048`, K = 1 024)
+   14.9%. But the narrow group is 41.9%, not 22.1%, so `ffn_down` is one class of four there rather than
+   a fifth of the family on its own.
 2. **The tile geometry is the same for all of them** (64 tokens × 64 rows), so the difference is the
    `od`-direction block count: 48 and 32 blocks in `x` mean the **same weight panel is re-read by every
    `bx` block** in the launch. That redundancy is the only large traffic term left, and it scales with
@@ -54,10 +59,12 @@ Wall numbers for the same model, prompt and box, in the order they landed:
 | `KD=2` — four resident blocks (record 131) | 10 590.8 | +2.4% | +25.3% |
 | re-measured today | 10 677.7 | +0.8% | **+26.4%** |
 
-So **≈13% came from moving fewer bytes** (the two chunk-major planes, which cut global-load sectors
-10.9% per launch on every class) and **≈12% came from occupancy** (one → four resident blocks). The last
-point is noise-level, and the two neutral transport attempts (records 132/133) confirm that the remaining
-time is not in the instruction stream or the smem issue width.
+So **≈13% came from moving fewer bytes** (the chunk-major plane step, +12.9%) and **≈11% came from
+occupancy** (the two depth steps, +8.4% and +2.4%); the last re-measured +0.8% is noise-level, and the
+Result line's ≈12% is occupancy plus that re-measure (1.084 × 1.024 × 1.008 = 1.119, +11.9%). Record 126
+measured the −10.9% global-load-sector cut on the **weight** plane; record 127's A plane was not
+counter-measured. The two neutral transport attempts (records 132/133) confirm that the remaining time is
+not in the instruction stream or the smem issue width.
 
 ## 3. What is left, and the cheapest way to test it
 

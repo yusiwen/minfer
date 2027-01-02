@@ -38,8 +38,9 @@
 
 The no-plane rows are the **noise control**: their code path did not change, yet they moved up to ±8.6%
 between runs, so the ±3% rows are not evidence of anything. The plane rows are the ones that changed,
-and they are worse in **both** variants: `attn_o` by 13-15% (well outside the control band) and
-`ffn_down` by 0.6-11.3% (inside it, i.e. no gain).
+and they are worse in **both** variants: `attn_o` by 13-15% (well outside the control band), and
+`ffn_down` by +0.6% in variant A (inside the band — no gain) and +11.3% in variant B (outside it — a
+regression).
 
 ## 3. Why the aligned load does not pay — the sector arithmetic
 

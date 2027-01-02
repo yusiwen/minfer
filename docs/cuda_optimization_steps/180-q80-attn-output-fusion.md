@@ -153,10 +153,12 @@ Free-clock nsys per-launch medians in the same `pp2048` profile shape:
 | net | — | **−36.0 µs per layer** |
 
 Over the 56 launches of the two-pass profile the attention family rises 21.46 → 21.91 ms while the
-prepass family falls 2.96 → 0 ms: a net 2.50 ms / two passes (1.25 ms/pass) in the kernel sum. The
-attention kernel's own latency therefore rises **+15.9 µs per launch**, while the removed prepass
-was 52.0 µs. The safety clause (revert if the epilogue costs more than the removed prepass) does not
-trigger.
+prepass family falls 2.96 → 0 ms: a net 2.50 ms / two passes (1.25 ms/pass) in the kernel sum. Those are
+totals over the launches, so their per-launch averages differ from the table's medians (21.46 ms / 56 =
+383.2 µs and 21.91 ms / 56 = 391.3 µs, against 367.3 and 383.2 µs). The medians give the attention
+kernel's own latency rise as **+15.9 µs per launch** against a removed prepass of 52.0 µs — a net saving of
+≈36 µs per layer (≈2.02 ms over 56 launches), where the totals imply ≈44.6 µs per layer. The safety clause
+(revert if the epilogue costs more than the removed prepass) does not trigger.
 
 ### 3.3 Launch census
 

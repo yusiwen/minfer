@@ -1,10 +1,10 @@
 # CUDA Optimization Step Documents — Master Index
 
 This directory expands [`docs/CUDA_OPTIMIZATION.md`](../CUDA_OPTIMIZATION.md). It
-documents **every step** of the twelve sessions, the two Phase-8 batch records
-(78–79), and ~60 optimization levers from 2026-08-29 → 2026-09-09 as a standalone,
-readable document: background, the GPU principle (arguing with arithmetic), real
-code before and after, verification methods, results, and lessons.
+documents the 245 CUDA optimization records (01–245), from 2026-08-29 through
+2027-01-01, as a standalone, readable document: background, the GPU principle
+(arguing with arithmetic), real code before and after, verification methods,
+results, and lessons.
 
 **Reading guidance**:
 
@@ -16,7 +16,7 @@ code before and after, verification methods, results, and lessons.
   below.
 - To follow the whole campaign, read in number order; the story is continuous.
 
-**Status legend**: 🟢 LANDED · 🔵 MEAS-ONLY · 🔴 REVERTED (with the veto mechanism) · ⚪ CLOSED (no code, or analytical conclusions)
+**Status legend**: 🟢 LANDED · 🔵 MEAS-ONLY · 🔴 REVERTED (with the veto mechanism) · ⚪ CLOSED (no code, or analytical conclusions) · 📏 MEASURED (measurement or ledger record) · 🔬 AUDIT (analysis/audit record) · ✅ DONE (landed or resolved) · 🟡 PARTIAL (landed or accepted with a caveat: a bar missed or a blocker filed) · 🟠 REFUTED LEVER · ⚫ MEASURED NULL (nothing landed). A slash joins one record's parts (🟢/🔵, 🟢/🔴); a trailing word qualifies the marker (e.g. ✅ fix + null, 🟢 counter-only, 🟠 refuted lever).
 
 The writing contract is in [STYLE.md](https://github.com/yusiwen/minfer/blob/master/docs/cuda_optimization_steps/STYLE.md).
 
@@ -133,7 +133,7 @@ The writing contract is in [STYLE.md](https://github.com/yusiwen/minfer/blob/mas
 The doc 81 §4.3 errata voided the original closure's external anchor, and doc 82
 made the verify amortization real (2.14× at nt=3). The plan was then rewritten
 ([`SPECULATIVE-DECODING-PLAN.md`](../SPECULATIVE-DECODING-PLAN.md)), with the old
-plan kept as an appendix. Six records:
+plan kept as an appendix. Records 83–245, starting with the six D5-R stages:
 
 | # | doc | what | verdict |
 |---|---|---|---|
@@ -213,7 +213,7 @@ plan kept as an appendix. Six records:
 | 156 | [panel-kernel-counters](156-panel-kernel-counters.md) | **the panel kernel's counters: sectors 2.79× fewer, instr/sector 3.39 — and stream-K is not indicated** — `attn_q` **7 340 032** sectors (was 20 447 232), `ffn_down` **11 010 048** (was 30 670 848), instructions −44 %, instr/sector **2.17 → 3.39** vs llama 4.25. The campaign's **4.22× sector gap is now 1.51×**, and the remaining gap is **per-block bytes** (the padded plane is 48 B per 32 weights against llama's 34: 1.41× on its own), not wave imbalance — **stream-K is not worth implementing**, so #966 closes with three measured candidates | 🟢 |
 | 157 | [q80-raw-arm-read](157-q80-raw-arm-read.md) | **reading the raw 34-byte blocks in the panel arm: 0.933× and +19 % instructions (reverted)** — llama's `get_int_b2` shape (two u16 loads per word), tried with a naive mapping (0.9889×, 22.0 M sectors) and a k-contiguous one (0.9334×, 7.86 M sectors, 29.7 M instructions vs the plane's 7.34 M / 24.9 M). The padded plane is chunk-major and 16-byte copies; the raw plane is row-major and the u16 pair costs instructions — **the plane is the better trade, not overhead to remove** | 🔴 |
 | 158 | [llama-inner-loop-counters](158-llama-inner-loop-counters.md) | **#973: llama.cpp's q8_0 MMQ is stream-K — 48 blocks (one per SM) + a fixup kernel** — per-class counters at our cell: `attn_q` **552 276 cycles / 20.6 M instr / 4 849 664 sectors** vs our panel **823 593 / 24.9 M / 7 340 032** (1.49× / 1.21× / 1.51×); `ffn_down` **7 274 496 / 28.9 M** vs **11 010 048 / 36.8 M**. The 1.51× sector ratio is the block sizes (48/34 = 1.41× on weights, 40/36 = 1.11× on activations), and llama pays for it with a higher instr/sector (3.97–4.29 vs 3.34–3.39). Corrects record 156: stream-K **is** what llama chose; our raw read reads 1.62× more sectors than llama from the *same* 34-byte blocks — the next thing to explain | 🟢 |
-| 159 | [llama-memory-profile](159-llama-memory-profile.md) | **#973: the 1.62× explained — half the requests, 2× the L2 reads** — our panel arm issues **425 984** load requests (llama 851 968, ours 4× larger: 17.2 sectors each against 5.69) and reads **4 973 723 L2 sectors** against llama's **2 459 258** (**2.02×**), while the L1 ratio is 1.51×. Block sizes explain only ≈1.26×; the rest is **L2 redundancy** from our k-tile loop (chunk-major, `KDR=4`, `(nt/128)×(od/128)` grid) against llama's `K_vram=256` + **stream-K** ordering. The rewrite target is the **schedule**, not another plane | 🟢 |
+| 159 | [llama-memory-profile](159-llama-memory-profile.md) | **#973: the 1.62× explained — half the requests, 2× the L2 reads** — our panel arm issues **425 984** load requests (llama 851 968, ours 3× larger: 17.2 sectors each against 5.69) and reads **4 973 723 L2 sectors** against llama's **2 459 258** (**2.02×**), while the L1 ratio is 1.51×. Block sizes explain only ≈1.26×; the rest is **L2 redundancy** from our k-tile loop (chunk-major, `KDR=4`, `(nt/128)×(od/128)` grid) against llama's `K_vram=256` + **stream-K** ordering. The rewrite target is the **schedule**, not another plane | 🟢 |
 | 160 | [q80-rewrite-p0-baseline](160-q80-rewrite-p0-baseline.md) | **#977 P0: the reference for the stream-K rewrite, frozen** — default config: `attn_q` **795 217 cycles / 425 984 requests / 7 340 032 L1 sectors / 4 981 034 L2 sectors / 93.57 % hit / 22 773 760 instructions**; `ffn_down` **1 123 202 / 638 976 / 11 010 048 / 7 411 845 / 93.76 % / 32 948 224**; wall **15 723 / 15 850 / 15 880 tok/s**. Sectors reproduce record 156 **exactly**; cycles/instructions are 3–10 % lower because 151's `dmin` skip landed after 156's capture — the reference is this capture. Phase gates restated against it | 🟢 |
 | 161 | [q8_1-scoping](161-q8_1-scoping.md) | **#977 P1 scoping: llama's activation side is `block_q8_1_mmq` (128-value transposed, f16 partial sums) and it does not fit our bit-identity gate** — 144 B per 128 values = 36 B/32, header = 4×`half2` (scale, **f16 partial sum**), data transposed. Our pad40's 4 extra bytes are the **exact int32 sum** that makes the prefill bit-identical; adopting llama's block changes the `da·sa·dmv` rounding → parity fails. Option A (skip P1, keep bit identity, proceed to P2/P3) vs **option B (adopt, parity becomes a tolerance, byte-identity retired)** — an owner decision | 🟢 |
 | 162 | [q80-a-pad36](162-q80-a-pad36.md) | **#977 P1: the q8_0 activation block at 36 bytes — sectors −16 %, wall +5.2 %, bit-identical** — drop the 4-byte sum the q8_0 arm never reads (`if constexpr (!Q80)`): `attn_q` L1 sectors **7 340 032 → 6 160 384**, L2 **4 981 034 → 4 371 024**, cycles **795 217 → 720 596 →** `pp2048` **15 906 → 16 727 tok/s (1.0516×)**; parity sweep green and 40-token greedy text identical. K-quant arms keep pad40 and the exact int sum | 🟢 |

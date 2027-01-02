@@ -10,10 +10,11 @@
 
 ## 1. Why this was the next thing to try
 
-Record 132's PC sampling (`ffn_down`, depth 2) put **31.6%** of issue cycles on `mio_throttle` (the shared
-memory/SFU instruction queue), beside 32.2% on `long_scoreboard`. The instruction census agreed: per
-launch, **10.6 M shared-memory instructions against 3.5 M global loads**. The obvious reading was that the
-mma loop's one-word-at-a-time shared reads are the MIO pressure, so widen them.
+PC sampling of `ffn_down` at depth 2 put **31.6%** of issue cycles on `mio_throttle` (the shared
+memory/SFU instruction queue), beside 32.2% on `long_scoreboard`. Record 132 does not report these
+figures; they are recorded here. The instruction census agreed: per launch, **10.6 M shared-memory
+instructions against 3.5 M global loads**. The obvious reading was that the mma loop's
+one-word-at-a-time shared reads are the MIO pressure, so widen them.
 
 ## 2. What was implemented
 

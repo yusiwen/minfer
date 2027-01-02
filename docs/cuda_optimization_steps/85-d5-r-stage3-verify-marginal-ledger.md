@@ -53,6 +53,11 @@ utilization-level attribution is deferred until counter access exists.
 | launch idle (wall−busy) | ~1.7 (4%) | ~2.4 (4%) | ~2.5 (2%) |
 | **wall (specverify median)** | **39.34** | **56.90** | **101.3** |
 
+The kernel rows sum to 42.31 / 60.74 / 105.35 ms at nt=1/3/9, 3–4 ms above
+the wall row (39.34 / 56.90 / 101.3), and the nt=3 pieces listed in the
+Result total 19.7 ms against the 17.6 ms wall marginal; the nsys ledger and
+the specverify wall are separate instruments.
+
 ## 4. Results — the three priced items
 
 **(1) Attention: the nt 2–63 hole — ~9 ms at nt=3, half the marginal.**
@@ -71,12 +76,12 @@ shapes never existed when that gate was written, and lowering it to nt≥2 is a
 one-line experiment with the rc fallback intact; (b) extend the split
 kernel's partial kernel with a q-row dimension.
 
-**(2) multi-MMVQ's nt≤8 cap — ~14–19 ms at nt=9.** Doc 82's multi-token
+**(2) multi-MMVQ's nt≤8 cap — ~12–19 ms at nt=9.** Doc 82's multi-token
 MMVQ covers nt 2–8; nt=9 (the d=8 verify) lands on the tiled GEMM
 `mmq_raw_nb_bt` at M=9 < tile 16. Matmul jumps 48.4 → 84.9 ms. The
 multi-MMVQ row slope is ~4.05 ms/row (48.4 at nt=3 vs 40.3 at nt=1), while
-the GEMM path charges 6.1 ms/row. Projecting multi-MMVQ to nt=9 gives
-~70.6 ms → **prize ≈ 14 ms** (the doc-82 acc-register cap is the
+the GEMM path charges 6.1 ms/row. Projecting multi-MMVQ to nt=9 with that
+slope gives ~72.7 ms → **prize ≈ 12 ms** (the doc-82 acc-register cap is the
 implementation constraint). This single item turns d=8 from 0.91× into ~1.4×
 (round 101.3+23 draft+overhead → per-token ~27 ms vs 39.3 serial).
 

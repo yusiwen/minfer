@@ -203,13 +203,16 @@ tok/s):
 Within that, **q6_K ffn_down alone accounts for 13 launches × ~80 ms = 1063.5 ms (48.6% of
 the whole wall)** at @5.5 TFLOPS, larger than the entire q4_K bt GEMM.
 
-**matched-nt wall/GMAC** (this round's headline table):
+**wall/GMAC** (this round's headline table):
 
 | GEMM class | minfer | llama | ratio |
 |---|---:|---:|---:|
 | q4_K (bt vs `mul_mat_q<12>`) | 36.2 µs/GMAC | 31.4 µs/GMAC | **1.15×** (parity-grade) |
 | **q6_K (`mmq_nt<7>` vs `mul_mat_q<14>`)** | **368.9 µs/GMAC** | 57.8 µs/GMAC | **6.38×** |
 | GEMM total | 84.0 µs/GMAC | 35.2 µs/GMAC | 2.38× |
+
+The q4_K row's 1.15× is the prefill-nt ratio; at matched nt≈511 the same bt kernel reads
+**1.43×** (§2).
 
 **The priority queue** (ordered by recoverable milliseconds): ① put q6_K on a raw
 byte-width kernel: at the q4_K bt rate of 63.6 TFLOPs, about −970 ms → ceiling ~2720 tok/s;

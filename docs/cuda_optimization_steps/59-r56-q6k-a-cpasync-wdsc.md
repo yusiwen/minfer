@@ -7,7 +7,7 @@
 
 r53 closed out the q6_K B side as a bundle (W_exp plane + cp.async, +5.03%), and r54 fitted the exit valve. Session E's basket list had two items left. Item 1 was flash-attention (FA) key-value (KV) staging double buffering (next doc, REVERTED), and item 2 is this doc: q6_K's two remaining residuals.
 
-Both residuals had been named in r43's PC-sampling attribution. At that time the q6_K kernel's stall profile had three pieces: **B-expand recombination 45% + A-side staging STS 28% + dsc I2F consumption 26%**. r44/r45 killed the 45% piece (each wall-neutral alone), and r53 bundled them into the wall. So after r53, the record carried §11.32's verdict verbatim: "A-side staging STS (~28%) + the dsc I2F consumer (~26%) — a W_dsc f32 plane would be the symmetric next bundle member, and an A-side cp.async redo could now compose".
+Both residuals had been named in r43's PC-sampling attribution. At that time the q6_K kernel's stall profile had three pieces: **B-expand recombination 45% + A-side staging STS 28% + dsc I2F consumption 26%**. r44 killed the 45% recombination piece and r45 the A-side staging wait (each wall-neutral alone), and r53 bundled them into the wall. So after r53, the record carried §11.32's verdict verbatim: "A-side staging STS (~28%) + the dsc I2F consumer (~26%) — a W_dsc f32 plane would be the symmetric next bundle member, and an A-side cp.async redo could now compose".
 
 Two terms need expanding:
 

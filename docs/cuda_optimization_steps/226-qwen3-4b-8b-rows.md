@@ -184,7 +184,7 @@ The startup `offload:` line reports the raw **tensor** bytes (no padding/copies)
 For comparison with record 204's table, `planes = weights+planes − startup offload raw`:
 **3,656.3 / 12,220.2 / 7,007.6 / 23,084.8 MiB** (4B Q4_K_M / 4B Q8_0 / 8B Q4_K_M / 8B Q8_0). That
 remainder is larger than the plan's `used_bytes` because it also carries the concat copies and Q6_K
-padding counted in plan raw (~1.16 GiB on 4B Q4_K_M); the plan split above is the exact one.
+padding counted in plan raw (~1.13 GiB on 4B Q4_K_M); the plan split above is the exact one.
 
 Measured with `minfer serve --n-ctx 4096 --n-slots 1` + one `max_tokens: 1` chat request and a
 `/metrics` scrape per model, default env (all four loads: "all 36 blocks + embed/output on cuda",

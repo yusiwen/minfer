@@ -58,12 +58,12 @@ on the consumer side".
 
 The most obvious form is to have each MMVQ row-block quantize its own A rows.
 Dead on paper: every row-block would re-read the whole A row (f32),
-multiplying **A-side L2 traffic by od × 14 KB** — one ffn_gu layer is on the
-order of +18.6 GB/step. This is exactly r49's shared-A lesson: **the
-quantization input is L2-hot to the producer, while the consumer is a
-weight-streaming machine**. Making the consumer go back and re-read A swaps
-the cheapest read for the most expensive one. So the only correct landing
-spot is the producer.
+multiplying **A-side L2 traffic by od × 20 KB** (14B's hidden 5120 f32
+values) — ffn_gu alone is on the order of +26.5 GB/step over the 48 layers.
+This is exactly r49's shared-A lesson: **the quantization input is L2-hot to
+the producer, while the consumer is a weight-streaming machine**. Making the
+consumer go back and re-read A swaps the cheapest read for the most expensive
+one. So the only correct landing spot is the producer.
 
 ### 2.3 Constructive bitwise and the MmqCache window
 

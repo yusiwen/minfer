@@ -21,7 +21,7 @@ items carried along:
 
 - **The raw kernel itself** (spec points 1–5): replace R1's word-staging (dequant
   ALU + expanded words resident in smem, serialized ahead of the barrier) with
-  raw-byte staging. R1's 441 tok/s trailed the f16 GEMM path's 2318 tok/s by 4.9×,
+  raw-byte staging. R1's 441 tok/s trailed the f16 GEMM path's 2318 tok/s by 5.26×,
   and the spec judged the common bottleneck to be the per-32-k-chunk inner-loop
   overhead. Raw conversion is the first cut at compressing the inner loop's
   up-front cost.
@@ -280,7 +280,7 @@ The Rust side correspondingly turned "launch succeeded" into an explicit protoco
 ### 3.3 Pitfalls
 
 - **The phantom 2124: a double silent failure.** The wide tile's first measurement
-  was 2124–2124 tok/s, 4.5× faster than narrow raw's 472 and nearly matching the
+  read 2124 tok/s, 4.5× faster than narrow raw's 472 and nearly matching the
   f16 GEMM path's 2318 — numbers so good they were suspicious. The truth: KD=8
   needs 135 KB of dynamic smem, over the ~99 KB opt-in cap. `cudaFuncSetAttribute`
   returned an error code **that nobody checked**, and the kernel launch then failed
@@ -323,10 +323,12 @@ The Rust side correspondingly turned "launch succeeded" into an explicit protoco
 
 **Raw kernel (LANDED, `MINFER_MMQ_RAW=1` opt-in)**:
 
-- 7B @2K CLI prefill: **472 vs 441 tok/s (+7%)**, at KD=8; KD=4 = 440 (depth still
-  wins after staging ALU zeroed).
-- GEMM kernel: 20.2 vs 23.0 ms; quantize pass: 129 → 74 ms (tree amax + packed
-  stores, bit-identical).
+- 7B @2K CLI prefill: **472 vs 441 tok/s (+7%)**, at KD=8; narrow KD=4 reads 427 in
+  the matrix below (440 in the r7 commit's own run) — depth still wins after the
+  staging ALU is zeroed.
+- GEMM kernel: **23.0 → 20.2 ms** (R1 → raw; the Result line writes the pair as
+  20.2 → 23.0, which reverses the direction); quantize pass: 129 → 74 ms (tree
+  amax + packed stores, bit-identical).
 
 **Wide tile (honest matrix, all parity-clean, interleaved in the same window)**:
 

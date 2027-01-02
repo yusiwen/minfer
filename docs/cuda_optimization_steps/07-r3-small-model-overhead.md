@@ -7,12 +7,12 @@
 
 The state at the close of Era A (Phase 7/8): 7B @2K prefill reached ~1204 via 8m's wmma GEMM and
 was pushed to ~1400–1500 tok/s by 8p's resident f16 weight cache; on the decode side, 8e's MMVQ
-(dp4a × q8_0) gave q4_K +37%, and 8o cut decode-start's 635 ms heavy clone to 35 ms. The
+(dp4a × q8_0) gave q4_K +37%, and 8o cut the first decode step from 724 to 35 ms. The
 big-model numbers were moving, but the 0.5B small model exposed another wall: **the GPU accounts
 for only a minor share of each token's wall time**. The `MINFER_GRAPH_TRACE` + DOT dump profile
 shows 0.5B decode at ~4.0 ms/token, of which the GPU floor is only ~1.6 ms — the remaining ~2.4
-ms is CPU/synchronization overhead. 1000/4.0 ≈ 250 tok/s, matching Part-I's recorded 0.5B decode
-~257 tok/s (llama 453) exactly. No matter how much faster the kernels get, this overhead caps
+ms is CPU/synchronization overhead. 1000/4.0 ≈ 250 tok/s, in line with Part-I's recorded 0.5B
+decode ~257 tok/s (llama 453). No matter how much faster the kernels get, this overhead caps
 them in place.
 
 Small models are a magnifying glass for this wall, for a direct reason: GPU kernel time scales

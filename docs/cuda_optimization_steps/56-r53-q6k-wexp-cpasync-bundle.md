@@ -40,7 +40,7 @@ At registration `expand_q6k_dense` expands the padded q6_K into **dense centered
 | output.weight | 1 | 544.6 MB | 544.6 MB |
 | **total** | | | **1,521,237,632 B ≈ 1.52 GB** |
 
-(The task brief's "+15 MB" estimate took one ffn_down's increment as the whole cost. This order-of-magnitude error incidentally explains where the q6_K launch count comes from: the number of W_exp planes = the number of q6_K GEMMs ≈ 27.) That is the bundle's purchase price: 1.52 GB for +5.03%.
+(The task brief's "+15 MB" estimate took one ffn_down's increment as the whole cost. The inventory is 29 q6_K tensors, so 29 W_exp planes are built; the prefill counts 27 q6_K launches because the graph's tail reduction runs the last layer's `blk.27.ffn_down` and `output.weight` at `n_out` rows (nt = 1) on the decode path, leaving 14 attn_v + 13 ffn_down.) That is the bundle's purchase price: 1.52 GB for +5.03%.
 
 ### 2.4 How the latency is hidden: r45's pipeline scheme ported to the B side
 

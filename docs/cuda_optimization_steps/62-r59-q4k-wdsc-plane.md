@@ -243,18 +243,21 @@ has the correction process and the protocol rule.
 Mechanism-level evidence (unaffected by baseline contamination; all
 same-binary before/after):
 
-- ncu matched-nt: ffn_down-q4_K **−34.6%** (4.30 → 6.58 G-IMMA/s), gate/up
-  **−35%**, regs 124 → 105 (scalar-decode register pressure gone);
-- nsys census: q4_K bt busy 762.59 → 526.82 ms = **−30.9%**;
-- **but ffn_down is only −5.2%** — r58's premise was half right: the winners
-  were gate/up (−37%) and q/o (−18%), the classes with a large staging-phase
-  decode ALU/I2F share. ffn_down's deficit is **L2 reuse-shaped** (each launch
-  re-reads the 61.6 MB qa8 plane), not decode-shaped, so the plane cannot help;
+- ncu matched-nt (per-launch ncu at the bench shape): ffn_down-q4_K
+  **−34.6%** (4.30 → 6.58 G-IMMA/s), gate/up **−35%**, regs 124 → 105
+  (scalar-decode register pressure gone);
+- nsys per-class census at nt=3314: q4_K bt busy 762.59 → 526.82 ms =
+  **−30.9%**;
+- **but in that nt=3314 census ffn_down is only −5.2%** — r58's premise was
+  half right: the winners were gate/up (−37%) and q/o (−18%), the classes
+  with a large staging-phase decode ALU/I2F share. ffn_down's deficit is
+  **L2 reuse-shaped** (each launch re-reads the 61.6 MB qa8 plane), not
+  decode-shaped, so the plane cannot help;
 - item 3 (od re-tile) **skipped with evidence**: it needs ≤85 regs, DSC=true
   is 105, estimated ~+0.2%, below the co-tenant noise floor.
 
 Memory: +1456 MB (measured; r58's 1.07 GB estimate erred on q4_K byte mass).
-End-of-doc state: default 7B pp3314 ~3581 tok/s = **1.080×** vs llama-bench 3323.29.
+End-of-doc state: default 7B pp3314 ~3581 tok/s (headline); the **1.080×** vs llama-bench 3323.29 is the same-window 3590.8 / 3323.29 ratio.
 
 ## 6. Lessons
 

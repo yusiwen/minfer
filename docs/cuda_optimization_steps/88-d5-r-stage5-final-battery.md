@@ -57,7 +57,7 @@ same binary for the record.
 - d=8 e2e: **16.1 tok/s (0.63×)**, confirming the doc-87 retirement (0.71×
   projected on prose-class acceptance) on the real prompt. The ≥1.5× d=8
   target is retired: at C_T(9) = 86.4 the round cost (~112 ms) cannot beat
-  serial below p ≈ 0.62, and only the unexplained MMQ small-M gap
+  serial below p ≈ 0.65–0.66, and only the unexplained MMQ small-M gap
   (65 vs ~30 ms, ncu-blocked) could move it.
 - Remaining gap to llama (prose 5%, code 12%): the code gap tracks the
   verify row marginal still above llama's (4.05 vs ~1.2 ms/row within the

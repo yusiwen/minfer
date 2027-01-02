@@ -27,6 +27,10 @@ static_assert(sizeof(block_q8_1_mmq) == 4*sizeof(block_q8_1));
 - the header is **4 × half2**: one f16 **scale** and one f16 **partial sum** per 32-value block;
 - the data is **transposed** (128-value group): a layout change on the activation plane, not just a stride.
 
+The title and Result state the verdict before the erratum: §3 retracts the q8_0 bit-identity loss, because the
+q8_0 arm never reads the activation sum, and keeps the exact integer sum only for the K-quant `dmin`
+correction.
+
 ## 2. Why our pad40 is 40 B, and why 36 B breaks the gate
 
 | | llama `block_q8_1_mmq` | minfer pad40 |
