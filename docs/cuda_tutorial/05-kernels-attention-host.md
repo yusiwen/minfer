@@ -377,7 +377,7 @@ path, and it is *announced*, not silent. (Until #845 the launcher also returned
 shapes fit the 48 KiB default cap: 18 432 B at hd 64, 34 816 B at hd 128.)
 
 Both head dims take this path, which is what #845 fixed: `fa_prefill_kv` used to
-be gated to hd 128, so Qwen2.5-0.5B (`docs/QWEN2-SUPPORT.md:81`, §4 "Verified
+be gated to hd 128, so Qwen2.5-0.5B (`docs/QWEN2-SUPPORT.md:82`, §4 "Verified
 models") and the other hd-64 classes ran the legacy `gqa_attn_f32_f16kv` kernel
 over the whole prompt. That kernel was 72.7% (f16 KV) / 78.5% (packed q8_0) of
 the hd-64 `pp2048` GPU time, and the packed arm's extra per-element dequant is
@@ -903,7 +903,7 @@ reason — a quiet fallback would mask the bug the guard exists to catch
 **Launch overhead, decoded into numbers.** Count the kernels one decode step
 launches, directly off the dispatch table of §3.4, for **Qwen2.5-0.5B** (24
 layers, 14 query heads / 2 KV heads, `hd = 64`, `n_kv_embd = 128`;
-`docs/QWEN2-SUPPORT.md:81` (§4 "Verified models")), with the default decode
+`docs/QWEN2-SUPPORT.md:82` (§4 "Verified models")), with the default decode
 fusions on:
 
 | per layer | launches |

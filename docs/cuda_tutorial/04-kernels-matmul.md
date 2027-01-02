@@ -241,7 +241,7 @@ variant. So the *shape* of this kernel is the GEMV shape for the whole
 f32-activation family.
 
 **Bytes moved — the number that decides everything.** Qwen2.5-0.5B has
-`n_embd = 896` and FFN width 4864 (`docs/QWEN2-SUPPORT.md:81` ("§4 Verified models");
+`n_embd = 896` and FFN width 4864 (`docs/QWEN2-SUPPORT.md:82` ("§4 Verified models");
 `docs/inference_e2e_walkthrough/05-graph-builder-ir.md` ("§2.5 The main event: one forward pass, node by node")). Two layers,
 f32 weights, one decode token:
 
@@ -786,7 +786,7 @@ Arithmetic intensity (**AI**) is FLOPs performed per byte of memory traffic
 deciding variable is `nt`: how many token rows share each weight byte. The
 numbers below are this chapter's own byte/FLOP arithmetic, for one
 Qwen2.5-0.5B `ffn_down` layer `[od=896, id=4864]` in Q4_0 (dims:
-`docs/QWEN2-SUPPORT.md:81` ("§4 Verified models"), walkthrough 05):
+`docs/QWEN2-SUPPORT.md:82` ("§4 Verified models"), walkthrough 05):
 
 | Path | Kernel | Weight bytes moved | AI (FLOP / byte) | What bounds it |
 |---|---|---|---|---|

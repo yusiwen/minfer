@@ -587,7 +587,7 @@ What that does to bandwidth, both directions:
 ### 4.2 Threads launched — three real launches
 
 Dims verified in-repo: Qwen2.5-0.5B has `n_embd = 896`, 24 layers
-(`docs/QWEN2-SUPPORT.md:81` (§4 "Verified models")), and `n_vocab = 151936` (walkthrough doc 09
+(`docs/QWEN2-SUPPORT.md:82` (§4 "Verified models")), and `n_vocab = 151936` (walkthrough doc 09
 §2.4: the 0.5B `lm_head` costs `30 × 896 × 151936`).
 
 **Embed gather, 30-token prefill** (`embed_rows_q4_0`):
