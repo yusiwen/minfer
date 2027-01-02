@@ -262,8 +262,9 @@ that picture (mixed layers → q8-activation tolerance class; concat layers → 
      non-packed, all already true at 0.6B.
   3. **`weights_bytes` is plan raw + admitted planes, not "file + planes".** Plan raw includes the
      fused concat copies and Q6_K 224-byte padding (the startup `offload:` line does not); Q6_K
-     padding and gate+up copies are why plan raw exceeds the startup raw by ~0.5–1.2 GiB on these
-     files. Report the plan split when comparing memory across records.
+     padding and fused concat copies are why plan raw exceeds the startup raw by 1.13 / 2.33 / 2.22 /
+     4.48 GiB on these files (4B Q4_K_M / 4B Q8_0 / 8B Q4_K_M / 8B Q8_0; §5). Report the plan split
+     when comparing memory across records.
   4. **A README window is reported, not gated.** With no bars, no identity cell and no nsys cell,
      `checks.identity_failures = 0` proves nothing; the evidence for a README row is the fixture
      hash, the binary hashes, the zero-skip assertion and the range separation.

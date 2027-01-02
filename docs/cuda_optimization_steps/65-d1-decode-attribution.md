@@ -15,10 +15,11 @@
 
 ## 1. Background — where things stood
 
-On 2026-09-07, r60 had just crowned the whole MMQ prefill line: 7B pp3314
-~3581 tok/s = **1.080×** vs llama.cpp; the prefill campaign had converged. One
-phase of the CUDA campaign remained unconquered: **decode**. The decode state at
-the time (master-table D1 row, 7B q4_k_m / DGX Spark GB10):
+On 2026-09-07, r60 had just crowned the whole MMQ prefill line: the 7B pp3314
+default-path median was ~3581 tok/s, and the **1.080×** vs llama.cpp (llama-bench
+3323.29) is the same-window 3590.8 / 3323.29 ratio; the prefill campaign had
+converged. One phase of the CUDA campaign remained unconquered: **decode**. The
+decode state at the time (master-table D1 row, 7B q4_k_m / DGX Spark GB10):
 
 - **tg128** (key-value (KV) depth ~1, i.e. the average across a 128-token generation):
   49.3 tok/s vs llama 49.41, already at parity;

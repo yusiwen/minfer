@@ -539,11 +539,13 @@ legacy consumer precedes the Q8_0 ones, so the existing fused RMSNorm
 producer writes f32 + `pad40_t`: the standalone prepass and `rms_norm_f32`
 drop **24 → 0** over two passes (`rms_norm_quant_f32_t` 70 → 94, total
 launches 1212 → 1188 / 1210 → 1186), while the Q8_0 v panel path
-(`quantize_q8_0_a_swz` 24) is unchanged. The wall gain is only **0–0.35 %**
-(GB10 Q4_K_M 1.0001×, Q5_K_M 1.0114×; A2000 Q4_K_M 1.0001×, Q5_K_M 1.0035×)
-because the fused producer's added cost nearly equals the two removed
-kernels; the pre-registered ≥1.010 mixed-cell bar was **MISSED** on A2000 and
-accepted after owner review with the miss recorded. Controls are unchanged
+(`quantize_q8_0_a_swz` 24) is unchanged. The wall gain is small, from +0.01 %
+to +1.14 %: GB10 Q4_K_M 1.0001×, Q5_K_M 1.0114× (+1.14 %); A2000 Q4_K_M
+1.0001×, Q5_K_M 1.0035× (+0.35 %). The fused producer's added cost nearly
+equals the two removed kernels, and record 200's `0–0.35 %` range is its nsys
+net kernel saving (0.02–0.35 %), not the wall range. The pre-registered ≥1.010
+mixed-cell bar was met on GB10 (Q5_K_M 1.0114×) and **MISSED** on A2000; the
+result was accepted after owner review with the miss recorded. Controls are unchanged
 (0.9959–1.0078×; same-binary self-noise down to 0.9943×), identities/suites/
 regressions are green. The dual-plane producer (also fusing
 `quantize_q8_0_a_swz`, optionally skipping f32) is follow-up #1090; non-256

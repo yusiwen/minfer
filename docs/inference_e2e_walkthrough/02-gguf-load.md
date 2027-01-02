@@ -13,7 +13,7 @@
 Doc 01 ended with a plain string: a filesystem path to a `.gguf` file (resolved
 from a local path, a `hf:`/`ollama:` URI, or a cached model name). This doc is
 where that path stops being a name and starts being data. When `crates/minfer-cli/src/main.rs` runs
-`gguf::load_gguf_model(...)` (line 579), the engine has exactly one asset: a
+`gguf::load_gguf_model(...)` (line 1213), the engine has exactly one asset: a
 file on disk, typically hundreds of megabytes to several gigabytes. When the
 call returns, the engine holds a `GgufModel` handle. The model's hyperparameters
 and tokenizer sit in a parsed key-value table, every weight tensor is catalogued
@@ -106,7 +106,7 @@ multiple of that alignment too**, so tensor N starts right where tensor N−1
 ended.
 
 The padding operation is ggml's `GGML_PAD` macro, ported verbatim (`gguf.rs`
-lines 327–332):
+lines 330–335):
 
 ```rust
 #[inline]
@@ -122,8 +122,8 @@ mask off the low bits so only multiples of `n` survive. For `n = 32` the mask
 is `!31` = `…11100000`. Worked example: the tensor table of the 0.5B file ends
 at byte 5,947,741; `(5,947,741 + 31) & !31` = `5,947,744`, so 3 pad bytes are
 inserted. Because the trick *requires* a power of two, the parser rejects any
-`general.alignment` that isn't one (line 1488) rather than silently rounding
-wrong.
+`general.alignment` that isn't one (`read_alignment`, `src/gguf.rs:1074-1097`)
+rather than silently rounding wrong.
 
 Why does the parser care at all? Couldn't each consumer align itself? Because
 the offsets are *stored in the file*: each tensor's `offset` field is relative
@@ -244,15 +244,15 @@ input dim and `ne[1]` the output dim) and strides as `nb[4]` (bytes per step).
 Strides let a kernel walk a tensor without knowing what a "Q4_K super-block"
 is: a row is `nb[1]` bytes away from the previous row, period.
 
-The parser computes strides the instant it learns shape + type (`gguf.rs`
-lines 1650–1655):
+The parser computes strides the instant it learns shape + type
+(`src/gguf.rs:1357-1362`):
 
 ```rust
-// calculate byte offsets (gguf.cpp lines 728-732)
-info.nb[0] = type_size;
-info.nb[1] = info.nb[0] * (info.ne[0] / blck_size) as usize;
+// Byte offsets (gguf.cpp lines 728-732).
+t.nb[0] = type_size;
+t.nb[1] = t.nb[0] * (t.ne[0] / blck_size) as usize;
 for j in 2..GGML_MAX_DIMS {
-    info.nb[j] = info.nb[j - 1] * info.ne[j - 1] as usize;
+    t.nb[j] = t.nb[j - 1] * t.ne[j - 1] as usize;
 }
 ```
 
@@ -272,16 +272,16 @@ blocks' worth (`ne[0] × nb[0] / blck_size`), and each higher dimension
 contributes `(ne[i] − 1) × nb[i]` (the last step doesn't add bytes). The
 division-aware form is exactly what keeps the 4.5-bit types honest: you cannot
 compute this size without the block size, which is why the parser demands
-`ne[0] % blck_size == 0` (line 1627) and fails otherwise (a Q4_0 tensor with
-895 elements per row is unrepresentable, not merely odd).
+`ne[0] % blck_size == 0` (`src/gguf.rs:1335`) and fails otherwise (a Q4_0
+tensor with 895 elements per row is unrepresentable, not merely odd).
 
 Two facts make this stage's stride work load-bearing. First, the *same*
-formula is reimplemented at tensor-creation time (`tensor.rs` lines 142–149,
-`loader.rs` lines 192–197), so the GGUF-parsed strides and the in-memory
-`Tensor.strides` agree by construction, and kernels can be written against one
-geometry. Second, the geometry is ggml's, byte for byte. That lets minfer
-consume llama.cpp-quantized files *and* compare against llama.cpp numerically
-(the docs record the greedy-output matches).
+formula is reimplemented at tensor-creation time (`tensor.rs` lines 245–252
+and 273–280, `loader.rs` lines 250–255), so the GGUF-parsed strides and the
+in-memory `Tensor.strides` agree by construction, and kernels can be written
+against one geometry. Second, the geometry is ggml's, byte for byte. That lets
+minfer consume llama.cpp-quantized files *and* compare against llama.cpp
+numerically (the docs record the greedy-output matches).
 
 ### 2.5 mmap: borrowing the file instead of owning a copy
 
@@ -340,9 +340,9 @@ The merge rule mirrors llama.cpp: **entry = part 0**. Part 0's metadata is *the*
 model metadata (architecture, tokenizer, template; the 7B part 0 has 29 KV
 pairs where a non-split file of the same family has 26, the extras being the
 `split.*` trio), and part 0 must be the file you point minfer at (`split.no != 0`
-is rejected, line 2020). Tensors are distributed round-robin-ish by the
-quantizer; minfer never assumes where, it just looks the name up in whichever
-part claims it.
+is rejected, `src/gguf.rs:1856-1864`). Tensors are distributed round-robin-ish
+by the quantizer; minfer never assumes where, it just looks the name up in
+whichever part claims it.
 
 ### 2.7 What the parse hands to doc 03
 
@@ -1014,11 +1014,11 @@ purpose, and that redundancy is an assertion.
   beyond.
 - **Part 0 is the entry, always.** Loading `…-00002-of-00002.gguf` fails by
   design (`resolve_splits` rejects non-first parts, `src/gguf.rs:1738-1740`; `split.no`
-  re-checked per part, `1881-1885`), and the filename pattern must agree with
-  `split.count` (`1869-1872`). Doc 01's resolver can hand over any part of a
-  split from a cache listing; this stage is where the wrong one is caught.
-- **Name and key uniqueness**: duplicate metadata keys (lines 1151–1157) and
-  duplicate tensor names (lines 1531–1540) abort the parse. Consumers do linear
+  re-checked per part, `src/gguf.rs:1884-1891`), and the filename pattern must agree
+  with `split.count` (`src/gguf.rs:1874-1879`). Doc 01's resolver can hand over any
+  part of a split from a cache listing; this stage is where the wrong one is caught.
+- **Name and key uniqueness**: duplicate metadata keys (`src/gguf.rs:1107-1113`) and
+  duplicate tensor names (`src/gguf.rs:1277-1283`) abort the parse. Consumers do linear
   scans or hash maps keyed by name, so "first match wins" would make file
   ordering semantic. It is not.
 

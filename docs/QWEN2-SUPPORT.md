@@ -25,10 +25,10 @@ Distinguishing properties a loader and graph must get right:
 | FFN activation | SwiGLU (`silu(gate) · up`), no bias | fused `SwiGLU` node |
 | Attention | GQA — `n_head` query heads share `n_head_kv` K/V heads | `attn_heads` GQA mapping (walkthrough 11 §3.2.4) |
 | QKV biases | **present** on WQ/WK/WV (none on WO, none in FFN) | `QKVBiasRopeStore` decode fusion needs them |
-| Output-head bias | optional `output.bias` tensor | `Qwen2Model.output_b: Option<Tensor>` (`mod.rs:18`, consumed at `graph.rs:`) |
+| Output-head bias | optional `output.bias` tensor | `Qwen2Model.output_b: Option<Tensor>` (`mod.rs:18`, consumed at `graph.rs:354`) |
 | RoPE | **NonInterleaved** pairs `(i, i+hd/2)` — GGUF's NEOX convention | `rope_style_for` reads `general.architecture` (`loader.rs:188`); Qwen2 gets `RopeStyle::NonInterleaved` |
-| Attention scale | `1/√n_embd_head` | `HParams::attention_scale()` (`loader.rs:`) |
-| KV head dim | may differ from query head dim (`n_kv_embd` decoupled) | `HParams.n_kv_embd` — Qwen2.5-0.5B: `kv_dim=128` vs `n_embd=896` (`loader.rs:`) |
+| Attention scale | `1/√n_embd_head` | `HParams::attention_scale()` (`loader.rs:42`) |
+| KV head dim | may differ from query head dim (`n_kv_embd` decoupled) | `HParams.n_kv_embd` — Qwen2.5-0.5B: `kv_dim=128` vs `n_embd=896` (`loader.rs:34`) |
 
 ## 2. Where the implementation lives
 

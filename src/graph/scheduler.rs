@@ -224,13 +224,13 @@ impl BackendScheduler {
             if let Some(pb) = prev_backend {
                 if pb != split.backend {
                     // F5 (#137, Metal): a Metal source's staging blit is encoded
-                    // into the **producer split's still-open command buffer**, so
-                    // it is ordered behind that split's kernels in the same
-                    // submission — the repo's "one Metal command buffer per split"
-                    // rule, and a correctness requirement (a separate command
-                    // buffer overlapping the producer changed the kernels'
-                    // results; see the F5 S3 record in
-                    // `docs/ARCHITECTURE-EXECUTION-PLAN.md`).
+                    // into the **producer split's still-open command buffer**, so it
+                    // is ordered behind that split's kernels in the same submission —
+                    // the repo's "one Metal command buffer per split" rule and a
+                    // correctness requirement: a standalone boundary command buffer
+                    // commits before the producer's buffer and reads its source window
+                    // before the producer's kernels write it — a missing-dependency race,
+                    // not a kernel perturbation (F5 S4 in `docs/ARCHITECTURE-EXECUTION-PLAN.md`).
                     // Those copies therefore run *before* `retire` submits that
                     // buffer, but only when the async substrate is active: the
                     // `MINFER_SYNC_COPIES=1` reference must read the source after
