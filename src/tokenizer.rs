@@ -442,7 +442,7 @@ impl PreTokenizer {
 /// the wrong one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenizerModel {
-    /// `gpt2` (or a missing key): byte-level BPE — merge ranks plus the 256
+    /// `gpt2`: byte-level BPE — merge ranks plus the 256
     /// byte-to-unicode byte tokens, pre-tokenized by [`PreTokenizer`].
     Gpt2,
     /// `llama`: SentencePiece — score-driven merges over a `▁`-escaped text with
@@ -501,8 +501,9 @@ pub enum TokenizerModel {
 }
 
 impl TokenizerModel {
-    /// Resolve `tokenizer.ggml.model`. Only the two engines this crate
-    /// implements are accepted; every other value is a refusal naming it.
+    /// Resolve `tokenizer.ggml.model`. This crate accepts `gpt2`, `llama`,
+    /// `bert`, `t5`, `gemma4`, `rwkv`, `plamo2`, `hybriddna`, `whitespace` and
+    /// `none` (alias `no_vocab`); every other value is a refusal naming it.
     pub fn from_gguf(model: Option<&str>) -> Result<Self, String> {
         match model {
             // llama.cpp reads this key as **required** (`ml.get_key(LLM_KV_TOKENIZER_MODEL,
@@ -530,8 +531,11 @@ impl TokenizerModel {
                 "tokenizer.ggml.model = \"{other}\" is not a tokenizer minfer implements \
                  (supported: \"gpt2\" — byte-level BPE — \"llama\" — SentencePiece — \
                  \"bert\" — WordPiece — \"t5\" — unigram — \"gemma4\" — Gemma-4's \
-                 raw-UTF-8 BPE — and \"rwkv\" — RVKV's trie match). Refusing to run a \
-                 different engine rather than tokenize with the wrong one."
+                 raw-UTF-8 BPE — \"rwkv\" — RVKV's trie match — \"plamo2\" — PLaMo-2's \
+                 score-driven DP — \"hybriddna\" — Carbon-3B's HybridDNA — \
+                 \"whitespace\" — Jina's BPE with the whitespace pre rule — and \
+                 \"none\" (alias \"no_vocab\"), the vocabulary-less engine). Refusing to \
+                 run a different engine rather than tokenize with the wrong one."
             )),
         }
     }
@@ -1352,9 +1356,8 @@ impl Tokenizer {
     ///
     /// Refuses loudly (returns `Err`) when the metadata describes a tokenizer
     /// this engine cannot reproduce byte for byte:
-    ///   * `tokenizer.ggml.model` naming an engine other than `gpt2`
-    ///     (byte-level BPE) or `llama` (SentencePiece) — see
-    ///     [`TokenizerModel::from_gguf`];
+    ///   * `tokenizer.ggml.model` naming an engine [`TokenizerModel::from_gguf`]
+    ///     does not accept;
     ///   * for `gpt2`: `tokenizer.ggml.pre` missing or unsupported (see
     ///     [`PreTokenizer`]), no merges (a byte-level BPE without ranks would
     ///     silently degrade to per-byte splits), or a vocabulary that is not

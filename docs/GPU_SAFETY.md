@@ -91,10 +91,10 @@ buffer (`docs/BACKEND-REGISTRY-DESIGN.md` §11.2/§11.5). The consumer's wait:
   (and the split submitted) without a per-copy host wait; the one wait is the
   documented synchronization point.
 - **stays inside the split's command buffer** — the blit is encoded into the
-  producer's open buffer *before* `retire` submits it. A separate boundary
-  command buffer overlapped the producer and changed the kernels' results
-  (measured on `macbook (macOS 27.0.1, Apple M4 Pro)`); the F5 S3 record in
-  `docs/ARCHITECTURE-EXECUTION-PLAN.md` carries it.
+  producer's open buffer *before* `retire` submits it. A standalone boundary
+  buffer committed before the producer's reads its source window before its
+  kernels write it — a missing-dependency race, not kernel perturbation — see the
+  F5 S4 record in `docs/ARCHITECTURE-EXECUTION-PLAN.md`.
 
 ## 3. Audit findings (2026-08-02) — status
 

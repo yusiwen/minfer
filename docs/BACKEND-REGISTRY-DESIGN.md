@@ -553,17 +553,17 @@ data is needed, not where it was produced.
 
 `MetalBackend` keeps **one `MpsCommandBuffer` per split** (compute-graph rule 8);
 the producer submits and bounded-waits it in `Backend::retire`. The first cut of
-this port gave each staging copy its **own** command buffer, committed from
-`copy_cross` *after* the retire. That is a second submission overlapping the next
-split's, and on the measurement box it changed the kernels' results: the same
-mixed 0.5B offload graph run twice with the copy mode toggled differed by
-max |Δlogit| ≈ 1.4, while each mode compared with itself was bitwise stable. The
-staged bytes read as **identical** (the source was read at enqueue and compared with
-the staging buffer at the wait), so the F5 S3 record attributed the divergence to
-the extra in-flight command buffer perturbing Metal kernel execution. That
-explanation is superseded: the [#300] result (§11.6) measured a missing-dependency
-race on the shared command queue, not a kernel perturbation, and showed the
-staged-bytes check was stale-to-stale.
+this port gave each staging copy its **own** command buffer. On the measurement
+box the same mixed 0.5B offload graph run with the copy mode toggled differed by
+max |Δlogit| ≈ 1.46, while each mode compared with itself was bitwise stable; the
+F5 S3 record attributed that to the extra in-flight command buffer perturbing
+Metal kernel execution, with a "staged bytes identical" check later shown to be
+stale-to-stale. That explanation is superseded: the [#300] result (§11.6)
+isolated the mechanism as a standalone boundary command buffer committed before
+the producer's, which reads the producer's `StorageModeShared` source window
+before the producer's kernels write it — a missing-dependency race on the shared
+`MpsState` command queue, not a kernel perturbation. On the isolated cut the
+real-model gate reads **max |Δlogit| = 26.718678** at step 0.
 
 Encoding the blit into the **producer split's own** command buffer fixes it and
 restores the one-command-buffer invariant: `copy_across` for a Metal→CPU boundary
@@ -575,8 +575,8 @@ with no open split buffer gets a standalone buffer that `cross_enqueue` submits
 itself; the synchronous reference (`MINFER_SYNC_COPIES=1`) keeps the post-retire
 order, because its host read must see the producer's finished output.
 
-Measured on `macbook (macOS 27.0.1, Apple M4 Pro)` — the F5 S3 record in
-`docs/ARCHITECTURE-EXECUTION-PLAN.md`.
+Measured on `macbook (macOS 27.0.1, Apple M4 Pro)` — the F5 S3 and F5 S4
+records in `docs/ARCHITECTURE-EXECUTION-PLAN.md`.
 
 [#137]: https://github.com/yusiwen/minfer/issues/137
 
