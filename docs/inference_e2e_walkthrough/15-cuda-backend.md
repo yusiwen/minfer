@@ -1,7 +1,7 @@
 # 15 · The CUDA backend
 
 > **Stage**: the Metal contrast (doc 14) → **this stage: the same compute graph on NVIDIA GPUs** → end of the series ([Index](./index.md)).
-> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `9cf8a0d77078b5693692ace24bf20911425988d8` (2027-01-01).
+> **Code**: `src/graph/cuda_backend.rs` (`CudaBackend`, `execute_node_inner`, `graph_replay_step`), `src/cuda.rs` plus `src/cuda/methods/*.rs` (the device layer: `CudaState`, `register_weight`, `matmul_f32_ptr_layout`, `prefill_mmq`, `gqa_attn_split`), `src/cuda/ffi_runtime.rs` (the hand-written FFI), `src/cuda/mmq_config.rs` (the runtime MMQ staging-depth selector), `src/cuda/kernels/*.cu` (the CUDA C++ kernels — `common.cuh` + 17 translation units, since [#263](https://github.com/yusiwen/minfer/issues/263)), `build.rs` (the nvcc build chain). Lines verified at `bd715ab96ecaf9eb9167daf9e867b72d51435d78` (2027-01-02).
 
 ## 1. Background — where this stage sits
 
@@ -1149,7 +1149,7 @@ The campaign's answer was to write the quantized GEMMs directly against the
 `mma` instruction, and the plan doc lists "cuBLAS paths" under
 deliberately-skipped llama.cpp machinery. The payoff is that weights are
 *never* materialized in f32. The 8p f16 cache, the one exception, costs
-+8.6 GB on 7B and was itself made obsolete by MMQ (the MMQ gate skips the
+~14 GB on 7B and was itself made obsolete by MMQ (the MMQ gate skips the
 warm pass, `src/cuda/methods/prefill_f16.rs:89`).
 
 **Why is capture keyed on `(uid, range, pool_gen)` instead of llama.cpp's

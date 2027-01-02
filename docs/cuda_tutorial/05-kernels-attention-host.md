@@ -950,12 +950,12 @@ compare against the *f16-rounded* reference, not f32
 
 **Prefill attention: the tiling win in one number.** The legacy per-(token,
 head) kernel re-read the K history once per query token per head: at 7B @2K
-that was ~132 GB of K traffic *per layer*, 176 ms, and 76% of the whole 2K
-prefill. `fa_prefill_kv` amortizes each K row across a 64-query tile and stages
-K/V once per 32-key chunk, for **~0.8 GB per layer**, about 165× less traffic
-(`fa_prefill_kv` (`attention_prefill.cu:142`)). The grid at those shapes is
-small and regular: `ceil(2048/64) = 32` query tiles × 28 heads = 896 blocks of
-128 threads, each asking for `((64 + 2·32) · 136 · 2) = 34,816 B ≈ 34.8 KB` of
+that was ~132 GB of K traffic *per layer*, 176 ms, and 76% of the prefill's GPU
+time (about 71% of the ~7.0 s wall). `fa_prefill_kv` amortizes each K row across a
+64-query tile and stages K/V once per 32-key chunk, for **~0.8 GB per layer**, about
+165× less traffic (`fa_prefill_kv` (`attention_prefill.cu:142`)). The grid at those
+shapes is small and regular: `ceil(2048/64) = 32` query tiles × 28 heads = 896 blocks
+of 128 threads, each asking for `((64 + 2·32) · 136 · 2) = 34,816 B ≈ 34.8 KB` of
 dynamic shared memory (`launch_fa_prefill_kv` (`attention_prefill.cu:859`)).
 Both head dims the supported models use are instantiated (64 and 128, #845), and
 at hd 64 the same tile asks 18 432 B. Both are under the 48 KiB default
