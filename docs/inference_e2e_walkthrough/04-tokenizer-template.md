@@ -4,12 +4,12 @@
 > build (05). The weights are registered; nothing has run yet. This stage turns
 > the string you typed into the integer token list that every later document
 > operates on — the raw material of the whole rest of the series.
-> **Code**: `src/tokenizer.rs` (`Tokenizer::load` :1366, `encode` :2078,
-> `decode_bytes` :2925), `src/template.rs` (`render_single_turn` :1330,
+> **Code**: `src/tokenizer.rs` (`Tokenizer::load` :1369, `encode` :2081,
+> `decode_bytes` :2928), `src/template.rs` (`render_single_turn` :1330,
 > `render_template` :1303, `render_messages` :956),
 > `crates/minfer-cli/src/main.rs` (template block :1517-1548,
 > `get_chat_template` :2479); the decode loop this chapter used to cite moved to
-> `src/engine/generate.rs` (doc 12). Lines verified at `dfd269d` (2026-12-21).
+> `src/engine/generate.rs` (doc 12). Lines verified at `bd715ab96ecaf9eb9167daf9e867b72d51435d78` (2027-01-02).
 
 ## 1. Background — where this stage sits
 
@@ -380,7 +380,7 @@ Special tokens need one more data structure, and its comment explains the
 invariant:
 
 ```rust
-// src/tokenizer.rs:686 (`special_index`) — group by first char with
+// src/tokenizer.rs:690 (`special_index`) — group by first char with
 // longest-first ordering inside each group (an earliest-position,
 // longest-match scan needs both).
 fn special_index(special_tokens: &HashMap<String, u32>) -> HashMap<char, Vec<(String, u32)>> {
@@ -411,10 +411,10 @@ at instead of testing every pattern against every position.
 
 The top-level encode is a loop over "segments": text up to the next special
 token goes through BPE, the special token becomes a single id, repeat
-(`encode`, `src/tokenizer.rs:2078`):
+(`encode`, `src/tokenizer.rs:2081`):
 
 ```rust
-// src/tokenizer.rs (encode at :2078)
+// src/tokenizer.rs (encode at :2081)
 let mut prev_special = true;
 loop {
     // Find the earliest position where any special token starts.
@@ -473,12 +473,12 @@ Then the merge loop, and the lookup that turns each surviving piece into an id:
 
 <!-- source: src/tokenizer.rs -->
 ```rust
-{{#include ../../src/tokenizer.rs:1921:1943}}
+{{#include ../../src/tokenizer.rs:1924:1946}}
 ...
-{{#include ../../src/tokenizer.rs:1071:1078}}
-{{#include ../../src/tokenizer.rs:1108:1140}}
+{{#include ../../src/tokenizer.rs:1075:1082}}
+{{#include ../../src/tokenizer.rs:1112:1144}}
 ...
-{{#include ../../src/tokenizer.rs:1960:1969}}
+{{#include ../../src/tokenizer.rs:1963:1972}}
 ```
 
 Read it as: each piece is cut into symbol ids for the characters that appear in
@@ -509,13 +509,13 @@ term is gone.
 
 <!-- source: src/tokenizer.rs -->
 ```rust
-{{#include ../../src/tokenizer.rs:2925:2925}}
+{{#include ../../src/tokenizer.rs:2928:2928}}
 ...
-{{#include ../../src/tokenizer.rs:2991:2997}}
+{{#include ../../src/tokenizer.rs:2994:3000}}
 ...
-{{#include ../../src/tokenizer.rs:2999:3010}}
+{{#include ../../src/tokenizer.rs:3002:3013}}
 ...
-{{#include ../../src/tokenizer.rs:3012:3013}}
+{{#include ../../src/tokenizer.rs:3015:3016}}
 ```
 
 Two quiet robustness choices: out-of-range ids are skipped — a corrupted
