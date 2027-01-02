@@ -221,7 +221,7 @@ layers ≈ **1.3 GB** of live-at-build-time buffers on the heap. With liveness,
 the *peak simultaneous* set is roughly six hidden-width buffers plus three
 FFN-width ones, around **35–40 MB**, about 30× less. The pool then holds only
 as many buffers as the peak demanded. For decode (nt = 1) the byte savings are
-small (a hidden buffer is 3.5 KB), but the buffer *count* still drops from 437
+small (a hidden buffer is 3.5 KB), but the buffer *count* still drops from 440
 to a couple dozen, which is what matters for GPU buffer objects.
 
 ### 2.4 In-place aliasing: Silu and RoPE write into their input
@@ -906,16 +906,17 @@ memory (peak RSS was identical, ~2.1 GB, at 4096 and 40960) but the Metal
 driver's one-time first-submit setup, which scales with total buffer bytes:
 289 ms at n_ctx 40960 vs 106 ms at 4096 — a 3× tax on the *first* token
 (`docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2). The fix put the choice in the CLI's
-hands (`--n-ctx`, default 4096; doc 01 covered that side) and clamped it.
-`crates/minfer-cli/src/main.rs` computes `ctx` as the larger of `params.n_ctx`
-and `input_ids` (`crates/minfer-cli/src/main.rs:1544`), because a long prompt
-must never overflow the notepad, and the model clamps again with
-`Qwen2Graph::forward` (`src/models/qwen2/graph.rs:`), which applies
-`n_ctx.min(max_seq_len)`. One more consistency requirement hides here: because
+hands (`--n-ctx`, default 4096; doc 01 covered that side) and clamped it once,
+in the engine: `src/engine/generate.rs:116` computes
+`p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`. The `max` raises the
+budget to the prompt length, because a long prompt must never overflow the
+notepad; the `min` caps it at the model's positional limit. There is no second
+clamp inside the model — the wrapper that used to do it was deleted with #799
+(doc 09 §2.5). One more consistency requirement hides here: because
 `ensure_kv` sizes on *first use only* (excerpt 5), prefill and decode must pass
 the **same** `n_ctx`, so the regions created during prefill are correctly sized
 for every decode step. The comment "Computed ONCE so prefill and decode size
-the same KV regions" (`crates/minfer-cli/src/main.rs:1581`) pins that.
+the same KV regions" (`src/engine/generate.rs:109-115`) pins that.
 
 **Why are inputs f32 buffers at all?** Because the pool is uniform and the
 two numeric paths agree on f32 as the interchange format. GPU backends read
@@ -987,12 +988,13 @@ per graph; the benefit is that fill order no longer matters.
   allocates normally (§2.4).
 - Inputs and outputs are pinned to the end of execution; persistent regions
   are outside `buf_alive` entirely (§2.2, §2.5).
-- Split-boundary staging always allocates fresh; it rejoins the free list only
-  at rebuild (§2.7).
+- Split-boundary staging always allocates fresh; the staging buffer is keyed by
+  `(graph uid, node, backend)` and survives a rebuild and a re-map until its size
+  changes (§2.7).
 - KV positions are data: the region is sized `n_kv_embd × n_ctx`, and a
   position ≥ `n_ctx` is a loud error, not an overflow (`cpu_backend.rs:370`).
-  The pre-flight assert `maxp < n_ctx` sits in `register_graph_weights`
-  (`models/qwen2/graph.rs:428`).
+  The pre-flight assert `maxp < n_ctx` sits in `forward_batch`
+  (`models/qwen2/graph.rs:528-531`).
 - Dead nodes get no buffer, and the scheduler skips them. So adding an op the
   fusion pass orphans cannot corrupt memory; it just does nothing. The skip
   happens where `node_buffer` reads `None` (`scheduler.rs:`, the
@@ -1017,8 +1019,10 @@ per graph; the benefit is that fill order no longer matters.
   run; the KV dump is exactly the persistent regions of §2.5, so zeros there
   would reproduce bug 1's symptom.
 - **`--dump-graph` / `--dump-graph-json`** — re-runs build → assign → fusion
-  and exports the 437-node graph with backend colors; the node ids it shows
-  are the build order the allocator's liveness uses.
+  and exports the graph with backend colors: **440 nodes** for the one-token
+  decode shape and **443** for prefill (doc 05's census; §1 explains the
+  437-node DOT an earlier revision exported). The node ids it shows are the
+  build order the allocator's liveness uses.
 - **`MINFER_NO_FUSE_QKV=1` / `MINFER_NO_FUSE_FFN=1`** — flips the fusion
   toggles, which changes `cparams`, which forces a graph rebuild with the
   *same* allocator — a hands-on way to watch KV regions survive a rebuild

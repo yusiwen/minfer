@@ -813,11 +813,11 @@ pipeline relies on the ordering, not on that coincidence.
 
 Four reasons, in descending order of weight:
 
-1. **Kernels stay single-purpose.** `swiglu_f32` exists because one Metal kernel computes it;
-   the CPU instead runs two vec passes inside one node. Both decisions are *backend-internal*
-   and can change (the plan doc calls for a single-pass CPU kernel) without touching the IR,
-   the scheduler, or any other backend. Fusion-in-kernel would instead mean every backend
-   re-implements pattern detection over raw buffers.
+1. **Kernels stay single-purpose.** `swiglu_f32` exists because one Metal kernel computes it,
+   and the CPU runs the single-pass `vec_swiglu_f32` kernel (§3.2). Both decisions are
+   *backend-internal* and can change without touching the IR, the scheduler, or any other
+   backend. Fusion-in-kernel would instead mean every backend re-implements pattern detection
+   over raw buffers.
 2. **The IR stays inspectable.** After this stage the graph still prints as nodes with names,
    ops and backends — which is what `--dump-graph-json`, the DOT export, the P2 trace and the
    live viz server show (§4). Debugging "why is decode slow" becomes reading a graph, not

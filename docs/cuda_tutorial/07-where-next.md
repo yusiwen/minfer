@@ -43,7 +43,7 @@ MINFER_NO_CUDA_GRAPH=1 ./target/release/minfer model.gguf "hello"   # A/B: per-k
 MINFER_NO_FUSE_QKV=1 MINFER_NO_FUSE_FFN=1 ./target/release/minfer model.gguf "hello"  # A/B: unfused
 MINFER_TRACE=/tmp/t.json ./target/release/minfer model.gguf "hello"  # per-node trace (viz/README.md)
 
-# Profile a kernel (see ch 06 §1 for how to read the output)
+# Profile a kernel (see ch 06 §2 for how to read the output)
 ncu --set basic ./target/release/minfer model.gguf "hi"
 nsys profile ./target/release/minfer model.gguf "hi"
 ```
@@ -73,7 +73,7 @@ stories.
   run the op on CPU: benchmark numbers from a fallback are phantom gains
   (`docs/GPU_SAFETY.md`; backend assignment is a build-time decision).
 - **Trusting an unisolated speedup** — thermal drift, tenancy drift and
-  one-off runs invent gains. The gate chain (ch 06 §3) exists because "it felt
+  one-off runs invent gains. The gate chain (ch 06 §4) exists because "it felt
   faster" is not evidence.
 
 ## 5. Appendix C — toy index

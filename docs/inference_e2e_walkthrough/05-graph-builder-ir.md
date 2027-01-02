@@ -99,7 +99,7 @@ Some terms we will use constantly:
 
 ### 2.2 The three data structures
 
-The whole IR lives in `src/graph/mod.rs` (289 lines including tests). You
+The whole IR lives in `src/graph/mod.rs` (403 lines). You
 have met the `CNode` fields in §2.1. What `ComputeGraph` itself adds is the
 node list, two id sets, and a `uid`. The sets are `inputs` (the leaves filled
 with external data each step) and `outputs` (the logits); the `uid` is a
@@ -132,7 +132,7 @@ census in §2.5 is the live set.
 
 ### 2.4 The builder: an append-only factory
 
-`GraphBuilder` (`src/graph/builder.rs`, 726 lines) is the only way to construct a graph. Its methods
+`GraphBuilder` (`src/graph/builder.rs`, 742 lines) is the only way to construct a graph. Its methods
 come in two kinds:
 
 - `input(name, shape, dtype)` — declare a leaf node whose data arrives from
@@ -498,7 +498,7 @@ out_dtype, meta)` — which appends a `CNode` with `id = graph.nodes.len()` and
 creates an `Op::Input` leaf with no sources, records its id in
 `graph.inputs`, and is otherwise an ordinary node (its doc comment already
 names the payoff: *"so `n_past`/positions changes never force a graph
-rebuild"*). Everything else in the 496-line file is sugar over `node`.
+rebuild"*). Everything else in the 742-line file is sugar over `node`.
 
 #### The builder in practice (`src/graph/builder.rs:`)
 
@@ -757,9 +757,9 @@ that, and it worked. Four things it could not do well:
    because the forward pass *is* data (dot.rs:). The old loop had to be
    reverse-engineered from breakpoints.
 
-The cost is real but bounded: 289 + 369 + 720 lines of IR (`mod.rs` + `ops.rs` +
+The cost is real but bounded: 403 + 423 + 742 lines of IR (`mod.rs` + `ops.rs` +
 `builder.rs`), against the models that use it — Qwen2's graph module alone is
-6078 lines (`graph.rs` 1031 plus its `graph/` submodules). In exchange, the old `forward.rs` was deleted outright
+6090 lines (`graph.rs` 1035 plus its `graph/` submodules). In exchange, the old `forward.rs` was deleted outright
 once the graph path matched it bit-for-bit (Phase 6, plan §17: "after
 deletion full suite 78 pass; CLI default-path output consistent with the old
 implementation"). Nothing regression-tested was lost.

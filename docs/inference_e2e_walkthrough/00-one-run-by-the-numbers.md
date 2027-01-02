@@ -39,7 +39,7 @@ The eight vocabulary entries, in the byte-encoded form the model actually stores
 | 6 | `Ġdog` | ` dog` |
 | 7 | `<|im_end|>` | a special token, matched whole |
 
-Two things the toy keeps from the real model because they change the arithmetic, not just the size:
+Three things the toy keeps from the real model because they change the arithmetic, not just the size:
 
 - **Pre-norm blocks, not post-norm.** A layer is `n = RMSNorm(x); h = x + Attn(n); m = RMSNorm(h);
   out = h + FFN(m)`. The normalisation happens *before* each sub-layer and the residual carries the

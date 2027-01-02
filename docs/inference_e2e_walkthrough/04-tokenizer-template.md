@@ -351,7 +351,7 @@ startup and refuse to start; a per-request failure is an HTTP `400`; a
 conversation turn reports it. The hand-written ChatML renderer
 (`fallback_chatml_messages`, `src/template.rs`) survives for exactly one case —
 a GGUF with **no** `tokenizer.chat_template` key at all, where there is no model
-format to lose (that is the branch that prints the `Notice:` line above).
+format to lose (that is the branch that prints the `Notice:` line in §4 below).
 
 `ChatML` is the marker convention Qwen models are trained on and the de-facto
 lingua franca of chat templates, which is why it is a reasonable *default* for a
@@ -739,9 +739,6 @@ duplicates history) does not just slow prefill — it changes the allocation.
 - `docs/QWEN3-SUPPORT-PLAN.md` §5 #9: the full minijinja 2.21 record — the
   exact template lines that failed and the fallback consequences, kept as the
   history of the bug F7 fixed.
-- `docs/CHAT-TEMPLATE-AND-TOKENIZER-DESIGN.md`: the F7 contract — accepted and
-  refused template constructs, the loud refusal, the pre-tokenizer rules, and
-  the reference behind every gate.
 - `docs/CHAT-TEMPLATE-AND-TOKENIZER-DESIGN.md`: the F7 contract — accepted and
   refused template constructs, the loud refusal, the pre-tokenizer rules, and
   the reference behind every gate.
