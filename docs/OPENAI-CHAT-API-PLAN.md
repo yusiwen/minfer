@@ -167,18 +167,19 @@ Add an OpenAI-compatible HTTP server to minfer, so existing tools and applicatio
 | Chat template rendering | `src/template.rs` | `render_messages` (multi-message + ChatML fallback) — **done (rev 5)** |
 | ChatML formatting | `src/template.rs` | Ready (multi-message) |
 | Model inference | `src/models/qwen2/graph.rs` | Ready; `forward_cached` (per-slot cache + explicit n_ctx) |
-| Sampler | `src/sampler.rs` | `apply_penalties`, `sample_with_penalties`, `recent_window`, `match_stop_suffix` — done (rev 4) |
+| Sampler | `src/sampler.rs` | `apply_penalties`, `recent_window`, `match_stop_suffix`, `SamplerConfig` pipeline — done (rev 4) |
 | Tokenizer | `src/tokenizer.rs` | `decode_bytes` + `complete_utf8_prefix_len` + `bos_text` |
 | KV Cache | Graph allocator persistent regions; per-slot via `forward_cached` | Ready |
 | **HTTP server** | `crates/minfer-cli/src/server/` (types/slot/chat/mod) | **done (rev 5)** — axum + tokio worker |
-| **Request parser** | `src/server/types.rs` | **done (rev 5)** |
-| **Response formatter** | `src/server/types.rs` | **done (rev 5)** |
-| **Session manager** | `src/server/slot.rs` + `chat::worker_loop` | **done (rev 5)** |
-| **Streaming (SSE)** | `src/server/mod.rs` | **done (rev 5)** |
-| **Error handler** | `src/server/types.rs` (ApiError) | **done (rev 5)** |
+| **Request parser** | `crates/minfer-cli/src/server/types.rs` | **done (rev 5)** |
+| **Response formatter** | `crates/minfer-cli/src/server/types.rs` | **done (rev 5)** |
+| **Session manager** | `crates/minfer-cli/src/server/slot.rs` + `chat::worker_loop` | **done (rev 5)** |
+| **Streaming (SSE)** | `crates/minfer-cli/src/server/mod.rs` | **done (rev 5)** |
+| **Error handler** | `crates/minfer-cli/src/server/types.rs` (ApiError) | **done (rev 5)** |
 
-All rows in the rev-4 "Missing Components" table are now implemented; remaining gaps are explicitly
-deferred post-MVP items (context shift, prompt caching, f16 KV, multi-model routing).
+All rows in the rev-4 "Missing Components" table are now implemented; the remaining gaps are
+explicitly deferred post-MVP items (context shift and multi-model routing). Prompt caching and the
+f16 KV cache have shipped since (see the rows below and the 2026-09-15 update).
 
 ### Missing Components
 
@@ -285,9 +286,8 @@ llama.cpp behavior without any warning.
 ### Sampling Parameters
 
 llama.cpp implements all penalties in one sampler (`llama_sampler_init_penalties`, applied before
-top-k). minfer's `sampler.rs` today only has the repeat-penalty half; the MVP must extend
-`apply_repetition_penalty` into a combined penalties pass over the same recent-token window
-(`repeat_last_n = 64`, matching llama.cpp and the minfer CLI):
+top-k). minfer's `sampler.rs` implements the combined pass as `apply_penalties` (rev 4) over the
+same recent-token window (`repeat_last_n = 64`, matching llama.cpp and the minfer CLI):
 
 ```
 for each distinct token t in the last 64 tokens, with count(t) occurrences:
@@ -353,12 +353,13 @@ be constrained; the remaining work is not another format row.
 
 ### Stop Strings
 
-`stop` is **not** implemented anywhere in minfer today (the CLI only stops on EOS / `<|im_end|>`,
-`crates/minfer-cli/src/main.rs:is_stop_token`). llama.cpp converts `stop` into `antiprompt` entries checked at the
-**text level** after each token (`tools/server/server-task.cpp`), truncating the emitted text at the
-stop string and reporting `stopping_word` in the response. Our generation loop must add:
+`stop` is implemented: rev 4 added it to the CLI (`--stop`, `src/engine/generate.rs`) and rev 5 to
+the server (`crates/minfer-cli/src/server/chat.rs`). llama.cpp converts `stop` into `antiprompt`
+entries checked at the **text level** after each token (`tools/server/server-task.cpp`), truncating
+the emitted text at the stop string and reporting `stopping_word` in the response. The generation
+loop implements the same steps:
 
-1. A per-slot **byte buffer** of generated text (post byte-level detokenization).
+1. A **byte buffer** of generated text (post byte-level detokenization), per request run.
 2. After each sampled token, append its bytes and check whether the buffer ends with any stop string
    (byte-wise suffix match, so multi-byte stop strings split across tokens still match).
 3. On match: truncate the buffer at the stop string, set `finish_reason = "stop"`, stop generating.
@@ -423,9 +424,9 @@ llama.cpp applies templates via `common_chat_templates_apply` (`common/chat.h`).
 3. Render template with messages array
 4. Tokenize rendered prompt
 
-**Required change:** `template.rs` only accepts a single `user_input: &str` today, and its ChatML
-fallback (`fallback_chatml`) drops system/assistant messages entirely (it takes only the user input and
-injects a hardcoded system prompt). Both must be extended to a `Vec<ChatMessage>`; see
+**Implemented (rev 5):** `render_messages` accepts the full message list, and the ChatML fallback
+(`fallback_chatml_messages`) formats every message's role and content. A template that cannot be
+rendered is refused; the ChatML fallback is used only for a GGUF with no template. See
 [Chat Template Handling](#chat-template-handling) below.
 
 ### SSE Format
@@ -443,9 +444,9 @@ Key points:
 - Each message ends with `\n\n`
 - Final terminator: `data: [DONE]\n\n`
 - llama.cpp buffers **incomplete UTF-8 sequences** across tokens (`format_incomplete_utf8`) so a
-  multi-byte character split across two tokens never produces `U+FFFD` replacement chars. minfer's
-  `tokenizer::decode` currently uses `String::from_utf8_lossy` (same bug in the CLI) — the server needs
-  a byte-level decode API plus the incomplete-sequence buffer (see [Streaming (SSE)](#streaming-sse)).
+  multi-byte character split across two tokens never produces `U+FFFD` replacement chars. minfer
+  implements the same pair — `Tokenizer::decode_bytes` plus `complete_utf8_prefix_len` (rev 3) — and
+  the server uses them (see [Streaming (SSE)](#streaming-sse)).
 
 ### Slot Management
 
@@ -458,14 +459,15 @@ llama.cpp's slot system (`tools/server/server-context.cpp`, `llama_server_contex
 
 Our implementation:
 - Single model instance with shared weight data and tokenizer
-- **Each slot owns a `GraphCache`** (graph + allocator + persistent KV regions) — the current
-  process-global `graph_cache()` static must be refactored into a per-slot cache passed into
-  `Qwen2Graph::forward` (rev 1's "each slot has an independent `KVCache`" referred to the unused legacy
-  type in `src/cache.rs`)
-- Explicit `n_ctx` parameter: `forward()` currently hardcodes `cparams.n_ctx = hparams.max_seq_len`,
-  which must become configurable (see [Slot Management](#slot-management)) — otherwise "n_ctx divided
-  among slots" cannot be realized
-- Serial execution (no batching in MVP)
+- **Each slot owns a `GraphCache`** in the serial path (`Slot.cache`, passed into
+  `ModelDef::forward_graph_cached`), while the batched engine keeps one `GraphCache` with a reserved
+  sequence row per slot and calls `ModelDef::forward_batch`; the legacy `KVCache` type in
+  `src/cache.rs` was deleted in [#252](https://github.com/yusiwen/minfer/issues/252) (rev 1's "each
+  slot has an independent `KVCache`" referred to that unused type)
+- Explicit `n_ctx` parameter: `forward_graph_cached` sizes the KV regions from its `n_ctx` argument,
+  and `n_ctx_slot` is the slot's share (see [Slot Management](#slot-management))
+- Batched execution is the default on CUDA and Metal; the serial worker (`MINFER_BATCH=0`, and the
+  CPU default) serves one request at a time (see §Concurrency Model)
 
 ---
 
@@ -728,52 +730,50 @@ data: [DONE]
 
 ### Current Implementation
 
-`src/template.rs` renders a template with a single user message.
+`src/template.rs` renders a template from the full message list.
 
-Current signature:
-- `render_template(template, user_input, add_generation_prompt, bos_token) -> String`
+Signatures:
+- `render_messages(template, messages, add_generation_prompt, bos_token) -> Result<String, TemplateError>` — takes `(role, content)` pairs.
+- `render_messages_opt_with_tools_raw(template, messages, tools, add_generation_prompt, bos_token) -> Result<String, TemplateError>` — the server path; `messages` are the client's own `ToolJson` objects, and `template = None` selects the ChatML fallback.
+- `render_template(template, user_input, add_generation_prompt, bos_token)` — the single-turn CLI wrapper over `render_messages`.
 
-Current limitations (both must be fixed for the server):
-1. Only a single `user_input` is rendered as one `{"role": "user"}` message.
-2. The ChatML fallback `fallback_chatml(user_input, ...)` takes **only the user input**, drops
-   system/assistant messages from a multi-turn conversation, and injects a hardcoded system prompt.
+A template that cannot be rendered is refused rather than replaced: the server validates it at
+startup and refuses to serve, and a render failure is a 400. The ChatML fallback
+(`fallback_chatml_messages`) is used only for a GGUF with no `tokenizer.chat_template`.
 
-### Required Changes
+### Input Validation
 
-Extend to accept the full message array. New signature:
-- `render_messages(template, messages: &[ChatMessage], add_generation_prompt, bos_token) -> String`
-
-Input validation before rendering (returns 400 `invalid_request_error` on failure):
+Validation happens in the request parser (`crates/minfer-cli/src/server/types.rs`) before rendering
+(returns 400 `invalid_request_error` on failure):
 - `role` must be one of `system | user | assistant | tool | developer`; unknown roles would otherwise
   flow into the template/ChatML fallback and produce garbage.
-- `content` must be a string or null; reject array (multimodal) content with a clear 400.
+- `content` must be a string or null; array (multimodal) content is rejected with a clear 400.
 
 ### Template Rendering Flow
 
-1. Parse request into Vec of ChatMessage (validated)
-2. Load template from GGUF metadata (`tokenizer.chat_template`)
-3. Create context with messages array
+1. Parse the request into validated message objects (the client's own JSON, `ToolJson`)
+2. Load the template from GGUF metadata (`tokenizer.chat_template`) at startup
+3. Render with the message array
 4. Render via minijinja. `tools` is `none` when the request supplies none (transformers'
    `tools=None`, so `{% if tools %}` and `tools is defined` behave as jinja2 defines them); a
    request that does supply them passes the array through verbatim — see §Tool Calling
-5. Fallback to ChatML if template fails
+5. A GGUF with no template uses the ChatML fallback and announces it; a render failure is a 400,
+   never a fallback
 
 Minor: the template is recompiled per request today (`Environment::new()` per call). That is fine for
 MVP, but the server may cache one compiled `Environment` per model to skip recompilation.
 
 ### ChatML Fallback
 
-The fallback function must iterate over **all** messages (not just the user message) and format each as:
+The fallback `fallback_chatml_messages` iterates over **all** messages and formats each as:
 
 ```
-<im_start>{role}
-{content}<im_end>
+<|im_start|>{role}
+{content}<|im_end|>
 ```
 
-Then append `<im_start>assistant\n` if add_generation_prompt is true.
-
-> This is a rewrite of the current `fallback_chatml`, which only accepts `user_input` and hardcodes the
-> system message — the rev-1 doc's spec was correct, but the existing code does not implement it.
+Then it appends `<|im_start|>assistant\n` if `add_generation_prompt` is true. A null content (an
+assistant tool-call turn) emits the role marker only.
 
 ---
 
@@ -821,25 +821,29 @@ context full) and empty delta.
 
 ### UTF-8-Safe Incremental Decoding
 
-minfer's `tokenizer::decode()` uses `String::from_utf8_lossy`, which turns an incomplete multi-byte
-sequence (a token carrying the first 1–2 bytes of a CJK character) into `U+FFFD`. llama.cpp avoids this
-with `format_incomplete_utf8` (holds trailing bytes until the character completes). Server requirements:
+llama.cpp avoids `String::from_utf8_lossy` turning an incomplete multi-byte sequence (a token carrying
+the first 1–2 bytes of a CJK character) into `U+FFFD` with `format_incomplete_utf8` (holds trailing bytes
+until the character completes). Minfer implements the same pair (rev 3):
 
-1. Add `Tokenizer::decode_bytes(&[u32]) -> Vec<u8>` (byte-level, no lossy conversion).
-2. Per slot, keep `incomplete_utf8: Vec<u8>`; each emitted chunk = the complete-UTF-8 prefix of
-   (held bytes + new token bytes); trailing incomplete bytes are held back.
-3. Flush any remaining incomplete bytes only at the end of the stream (before `[DONE]`).
+1. `Tokenizer::decode_bytes(&[u32]) -> Vec<u8>` (byte-level, no lossy conversion) and
+   `complete_utf8_prefix_len` in `src/tokenizer.rs`.
+2. The server accumulates the run's generated bytes and emits only the complete-UTF-8 prefix of the
+   un-emitted bytes; trailing incomplete bytes are held back (`crates/minfer-cli/src/server/chat.rs`).
+3. At the end of the stream, a still-incomplete trailing sequence is dropped (never decoded to
+   `U+FFFD`) and the server logs a warning.
 
 ### Stop-String Truncation in Streaming
 
-Because chunks already sent cannot be retracted, stop detection must run **before** a chunk is emitted:
+Stop detection runs on the **full** generated byte stream after each token (rev 5), not on un-emitted
+bytes only, so a stop string split across tokens is still caught:
 
-- Maintain `slot.pending_bytes` (generated bytes not yet emitted).
+- Keep the run's generated bytes and an `emitted` count.
 - After each token: append bytes → byte-wise suffix match against every `stop_strings` entry.
-- If matched: truncate `pending_bytes` at the stop string, stop generation, emit the truncated text as
-  the final content chunk, then `{"delta": {}, "finish_reason": "stop"}` and `[DONE]`.
-- If not matched: emit only the complete-UTF-8 prefix of `pending_bytes` (the stop string may span the
-  next token, so the full pending buffer is never emitted until the check passes).
+- If matched: stop generation, emit the bytes up to the stop string that were not already sent, then
+  `{"delta": {}, "finish_reason": "stop"}` and `[DONE]`. Bytes already sent for a stop string split
+  across tokens stay in the client's buffer, as in llama.cpp.
+- If not matched: emit the complete-UTF-8 prefix of the un-emitted bytes (trailing incomplete bytes are
+  held back).
 
 ---
 
@@ -927,16 +931,16 @@ Total context (n_ctx) is divided equally among slots:
 - Each slot's `GraphCache` builds its KV regions sized for **n_ctx_slot** (KV element count =
   `n_kv_embd * n_ctx_slot` per layer)
 
-Prerequisite: `Qwen2Graph::forward` currently hardcodes `cparams.n_ctx = hparams.max_seq_len`
-(`src/models/qwen2/graph.rs`). It must accept the per-slot `n_ctx` as a parameter; otherwise KV is
-always sized for the model's full max_seq_len (32768 for Qwen2.5-7B) and the division is a no-op.
+The original plan's prerequisite: `Qwen2Graph::forward` hardcoded
+`cparams.n_ctx = hparams.max_seq_len` (`src/models/qwen2/graph.rs`), and the per-slot `n_ctx` had to
+become a parameter; `forward_graph_cached` now takes `n_ctx` and sizes its KV regions from it (rev 3).
 
 Memory note: the KV element type is selectable and **auto-selects f16 for
 7B-class models** (`n_layers * n_kv_embd >= 8192`; `MINFER_CACHE_TYPE`
 overrides — `src/metal/policy.rs`), so the earlier "always f32" figures no
 longer apply. For Qwen2.5-7B at n_ctx 4096 the cache is ~230 MB/slot at f16
-(~460 MB if forced to f32). Sizing n_ctx_slot remains the main lever; a
-quantized KV would be the next one (not implemented).
+(~460 MB if forced to f32). Sizing n_ctx_slot remains the main lever; q8_0 KV is
+available as an explicit opt-in (`MINFER_CACHE_TYPE=q8_0`), and the auto policy never selects it.
 
 ### Concurrency Model
 
@@ -1016,9 +1020,9 @@ stop with `finish_reason: "length"` when it reaches `n_ctx_slot`.
 
 These refactors are required before any slot can exist; each is independently testable via `cargo test`.
 
-1. **Per-slot `GraphCache`**: `Qwen2Graph::forward_cached` takes a `&mut GraphCache`; the
-   process-global `graph_cache()` static is now only the CLI's thin wrapper (`forward()` delegates to
-   `forward_cached` with `max_seq_len`). `ModelDef::forward_graph_cached` added for the server path.
+1. **Per-slot `GraphCache`**: `Qwen2Graph::forward_cached` takes a `&mut GraphCache`, and
+   `ModelDef::forward_graph_cached` is the server path; the process-global `graph_cache()` static and
+   the `forward()` wrapper were removed in [#799](https://github.com/yusiwen/minfer/issues/799).
 2. **Configurable `n_ctx`**: `forward_cached` sizes KV regions from its `n_ctx` argument and asserts
    `positions < n_ctx` before execution (panic instead of KV-region overflow).
 3. **Byte-level tokenizer API**: `Tokenizer::decode_bytes(&[u32]) -> Vec<u8>` +
@@ -1045,11 +1049,11 @@ cached Qwen2.5-0.5B model (stop truncation, penalties, Chinese output without U+
 
 **Status: implemented (rev 5).**
 
-**Files to create:**
-- `src/server/mod.rs` - Server module root (router, handlers, worker spawn)
-- `src/server/types.rs` - Request/response types, validation, ApiError
-- `src/server/chat.rs` - Generation loop + StreamEvent + worker_loop
-- `src/server/slot.rs` - Slot / SlotPool (per-slot GraphCache + n_ctx_slot)
+**Files (created in rev 5):**
+- `crates/minfer-cli/src/server/mod.rs` - Server module root (router, handlers, worker spawn)
+- `crates/minfer-cli/src/server/types.rs` - Request/response types, validation, ApiError
+- `crates/minfer-cli/src/server/chat.rs` - Generation loop + StreamEvent + worker_loop
+- `crates/minfer-cli/src/server/slot.rs` - Slot / SlotPool (per-slot GraphCache + n_ctx_slot)
 
 **Dependencies to add:**
 - `axum` - HTTP framework
@@ -1107,7 +1111,7 @@ serial path still waits in the channel.)*
 
 - Non-streaming chat completions
 - Streaming chat completions
-- Concurrent requests (queueing behavior — no 503 under load)
+- Concurrent requests (queueing behavior: the batched path queues up to `MINFER_QUEUE_MAX` and answers `503` past the bound and during a drain; the serial path waits in the job channel)
 - Context overflow handling (400 + `exceed_context_size_error`; `finish_reason: "length"` at
   `n_ctx_slot` without overflow)
 - Stop-string termination in both modes

@@ -34,7 +34,7 @@
 
 Each step appends its dated record here when it lands (gates run, counts, box label).
 
-
+## 1. Conventions and non-goals
 
 1. **Device is the first axis, the layer is the second axis inside each device.** The crate keeps its
    per-device modules (`cuda.rs`, `metal.rs`, the CPU trio `kernel.rs`/`quants.rs`/`vec_ops.rs`) and
@@ -168,7 +168,7 @@ Two honest wrinkles:
   [#219](https://github.com/yusiwen/minfer/issues/219) (it already owns two of them):
   `AGENTS.md:3` `~4400 LOC` (production code is 55,529 lines),
   `inference_e2e_walkthrough/15-cuda-backend.md:29/38` line counts — `src/cuda.rs` 1,014 and
-  `src/graph/cuda_backend.rs` 2,351 today, so those two are **current**; the banner's `:4`
+  `src/graph/cuda_backend.rs` 2,351 were current at that measurement; the banner's `:4`
   kernel-tree count was fixed in [#523](https://github.com/yusiwen/minfer/issues/523),
   `CUDA-BACKEND-DESIGN.md` §"the gates" — `120 sites / 120 / 120` (the count at that revision;
   130 on `6b6d94f`). The banner naming the deleted `CudaCommandBuffer` was rewritten to
@@ -316,7 +316,7 @@ non-mutating gates are the same at every stage: audit 130 / `--check-fixture` ex
 | G5 | `ops_misc.cu` 743 + `ops_elementwise.cu` 439 + `kv_store.cu` 435 + `gemm_wmma.cu` 937 (incl. gemm_smem) + `gemm_fused_dequant.cu` 284 | 2 838 | 14 | — |
 | G6 | the 14-line remainder deleted; `src/cuda_kernels.cu` retired | 0 | — | — |
 
-Three measured corrections to the tables above, applied as the stages land:
+Four measured corrections to the tables above, applied as the stages land:
 
 - **`guard.cu` is 305 lines, not 402.** The §4 range 5521–5922 also covered `launch_fa_prefill_kv`
   (102 lines), but that launcher launches `fa_prefill_kv`, whose instantiations live in the FA-prefill
@@ -374,7 +374,7 @@ old file had 48 `fn` definitions and the new files have the same 48 (excluding t
 lines, plus `vec` 394 · `rms_norm` 154 · `rope` 17 · `softmax` 91 · `silu` 102 · `f16` 318 (the inline
 `mod neon_f16` stays nested, its `super::F16_SIMD_PATH_CALLS` unchanged) · `bf16` 95 · `neon` 165 (the
 promoted `mod neon_vec` — its items keep `pub(super)`, the same `pub(in vec_ops)` reach they had as a
-nested module). There are 47 `fn` definitions on each side of the move. Three f16 re-exports (`dot_f16_f32`,
+nested module). There are 47 `fn` definitions on each side of the move. Four f16 re-exports (`dot_f16_f32`,
 `dot_f16_f32_scalar`, `f16_dot_path`, `F16DotPath`) are `#[cfg(test)]`: their only consumer is
 `vec_ops::tests`, and a non-test `pub use` of an unused name is an `unused_imports` error under
 `#![deny(warnings)]`. `RopeStyle::Interleaved`'s `docs/dead-code-baseline.toml` `file =` field moves to
@@ -471,7 +471,7 @@ unblocks is §1.3 rule 3 above: **two implementations, three same-semantics call
 ### Step 6 — the long test files (in scope, decided 2026-10-04)
 
 The largest files in the crate are **tests**: `src/graph/cuda_backend/tests.rs` (8,384 lines, 143
-tests), `src/models/qwen2/graph/tests.rs` (3,374), `crates/minfer-cli/src/src/server/batch/tests.rs` (2,629),
+tests), `src/models/qwen2/graph/tests.rs` (3,374), `crates/minfer-cli/src/server/batch/tests.rs` (2,629),
 `src/cuda/issue162_tests.rs` (1,186), `src/graph/alloc/tests.rs` (1,773), `src/graph/kvcache/tests.rs`
 (1,134), `src/conversation/tests.rs` (1,156), `src/tooling/tests.rs` (1,669), `src/sampler/tests.rs`
 (1,232), `src/graph/cuda_backend/tests.rs` … — this step splits them by op family / topic into
@@ -601,7 +601,7 @@ The full per-module transcripts and the two worktrees' build logs are in the Ste
 | 1 `cuda.rs` | `docs/inference_e2e_walkthrough/15-cuda-backend.md`, `docs/cuda_tutorial/{02,04,05}.md` (the Rust-side excerpts), `docs/CUDA-BACKEND-DESIGN.md` (§device layer), `docs/DEVICE-ADAPTATION-PLAN.md`, `docs/COMPUTE-GRAPH-DESIGN.md` | the **269-anchor cuda-Rust half** and the 269 mentions of `cuda.rs` across the live set |
 | 2 `.cu` | `docs/CUDA-BACKEND-DESIGN.md` (§kernels), `docs/cuda_tutorial/{03,04,05,06}.md`, `docs/LLAMA-CPP-MMQ-ANALYSIS.md`, `docs/CUDA-TECH-PRIMER.md`, `docs/CUDA_OPTIMIZATION.md`, `docs/GPU_SAFETY.md` (the `<<<>>>`/opt-in rules), `docs/BUILD.md` (the nvcc file list) | `cuda_kernels.cu` 342 mentions + its anchors, via the mapping table |
 | 3 CPU | `docs/ARCHITECTURE.md`, `docs/inference_e2e_walkthrough/{10,11}.md`, `AGENTS.md` (Layout) — `docs/CPU_OPTIMIZATIONS.md` is **frozen** (§6.2) and keeps its `quants.rs`/`vec_ops.rs` line numbers | `quants.rs`/`vec_ops.rs`/`kernel.rs` mentions (19 `quants.rs:NNN` anchors in live docs, re-pointed in stage A; the frozen records resolve through §6.4) |
-| 4 Metal | `docs/METAL-BACKEND-DESIGN.md`, `docs/METAL_OPTIMIZATIONS.md`, `docs/inference_e2e_walkthrough/14-metal-backend.md`, `docs/LLAMA_METAL_E2E.md`, `docs/METAL_OBJC2-MIGRATION-PLAN.md`, `docs/metal-inference-analysis.md`, `docs/multi-token-kernel-analysis.md` | the 132 metal anchors + 250 `metal.rs`/`metal.metal` mentions |
+| 4 Metal | `docs/METAL-BACKEND-DESIGN.md`, `docs/METAL_OPTIMIZATIONS.md`, `docs/inference_e2e_walkthrough/14-metal-backend.md`, `docs/LLAMA_METAL_E2E.md`, `docs/METAL-OBJC2-MIGRATION-PLAN.md`, `docs/metal-inference-analysis.md`, `docs/multi-token-kernel-analysis.md` | the 132 metal anchors + 250 `metal.rs`/`metal.metal` mentions |
 | 6 tests | `AGENTS.md` (the test-module convention paragraph), `docs/GATE-CONTRACT.md` if a gate's location is named | test-file paths named in docs |
 | every step | a dated entry in `docs/ARCHITECTURE-EXECUTION-PLAN.md` §test-infrastructure (the repo's per-ticket record) + the `Status` table of this document | — |
 
@@ -642,7 +642,7 @@ The frozen records resolve old paths through this table, and the live sweeps are
 | `src/metal.rs` 1997–2454 | `src/metal/runtime.rs` |
 | `src/graph/cuda_backend/tests.rs` | `src/graph/cuda_backend/tests/{staging,pool,elementwise,matmul,mmvq,prefill,weights,kv,attention,attn_window,capture}.rs` |
 | `src/models/qwen2/graph/tests.rs` | `src/models/qwen2/graph/tests/{cuda_kv,offload_copy,kv_reuse,batching,real_model}.rs` |
-| `crates/minfer-cli/src/src/server/batch/tests.rs` | `src/server/batch/tests/{kv_sharing,slots,prefill,batching,stall,http,metrics}.rs` |
+| `crates/minfer-cli/src/server/batch/tests.rs` | `crates/minfer-cli/src/server/batch/tests/{kv_sharing,slots,prefill,batching,stall,http,metrics}.rs` |
 | `src/graph/alloc/tests.rs` | `src/graph/alloc/tests/{backend_fence,views,liveness,kv_arena,staging,budget}.rs` |
 | `src/tooling/tests.rs` | `src/tooling/tests/{parse,f16_encode,f6_roundtrip,f141_device,f167_qwen3,quantize_bounds,bf16}.rs` |
 | `src/sampler/tests.rs` | `src/sampler/tests/{greedy_topk,penalties,stops,minp_typical,xtc,dry,mirostat,bias_validate,defaults,grammar}.rs` |

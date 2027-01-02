@@ -283,7 +283,7 @@ output back into `choices[].message.tool_calls` remains the separate increment
 
 ### 2.9 A completion's tool call is extracted (#614/#699, ADR-0063/ADR-0066)
 
-`crates/minfer-cli/src/src/server/toolcall.rs` is the request carrier's mirror image. Both response paths run the
+`crates/minfer-cli/src/server/toolcall.rs` is the request carrier's mirror image. Both response paths run the
 completion through one parser, so the serial and batched engines share it:
 
 - **The parser is incremental.** `feed` holds back a suffix that could still become the
@@ -304,7 +304,7 @@ completion through one parser, so the serial and batched engines share it:
 - **`tool_choice: "required"` and a forced function are enforced**, not accepted-and-ignored: a
   GBNF built from the schema compiler's `j-object` rules wrapped in the model's own call syntax
   fixes or enumerates the name. The syntax is one **format-table row**
-  (`crates/minfer-cli/src/src/server/toolcall/format.rs`, ADR-0066): the parser and the grammar read the same row, so
+  (`crates/minfer-cli/src/server/toolcall/format.rs`, ADR-0066): the parser and the grammar read the same row, so
   the call the constraint produces is the call the parser extracts. Detection scans the template's
   source for the row's anchors (Jinja comments stripped); parsing falls back to the Qwen row when
   none matches. The `tool_choice` boundaries are named `400`s: a template the table does not
@@ -344,11 +344,12 @@ a truncated `<parameter>`, while this parser refuses it by name (#708).
 ### 3.0 The engine comes first: `tokenizer.ggml.model` (#132 S4, 2026-10-15/16; ADR-0045–ADR-0052)
 
 `tokenizer.ggml.pre` answers "which rule" only for the engine the file already selected.
-`TokenizerModel::from_gguf` reads `tokenizer.ggml.model` and answers exactly two engines:
+`TokenizerModel::from_gguf` reads `tokenizer.ggml.model` and selects the engine; the accepted
+values are in the table below:
 
 | value | engine | driven by | `pre` used? | accepted |
 |---|---|---|---|---|
-| `gpt2` (or absent) | byte-level BPE | `tokenizer.ggml.merges` ranks + byte-level characters | yes — §3.1 | **yes** |
+| `gpt2` | byte-level BPE | `tokenizer.ggml.merges` ranks + byte-level characters | yes — §3.1 | **yes** |
 | `llama` | SentencePiece | `tokenizer.ggml.scores` + `▁` (U+2581) escaping + `<0xXX>` byte tokens | no | **yes** |
 | `bert` | WordPiece | greedy longest match over `▁`-prefixed words + `<unk>`; BertNormalizer options | no | **yes** |
 | `t5` | unigram | the file's **precompiled charsmap** (XCDA), whitespace flags, then a score-weighted Viterbi over a vocabulary trie, one `<unk>` per unmatched run | no | **yes** |
@@ -357,6 +358,7 @@ a truncated `<parameter>`, while this parser refuses it by name (#708).
 | `plamo2` | backward DP | the file's **`scores`**: maximize the summed score, one codepoint of fallback emitting `<0xXX>` byte tokens | — | **yes** |
 | `none` / `no_vocab` | — (no vocabulary) | `tokenizer.ggml.vocab_size` placeholder tokens; every text↔id path is a **named refusal** through `encode_checked`/`decode_checked` | — | — |
 | `hybriddna` | BPE + a DNA rule | the `gpt2` engine, except that `<dna>`…`</dna>` is upper-cased and cut into 6-byte k-mers of tokens carrying a reserved U+E000 suffix (`<oov>`, tail padded with `A`) | the file's `pre` | **yes** |
+| `whitespace` | byte-level BPE (the `gpt2` engine) | the `gpt2` merge ranks + byte-level characters; the `whitespace` pre rule cuts on whitespace and drops it | yes — §3.1 | **yes** |
 | anything else | — | — | — | refused, **naming the value** |
 
 SentencePiece (from llama.cpp's session, `llama-vocab.cpp:114`) works as follows. Symbols are
@@ -683,7 +685,7 @@ book's Chapter 11 quote of the old loop is tracked in
 | The notice prints once, before the banner | e2e on the toy GGUF (which carries no `tokenizer.chat_template`): `serve` and `viz` each print it exactly once, on an earlier line than their banner; `--cnv -st` prints it once with stdin closed (the turn comes from the positional prompt) | the running server, against the toy GGUF (#607) |
 | Pre-tokenization split | `src/tokenizer.rs` unit test over `tests/fixtures/tokenizer/split_*.json` (4 values, 52-54 entries each) | the `tokenizer.json` regex evaluated by CPython `regex` |
 | Token-id equality | `#[ignore]`d real-model test over `tests/fixtures/tokenizer/ids_*.json` (14 cached models, eight engines; the carbon-3b fixture carries 54 shared entries **plus 8 DNA entries**, because the shared corpus would never exercise the `<dna>` rule) | transformers `AutoTokenizer.encode` (Qwen2.5/Qwen3) or llama.cpp `llama-tokenize` on the same GGUF (Qwen3.5, `llama-bpe`, `lfm2`, and the SentencePiece model — for SPM the HF file is a *BPE* rendering of the vocabulary, so llama.cpp is the only reference for this engine, ADR-0045); the two agree on all 52 corpus entries where both exist (measured for `llama-bpe` too, 2026-10-15: llama.cpp and HuggingFace `tokenizers` agree 52/52) |
-| Engine dispatch | `src/tokenizer.rs` unit test `the_tokenizer_model_is_a_dispatch` (nine accepted values — `none`/`no_vocab` included, a **missing** key refused — plus `whitespace` refused by name) | `tokenizer.ggml.model` in the artifact |
+| Engine dispatch | `src/tokenizer.rs` unit test `the_tokenizer_model_is_a_dispatch` (ten accepted values — `none`/`no_vocab` and `whitespace` included, a **missing** key refused, an unknown value refused by name) | `tokenizer.ggml.model` in the artifact |
 | SentencePiece session | `src/tokenizer.rs` unit tests `spm_merges_by_score_and_falls_back_to_byte_tokens` and `spm_prefixes_the_first_segment_with_a_space` (synthetic vocabulary: the scored chain, the `▁` prefix on/off, a byte fallback, the post-special re-prefix) | llama.cpp `llm_tokenizer_spm_session` (`llama-vocab.cpp:114`) |
 | WordPiece session | `src/tokenizer.rs` unit tests `wpm_segments_by_longest_match_and_unknowns_whole_words`, `wpm_normalizer_options_follow_the_file`, `wpm_decode_unescapes_the_phantom_space_and_keeps_specials` (synthetic vocabulary: the phantom space, per-word `<unk>`, punctuation words, lowercase on/off, `strip_accents` on/off) | BERT's BasicTokenizer + WordPiece (`llama-vocab.cpp:777`/`:827`), whose definition is HuggingFace's `tokenizers` (ADR-0046) |
 | NFD decomposition | `src/tokenizer/nfc/tests.rs` unit test `nfd_matches_cpython_on_the_committed_corpus` over the same 5 103 vectors, now carrying an `nfd` expectation | CPython `unicodedata.normalize('NFD', input)` |

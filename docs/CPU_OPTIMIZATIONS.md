@@ -467,11 +467,14 @@ for typical use cases.
 **Impact:** Linear speedup with core count (expected +50-70% on 8-core CPUs).
 **Difficulty:** Medium.
 
-**Current state:** no parallel libraries (rayon, crossbeam) in Cargo.toml, so a forward is one
-thread. The `&mut KVCache` this line used to blame was a dead parameter, not a constraint: it was
-never read and was deleted in [#252](https://github.com/yusiwen/minfer/issues/252), and the KV store
-the graph really uses lives inside the allocator (so top-level parallelization is bounded by the
-allocator's ownership, not by a caller-held cache handle).
+**Current state (shipped, 2026-08):** a persistent CPU thread pool in
+`src/kernel/pool.rs` (re-exported from `src/kernel.rs`) splits matmul rows across
+workers, and `par_for` extends it to other ops; the pool uses `std` threads, so
+Cargo.toml still has no rayon or crossbeam dependency. The `&mut KVCache` this line
+used to blame was a dead parameter, not a constraint: it was never read and was
+deleted in [#252](https://github.com/yusiwen/minfer/issues/252), and the KV store
+the graph really uses lives inside the allocator (so top-level parallelization is
+bounded by the allocator's ownership, not by a caller-held cache handle).
 
 **llama.cpp approach:** OpenMP parallelism across layers and attention heads.
 

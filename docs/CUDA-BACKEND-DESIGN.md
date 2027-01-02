@@ -771,7 +771,7 @@ degrading to `1` while any window reader
 (`MINFER_GRAPH_DUMP`, `MINFER_DUMP_DIR`, `MINFER_TRACE`, live viz) is active. The r28–r60 measurements
 behind the defaults are in `CUDA_OPTIMIZATION.md`; since [#769](https://github.com/yusiwen/minfer/issues/769)
 the flags are `EngineConfig` fields (`src/config.rs`), not environment reads at the dispatch sites, so
-a library consumer can set them from code and the eight are no longer invisible to
+a library consumer can set them from code and the nine are no longer invisible to
 `scripts/check_env_vars.py` — the dynamic `mmq_gate_on(name)` helper was the one place a `MINFER_*`
 read could hide from the ledger.
 

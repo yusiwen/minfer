@@ -45,7 +45,7 @@ Code surfaces referenced throughout:
 | File | Lines | Role |
 |---|---|---|
 | `src/cuda.rs` | ~5.4k | Device layer: hand-written CUDA bindings, context/state, weight upload & registration, buffer concat, KV type management |
-| `src/cuda/kernels/*.cu` + `common.cuh` | ~10k | Every CUDA kernel (102 `__global__` functions) + their `launch_*` C-shim wrappers, in 17 translation units since [#263](https://github.com/yusiwen/minfer/issues/263), compiled by nvcc into `libcuda_kernels.a` |
+| `src/cuda/kernels/*.cu` + `common.cuh` | ~10k | Every CUDA kernel (122 `__global__` functions) + their `launch_*` C-shim wrappers, in 17 translation units since [#263](https://github.com/yusiwen/minfer/issues/263), compiled by nvcc into `libcuda_kernels.a` |
 | `src/graph/cuda_backend.rs` | ~6.1k | The `Backend` trait implementation: buffer pools, per-node dispatch, CUDA Graph capture/replay, synchronization |
 | `build.rs` | — | nvcc orchestration: compiler discovery, host-compiler pinning, arch detection, SASS/PTX emission, cudart linking |
 
@@ -143,7 +143,7 @@ architecture generations.
   separate address spaces; all data crossing the boundary goes through
   explicit copies (`cudaMemcpy`) or pinned-memory staging (§5.4).
 - **Kernel (`__global__`)**: a function executed by many GPU threads at once.
-  minfer has ~65 of them (the inventory in §6).
+  minfer has 122 of them (the inventory in §6).
 - **Grid / block / warp / thread**: a launch specifies a **grid** of **blocks**,
   and each block is scheduled onto one SM (streaming multiprocessor, the GPU's
   compute unit). A block contains up to 1024 **threads**, which execute in

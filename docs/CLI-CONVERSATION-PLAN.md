@@ -5,11 +5,11 @@
 **Reference code:** llama.cpp `tools/cli/cli-context.cpp` (the current client-server CLI), legacy `examples/main/main.cpp` (the standalone interactive loop, before commit `1d36b3670`), `common/chat.h` / `common/chat.cpp` (the template mechanism)
 
 > **Revision 1 (2026-08-22) — Phase 0 implemented.** `template::format_single` + `FormattedDelta`
-> landed (§5.3), six unit tests green: delta correctness (assistant content is not fed back), the
-> trailing-newline compensation, no compensation when there is no newline, an empty prefix, the
-> prefix-failure fallback (reverse template), the template-less ChatML fallback, and null-content
-> history. The token-level equality assertion was deferred to the L1.5 KV equivalence test, which
-> needs a real tokenizer and model (§8.4).
+> landed (§5.3), six unit tests green: delta correctness (assistant content is not fed back) and
+> the trailing-newline compensation (both asserted in one test), no compensation when there is no
+> newline, an empty prefix, the prefix-failure fallback (reverse template), the template-less
+> ChatML fallback, and null-content history. The token-level equality assertion was deferred to the
+> L1.5 KV equivalence test, which needs a real tokenizer and model (§8.4).
 >
 > **Revision 2 (2026-08-22) — Phase 1 implemented.** `src/conversation.rs` landed: the `Engine` /
 > `TokenCodec` abstractions + `GraphEngine` (a model reference, a session-private `GraphCache` and
@@ -41,15 +41,6 @@
 > (EOF exits; Ctrl+C takes the default termination), and the signal semantics were left for later —
 > they landed in Revision 6 ([#800](https://github.com/yusiwen/minfer/issues/800)).
 >
-> **Revision 5 (2026-09-16) — the overflow path became KV context shifting (C2).** §5.7's "future
-> work" has landed: when `Conversation::user_turn` overflows it first deletes the dropped turn's KV
-> row range with `Engine::kv_rm` (leaving the system range alone), then prefills only this turn's
-> delta; the token boundary is derived from the chat template and **verified segment by segment
-> against the KV stream**, and anything that cannot be verified falls back to truncate-and-reload
-> (exact). Two existing defects were fixed on the way: the first turn never prefilled `--system` (so
-> the system prompt never entered the KV), and a pending EOT write with a full context panicked out
-> of bounds. See `ARCHITECTURE-EXECUTION-PLAN.md` §5, the C2 record.
->
 > **Revision 4 (2026-08-22) — Phase 3 implemented.** Overflow truncation + reload (§5.7) and
 > `--session` persistence (§5.8) landed:
 > - `user_turn`'s overflow path: drop the oldest non-system turn (`drop_oldest_turns_until_fits`, a
@@ -63,6 +54,15 @@
 > - Tests: +4 unit tests (overflow truncation / single message too long / session JSON round trip /
 >   load_history reload); +2 `#[ignore]` real-model process tests (continue after overflow, session
 >   save → load → continue round trip). The full suite: 142 passed.
+>
+> **Revision 5 (2026-09-16) — the overflow path became KV context shifting (C2).** §5.7's "future
+> work" has landed: when `Conversation::user_turn` overflows it first deletes the dropped turn's KV
+> row range with `Engine::kv_rm` (leaving the system range alone), then prefills only this turn's
+> delta; the token boundary is derived from the chat template and **verified segment by segment
+> against the KV stream**, and anything that cannot be verified falls back to truncate-and-reload
+> (exact). Two existing defects were fixed on the way: the first turn never prefilled `--system` (so
+> the system prompt never entered the KV), and a pending EOT write with a full context panicked out
+> of bounds. See `ARCHITECTURE-EXECUTION-PLAN.md` §5, the C2 record.
 >
 > **Revision 6 (2026-11-10) — Ctrl+C interruption landed ([#800](https://github.com/yusiwen/minfer/issues/800)).**
 > Decision point 3 is closed: `TurnParams.cancel` carries a `CancelToken`, both generation loops
@@ -132,9 +132,10 @@ turn.
 
 ### Non-goals (MVP)
 
-- KV context shifting (llama.cpp's `seq_rm`/`seq_add`), see the §5.7 future item
-- Session persistence `--session` (serializing KV state): llama.cpp has it; minfer lists it as an
-  optional Phase 3
+- KV context shifting (llama.cpp's `seq_rm`/`seq_add`) — outside the MVP; it landed later as C2
+  (§5.7, Revision 5)
+- Session persistence `--session` (llama.cpp serializes the KV state; minfer stores the messages
+  only) — outside the MVP; it landed in Phase 3 (§5.8, Revision 4)
 - Raw interactive mode (`--in-prefix`/`--in-suffix`/`-r` reverse-prompt without a template) — an
   optional Phase 4
 - Multi-line paste UI, `/read` `/glob` file injection, finer coloured UI
@@ -559,7 +560,7 @@ tests (continue after overflow / session round trip).
 
 ### Phase 4 (optional): enhancements
 
-- KV context shifting (an allocator region `memmove`);
+- KV context shifting (an allocator region `memmove`) — landed in Revision 5 (§5.7, C2);
 - raw interactive mode (`-r`/`--in-prefix`/`--in-suffix`);
 - `/read` `/glob` file injection;
 - unifying the server and CLI decode loops (extract a shared `src/generate.rs`, adapt the server
@@ -669,10 +670,10 @@ decode are bit-identical). **This is the direct way to turn the §5.4 invariant 
 assertion**, far stronger than comparing the final text.
 
 **The incrementality assertion (against an O(n²) regression)**: conversation mode prints the number
-of tokens it prefilled to stderr each turn ("Prefill: N tokens"). The test asserts that turn K's N
-equals that turn's delta token count and is ≪ the whole history. That pins "each turn computes only
-the increment" and stops a future change from turning it into a full re-render (correct behaviour,
-regressed performance).
+of tokens it prefilled to stderr each turn ("[turn N] prefill X tokens, generated Y tokens"). The
+test asserts that turn K's N equals that turn's delta token count and is ≪ the whole history. That
+pins "each turn computes only the increment" and stops a future change from turning it into a full
+re-render (correct behaviour, regressed performance).
 
 **Cross-validation against the server**: the same two-turn history, CLI (append-only) vs server (full
 re-render, `/v1/chat/completions`), asserting under greedy that the finish_reason agrees, the output
@@ -736,8 +737,8 @@ not part of CI.
 
 1. **`--cnv` explicit vs auto-enabled when a template exists** (llama.cpp defaults to auto).
    ✅ Decided: explicit (MVP), keeping single-shot usage compatible; auto can be added later.
-2. **Overflow policy**: truncate + reload (✅ implemented, Phase 3) vs KV shifting (an optional
-   Phase 4) vs refusing outright.
+2. **Overflow policy**: truncate + reload (✅ implemented, Phase 3) vs KV shifting (✅ implemented,
+   Revision 5 / C2) vs refusing outright.
 3. **Ctrl+C interruption**: ✅ implemented (Revision 6,
    [#800](https://github.com/yusiwen/minfer/issues/800)): `TurnParams.cancel` +
    `TurnOutcome.cancelled`, the REPL's first Ctrl-C interrupts the turn and the second exits 130.

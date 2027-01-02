@@ -566,7 +566,7 @@ Adaptation) or weight reload path yet, and no `weights_version()` trait method. 
 
 ## 4. Model Graph Construction
 
-Both supported architectures build the graph in `models/<arch>/graph.rs` through `GraphBuilder`. The
+Each supported architecture builds the graph in `models/<arch>/graph.rs` through `GraphBuilder`. The
 skeleton is shared; the differences are all in the projections and norms.
 
 ### 4.1 Qwen2 — prefill and decode
@@ -866,9 +866,9 @@ must force a rebuild, so no one can drop the fields from `CParams` and silently 
 ### 6.5 `uid`
 
 `uid` is monotonic per process, starts at 1, and is assigned only by `replace_graph`; a reused graph
-keeps its uid. CUDA uses it as the CUDA Graph cache key together with the node range and the token
-hint (`ComputeGraph::capture_nt_hint` returns the first matmul's output row count, `None` for graphs
-without matmuls).
+keeps its uid. CUDA uses it with the node range as the CUDA Graph cache key; the token hint
+(`ComputeGraph::capture_nt_hint` returns the first matmul's output row count, `None` for graphs
+without matmuls) only gates capture (§9.4).
 
 ---
 
@@ -1139,13 +1139,14 @@ activation-quantize memo is invalidated at every non-matmul node.
 ### 9.4 CUDA Graph capture/replay
 
 `graph_replay(uid, range, nt_hint)` is the graph-level hook the original plan asked for: a previously
-captured decode split replays as one captured CUDA Graph launch, and the scheduler skips that split's
+captured split replays as one captured CUDA Graph launch, and the scheduler skips that split's
 node loop (`continue`). Key properties:
 
-- The cache key is `(uid, node range)`, with `capture_nt_hint` gating capture to decode-shaped graphs
-  so a prefill graph is not captured accidentally. Prefill capture is **default ON** since R3-B
-  (`MINFER_NO_PREFILL_CAPTURE=1` opts out; `MINFER_CAPTURE_PREFILL=1` is accepted but redundant).
-  `MINFER_NO_CUDA_GRAPH=1` disables capture entirely.
+- The cache key is `(uid, node range)`. `capture_nt_hint` gates capture, not the key: a graph whose
+  hint is `nt == 1` (or `None` when it has no matmul) captures by default, and a prefill-shaped graph
+  (`nt > 1`) captures only when the prefill capture gate allows it. Prefill capture is **default ON**
+  since R3-B (`MINFER_NO_PREFILL_CAPTURE=1` opts out; `MINFER_CAPTURE_PREFILL=1` is accepted but
+  redundant). `MINFER_NO_CUDA_GRAPH=1` disables capture entirely.
 - Executions 1 and 2 of a key run direct launches (warmup); on the 3rd the backend takes the stream
   lock and begins capture. The window is closed by `synchronize`, which ends capture, instantiates
   and **launches once** so the step still produces output; later executions replay.
@@ -1256,11 +1257,13 @@ env opt-outs, so the params carry the same decisions the builder will make.
 
 ### 11.2 CLI
 
-The CLI computes `ctx = params.n_ctx.max(prompt_len)` once so prefill and decode size the same KV
-regions, prefills with `model.forward(&input_ids, ..., 1, ctx)`, then decodes one token per step with
-`model.forward(&[tok], &[pos], ..., 1, ctx)`. The prefill→decode transition changes `n_tokens` and
-`gtype`, so it rebuilds once; the KV regions survive because the allocator lives in the cache
-(deviation 14). Decode steps then reuse the same graph indefinitely.
+The CLI's single-shot path calls `engine::generate`, which computes
+`ctx = params.n_ctx.max(prompt_len).min(model.max_seq_len())` once so prefill and decode size the
+same KV regions, prefills with
+`model.forward_graph_cached(&input_ids, &positions, 1, ctx, cache)`, then decodes one token per
+step with `model.forward_graph_cached(&[tok], &[pos], 1, ctx, cache)`. The prefill→decode
+transition changes `n_tokens` and `gtype`, so it rebuilds once; the KV regions survive because the
+allocator lives in the cache (deviation 14). Decode steps then reuse the same graph indefinitely.
 
 ### 11.3 Server and conversation
 

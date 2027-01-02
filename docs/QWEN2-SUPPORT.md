@@ -3,7 +3,7 @@
 Status page for minfer's support of the **Qwen2 architecture** (Qwen2 and
 Qwen2.5 dense models). Qwen2 is the engine's oldest and most-verified model
 family: it is the reference implementation for "adding an architecture" in
-`docs/ARCHITECTURE.md` §5, and every optimization campaign was measured on it.
+`docs/ARCHITECTURE.md` §8, and every optimization campaign was measured on it.
 The Qwen3 counterpart is `docs/QWEN3-SUPPORT-PLAN.md`.
 
 ## 1. What the architecture is
@@ -21,12 +21,12 @@ Distinguishing properties a loader and graph must get right:
 
 | Property | Qwen2 value | Where in minfer |
 |---|---|---|
-| Normalization | RMSNorm, **pre-norm**, `f_norm_rms_eps` from GGUF (`qwen2.attention.layer_norm_rms_epsilon`, `loader.rs:143`) | `HParams.f_norm_rms_eps` (`loader.rs:19`) |
+| Normalization | RMSNorm, **pre-norm**, `f_norm_rms_eps` from GGUF (`qwen2.attention.layer_norm_rms_epsilon`, `loader.rs:161`) | `HParams.f_norm_rms_eps` (`loader.rs:20`) |
 | FFN activation | SwiGLU (`silu(gate) · up`), no bias | fused `SwiGLU` node |
 | Attention | GQA — `n_head` query heads share `n_head_kv` K/V heads | `attn_heads` GQA mapping (walkthrough 11 §3.2.4) |
 | QKV biases | **present** on WQ/WK/WV (none on WO, none in FFN) | `QKVBiasRopeStore` decode fusion needs them |
-| Output-head bias | optional `output.bias` tensor | `Qwen2Model.output_b: Option<Tensor>` (`mod.rs:19`, consumed at `graph.rs:`) |
-| RoPE | **NonInterleaved** pairs `(i, i+hd/2)` — GGUF's NEOX convention | hardcoded `RopeStyle::NonInterleaved` (`loader.rs:154`) |
+| Output-head bias | optional `output.bias` tensor | `Qwen2Model.output_b: Option<Tensor>` (`mod.rs:18`, consumed at `graph.rs:`) |
+| RoPE | **NonInterleaved** pairs `(i, i+hd/2)` — GGUF's NEOX convention | `rope_style_for` reads `general.architecture` (`loader.rs:188`); Qwen2 gets `RopeStyle::NonInterleaved` |
 | Attention scale | `1/√n_embd_head` | `HParams::attention_scale()` (`loader.rs:`) |
 | KV head dim | may differ from query head dim (`n_kv_embd` decoupled) | `HParams.n_kv_embd` — Qwen2.5-0.5B: `kv_dim=128` vs `n_embd=896` (`loader.rs:`) |
 
@@ -68,8 +68,9 @@ src/models/qwen2/
   fused. Backend support is per-`supports_fused` (see `docs/BACKENDS.md` §3).
 - **RoPE style is model-level**: NonInterleaved is the Qwen2 family
   convention. Mixing it with the Llama-style Interleaved layout produces
-  plausible-but-wrong scores and nothing crashes. It was debugging suspect
-  #1 during Qwen2.5 bring-up (`docs/DEBUGGING-PLAN.md` H1).
+  plausible-but-wrong scores and nothing crashes. The Qwen2.5 debugging plan's
+  first RoPE suspect was the frequency base, not the layout
+  (`docs/DEBUGGING-PLAN.md` H1).
 
 ## 4. Verified models
 
@@ -94,11 +95,13 @@ untested, not known-broken.
 - Stop tokens: `SpecialTokens { eos, im_end }` (`src/models/mod.rs:`).
   Qwen2's `<|im_end|>` id is read from GGUF (`HParams.im_end_token_id`) and
   stops generation alongside EOS.
-- Chat template: the GGUF's Jinja template is rendered with minijinja
-  (`src/template.rs`); on missing/invalid templates minfer falls back to
-  multi-message **ChatML** (`template.rs:`, `:119-130`). That is Qwen2.5's
-  native format, so the fallback is semantically safe here. System prompt
-  default: `"You are a helpful assistant."`.
+- Chat template: a GGUF that carries `tokenizer.chat_template` is rendered with
+  minijinja (`src/template.rs`); an unrenderable template is a **loud refusal**
+  naming the construct, never a ChatML fallback. Only a **template-less** GGUF
+  (no `tokenizer.chat_template`) uses the multi-message **ChatML** fallback
+  (`fallback_chatml_messages`, `src/template.rs`), which the load path announces.
+  That is Qwen2.5's native format, so the fallback is semantically safe here.
+  System prompt default: `"You are a helpful assistant."`.
 
 ## 6. Context, KV sizing, and backend notes
 
@@ -140,4 +143,4 @@ Qwen2 is the worked example for new architectures. Mirror
 wire the tensor names, set the correct `RopeStyle` and `attention_scale`,
 register in `models/mod.rs::load_model()`, and keep `build_graph`
 deterministic in `GraphParams` (the reuse invariant). Details:
-`docs/ARCHITECTURE.md` §5, `docs/COMPUTE-GRAPH-DESIGN.md`.
+`docs/ARCHITECTURE.md` §8, `docs/COMPUTE-GRAPH-DESIGN.md`.

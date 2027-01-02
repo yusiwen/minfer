@@ -19,6 +19,11 @@
 | **E** | **Dispatch threadgroup/grid** | Hardcoded TG (32,4)/(64,1)/(128,1) in dispatch calls (metal.rs:) | Computed per-op from pipeline `nr0/nr1/nsg` (ggml-metal-ops.cpp) | ⚠️ matmuls verified aligned (2026-08-06 #6); others unaudited | Audit each for shape/device dependence |
 | **F** | **Elementwise/small kernels** | float4, fixed thread counts | similar | ✅ | Low priority |
 
+**Update — the KV default (row D).** Row D records the state on 2026-08-06, when `MINFER_CACHE_TYPE`
+defaulted to `f32`. Since then an unset `MINFER_CACHE_TYPE` resolves once per load to the device's
+auto policy: `f16` for the 7B class on a GPU, `f32` for small models and on the CPU, and `q8_0` only
+as an explicit opt-in (`src/graph/kvformat.rs`; `docs/KV-CACHE-DESIGN.md` §3).
+
 ## Key Parameter Mapping (A — the GEMM tile)
 
 ```

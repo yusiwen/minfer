@@ -10,9 +10,9 @@ verify each claim. It is the design and the implementation record in one file.
 - Writer: `src/gguf_write.rs` — `GgufWriter`, `TensorSpec`, `encode_kv`,
   `write_single`, `write_split`, `split_assignment`.
 - Encoders: `src/quantize.rs` — `QuantTarget`, `quantize_row`, `decode_to_f32`.
-- Converter: `crates/minfer-cli/src/src/convert.rs` — safetensors + `config.json` + `tokenizer.json`
+- Converter: `crates/minfer-cli/src/convert.rs` — safetensors + `config.json` + `tokenizer.json`
   parsing, `Conversion`, `QuantizePlan`.
-- Subcommands: `crates/minfer-cli/src/src/tooling.rs` — `run_convert`, `run_quantize`, `run_split`.
+- Subcommands: `crates/minfer-cli/src/tooling.rs` — `run_convert`, `run_quantize`, `run_split`.
 
 ---
 
@@ -1054,11 +1054,12 @@ network is used.
   a bf16 prefill runs the f32-activation kernel on both, and neither device
   registers the `attn_qkv`/`ffn_gu` concat copies (`cuda::concat_rows` has no
   2 B/element arm), so bf16 runs unfused.
-- **The bf16 converter reference is a cast, not the converter.** §4.1.1 checks
-  minfer's bf16 output against `llama-quantize --pure <f32>.gguf … BF16`, because
-  `convert_hf_to_gguf.py --outtype bf16` needs torch (absent here). The cast is a
-  valid per-tensor byte reference but shares minfer's RNE rule by construction;
-  the direct converter check is [#209](https://github.com/yusiwen/minfer/issues/209).
+- **The bf16 converter reference is a direct converter run.** [#209](https://github.com/yusiwen/minfer/issues/209)
+  closed the earlier cast-only gap: §4.1.1 records `convert_hf_to_gguf.py --outtype bf16`
+  at **290/290** tensor payloads byte-identical, gated by `MINFER_F142_CONVERTER_BF16`,
+  beside the `llama-quantize --pure <f32>.gguf … BF16` cast. Both use the same RNE
+  rule; what the direct run adds is an independent implementation and the converter's
+  own path.
 - **`general.size_label` is not written** (cosmetic; llama.cpp derives it from
   the parameter count). Every other key llama.cpp writes for this architecture is
   written, with the same value.

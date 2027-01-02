@@ -47,7 +47,7 @@ Bottom line: **on the GPU there is no meaningful gap**. Decode is ~95 % of
 llama, and prefill is at parity in steady state. The first-request difference
 was a KV-size policy issue, now fixed. The **CPU gap was closed from ~60× to
 ~80–90 % of llama** via NEON/SDOT kernels plus a persistent row-parallel pool
-(§3). Remaining items: CPU prefill (~2.9×) and f16 KV cache. Details below.
+(§3). Remaining items: CPU prefill (~2.8×) and f16 KV cache. Details below.
 
 ## 1. Metal decode: no gap (75.9 vs 79.7 tok/s)
 

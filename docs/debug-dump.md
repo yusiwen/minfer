@@ -335,8 +335,12 @@ in Python, including bias and SwiGLU:
 | FFN gate | Q5_0 | [896,4864] | 1.0000000000 | post-attn RMSNorm |
 | FFN down | Q6_K | [4864,896] | 0.9999848730 | SwiGLU + dot product |
 
-Despite all 10 paths being verified correct, the Q5_K_M model still produces
-garbled output. Remaining unverified: RoPE, GQA attention, SwiGLU, KV cache, residual connections. Root cause remains unidentified.
+At the time of these matmul checks, 10 paths were verified correct and the
+Q5_K_M model still produced garbled output; RoPE, GQA attention, SwiGLU, KV cache
+and residual connections were still unverified. Further results above supersede
+that list: RoPE, GQA attention and SwiGLU were then verified correct, and the
+2026-07-29 diagnostic table adds residual connections; KV cache integration and
+generation-loop interaction remained unverified.
 
 ### Verification Scripts
 

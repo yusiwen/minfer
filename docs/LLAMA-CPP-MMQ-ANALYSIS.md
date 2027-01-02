@@ -406,7 +406,7 @@ coupled axes. The census (r25) shows the winning mechanism is **not** the mma or
 budget buys*:
 
 1. **Raw-nibble weight plane halves the smem budget.** `mmq-load-tiles.cuh` keeps the weight as 4-bit nibbles
-   (one per byte, `0x0F` mask) in the 70-int stride, while the expanded-byte form (minfer's `qb8` int8
+   (one per byte, `0x0F` mask) in the 76-int stride, while the expanded-byte form (minfer's `qb8` int8
    per-k) is ~2× the bytes. At a smaller J this is the difference between 1 and 2 blocks/SM, i.e.
    between ~2 and ~4 warps/scheduler of latency coverage. The tradeoff: the mma consumes raw 0..15
    nibbles (the accumulator carries the unsigned dot), and dmin centering is deferred to a rank-1 fp
@@ -463,7 +463,7 @@ chains, `sum[64]`. Its staging layout (mmq_raw.cu:224):
 | operand | minfer wide (r22/r25 HEAD) | llama MMQ |
 |---|---|---|
 | activation | `qa8` 32-B chunks, **XOR-swizzled** granules, d/ssum in `sda_q` | Q8_1 SRAM, scale+partial in the 16-B pad |
-| weight | `qb8` **expanded per-k int8** (nibbles 0..15, one per byte), slot-major 48-B stride | **raw nibbles** (0x0F mask), 70-int stride |
+| weight | `qb8` **expanded per-k int8** (nibbles 0..15, one per byte), slot-major 48-B stride | **raw nibbles** (0x0F mask), 76-int stride |
 | scale | `sds` **float2** (d, dmin·m) — **fp32 rescale** | half2 (d·sc, −dmin·m) — fp16-op code path |
 | staging | **single-buffer synchronous**, split-phase (r20) | synchronous, 4 barriers/256-k |
 
