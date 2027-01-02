@@ -214,7 +214,9 @@ separate binary built from master `85c712e`.
 - **Item 1, 1.053x** (same-binary fused/unfused 1.0525x). The bar named before measuring was 1.15x,
   taken from the ticket's "~1.18x"; that number is the *f16-weight* arm's cut
   (237.37/200.80 = 1.182x) and did not reproduce on the q4_0 packed arm. The f16 gap narrowed
-  1.470x → 1.393x.
+  1.470x → 1.393x; the 1.393x is against the post-change f16 arm at 236.97 tok/s (236.97 /
+  170.11 = 1.393x), which the table above does not list — it lists only the baseline f16 arm,
+  237.37 (237.37 / 161.49 = 1.470x).
 - **Item 3, 14.58x** (8231.05 vs 564.57 same-binary; 14.58x vs the baseline binary). The bar named
   first was ≥ 0.5x of the f16 arm; the measured ratio is **0.964x**. The packed/f16 factor is
   **1.038x** where it was 14.7x.

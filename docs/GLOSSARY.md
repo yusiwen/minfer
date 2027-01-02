@@ -1,7 +1,7 @@
 # Glossary — every term and formula in the CUDA campaign docs, by layer
 
 This is the consolidated vocabulary of the CUDA campaign corpus
-(`CUDA_OPTIMIZATION.md`, `CUDA-TECH-PRIMER.md`, the 80 step docs in
+(`CUDA_OPTIMIZATION.md`, `CUDA-TECH-PRIMER.md`, the 245 step docs in
 `cuda_optimization_steps/`, the four analysis/plan docs, and the build/safety
 references). Every entry is corpus-verified: it appears in at least one of
 those documents.

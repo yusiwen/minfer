@@ -1,7 +1,7 @@
 # 156 · #966 — the panel kernel's counters: **sectors 2.79× fewer, instr/sector 3.39**, and stream-K is not indicated
 
 > **Result**: the default panel kernel now reads **7 340 032 sectors** for `attn_q` and **11 010 048** for
-> `ffn_down` where the native kernel read 20 447 232 and 30 670 848 — **2.79× fewer** on both, i.e. the campaigns's
+> `ffn_down` where the native kernel read 20 447 232 and 30 670 848 — **2.79× fewer** on both, i.e. the campaign's
 > **4.22× sector gap is now 1.51×** against llama.cpp. Instructions fell too (44.3 → 24.9 M and 65.7 → 36.8 M,
 > −44 %), and the instruction-per-sector ratio rose from 2.17 to **3.39** against llama's 4.25. The remaining gap
 > is **per-block traffic**, not tail waves — so **stream-K (#966 candidate 4) is not indicated**.

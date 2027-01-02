@@ -201,7 +201,7 @@ longer makes one gate size another gate's KV regions. The current counts live in
 [`TEST-BASELINES.md`](./TEST-BASELINES.md) and its ledger `scripts/test-baselines.toml`, each
 record dated, box-labelled and command-labelled.
 
-Five fixes now make the parallel form trustworthy:
+Four fixes now make the parallel form trustworthy:
 
 - the [server batching
   gate](https://github.com/yusiwen/minfer/issues/154) (interleaved matched pairs, a **sign-test**
@@ -218,9 +218,9 @@ Five fixes now make the parallel form trustworthy:
   publishes `minfer_worker_stalled_total` instead of spinning)
 
 A wedge injected with `MINFER_TEST_TICK=wedge` now fails each of those gates in **seconds** instead of
-hanging the suite. `=spin` is caught by the per-run bound
-([#198](https://github.com/yusiwen/minfer/issues/198)): a run the worker steps around without
-progress for `RUN_STALL_STEP_LIMIT` = 64 work units is answered
+hanging the suite. The fifth fix, the per-run progress bound
+([#198](https://github.com/yusiwen/minfer/issues/198)), catches `=spin`: a run the worker steps
+around without progress for `RUN_STALL_STEP_LIMIT` = 64 work units is answered
 `500 the run made no progress` and its slot freed, so the two `serve_loop` gates now fail fast
 there too — the `spin` mutation run no longer needs `--skip`.
 

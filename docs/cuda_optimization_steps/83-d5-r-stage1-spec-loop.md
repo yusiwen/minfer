@@ -8,7 +8,8 @@
 The plan rewrite (`docs/SPECULATIVE-DECODING-PLAN.md`, D5-R) fixed the two
 errors that had closed D5: the mis-derived 2.5× amortization bar and the
 void llama-cli 1.00× external anchor. Doc 82 had already repaired the
-batching invariant (verify amortization 0.52× → 2.14× at 14B nt=3). The
+batching invariant: its 7B table gives the nt=3 amortization 0.52× → 1.87×,
+and the 14B post-fix re-measure in doc 81 §4.2 gives 2.14×. The
 economics table predicted d=2 on the 14B at **1.34× from plumbing alone** —
 this stage builds that plumbing and tests the prediction.
 

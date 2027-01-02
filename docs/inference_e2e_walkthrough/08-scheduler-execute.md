@@ -359,8 +359,11 @@ for this split's backend*; otherwise read the producer's own buffer. The
 subtlety is in the comment's scenario. `copy_across` keeps one staging buffer
 per (node, destination) pair, so a producer feeding *two* consumer backends
 leaves behind a staging buffer for one of them, and a consumer on the *other*
-backend must not read it. The `.filter` makes the stale entry invisible to the
-wrong split.
+backend must not read it. The staging map is keyed on
+`(graph uid, node, backend)`, so `cross_input_ready(graph.uid, s, split.backend)`
+finds only an entry staged for this split's backend, and
+`.or_else(|| alloc.node_buffer(s))` falls back to the producer's own buffer; the
+stale entry is invisible to the wrong split.
 
 #### Resolving kv_pair, then dispatching
 
@@ -701,10 +704,12 @@ consistency is what lets the `split_on_backend_change` test
   nicety.
 - **Stale cross-buffers.** One staging buffer per (node, dst backend) means a
   producer feeding two backends leaves an entry that is *wrong* for the other
-  backend. The `.filter(|cb| cb.backend == split.backend)` at input resolution
-  (`src/graph/scheduler.rs:349-361`) is the guard. Removing it reads
-  valid-looking but wrong-split data, the kind of bug that survives small
-  graphs and fails at multi-backend ones.
+  backend. The lookup key is the guard: `cross_input_ready(graph.uid, s,
+  split.backend)` at input resolution (`src/graph/scheduler.rs:349-361`) returns
+  only a buffer staged for this split's backend, and `.or_else(||
+  alloc.node_buffer(s))` falls back to the producer's own buffer. Dropping the
+  backend from the key would read valid-looking but wrong-split data, the kind
+  of bug that survives small graphs and fails at multi-backend ones.
 - **Kernel-invariant violations abort (invariant 6's enforcement).** Silent
   CPU fallback would quantize activations to Q8_0 mid-stream and corrupt the
   numerics (§2.5). The error path is: backend `Err` → scheduler `?` →

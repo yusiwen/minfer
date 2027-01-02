@@ -14,10 +14,9 @@ that model into the concrete API surface minfer actually uses.
 The surface is small. CUDA (NVIDIA's C/C++ extension plus its runtime library)
 exposes hundreds of API calls, but minfer's device layer is built on roughly
 twenty of them, one language feature (`__global__` functions), and one launch
-syntax (`<<<...>>>`). That device layer is `src/cuda.rs` (1,014
-lines) plus the `src/cuda/methods/*.rs` families that #262 split out. Five
-things you need
-before you can read minfer's CUDA code: kernel syntax and indexing (§2.1);
+syntax (`<<<...>>>`). That device layer is `src/cuda.rs` (1,491 lines at `aab4e380`)
+plus the `src/cuda/methods/*.rs` families that #262 split out. Five things you
+need before you can read minfer's CUDA code: kernel syntax and indexing (§2.1);
 error checking and sync semantics (§2.2); device memory and the Rust FFI layer
 (§2.3); streams and asynchronous execution (§2.4); and the build pipeline
 (§2.5).
@@ -862,7 +861,7 @@ layer per step**, or ~0.9 MB across the 24 transformer layers (Qwen2.5-0.5B is
 24 layers — `docs/inference_e2e_walkthrough/05-graph-builder-ir.md` (§2 "The main event: one forward pass, node by node")).
 Compare the attention output projection (`attn_q`, an `[896, 896]` Q4_0
 weight ≈ 451 KB *per layer* — walkthrough doc 14,
-`docs/inference_e2e_walkthrough/14-metal-backend.md` §2 "Why f32 activations on the GPU when the CPU quan"): elementwise ops
+`docs/inference_e2e_walkthrough/14-metal-backend.md` §2 "Why f32 activations on the GPU when the CPU quantizes to Q8_0"): elementwise ops
 are noise in the byte budget. Their cost is therefore not bandwidth but
 **latency**: launch overhead (microseconds per launch, host-side) plus the
 kernel's start-to-finish time. This is why the elementwise family is where
@@ -888,7 +887,7 @@ bandwidth becomes the limit. The grid-size formula does not change; the
 regime does.
 
 **Launch overhead is the decode tax, and CUDA Graphs are the subtraction.**
-The D4-4 record in `docs/CUDA_OPTIMIZATION.md:221` ("§0 Master history table — the complete optimizat") measures what graph replay
+The D4-4 record in `docs/CUDA_OPTIMIZATION.md:221` ("§0 Master history table — the complete optimization record") measures what graph replay
 recovers at "~2 µs/launch" of graph gap. Multiply that by the ~100+ launches of a
 decode step (the same record's census), and you get hundreds of microseconds:
 a real fraction of a small-model decode step. That, not kernel bandwidth, is

@@ -287,7 +287,7 @@ A 2080 Ti is available to the project owner. This is the first foreign-device
 measurement opportunity and doubles as the T1 field-validation run.
 
 **What runs on it today (zero new code needed — sm_75 is already a build
-target, build.rs:622):** MMVQ family (dp4a works on Turing), f16 GEMM prefill
+target, build.rs:824-826):** MMVQ family (dp4a works on Turing), f16 GEMM prefill
 (`gemm_f16_nt` compiles for sm_75), f32 fallbacks. The BT kernel family is
 **compile-time excluded** on sm_75 (`#if __CUDA_ARCH__ >= 800` guards in
 cuda/kernels/*.cu) on top of the runtime `cc ≥ 800` gate — so a Turing run
@@ -358,22 +358,20 @@ Second field device, maximally different from GB10 (68 GB/s unified memory vs
 273 GB/s, 1024 Ampere cores @ 25 W vs 48 Blackwell SMs @ ~140 W) — it stresses
 the shape-dimension gates in ways GB10 never could.
 
-**Build prerequisites (blocking — today's CUDA-13 binary cannot run there):**
+**Build prerequisites:** R9 landed at campaign close (2026-09-16, §12): the nvcc
+target candidates now include `87` and `88` (build.rs:824-826), so a binary
+built from this branch carries native Orin SASS. The remaining requirements:
 
-1. The target list (build.rs:622) has no `87`, and the only embedded PTX is
-   compute_121, which forward-JITs upward only — sm_87 cannot load it. Either
-   add `87` to the targets (preferred) or rebuild on the Jetson with its
-   JetPack CUDA 12.x (which also embeds the compute_70/72 backward-JIT PTX).
-2. **JIT is not an acceptable shortcut**: PTX compiled for compute_70 has the
+1. **JIT is not an acceptable shortcut**: PTX compiled for compute_70 has the
    `__CUDA_ARCH__ >= 800` BT regions preprocessed out, so a JIT-loaded module
    on sm_87 lacks the BT functions while the runtime gate (cc = 870 ≥ 800)
    believes they exist → launch failure at first BT dispatch. Native sm_87
    SASS is required (this also fixes the latent compile-gate/runtime-gate
    mismatch hazard for any ≥ 800 device without its own SASS — review
    finding R9).
-3. Verify the local toolkit can emit sm_87 (`nvcc --list-gpu-arch`); if CUDA
+2. Verify the local toolkit can emit sm_87 (`nvcc --list-gpu-arch`); if CUDA
    13 dropped the embedded arch, build on the Jetson itself.
-4. 8 GB unified memory: 7B Q8_0 will not fit (7.2 GB weights alone); test
+3. 8 GB unified memory: 7B Q8_0 will not fit (7.2 GB weights alone); test
    models are Qwen3-0.6B/1.7B and Qwen2.5-7B-Q4_K_M. The T2 plane-VRAM-budget
    gate (§6.3) goes from defensive to **mandatory** here — p32's +3.3 GB
    must self-disable on this device.

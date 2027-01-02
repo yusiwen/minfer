@@ -190,7 +190,10 @@ producing the same numbers.
 - **The launch win does not equal a wall win.** The producer's added work is
   almost the sum of the two kernels it replaces. The net saving is only
   launch overhead plus one avoided f32 read. The 24 removed launches are
-  real, but the wall-clock effect is ~0–0.35 %.
+  real, but the wall-clock effect is small: GB10 Q4_K_M and A2000 Q4_K_M
+  read 1.0001×, A2000 Q5_K_M 1.0035× and GB10 Q5_K_M 1.0114× (+1.14 %).
+  The Result's `0–0.35 %` range is the nsys net kernel saving (0.02–0.35 %),
+  not the wall range.
 - **Control noise.** Pure-legacy and whole-256 cells do not execute the new
   branch. A same-binary (candidate vs candidate) 5-round control run shows
   the noise floor directly: GB10 ratios 0.9943–1.0016, A2000 0.9983–1.0025,

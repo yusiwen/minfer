@@ -259,7 +259,7 @@ possible at all.
 ### 2.4 Why a params-only comparison is enough to decide reuse
 
 The claim that carries the whole design: **if the params are equal, the
-topology is equal**, so comparing six scalar/enum fields is a sound substitute
+topology is equal**, so comparing five scalar/enum fields is a sound substitute
 for comparing graphs. For that comparison to be sound, each field must be
 *genuinely load-bearing*: it must be able to change the node sequence. It is
 worth checking each field of `GraphParams` (`params.rs:`), defined below in
@@ -268,11 +268,6 @@ worth checking each field of `GraphParams` (`params.rs:`), defined below in
 - **`n_tokens`** — every activation buffer's shape and loop trip counts
   derive from it; also selects the per-layer QKV build path (`nt == 1`
   enables the decode fusions, `src/models/qwen2/graph.rs:`).
-- **~~`n_seqs`~~** — *deleted in E2 (A7 closure).* A batch's sequence count is
-  data, like `n_past`: the one topology decision it can force — `explicit_span`,
-  the explicit attention window — lives in `cparams` and is derived from the KV
-  reservations. Carrying the count here bought nothing and cost a rebuild
-  whenever batching changed shape with the topology unchanged.
 - **`n_out`** — decides whether the G3 `tail_ids` input + tail `GetRows`
   nodes exist (`n_out < nt`) and how many rows the output buffer has.
 - **`gtype`** — Decode vs Prefill; today it is redundant with
@@ -292,6 +287,13 @@ worth checking each field of `GraphParams` (`params.rs:`), defined below in
   in the next paragraph.
 - **`weights_version`** — the future LoRA/reload hook: bumped whenever
   weights change, invalidating every cached graph (`params.rs:`, the `weights_version` field).
+
+An earlier `GraphParams` also carried `n_seqs`; it was deleted in E2 (A7
+closure). A batch's sequence count is data, like `n_past`: the one topology
+decision it can force — `explicit_span`, the explicit attention window — lives in
+`cparams` and is derived from the KV reservations. Carrying the count here bought
+nothing and cost a rebuild whenever batching changed shape with the topology
+unchanged.
 
 If topology were *not* a pure function of these, a params hit would reuse a
 graph that was subtly wrong for the new inputs — the worst kind of bug,
@@ -736,7 +738,7 @@ onto a cached graph") { … }`. Here is the whole machinery:
 
 That is the entire cache: an MRU `Vec` of at most `MAX_CACHED_GRAPHS = 8`
 `(GraphParams, ComputeGraph)` pairs, one per distinct shape (`cache.rs:`). A
-session alternates a handful of shapes, so they all fit. Six field comparisons
+session alternates a handful of shapes, so they all fit. Five field comparisons
 (`params_match`, `cache.rs:`) replace rebuilding a few hundred nodes,
 re-assigning backends, re-running fusion, and re-walking liveness. A miss means
 no cached graph has these params. A hit moves that graph to the front and

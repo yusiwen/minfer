@@ -25,10 +25,11 @@ So P6 landed three steps in a row, all on `mmq_raw_nb_bt_q6k_kernel`:
   tok/s.
 
 At r41's start the occupancy lever was spent: 3 blocks per streaming multiprocessor (SM) and 80
-regs. Yet the kernel was still latency-bound: compute at only 27%, No-Eligible as high as
-74.5%. First on r40's candidate-lever list was the B-expand's fetch style, and ncu's Warp State
-data pointed exactly there: **85.5% of warp-stall cycles were `long_scoreboard`** (13.7 of the
-16.0 cy/inst CPIStall), the characteristic signature of L1TEX memory latency.
+regs. Yet the kernel was still latency-bound: r40 recorded compute at only 29.06% and No-Eligible
+at 70.1% (down from r39's 74.5%), while this round's own before-run reads compute 27.0%. First on
+r40's candidate-lever list was the B-expand's fetch style, and ncu's Warp State data pointed
+exactly there: **85.5% of warp-stall cycles were `long_scoreboard`** (13.7 of the 16.0 cy/inst
+CPIStall), the characteristic signature of L1TEX memory latency.
 
 Where this step's absence would stall: three resident blocks had already pushed "use other
 warps to cover this warp's wait" to its limit, but the bulk of `long_scoreboard` is a
@@ -39,7 +40,7 @@ would all skirt the real bottleneck.
 **The CPIStall accounting.** Of ncu's Warp State average 16.0 cy per inst of issue spacing,
 13.7 cy are booked to `long_scoreboard`, i.e. 85.5% of each warp's issue time is spent
 "waiting for an L1TEX round trip". After r40 the measurement was 18.12 warps/SM (37.74%
-occupancy). Resident warps were not scarce, but 74.5% No-Eligible says they lacked **issuable
+occupancy). Resident warps were not scarce, but 70.1% No-Eligible says they lacked **issuable
 instructions**, because every recomb hangs on its own load's result. Occupancy can only hide
 **cross-warp** latency; a chain of 32-level byte loads feeding one arithmetic logic unit (ALU)
 operation stays exposed level by level inside the warp.
@@ -68,7 +69,7 @@ v = ((ql[i] >> shift) & 0x0F) | (((qh[j] >> shift2) & 0x03) << 4)   // then −3
 ```
 
 **The bottleneck's arithmetic.** At KDR=2 one kt covers 64 elements per row; the B tile is MMQ_NBJ=128 rows × 64 elements, and the kernel dispatches in 16-element groups: `ng = 128 ×
-(2×32)/16 = 1024` groups, spread over 256 threads — **exactly 4 groups per thread per kt**. Before widening, each group issues **32 `LDG.E.U8`** (16 ql + 16 qh), and the SASS shows staging sits at
+(2×32)/16 = 512` groups, spread over 256 threads — **exactly 2 groups per thread per kt**. Before widening, each group issues **32 `LDG.E.U8`** (16 ql + 16 qh), and the SASS shows staging sits at
 the top of the kt loop with load results consumed immediately by recomb→STS — the full L1TEX round-trip latency of every byte load is exposed on the critical path. That is the 13.7
 cy/inst `long_scoreboard`: not a bandwidth shortage, but **strings of serially-awaited short loads**.
 
@@ -83,6 +84,9 @@ lands on {0,16,32,48,64,80,96,112}, and the qh run `blk + 128 + it0·32 + (gg&1)
 |---|---|---|---|
 | Before widening | 32× `LDG.E.U8` | 4 groups × 32 = 128 | 32,768 |
 | After widening | 2× `LDG.E.128` | 4 groups × 2 = 8 | 2,048 |
+
+The table's per-thread and whole-block counts are the KDR=4 figures; the shipped KDR=2 kernel runs
+2 groups per thread, so its counts per kt are half those shown.
 
 A roughly **16×** cut in load instructions. Scoreboard events fall roughly in proportion to
 instruction count, while the recomb shift/mask ALU now operates on 32-bit wide words in
@@ -155,7 +159,7 @@ for (int kt = 0; kt < nktile; ++kt, buf ^= 1) {
 
 The SASS confirms the staging macro sits at the **top** of the iteration, ahead of compute
 issue. That matches r41's gain shape: the string of short loads queues once at the loop head
-and the mma compute then starts, whereas before widening the same stretch was 128 byte loads
+and the mma compute then starts, whereas before widening the same stretch was 64 byte loads
 queued one by one and consumed one by one by recomb.
 
 **Before — the scalar per-byte path** (the shape all q6_K took before r41; today it survives

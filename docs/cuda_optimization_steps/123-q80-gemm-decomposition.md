@@ -62,7 +62,8 @@ with 2 resident blocks).
   staging/instruction stream (the `MMQ_STAGE_TILE` structure: two buffers × `MMQ_KD = 8` chunks of
   32-k), not a per-shape special case.
 - **Gate on `ffn_down`**: it is the worst ratio (5.44×) *and* a large slice (1.6 ms of 8.0 ms), so a
-  change that moves `ffn_down` moves the family. Bar: **≤ 730 µs (2.2×)**, i.e. 1.5× llama's 293.9.
+  change that moves `ffn_down` moves the family. Bar: **≤ 730 µs (2.2×)**, i.e. ~2.5× llama's
+  293.9 (730 / 293.9 = 2.48; the Result line's "1.5× llama" does not follow from these numbers).
 - **Wall arithmetic for context**: 8.00 ms/layer × 28 = 224 ms of our 252 ms prefill. Closing the
   family to llama's 1.71 ms/layer (47.9 ms) would take the prefill to roughly **25 000 tok/s** from
   8 123 — the largest single lever left on this model (the attention slice is already at parity, record

@@ -205,7 +205,7 @@ One block per (token, head) re-reads every K row once *per query token*. Tiling
 64 queries together amortizes each K row across 64 consumers, which is chapter
 03's GEMM tiling reasoning applied to attention.
 
-    **The tile constants and shared layout** (`attention_prefill.cu:33-34`, the tile constants, and `:148-172`, the
+**The tile constants and shared layout** (`attention_prefill.cu:33-34`, the tile constants, and `:148-172`, the
 shared layout): `FA_TQ = 64` query rows, `FA_TKV = 32` key columns per iteration;
 shared memory holds the q tile, the K tile, and the V tile, all as `__half` with
 a padded row stride:
@@ -377,7 +377,7 @@ path, and it is *announced*, not silent. (Until #845 the launcher also returned
 shapes fit the 48 KiB default cap: 18 432 B at hd 64, 34 816 B at hd 128.)
 
 Both head dims take this path, which is what #845 fixed: `fa_prefill_kv` used to
-be gated to hd 128, so Qwen2.5-0.5B (`docs/QWEN2-SUPPORT.md:81`, §4 "Verified
+be gated to hd 128, so Qwen2.5-0.5B (`docs/QWEN2-SUPPORT.md:82`, §4 "Verified
 models") and the other hd-64 classes ran the legacy `gqa_attn_f32_f16kv` kernel
 over the whole prompt. That kernel was 72.7% (f16 KV) / 78.5% (packed q8_0) of
 the hd-64 `pp2048` GPU time, and the packed arm's extra per-element dequant is
@@ -790,7 +790,7 @@ window), an open capture window closes here, and the actual wait is
 checked, then `cudaStreamSynchronize`, and its error code checked. That is the
 CUDA expression of the GPU-safety rule "synchronize() is the one choke point:
 stream-ordered work is waited with a bounded loop and the status is checked"
-(TECH-PRIMER §7, `docs/CUDA-TECH-PRIMER.md:318-319` (§7 "Synchronization discipline (GPU Safety, `docs/GP"); the
+(TECH-PRIMER §7, `docs/CUDA-TECH-PRIMER.md:318-319` (§7 "Synchronization discipline (GPU Safety, `docs/GPU_SAFETY.md`)"); the
 rules themselves are `docs/GPU_SAFETY.md`). At a split boundary the scheduler
 calls `alloc.retire_backend`, whose CUDA arm is the deferred-wait form; §3.5
 picks up.
@@ -800,7 +800,7 @@ picks up.
 **The problem.** A decode step is a few hundred small kernel launches (§4
 counts them), each paying a CPU-side cost. TECH-PRIMER §8's one-liner is
 "per-launch CPU overhead (~2–7 µs) is pure tax"
-(`docs/CUDA-TECH-PRIMER.md:323-324` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). **CUDA Graphs** (record a sequence of
+(`docs/CUDA-TECH-PRIMER.md:323-324` (§8 "CUDA Graphs — capture once, replay many (Phase 7d)")). **CUDA Graphs** (record a sequence of
 launches once, then submit them all with a single replay call) remove most of
 that tax without changing the kernels. The scheduler asks the CUDA backend,
 before executing a split, whether it wants to replay a capture
@@ -824,7 +824,7 @@ between steps. Two invariants hold it up. First, **positions are data**
 (§3.3): kernel arguments (pointers, dims) are identical every step; only
 buffer *contents* change, and those are rewritten before replay — TECH-PRIMER
 §8's "why replay is safe in minfer's design"
-(`docs/CUDA-TECH-PRIMER.md:339-344` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). Second, **pool generations**: any
+(`docs/CUDA-TECH-PRIMER.md:339-344` (§8 "CUDA Graphs — capture once, replay many (Phase 7d)")). Second, **pool generations**: any
 buffer (re)allocation bumps `pool_gen`, and a replay whose captured `pool_gen`
 differs is destroyed and re-captured `graph_replay_step` (`cuda_backend.rs:1254`).
 
@@ -835,7 +835,7 @@ the plain per-node launch path. It is also the *recovery* switch: any
 capture/replay failure disables graphs for the rest of the session with a loud
 message saying exactly that (`cuda_backend.rs:1302` and `:1360`, the two "graphs disabled for this session" messages). TECH-PRIMER
 §8 calls it "the A/B control used by every graph-adjacent step doc"
-(`docs/CUDA-TECH-PRIMER.md:337-338` (§8 "CUDA Graphs — capture once, replay many (Phase 7")). A related hard rule: nothing inside a
+(`docs/CUDA-TECH-PRIMER.md:337-338` (§8 "CUDA Graphs — capture once, replay many (Phase 7d)")). A related hard rule: nothing inside a
 capture window may sync. A debug readback corrupts the capture (the 7e②
 "faster but wrong" incident, `docs/GPU_SAFETY.md:231` ("CUDA (Phase 7, aarch64 GB10)", rule 2, the 7e② incident)), which is why
 trace/viz capture disables replay in the scheduler (`BackendScheduler::execute` (`src/graph/scheduler.rs:137`)).
@@ -893,7 +893,7 @@ AGENTS states the contract once: "kernel-invariant violations return `Err` from
 `execute_node` — never a silent CPU fallback; backend assignment is decided at
 build time" (`AGENTS.md:117` ("GPU Safety", the Err-never-fallback contract));
 TECH-PRIMER §7 repeats it
-(`docs/CUDA-TECH-PRIMER.md:313-315` (§7 "Synchronization discipline (GPU Safety, `docs/GP")); the design record states
+(`docs/CUDA-TECH-PRIMER.md:313-315` (§7 "Synchronization discipline (GPU Safety, `docs/GPU_SAFETY.md`)")); the design record states
 the rule (`docs/COMPUTE-GRAPH-DESIGN.md:1110-1112` (§9.2 "Eligibility") ); the assignment walkthrough gives the
 reason — a quiet fallback would mask the bug the guard exists to catch
 (`docs/inference_e2e_walkthrough/06-assign-fusion.md` §2).
@@ -903,7 +903,7 @@ reason — a quiet fallback would mask the bug the guard exists to catch
 **Launch overhead, decoded into numbers.** Count the kernels one decode step
 launches, directly off the dispatch table of §3.4, for **Qwen2.5-0.5B** (24
 layers, 14 query heads / 2 KV heads, `hd = 64`, `n_kv_embd = 128`;
-`docs/QWEN2-SUPPORT.md:81` (§4 "Verified models")), with the default decode
+`docs/QWEN2-SUPPORT.md:82` (§4 "Verified models")), with the default decode
 fusions on:
 
 | per layer | launches |
@@ -921,7 +921,7 @@ conversion, final norm, and lm_head ≈ **292 launches per token**. That number
 is counted from the dispatch table, not measured; `nsys stats` (§5) shows the
 real number for your quant and gate combination. Price it: TECH-PRIMER §8's
 measured band for per-launch CPU overhead is ~2–7 µs
-(`docs/CUDA-TECH-PRIMER.md:323-324` (§8 "CUDA Graphs — capture once, replay many (Phase 7")), so the eager path spends roughly
+(`docs/CUDA-TECH-PRIMER.md:323-324` (§8 "CUDA Graphs — capture once, replay many (Phase 7d)")), so the eager path spends roughly
 **0.6–2.0 ms per token just launching kernels**, before the GPU has done any
 work. A captured step replays all of it with one launch call. The repo has a
 measured anchor for this class of win: the positions-conversion memo (§3.4)

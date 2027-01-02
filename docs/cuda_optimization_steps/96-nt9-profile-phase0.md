@@ -71,8 +71,8 @@ warps wait on shared memory (smem) loads for the staged quantized-weight/activat
 ## 5. Tooling notes
 
 - `ncu` requires GPU performance-counter permission: **runs under `sudo` on dgxspark**
-  (`ERR_NVGPUCTRPERM` otherwise). That resolves doc 90's "counter permissions" open lead for
-  interactive profiling.
+  (`ERR_NVGPUCTRPERM` otherwise). That resolves the "counter permissions" open lead in
+  docs 88 and 89 for interactive profiling.
 - `ncu --kernel-name` matches the *full* demangled name; use
   `--kernel-name-base demangled --kernel-name "regex:.*<substr>.*"`.
 - The specverify instrument spans nt=1/3/5 only; nt=9 timing comes from end-to-end d=8 runs

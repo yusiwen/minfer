@@ -544,8 +544,10 @@ Experiments, each one a one-line edit away:
   barely move for this trivial kernel; note for later that minfer chose 256
   (`__launch_bounds__(256)`, TECH-PRIMER §4.1) for reasons that matter in
   *real* kernels (registers, occupancy tuning), not for vector add.
-- **N = 1000003** (odd) with the `if (i < n)` guard deleted — ~1,500 threads
-  now write ~768 bytes past the end of `hc`: heap corruption that may not
+- **N = 1000003** (odd) with the `if (i < n)` guard deleted — `GRID` rounds up
+  to ceil(1,000,003 / 256) = 3,907 blocks, or 1,000,192 threads. The last block
+  therefore has 189 threads past `n`, and each writes one `float`: 756 bytes
+  past the end of the device output `dc`. That device-memory corruption may not
   fault, and may not even trip the CPU check. Never trust "it divided evenly
   last time"; the guard is free insurance.
 - **See the machine, not just the timing:** `nsys profile ./toy1_vec_add` opens

@@ -10,8 +10,8 @@
 ## 1. What was built
 
 - `mmq_raw_wide_nt_kernel` gained a `wraw` argument. When `wpad == nullptr`, the `Q80` B staging reads the raw
-  34-byte block (`(c*od + j)*34`, payload at +2) as **eight `u16` pairs per 32-bit word**, and reads its scale
-  from offset 0.
+  34-byte block (`(c*od + j)*34`, payload at +2) as **two `u16` loads per 32-bit word** (16 per block), and
+  reads its scale from offset 0.
 - The dispatch falls back to the raw plane when the padded plane is not registered
   (`MINFER_MMQ_Q80_PAD48=0`; the loader then registers the 34-byte chunk-major plane).
 - Bit-identical: the 40-token greedy text matches the padded arm's.
@@ -43,8 +43,9 @@
 
 **None** of the variants tried met the P2 gate (L2 ≤ 3.2 M, wall ≥ +3 %): the raw 34-byte reads lose (record 157,
 this one), the padded plane stays, and the earlier trials (records 153–155) showed the tile levers flat. What
-remains untried is the **schedule** — P3's stream-K with `K_vram = 256` tiling (llama's `mul_mat_q` shape). On
-the weight side, what remains untried is a **smaller aligned plane** (40 B with 8-byte copies, 36 B with 4-byte
-copies); it trades bytes for copy instructions exactly as the raw read does, only less extremely.
+remains untried is the **schedule** — the `K_vram = 256` tiling that record 160 places in P2, and P3's stream-K
+(llama's `mul_mat_q` shape). On the weight side, what remains untried is a **smaller aligned plane** (40 B with
+8-byte copies, 36 B with 4-byte copies); it trades bytes for copy instructions exactly as the raw read does,
+only less extremely.
 
 <- [163 · #977 P2 pre-step: the q8_0 prefill quantized its activation twice per GEMM](./163-q80-single-a-quantize.md) · [Index](./index.md)

@@ -163,8 +163,9 @@ docs 10/14 build their kernel strategies directly on this split.
 Token-by-token prefill would throw that away: 512 sequential decode-shaped
 forwards would stream the weights 512 times. Concretely, for Qwen2.5-0.5B
 (weights total ≈ 0.5 × 10⁹ elements, mostly in quantized matmul weights), one
-batched 512-token prefill reads each weight element once and does ≈ 5 × 10¹¹
-multiply-accumulates. The token-by-token version does the same math but pays
+batched 512-token prefill reads each weight element once and does ≈ 2.6 × 10¹¹
+multiply-accumulates (≈ 5 × 10¹¹ floating-point operations). The token-by-token
+version does the same math but pays
 512× the weight traffic, and *then* could not beat the batched version even
 with infinite bandwidth, because each of the 512 walks also repeats the
 per-node dispatch overhead of a 440-node graph (doc 05's census) 512 times.

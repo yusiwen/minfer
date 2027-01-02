@@ -82,9 +82,9 @@ sources, and graph executor. **Only the last layer is polymorphic.**
 
 The CUDA paths in the table are already in place
 ([#262](https://github.com/yusiwen/minfer/issues/262),
-[#263](https://github.com/yusiwen/minfer/issues/263)). The Metal paths are still
-the target of Step 4 ([#265](https://github.com/yusiwen/minfer/issues/265),
-Mac-local); [SOURCE-LAYOUT-PLAN.md](./SOURCE-LAYOUT-PLAN.md) §8 has the
+[#263](https://github.com/yusiwen/minfer/issues/263)). The Metal paths landed with
+Step 4 ([#265](https://github.com/yusiwen/minfer/issues/265), Mac-local,
+2026-10-05); [SOURCE-LAYOUT-PLAN.md](./SOURCE-LAYOUT-PLAN.md) §8 has the
 file-by-file tree, and each step updates this table when it lands.
 
 Two rules explain why the crate uses **one flat interface** instead of a
@@ -350,7 +350,7 @@ scheduler handles assignment, cross-backend copies and synchronization.
 ### 5.2 Selection rules
 
 Assignment asks the registry for the first backend in **priority** order — Metal 300, CUDA 200,
-CPU 100 (`src/graph/registry.rs:`) — that has a pool, is not fenced off, and reports the op as
+CPU 100 (`src/graph/registry.rs:72-75`) — that has a pool, is not fenced off, and reports the op as
 supported. CPU is tried last and is always allowed, so every op gets an answer
 (`GraphAllocator::supports_for`, `src/graph/alloc.rs:403`). The fence is `--backend <name>` or
 `MINFER_BACKENDS=<csv>`. An unknown name, a name this build does not contain, and a name this

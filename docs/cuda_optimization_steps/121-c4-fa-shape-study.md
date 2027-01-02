@@ -32,8 +32,9 @@ ncu duration column is not comparable to the nsys one). `NBUF` is the number of 
 ## 2. What it says
 
 1. **Pipeline depth is the lever, and it is monotone.** With the same tile and stride: 1 buffer 444.5,
-   2 buffers 382.9, 3 buffers 372.6 µs. Each added tile of prefetch buys ~9-14% of the launch, and 3 is
-   the ceiling — a fourth buffer is 104,448 B, over the 102,400 B per-SM budget.
+   2 buffers 382.9, 3 buffers 372.6 µs. The first added tile of prefetch buys ~13.9% of the launch
+   (444.5 → 382.9), the second only ~2.7% (382.9 → 372.6), and 3 is the ceiling — a fourth buffer is
+   104,448 B, over the 102,400 B per-SM budget.
 2. **Occupancy is reachable and does not pay.** A 112-row shape fits two blocks (47,872 B; 13.12
    achieved warps/SM, 27.3% occupancy) and still loses by 15%. The stall arithmetic says why: with one
    buffer the barrier stall rises **0.64 → 1.95** and the L1TEX scoreboard **1.66 → 4.13** per issued
@@ -46,12 +47,14 @@ ncu duration column is not comparable to the nsys one). `NBUF` is the number of 
 
 ## 3. Correction to record 120
 
-Record 120 said two resident blocks would need "≤ 51.2 KB shared memory and ≤ 128 registers, and this
-tile's minimum is 52,224 B — 1,024 B over". The registers half was right. The shared-memory threshold
-was not: **47,872 B does give two blocks** (Dp) while **52,224 B gives one**, so the 2-block limit lies
-in that interval, not at 51.2 KB. The conclusion still holds (the shipped shape's smem cannot get 2
-blocks at 128 rows), but with less headroom than stated. The corrected sentence: *at 128 query rows
-the smallest block is 52,224 B, which is one block; the boundary is between 47,872 and 52,224 B.*
+Record 120 originally said two resident blocks would need "≤ 51.2 KB shared memory and ≤ 128
+registers, and this tile's minimum is 52,224 B — 1,024 B over"; record 120 now carries this
+correction in place, so the quoted wording is its pre-correction text. The registers half was right.
+The shared-memory threshold was not: **47,872 B does give two blocks** (Dp) while **52,224 B gives
+one**, so the 2-block limit lies in that interval, not at 51.2 KB. The conclusion still holds (the
+shipped shape's smem cannot get 2 blocks at 128 rows), but with less headroom than stated. The
+corrected sentence: *at 128 query rows the smallest block is 52,224 B, which is one block; the
+boundary is between 47,872 and 52,224 B.*
 
 ## 4. Why nothing is proposed
 

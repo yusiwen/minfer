@@ -283,9 +283,9 @@ this doc's methodology sample:
   default 3578.0 (−0.39%, overlapping intervals), so no gate leaked; post-fix
   re-measure +0.44% (the other direction, noise; mode 2 confirmed active on
   7B).
-- **Finalized default**: 7B pp3314 ≈3578–3599 (headline ~3581) = **1.080×**
-  vs llama-bench 3323.29; r59b's verified values become the release default
-  unchanged.
+- **Finalized default**: 7B pp3314 ≈3578–3599 (headline ~3581); the **1.080×**
+  vs llama-bench 3323.29 is the same-window 3590.8 / 3323.29 ratio; r59b's
+  verified values become the release default unchanged.
 - **Documentation rule (in force from here)**: **default = the verified
   1.080× path; `MINFER_MMQ=0` = legacy f16 path**. From R1's ~441 tok/s
   first parity-clean MMQ measurement to the finalized ~3581, the campaign

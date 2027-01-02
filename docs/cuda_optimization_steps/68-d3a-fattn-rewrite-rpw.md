@@ -94,6 +94,10 @@ utilization = rpw/32:
 | 7B @1641 | 1641 | 52 | **13** | 41% (59% idle) | subgroups 2–3 idle as whole groups |
 | 7B tg128 | 128 | 4 | **1** | 8% | 3 of 4 warps exit outright; the live warp uses 8/32 lanes |
 
+At rpw = 1 the stated formula rpw/32 gives about 3% and the row's own
+live-warp figure (8/32 lanes) gives 25%; the table's 8% matches neither, and
+the collapse conclusion holds under either reading.
+
 The per-block fixed cost is then amortized over rpw rows. A 4-warp block's Q
 preload is 128 threads × 64 B = **8 KB** (the incumbent 1-warp only 32 ×
 16 B = 512 B), plus the epilogue's syncthreads/staging and partial write-out.

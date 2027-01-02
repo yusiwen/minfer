@@ -103,7 +103,7 @@ Measured records name it absolutely, never as "this box" (gate contract rule 5).
 |---|---|---|---|
 | CPU (aarch64 NEON+SDOT) | ✅ | ✅ | Primary correctness net here |
 | CUDA (sm_121) | ✅ | ✅ **device since 2026-09-18** | GB10 (121.6 GiB, driver 580.178.04, CUDA 13.0). Device-gated tests are still **local-only**: CI has no GPU, so its CUDA job only compiles the harness (F-campaign note in §14 row 1) |
-| Metal | ❌ | ❌ | macOS-only code, not compilable here → Phase G |
+| Metal | ❌ | ❌ | macOS-only code, not compilable here; verified on a Mac — **Phase G complete (7/7)**, 2026-10-06 (see §10) |
 | x86 AVX2 / AVX-512 | ❌ | ❌ | dgxspark cannot build/run x86. Item 11 was measured on an x86 host on 2026-10-08 (dots) and 2026-10-29 (the repack NULL, then the Q4_K and Q5_K/Q6_K kernel folds, [#688](https://github.com/yusiwen/minfer/issues/688) / [#689](https://github.com/yusiwen/minfer/issues/689), and the Q6_K lane order, [#693](https://github.com/yusiwen/minfer/issues/693)) |
 
 **A0 verdict (2026-09-16) — superseded (2026-09-18).** The verdict read "CUDA is
@@ -717,11 +717,12 @@ with E2's batching work.
   the continuation is bitwise (gated by
   `a_compaction_between_steps_keeps_the_continuation` and the inverted offset
   tests).
-- **Follow-up: [C6](#c6--logical-positions-positions--cells)** does exactly this —
+- **Follow-up: [C6](#c6--logical-positions-positions--cells)** did exactly this —
   sequence-relative `positions` plus an allocator-resolved `cells` input — which
-  makes a cell move change nothing (a token's RoPE angle is its index within its
-  sequence) and drops C3's K re-rope. When C6 lands, this ticket's acceptance
-  tightens from the named amplified-rounding class back to **bit-identical logits**.
+  made a cell move change nothing (a token's RoPE angle is its index within its
+  sequence) and dropped C3's K re-rope. C6 landed on 2026-09-20, so this ticket's
+  acceptance tightened from the named amplified-rounding class back to
+  **bit-identical logits**.
 
 #### C3 design (written before the code, 2026-09-19)
 
@@ -1469,6 +1470,7 @@ row's `passed` at this measurement as the base. So all four hints are silent tod
 moment a CPU ticket adds tests. `--selftest` gained a moved/not-moved pair (12/12 cases).
 
 
+### C4 — S2c: the latched CUDA API errors behind the phantom "kernel launch error" · [#145](https://github.com/yusiwen/minfer/issues/145) + [#128](https://github.com/yusiwen/minfer/issues/128) — **DONE 2026-09-25**
 
 **Why.** `minfer bench` on a CUDA build printed `CUDA kernel launch error: 1` between its two loops.
 That line was pre-existing on master, not an S2b regression. In addition,
@@ -3216,7 +3218,9 @@ matrix, so CI covers it without a GPU. It has the same shape as E6's `batch_mode
 **MoE prerequisite, honestly.** Phase D's note says MoE is unblocked here; it is
 **not**. MoE and MLA need **multi-output nodes**, which is D1's third increment and
 is not landed (D1 has delivered exact views and offset/partial windows). Nothing in
-D3 changes that.
+D3 changes that. D1's third increment landed later the same day as
+`GraphBuilder::split_parts` (see its record above), which removes the IR blocker;
+MoE and MLA still need their own model work.
 
 **Evidence run.** With the new default, the node and the composition still produce
 byte-identical greedy text on the models that fuse: Qwen2.5-0.5B Q4_K_M (n=32) and
@@ -4103,7 +4107,7 @@ what is not.
 
 The unit count is unchanged because two opposite moves cancel: #99 deletes the obsolete
 `the_process_wide_format_can_be_redecided` test (the global it asserted is gone) and #121 adds one
-(`38` -> `37` from #99, `+1` from #121). The ignored set grew by #121's saturation gate, hence 28 ->
+(`438` -> `437` from #99, `+1` from #121). The ignored set grew by #121's saturation gate, hence 28 ->
 29 serial.
 
 The single remaining parallel failure is **not** a KV failure and not a #99 regression:
@@ -9525,6 +9529,12 @@ makes the mode difference ambiguous). Encoding the blit into the producer split'
 (`copy_across` before `retire` for a Metal→CPU boundary) restores the one-command-buffer rule and makes
 the comparison **bitwise**.
 
+**Corrected in F5 S4 (2026-10-09): the divergence was a missing-dependency race, not a kernel
+perturbation.** The standalone boundary command buffer was committed before the producer's buffer and
+read the producer's source window before the producer's kernels wrote it; F5 S4 records the
+reproduction and the corrected mechanism. The fix above — encoding the blit into the producer split's
+own command buffer — stands.
+
 **Measured acceptance (box `macbook (macOS 27.0.1, Apple M4 Pro)`, 2026-10-05).**
 
 `cargo test --release --bin minfer async_cross_copies_never_block_and_stay_bitwise_identical_on_metal -- --ignored --test-threads=1`:
@@ -10504,6 +10514,9 @@ mean writing the same semantics into Metal twice. G4/G7 follow G5. **G6 landed**
 (2026-10-05): its delta is Metal's `DeviceMemory` answer, because the allocator's reserve/assign
 split is backend-agnostic and Metal's pool already ran through it.
 
+The table below lists G1–G11: G1–G7 are the round's planned tickets — the **7/7** that the status
+header and §11 count — and G8–G11 are the gaps the round found while executing it.
+
 | ID | Origin | Work | Position |
 |---|---|---|---|
 | G1 | A3 | `pos < n_ctx` guard in Metal's `KvcacheStore` · [#38](https://github.com/yusiwen/minfer/issues/38) | **landed** on a Mac (2026-10-06): the allocator already bounds `cells`/`positions` on the `fill_input_i32` path (`docs/ARCHITECTURE-EXECUTION-PLAN.md` §A3), so the delta is the arm that indexes the region — `MetalBackend::check_kv_store_rows` now bounds every Metal KV-write arm (`KvcacheStore` on `cells`; `FusedQKV`/`FusedQkvNorm` on `positions`) against the layer region's `n_ctx` and returns `Err` naming the cell and the arena before any dispatch — record in `docs/METAL-BACKEND-DESIGN.md` §4.9; gate `metal_kvcache_store_refuses_a_cell_past_the_arena` (PR [#304](https://github.com/yusiwen/minfer/pull/304)) |
@@ -11324,7 +11337,7 @@ them. That is the same class of rot this campaign exists to remove.
 into `src/graph/cuda_backend/tests/<topic>.rs`, each named by a `mod` declaration in the now-106-line
 parent ([#267](https://github.com/yusiwen/minfer/issues/267), PR
 [#275](https://github.com/yusiwen/minfer/pull/275)). The file had 8,603 lines and 89 `fn` definitions in
-all: 74 top-level items (61 `#[test]`, of which **one** is `#[ignore]`d, plus 13 helpers) and 15 nested
+all: 74 top-level items (61 `#[test]`, of which **two** are `#[ignore]`d, plus 13 helpers) and 15 nested
 helpers (12 inside test bodies and 3 in the test-only `impl CudaBackend` shim). It is a pure move. Every
 top-level `fn`/`const` item is byte-identical apart from rustfmt, the 61 test *leaf* names are the same
 set, and nothing was added, removed, renamed, re-gated or relaxed. The topic files are `staging` (4
@@ -11527,7 +11540,7 @@ each named by a `mod` declaration in the now-166-line parent (PR
 [#280](https://github.com/yusiwen/minfer/pull/280), part of [#267](https://github.com/yusiwen/minfer/issues/267)).
 The topics are `parse` (2: the size parser and the split stem rule), `f16_encode` (1: the f16 writer's
 1-D/2-D contract), `f6_roundtrip` (3: the llama.cpp rewrite, HF-conversion and split references),
-`f141_device` (1), `f167_qwen3` (2), `quantize_bounds` (4: the end-to-end bounds and the byte-identical
+`f141_device` (1), `f167_qwen3` (2), `quantize_bounds` (3: the end-to-end bounds and the byte-identical
 encoder) and `bf16` (2). The parent keeps the shared fixtures (`env_path`, `work_dir`, `cached_qwen05`,
 `PROMPT`, `logits_greedy`, `logits_greedy_on`, `logits_greedy_on_qwen3`,
 `assert_tensor_payloads_equal`). `miniature_f16_source_specs`/`tensor_of` move with `f16_encode` and
@@ -11555,7 +11568,7 @@ Reverted.
 `src/sampler/tests.rs` (1,232), `src/conversation/tests.rs` (1,156) and `src/graph/kvcache/tests.rs`
 (1,134). `src/cuda/issue162_tests.rs` (1,186) comes last, after #263.
 
-#### Test-infrastructure record (#267 step 6, files 6–8, 2026-10-04) — the four sub-1,300-line files land in one PR, a commit apiece
+#### Test-infrastructure record (#267 step 6, files 6–8, 2026-10-04) — the three sub-1,300-line files land in one PR, a commit apiece
 
 **What landed.** The three remaining files under the ticket's 1,300-line grouping threshold are split
 in one PR ([#281](https://github.com/yusiwen/minfer/pull/281), part of
@@ -11920,7 +11933,7 @@ process per configuration.
    `src/cuda/impl/<family>.rs` and `src/cuda/{init,…}.rs` (the inner module is `methods`, and the files
    are under `src/cuda/methods/`), and `docs/BACKENDS.md` repeated the `impl` path.
    `inference_e2e_walkthrough/15-cuda-backend.md` carried the pre-#262/#267 sizes (`src/cuda.rs`
-   6,578 → 1,014, `cuda_backend.rs` plus its tests re-counted, the `.cu` line count corrected to 9,996).
+   6,594 → 1,014, `cuda_backend.rs` plus its tests re-counted, the `.cu` line count corrected to 9,996).
    **17 already-wrong `src/cuda.rs:NNN` anchors** in `cuda_tutorial/{02,03}`, `ARCHITECTURE-ROADMAP.md`
    and `walkthrough/03` were re-pointed at the symbol or the owning file. The step-1 line map proved
    they named the extern-`"C"` declaration block on the *old* file too, so they were pre-existing wrong
@@ -12079,7 +12092,8 @@ test module is invisible to every Linux job *and* to `build-macos`, which ran `c
 The window was **eleven days**: from `cdf41b2` (2026-09-24, F4 turned `Backend` into a registry handle
 and left 16 pre-F4 `Tag::Metal` spellings in `src/graph/metal_backend/tests.rs`) to `4add59f`
 (2026-10-05, the #255 fix). In that window no macOS test binary could compile, so no macOS test ran,
-and the suite's 21 failures were the *first* honest measurement of it (#298/#231).
+and the suite's 20 failures — 21 in one baseline run that also hit the known order-dependent flake
+`cuda_conversation_multiturn_reuse` — were the *first* honest measurement of it (#298/#231).
 
 **The fix and the rule.** `build-macos` now runs `cargo test --release --no-run` before its build
 check and keeps the `cargo build` step, so a `#[cfg(target_os = "macos")]`-gated test target is
@@ -12171,13 +12185,13 @@ records (`PARAMETER_AUDIT.md`, `ARCHITECTURE-EXECUTION-PLAN.md`, `QWEN2.5-*`, `K
 #### Test-infrastructure record (#195, 2026-10-19) — the batching gate's throughput verdict is a paired sign test
 
 **The defect.** `server::batch::tests::batching::server_batch_matches_serial_and_is_faster` is the
-E2 acceptance gate. It asserted the **median** of seven interleaved matched pairs (`serial/batched`
-> 1.0, #154's shape). A median of seven flips once four pairs are disturbed, a bare majority, so a
-loaded co-tenant decides the verdict: the gate failed once in six parallel `#[ignore]`d device runs
-(#188's record). That is the class #189 fixed for the S4 map-window A/B, and the ticket
-([#195](https://github.com/yusiwen/minfer/issues/195)) asked for the same statistic there. No
-per-round transcript of the failure was kept, so the record below replays the **class** and the
-device runs measure the margin the new statistic has.
+E2 acceptance gate. It asserted the **median** of seven interleaved matched pairs
+(`serial/batched` > 1.0, #154's shape). A median of seven flips once four pairs are disturbed, a
+bare majority, so a loaded co-tenant decides the verdict: the gate failed once in six parallel
+`#[ignore]`d device runs (#188's record). That is the class #189 fixed for the S4 map-window A/B,
+and the ticket ([#195](https://github.com/yusiwen/minfer/issues/195)) asked for the same statistic
+there. No per-round transcript of the failure was kept, so the record below replays the **class**
+and the device runs measure the margin the new statistic has.
 
 **The fix — the statistic (rule 4: a count, not a wall-clock location).** The timed rounds are still
 matched pairs measured next to each other on one machine state, and the bar is still the pre-#154

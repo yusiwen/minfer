@@ -32,7 +32,7 @@ NVIDIA's warp-level matrix API (`nvcuda::wmma`) wraps one 16×16×16 multiply-ac
 
 The 8m② baseline shape is an output tile of **TN=64 (nt direction) × TM=64 (od direction)**, with k-step width KS=32 and 256 threads in 8 warps. Each warp owns one output sub-block of 32 rows (nt) × TM/4 columns (od), which is 2×(TM/64) pairs of 16×16 accumulator fragments.
 
-The shared memory budget at KS=32 and TM=64 is: A panel 2×64×32 halves (double buffer) = 8 KB, B panel 2×64×32 halves = 8 KB, and C scratch 8 warps × 256 f32 = 8 KB, for **24 KB total**. That is inside the 48 KB static limit, so multiple blocks can be resident per SM. Measurement later nailed down two opposite directions (the launcher comments keep the record): KS=64 grows dynamic smem to 56 KB and halves resident blocks, for **−38%** (depth traded for inverted occupancy); TM=256 is wider but hits the same wall, for **−3%**.
+The shared memory budget at KS=32 and TM=64 is: A panel 2×64×32 halves (double buffer) = 8 KB, B panel 2×64×32 halves = 8 KB, and C scratch 8 warps × 256 f32 = 8 KB, for **24 KB total**. That is inside the 48 KB static limit, so multiple blocks can be resident per SM. Measurement later nailed down two opposite directions (the launcher comments keep the record): at the TM=128 default, KS=64 grows dynamic smem to 56 KB and halves resident blocks, for **−38%** (depth traded for inverted occupancy; at the TM=64 baseline the same KS=64 tile is 40 KB); TM=256 is wider but hits the same wall, for **−3%**.
 
 The weight-traffic arithmetic is the whole point of this step. The grid is arranged as `blockIdx.x = nt tile, blockIdx.y = od tile`, so **blocks consecutive in blockIdx.x share the same od-tile's B panel** (64 rows × id columns f16, ~0.5 MB f16 for 7B's ffn_gu). This panel streams from DRAM into L2 once, and all nt/64 nt-tile blocks then hit it from L2. Compared with the decode-shaped kernels' "re-read all weights per token", weight DRAM traffic drops from nt× to **~1×**.
 
@@ -42,7 +42,7 @@ The overall FLOP ledger: one 7B @2K prefill's matmul total is ≈ 2 × 6.9e9 × 
 
 Payoff: one GEMM covers 8 types, all type differences are isolated into per-type dequant kernels (each a plain "read block → compute f16 → write row" loop), and tensor cores run at full strength.
 
-The cost: one matmul call passes the data three times. Quantized weights are read in (~4.4 GB for the whole 7B model), f16 is written out (~13.6 GB), and the GEMM reads the f16 back (~13.6 GB). In the 8m shape the dequant **re-runs on every call** (the scratch buffer `buf_f16_w` is rewritten per call), and 8p's record prices this pass at **288 ms/call** (7B). This directly spawned 8p's two successors: a persistent f16 cache dequantized once at load time (gated at ≥2 GB, `W16_ENABLE_BYTES`), and the more memory-frugal dequant-in-GEMM fused kernel (`MINFER_FUSED_B=1`). In the 8m era this cost was knowingly paid: it is still far smaller than the 2048× weight re-read it replaces.
+The cost: one matmul call passes the data three times. Quantized weights are read in (~4.4 GB for the whole 7B model), f16 is written out (~14 GB), and the GEMM reads the f16 back (~14 GB). In the 8m shape the dequant **re-runs on every call** (the scratch buffer `buf_f16_w` is rewritten per call), and 8p's record prices this pass at **288 ms/call** (7B). This directly spawned 8p's two successors: a persistent f16 cache dequantized once at load time (gated at ≥2 GB, `W16_ENABLE_BYTES`), and the more memory-frugal dequant-in-GEMM fused kernel (`MINFER_FUSED_B=1`). In the 8m era this cost was knowingly paid: it is still far smaller than the 2048× weight re-read it replaces.
 
 ### 2.4 8m②'s cp.async
 
@@ -276,7 +276,7 @@ void launch_gemm_f16(const __half* a, const __half* b, float* c,
 ## 5. Results
 
 - **8m (`ba3f317`)**: 7B @2K prefill **30.7 → 294 tok/s** (9.6×), the full dividend of replacing per-token weight re-reads with one tiled wmma GEMM.
-- **8m② (`cdc6599`)**: cp.async double buffering took the GEMM kernel from **31 → 35 TFLOPS**, and the whole-prefill A/B inside that commit's window was **1082 → 1204 tok/s**. The climb from 294 to 1082 came mostly from the same-day 8n attention fix (see the next chapter) and the decode start fix 8o; the row number is the window value after 8m② landed.
+- **8m② (`cdc6599`)**: cp.async double buffering took the GEMM kernel from **31 → 35 TFLOPS**, and the whole-prefill A/B inside that commit's window was **1082 → 1204 tok/s**. The climb from 294 to 1082 came mostly from the same-day 8n attention fix (see the next chapter); the row number is the window value after 8m② landed.
 - **The whole row (master table row 2)**: 30.7 → 294 → 1204 tok/s, **39×**; vs llama-bench 3401 @2K ≈ **2.8×**.
 - Later: 8p's load-time f16 weight cache pushed the whole row to ~1400–1500 tok/s; P5·2 (TM=128) added +1.5×; R1 MMQ finally became the default at r60. The f16 GEMM was demoted from workhorse to the `MINFER_MMQ=0` escape hatch, but the entire P5-era GEMM optimization stack (TM=128, KS=32, cp.async staging) was trained on this f16 path.
 

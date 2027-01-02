@@ -69,12 +69,12 @@ explicit `--spec-type draft-simple` (the doc 81 errata's lesson), and minfer
   (≤1%), so the same-window ratios are the trustworthy ones.
 
 **Decomposition.** Round cost = verify(2) + 2·C_D + repairs + eager ≈
-56.6 + 5.8 + 1.15 + 1.2 ≈ 64.7 ms over 2.03 tokens = 31.9 ms/token → 25.5/
-31.9×25.5 ≈ 1.25×; measured 1.33× (the serial window rate is 25.5, so the
-round model is within ~5%). If minfer's verify marginal fell to llama's
-2.5 ms/row (nt=3 verify ≈ 44 ms), the round would drop to ≈ 49.9 ms → 24.6
-ms/token → **1.62× — llama's ratio, recovered**. That is the entire stage
-③/④ prize, priced: ~8.8 → ~2.5 ms/row.
+56.6 + 5.8 + 1.15 + 1.2 ≈ 64.7 ms over 2.03 tokens = 31.9 ms/token; the serial
+window rate of 25.5 tok/s is 39.2 ms/token, so the round model predicts
+39.2/31.9 ≈ 1.23×; measured 1.33× (the round model is within ~8%). If minfer's
+verify marginal fell to llama's 2.5 ms/row (nt=3 verify ≈ 44 ms), the round
+would drop to ≈ 49.9 ms → 24.6 ms/token → **1.62× — llama's ratio, recovered**.
+That is the entire stage ③/④ prize, priced: ~8.8 → ~2.5 ms/row.
 
 ## 5. What was learned
 

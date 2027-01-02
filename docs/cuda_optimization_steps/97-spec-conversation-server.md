@@ -107,9 +107,9 @@ next to a prefill) plus `spec.reset_draft()` per request.
 ## 5. Scope notes
 
 - The draft never re-prefills the conversation prompt (its context below the
-  seed is stale by design, doc 94 §4): proposals are verified, so identity
-  holds regardless of draft quality. Only the acceptance rate is lower on
-  turn 1 of a context switch.
+  seed is stale by design — only the CLI gen loop calls `SpecEngine::prefill`):
+  proposals are verified, so identity holds regardless of draft quality. Only
+  the acceptance rate is lower on turn 1 of a context switch.
 - The conversation/server paths do not print the `[spec] rounds/accepted`
   stats line yet (CLI gen loop only).
 - The identity cap is unchanged: adaptive d ≤ 7 (verify nt ≤ 8 stays

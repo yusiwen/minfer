@@ -152,11 +152,14 @@ exactly that offset. Three things go wrong if padding is ignored or miscomputed:
    32-byte alignment keeps those offsets sane for SIMD loads; the page
    alignment comes from the mapping itself.
 
-The alignment is "per-region" in one more sense: it is applied twice, once
-before the data section (after the table) and once after *each tensor* inside
-it. Both applications use the same `ggml_pad`, and the running-sum check verifies
-both. A writer that forgot interior padding would fail the parse rather than
-poison memory.
+The alignment is "per-region" in one more sense: it is applied once before the
+data section (after the table) and once after *each tensor* inside it. Both
+applications use the same `ggml_pad`. The parser performs the first — it pads its
+cursor to `general.alignment` before recording where the data section starts —
+and for the interior layout it checks only that every tensor's range fits
+(§3.2 g). It does not verify a running sum: writers may insert gaps or order the
+blob differently from the index
+([#575](https://github.com/yusiwen/minfer/issues/575)).
 
 ### 2.3 Quantized sizing: 32 values in 18 bytes
 
@@ -805,16 +808,16 @@ data sections. This line reports disk footprint honestly, while `ctx.size`
 (from §3.2 g) is the tensor-data footprint.
 
 **(l) The handoff, one step further** (`models/qwen2/loader.rs` lines
-182–199, excerpted; doc 03 owns the full story). When the next stage wants a
-weight, it computes the global offset and slices the mmap:
+243–259, excerpted; doc 03 owns the full story). When the next stage wants a
+weight, it computes the global offset and slices the part's bytes:
 
 ```rust
 let off = ctx.offset + ti.offset as usize;
 // Use GGML type for byte-size calculation — always correct regardless of TensorType mapping
+// (E5 S2: `GgufTensorInfo::nbytes` is the same arithmetic, shared with the offload fit).
 let ts = ti.type_.type_size();
 let bs = ti.type_.blck_size() as usize;
-let n = (shape[0] * shape[1] * shape[2] * shape[3]) as usize;
-let nbytes = (n / bs) * ts;
+let nbytes = ti.nbytes();
 
 let mut strides = [0usize; 4];
 strides[0] = ts;
@@ -823,10 +826,12 @@ for j in 2..4 {
     strides[j] = strides[j - 1] * shape[j - 1] as usize;
 }
 
-let mut tensor = Tensor::from_mapped(ttype, &shape, &strides, owner.clone(), off, nbytes);
+// The tensor is a range of the part's bytes, not a borrowed `'static` slice:
+// `TensorData` owns the handle and validates the range once.
+let mut tensor = Tensor::from_part(ttype, &shape, &strides, owner.clone(), off, nbytes);
 ```
 
-The stride recomputation (loader lines 192–197) is deliberately identical to
+The stride recomputation (loader lines 250–255) is deliberately identical to
 the parser's (§3.2 f): same formula, same result, and a cross-check. If the two
 ever disagreed, tensors would be sliced with one geometry and walked with
 another. Inside `Tensor` (`tensor.rs`), the bytes are a `TensorData` range, not
@@ -838,11 +843,17 @@ pub struct TensorData {
 }
 
 enum TensorDataInner {
-    /// Test-only scratch; production tensors are ranges of a GGUF part.
+    /// A scratch/owned buffer. Test-only: production tensors are ranges of a
+    /// GGUF part; `Tensor::new`/`Tensor::from_data` build the scratch case.
     #[cfg(test)]
     Owned(Vec<u8>),
-    /// A range of a read-only file mapping, with the handle that keeps it alive.
-    Mapped { map: std::sync::Arc<MmapFile>, off: usize, len: usize },
+    /// A range of a GGUF part's bytes, with the handle that keeps them alive —
+    /// a file mapping for a path load, an owned buffer for a bytes load (#797).
+    Borrowed {
+        bytes: crate::gguf::PartBytes,
+        off: usize,
+        len: usize,
+    },
 }
 
 impl std::ops::Deref for TensorData {
@@ -851,7 +862,7 @@ impl std::ops::Deref for TensorData {
         match &self.inner {
             #[cfg(test)]
             TensorDataInner::Owned(bytes) => bytes,
-            TensorDataInner::Mapped { map, off, len } => &map.as_slice()[*off..*off + *len],
+            TensorDataInner::Borrowed { bytes, off, len } => &bytes.as_slice()[*off..*off + *len],
         }
     }
 }
@@ -859,10 +870,11 @@ impl std::ops::Deref for TensorData {
 
 `Deref` is why the typed view costs the constructors rather than the consumers:
 `len`, indexing, `as_ptr`, `to_vec` and iteration keep their syntax, while the
-range and its `Arc` are the only way to reach the bytes. `TensorData::mapped`
-validates the range once (no overflow, no end past the mapping), so `deref` needs
-no `unsafe`. A `clone()` of a weight bumps the same `Arc`, and there is no
-separate `owner` field that could be dropped on its own.
+range and its `PartBytes` handle are the only way to reach the bytes.
+`TensorData::borrowed` checks the range once at construction (overflow and an end
+past the part both fail there), so `deref` needs no `unsafe`. A `clone()` of a
+weight bumps the same `PartBytes` handle, and there is no separate `owner` field
+that could be dropped on its own.
 
 And the final link in the zero-copy chain, doc 14's anchor
 (`src/metal/runtime.rs`, the `newBufferWithBytesNoCopy` registration):

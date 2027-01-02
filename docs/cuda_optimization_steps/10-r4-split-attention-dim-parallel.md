@@ -6,10 +6,11 @@
 ## 1. Background — where things stood
 
 After R2 raised the decode matmuls' weight-stream efficiency (chapter 09), @2K decode stalled at
-38.8 tok/s, still ~14% behind llama's 44.9. The nsys attribution was very clean: the gap sat
-almost entirely on the split-attention kernel `gqa_attn_split_partial`, about 150 µs per layer,
-or 28 layers ≈ 4.2 ms, one sixth of the ~25.8 ms per step at 7B @2K. tg128 (short context) had
-already reached 45.1 after R2, so the matmuls were not the problem: **the attention kernel's
+39.2 tok/s in this record's baseline window, still ~14% behind llama's 44.9. The nsys attribution
+was very clean: the gap sat almost entirely on the split-attention kernel `gqa_attn_split_partial`,
+about 150 µs per layer, or 28 layers ≈ 4.2 ms, one sixth of the ~25.8 ms per step at 7B @2K.
+tg128 (short context) had already reached 45.1 after R2, so the matmuls were not the problem:
+**the attention kernel's
 time grows linearly with key-value (KV) length, and the @2K gap is exactly that**.
 
 This kernel is the flash-decoding path introduced by 8d (Phase 8's decode attention revision).
@@ -21,8 +22,8 @@ single-warp blocks.
 
 The nsys readings of the disease (the record's own numbers):
 
-- ~150 µs per layer against a single **4.3 MB K+V read** (= 2 × nkv 2048 × 4 kv-heads × hd 128 ×
-  2 B f16) works out to an **effective stream rate of 28 GB/s**, under 11% of DRAM peak;
+- ~150 µs per layer against a single **4.19 MB K+V read** (= 2 × nkv 2048 × 4 kv-heads × hd 128
+  × 2 B f16) works out to an **effective stream rate of 28 GB/s**, under 11% of DRAM peak;
 - the ACC accumulator is a **runtime-indexed `float4 oc[32]`** living in LOCAL memory (~80
   MB/layer of re-read/rewrite traffic);
 - lanes walk rows with 4-byte loads, 64 scattered sectors per row, **12.5% sector efficiency**;
@@ -110,7 +111,7 @@ lanes cover all dims exactly), and the whole warp traverses rows cooperatively:
 - Rows are processed **4 at a time**: the 4 rows' K loads are issued together first, and the
   later rows' loads cover the latency of the serial softmax chain (max → exp → rescale).
 
-The arithmetic comparison: old kernel 4.3 MB / 150 µs = 28 GB/s; the new kernel at 79 µs → ~54
+The arithmetic comparison: old kernel 4.19 MB / 150 µs = 28 GB/s; the new kernel at 79 µs → ~54
 GB/s, doubled. The remaining gap is a compute/latency mix, no longer a memory-geometry error.
 
 ## 3. Implementation

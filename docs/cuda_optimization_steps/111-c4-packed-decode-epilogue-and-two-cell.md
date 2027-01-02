@@ -120,7 +120,9 @@ loads vs one `half4`), tracked in #844.
 
 ## 7. Scope and leftovers
 
-- **Prefill at hd 64** is unchanged: 1.229x at 2k, 1.46x at 8k (one round) — #845.
+- **Prefill at hd 64** is unchanged: 1.229x at 2k, 1.46x at 8k (one round) — #845. (The
+  Result line quotes #845's baseline 1.224x; the 1.229x here is this record's own window —
+  the same pre-existing residual, measured in a different session.)
 - **Metal** had its own residual, 1.20x (hd 64) / 1.10x (hd 128) — closed in record 113, where the premise
   'LSU-bound' was refuted: 82 % of it was the lost QKV fusion.
 - **At 8k** packed decode reads 1.045x (175.35 vs 183.27 tok/s, one round): the dequant work

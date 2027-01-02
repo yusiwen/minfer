@@ -31,6 +31,9 @@
 | `ffn_gate` | — | 2 524 684 | (no anchor) |
 | wall (`pp2048`, 5-round A/B) | 10 728.0 tok/s | 10 741.5 | **1.0013×** |
 
+The 31 % in the table is `attn_q`'s share of the GEMM family's time (record 134); §3 converts it to ≈22 % of
+the wall.
+
 Bit-exact (`cuda_prefill_mmq_parity`).
 
 **The two sides complement exactly as the byte shares predicted**: A-async (record 142) gained `ffn_down` (−4.6 %,

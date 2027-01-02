@@ -341,7 +341,7 @@ let attn = b.attn(q, kv, inp_pos, Gqa, AttnMeta { n_head: nh, n_head_kv: nk, hd,
    render is a **loud error naming the construct and the template line** — the
    silent ChatML fallback is gone.
 
-### 6.4 Known follow-ups (unchanged from §3 Phase E)
+## 6. Known follow-ups (unchanged from §3 Phase E)
 
 - **Fused QKV decode with qk-norm** — **DONE 2026-08-27** (`Op::FusedQkvNorm` + the
   no-bias `kernel_attn_rope_store`). We added a new fused decode op that

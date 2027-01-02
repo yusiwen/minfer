@@ -67,6 +67,11 @@ busy ms / 2 rows):
 | attention (post-④a) | 0.05 | 1% |
 | **total** | **4.1** | (e2e 4.53) |
 
+The table's share column divides by the 4.53 ms end-to-end marginal (the
+four rows cover 91% of it), while the Result's percentages divide by the
+4.1 ms subtotal; the ~0.4 ms gap between the two totals is not attributed to
+a kernel family.
+
 Inside the isolated q4_K kernel (bench, nt=1→3):
 
 | shape | marginal/matmul | activation re-read (ablated) | residual (ALU/latency) |

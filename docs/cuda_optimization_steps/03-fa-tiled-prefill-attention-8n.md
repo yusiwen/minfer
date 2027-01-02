@@ -5,7 +5,7 @@
 
 ## 1. Background — where things stood
 
-Once 8m swapped the prefill GEMM for tiled wmma, the wall's composition flipped instantly: attention became the overwhelming majority. The old kernel `gqa_attn_f32_f16kv` measured **176 ms/layer** at 7B @2K, which was **76%** of the entire 2K prefill wall (28 layers × 176 ms ≈ 4.9 s, against a whole wall of ~7.0 s at 294 tok/s). The GEMM was already running at 31 TFLOPS, so continuing to optimize it would have been the wrong next target; the 76% had to fall first.
+Once 8m swapped the prefill GEMM for tiled wmma, the wall's composition flipped instantly: attention became the overwhelming majority. nsys measured the old kernel `gqa_attn_f32_f16kv` at **176 ms/layer** at 7B @2K, **76%** of the prefill's GPU time (28 layers × 176 ms ≈ 4.9 s, about 71% of the ~7.0 s wall at 294 tok/s). The GEMM was already running at 31 TFLOPS, so continuing to optimize it would have been the wrong next target; that 76% had to fall first.
 
 The old kernel's disease is the same one decode attention later cured (R4): **one block per (token, head)**. Each q-head block handles one token and must read K in full. Every byte of K is re-read nt × (q heads per kv head) times, ~132 GB/layer at 7B @2K, all burned on the L2/DRAM transport side. Meanwhile the hd-wide output accumulator `float4 oc[32]` occupies 128 registers and triggers spills, the same disease as the "LOCAL-memory accumulator = ~80 MB/layer of local traffic" entry in R4's later decode table.
 
@@ -242,7 +242,7 @@ __global__ void fa_prefill_f16kv(
 ## 5. Results
 
 - **Kernel level**: 176 → **8.5 ms/layer** (7B @2K, 20×); K traffic ~132 GB → **~0.8 GB/layer**.
-- **Wall-clock level**: attention's share of the wall fell from 76% to single digits. Cross-check: at 8m's landing, 294 tok/s ⇒ whole wall 6.97 s, of which attention 4.93 s; after the fix the wall ≈ 2.04 + 0.24 ≈ 2.3 s, an estimate of ~900 tok/s. The 8m② window's measured baseline was 1082, and after cp.async **1204 tok/s** (against llama-bench 3401 @2K, ~2.8×). The gap between estimate and measurement belongs to machine state and small same-window fixes; the orders of magnitude agree.
+- **Wall-clock level**: attention's share of prefill GPU time fell from 76% to single digits. Cross-check: at 8m's landing, 294 tok/s ⇒ whole wall 6.97 s, of which attention 4.93 s (about 71% of the wall); after the fix the wall ≈ 2.04 + 0.24 ≈ 2.3 s, an estimate of ~900 tok/s. The 8m② window's measured baseline was 1082, and after cp.async **1204 tok/s** (against llama-bench 3401 @2K, ~2.8×). The gap between estimate and measurement belongs to machine state and small same-window fixes; the orders of magnitude agree.
 - Later evolution (each has its own chapter; not expanded here): P5·0 moved P·V onto tensor cores (10.06 → 4.24 ms/layer); P5·3 added padding to kill ldmatrix bank conflicts; r48 (FAP2) moved softmax wholesale into registers (5.16 → 2.12 ms/layer); r50/r57 nailed down the boundaries for changing FA tile sizes. The skeleton 8n built (the 64-token q tile, the online-softmax state machine, GQA kv slicing, register O) all continues in today's FA kernel.
 
 ## 6. Lessons

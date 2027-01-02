@@ -367,7 +367,7 @@ separately. A symbol that is *in the file but not in the cited range* fails, rep
 `range-miss` in the summary and by `--list` with `[range-miss: …]`. A call-site citation
 is not a miss: if the range names the symbol where it is *called*, the identifier is
 inside the range and the anchor passes.
-A third question is asked, as a **note** (`--strict-symbols` promotes it): does the
+A fourth question is asked, as a **note** (`--strict-symbols` promotes it): does the
 cited range hold any **code** at all? A locator whose lines are all blank or closing
 punctuation (`}`, `);`) slid past the end of a block, which is how a citation such as
 `cuda_backend.rs` line 268 (now re-pointed to 560) came to name a lone `}`. It is a note because the heuristic has

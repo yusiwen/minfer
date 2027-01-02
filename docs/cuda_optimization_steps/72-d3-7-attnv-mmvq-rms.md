@@ -381,7 +381,8 @@ converts 239.6 → 1.2 directly into time.
 (−26.7%, ~177 GB/s weight stream — short of the 220-225 sibling class,
 consistent with the 8e small-shape crossover data's warning at od≈1024); ×11
 layers ≈ **97 µs/step**; standalone quantize launch count unchanged (964).
-Wall clock: @3254 21.605 → 21.72 (**+0.42%**, 8-pair median, 7/7 clean pairs
+Wall clock: @3254 21.605 → 21.72 (**+0.42%**, the median of the eight per-pair
+deltas; the ratio of the two displayed medians is +0.53%; 7/7 clean pairs
 positive, sign-test p≈0.008); tg128 clean window +0.26% (below the +0.3%
 session landing bar; the extended window was discarded as co-tenant-polluted).
 It landed on the @3254 evidence plus the measured mechanism.

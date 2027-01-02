@@ -132,15 +132,16 @@ difference. Recall the two phases (docs 09 and 13):
   VRAM bandwidth, not FLOPs.
 
 The engine's own numbers make both limits visible. The 7B Q4_K_M model's
-weights total ~4.4 GB. Measured decode is ~53.7 tok/s (`README.md`
-performance table, record 216), which is ~237 GB/s of sustained weight streaming —
-exactly the "200–225 GB/s class" the dispatch comments in `cuda.rs` report
-for the decode kernels. That also shows why quantization matters just as much
-on a GPU as on a CPU (doc 10 §2.1). The same model in f32 weights would move
-4× the bytes per token and stream 4× slower, and it would not fit next to the
-KV cache on most GPUs anyway (14B Q4_K_M already occupies ~20.4 GiB of resident
-weights+planes, record 204/209). Decode reads **every weight byte per token from VRAM** — "weight
-streaming" — so bits-per-weight converts 1:1 into tokens-per-second.
+weights total ~4.4 GB. Measured decode is ~55.4 tok/s (`README.md`
+performance table, record 237), which is ~244 GB/s of sustained weight streaming —
+slightly above the "200–225 GB/s class" the dispatch comments in
+`src/cuda/methods/dispatch.rs` report for the decode kernels. That also shows
+why quantization matters just as much on a GPU as on a CPU (doc 10 §2.1): the
+same model in f32 weights would move 4× the bytes per token and stream 4×
+slower, and it would not fit next to the KV cache on most GPUs anyway (14B
+Q4_K_M already occupies ~20.4 GiB of resident weights+planes, record 204/209).
+Decode reads **every weight byte per token from VRAM** — "weight streaming" — so
+bits-per-weight converts 1:1 into tokens-per-second.
 
 Prefill is the opposite trade. Once `nt` is large enough, the weight bytes
 are a one-time cost and the tensor cores want maximum math throughput. That
@@ -522,7 +523,7 @@ That is exactly the call that invalidated the capture before #188.
 ```
 
 The pre-#188 blocking form survives only as the test-only
-`register_weight_blocking_legacy` probe (`weights.rs:`), which the capture
+`register_weight_blocking_legacy` probe (`weights.rs:465`), which the capture
 acceptance probe needs to measure the capture mode against the *historical*
 setup.
 
@@ -567,8 +568,8 @@ and stores its answer on the engine (#153, ADR-0006).
 #### 3.2.3 Build-time assignment: `supports_op` and the all-weights gate
 
 The CUDA backend claims almost the whole per-layer chain. The exceptions are
-the ops it has no kernel for (a standalone `Softmax` node; the `Scale` node)
-and RoPE in a layout it does not implement:
+the ops it has no kernel for (a standalone `Softmax` node; the `Scale` node);
+`RoPE` is claimed because #735 implemented both pairings:
 
 ```rust
 // src/graph/cuda_backend.rs (`supports_op`) (abridged to the decision arms)
@@ -672,9 +673,9 @@ runs on the GPU:
   int8 quantize epilogue** (the `n == 1` branch at the bottom of the arm)
   so the following MMVQ group skips its standalone quantize launch.
 - `MatMul` — the decision tree of §3.2.5.
-- `RoPE` — neox-style rotate in place (a device-to-device (D2D) copy first if
-  the allocator did not alias input and output); positions decoded from the
-  f32-bits buffer by `positions_i32`.
+- `RoPE` — rotate in place in either pairing (neox or interleaved, #735; a
+  device-to-device (D2D) copy first if the allocator did not alias input and
+  output); positions decoded from the f32-bits buffer by `positions_i32`.
 - `KvcacheStore` — scatter k/v rows into the persistent regions at the
   positions; f32 or f16 destination per the KV policy.
 - `Attn` — the split-KV decode kernel (`nt == 1`) or the prefill attention
@@ -1192,7 +1193,7 @@ cannot grow at run time.
 rms_norm silently runs weightless if the gains are not registered on the
 backend, which gives a debuggable-but-wrong result. CUDA's `norm_weight`
 returns `Err("cuda: weight '...' not registered")` instead
-(`cuda_backend.rs:`, comment citing `docs/GPU_SAFETY.md`). The
+(`cuda_backend.rs:3334`, comment citing `docs/GPU_SAFETY.md`). The
 difference is deliberate: the device-weight gate makes a missing CUDA
 weight *unreachable* through normal wiring, so reaching that error means an
 invariant is already broken, and broken invariants abort.
@@ -1218,8 +1219,8 @@ story of §3.2.1.
   `hd % 4 != 0`, and non-divisible grouped-query attention (GQA) head counts,
   with each message carrying the actual numbers. The MatMul arm rejects
   non-multiple-of-32 quant dims and buffer-size mismatches. FusedQKV/FusedFFN
-  reject `nt != 1`, RoPE rejects any non-neox style, and a transposed-B matmul
-  is refused outright.
+  reject `nt != 1`, the fused QKV epilogues reject any non-neox rope style,
+  and a transposed-B matmul is refused outright.
   The catch-all arm turns any un-kernelled op into an error naming the op.
   None of these fall back to CPU: placement was decided at build time, so
   a guard failure means the run aborts with the blocking node's name.

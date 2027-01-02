@@ -22,7 +22,7 @@ Three shapes were measured in one day, each moving one axis: **x-tile** (widen t
 - **A re-reads ∝ y-block count**: every block stages the whole A tile. y-blocks double → A traffic doubles: 327 MB → ~654 MB (**+327 MB**);
 - **B re-reads ∝ x-block count**: each block touches its own 64/128 weight rows. x-blocks halve → B traffic halves: 152 MB → ~76 MB (**−72 MB**).
 
-Paying +327 MB of A to buy −72 MB of B, when A is already the 2× majority, is **strictly negative**. The reverse, 128 tok × 256 od (widen both to keep the product), is geometrically feasible, but 512 threads/block cannot stay resident at REG 156–166: the register wall seals that road. The ncu evidence matches the ledger: q-proj kernel 4.584 vs 3.619 ms (**+27%**), Memory SOL 73.6% vs 75.7%, Compute 22.1% vs 22.9%. Utilization barely moved; the same work took 27% more time.
+Paying +327 MB of A to buy −72 MB of B, when A is already the 2× majority, is **strictly negative**. The opposite direction, 128 tok × 256 od — twice the 128×128 tile area — is geometrically feasible, but 512 threads/block cannot stay resident at REG 156–166: the register wall seals that road. The ncu evidence matches the ledger: q-proj kernel 4.584 vs 3.619 ms (**+27%**), Memory SOL 73.6% vs 75.7%, Compute 22.1% vs 22.9%. Utilization barely moved; the same work took 27% more time.
 
 **j-tile: bytes saved, time not.** 128 tok × 256 od + an outer jh loop: A stages once per k-tile and is reused by both 128-od halves — A re-reads measured halved (**−163 MB L2**). Merging block od 128 → 256 halves the y-block count and A's move count with it. Inside the block, an outer loop computes od half 0 first, then half 1, and the two halves share the same staged A and accumulator structure (`sum[2][64]`, two copies). The price is one extra round of B-stage + `__syncthreads` per k-tile.
 
@@ -40,7 +40,7 @@ One engineering trap besides: the shared `qb8`'s restage-skip is **unsound** in 
 
 ### 3.1 Design choices (why this shape and not another)
 
-- **All three experiments share the r12 host**: everything sits on `mmq_raw_wide_nt_kernel` (KD=4, baseline band 1035–1058), with one geometry/scheduling parameter changed at a time, so the negative results corroborate each other instead of polluting each other.
+- **All three experiments share the r12 host**: everything sits on `mmq_raw_wide_nt_kernel` (KD=4; the baseline band was 1035–1058 for x-tile and 1035–1050 for j-tile and cp.async-db), with one geometry/scheduling parameter changed at a time, so the negative results corroborate each other instead of polluting each other.
 - **x-tile chose 256×64 over 128×256**: the latter's 512 threads cannot stay resident at REG 156–166 (the record rejects it explicitly). 256×64 keeps 256 threads and the per-warp structure (warp = 16 od rows × 128-token half), the minimal testable variant.
 - **j-tile's bar pre-calibrated at 1150** (≈ baseline +9%): A halving was a profiled fact, and the bar answers "is the structural complication worth it". +2.6% misses the bar, so it is withdrawn — no feelings involved.
 - **cp.async-db leaves the tile alone**: it isolates the single "async depth" variable, the same mechanism as the narrow kernel's existing cp.async double buffer (excerpt C).
@@ -78,7 +78,7 @@ if (kd <= 4) {
 }
 ```
 
-With the token dimension pulled to 256, x-tile's KD=8 smem request goes over the cap, so the launcher refuses explicitly per the table above and falls back to the narrow path (record verbatim: "KD=8 refused at the launcher -> narrow fallback"). This is the rule instituted after r7's phantom actually working: **resource caps must fail loudly**.
+With the token dimension pulled to 256, x-tile's KD=8 smem request goes over the cap, so the launcher refuses explicitly (the over-smem refusal in Excerpt B above) and falls back to the narrow path (record verbatim: "KD=8 refused at the launcher -> narrow fallback"). This is the rule instituted after r7's phantom actually working: **resource caps must fail loudly**.
 
 **Excerpt C · the mechanism cp.async-db wanted to port (current tree narrow kernel, real code)** — the narrow kernel has had a double-buffered cp.async pipeline since r7–r8; the db experiment carried it into the wide kernel:
 

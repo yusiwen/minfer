@@ -24,8 +24,9 @@ kernel (64.8% of BT time) to the same standard:
   0` on the last tile). It is unconditional now, since A/B are async with
   DSC=false too;
 - the double-buffer regime extended to the K-split path (the C_T(9)
-  configuration, previously excluded by doc 91's `ksplit == 1` gate): the
-  launcher sizes shared memory (smem) to 86 KB and passes `dbuf_flag`;
+  configuration, previously excluded by the `ksplit == 1` gate that doc 92's
+  K-split introduced): the launcher sizes shared memory (smem) to 86 KB and
+  passes `dbuf_flag`;
   `MINFER_NO_BT_DBUF=1` forces the old single-buffer regime as an A/B switch;
 - bitwise preservation argued by construction and verified by gate (§3).
 

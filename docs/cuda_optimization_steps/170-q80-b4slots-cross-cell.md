@@ -15,9 +15,11 @@
 | `pp1024` | 21 028 | **24 332** | **1.1571×** | 64 |
 | `pp2048` | 20 886 | **22 422** | **1.0735×** | 128 |
 
-The **pp256 flatness** is expected: `ceil(256/128) × (od/128) = 2 × 8 = 16` blocks do not fill 48 streaming
-multiprocessors (SMs), so the second resident block per SM has nothing to hide behind. The win starts where the
-grid exceeds the SM count (`pp512`: 32 blocks) and persists through `pp2048`.
+The **pp256 flatness** is expected: the `od = 1 024` classes launch `ceil(256/128) × (1024/128) = 2 × 8 = 16`
+blocks, and even the wider classes stay at or below the 48 streaming multiprocessors (SMs) (`attn_q` 32 blocks,
+`ffn_gate`/`ffn_up` 48), so the second resident block per SM has nothing to hide behind. At `pp512` the wider
+classes' grids exceed the SM count (`attn_q` 64 blocks, `ffn_gate`/`ffn_up` 96) and the win appears; it persists
+through `pp2048`.
 
 ## 2. Other paths (unchanged by construction, measured)
 

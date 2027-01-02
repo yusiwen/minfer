@@ -26,9 +26,8 @@ Record [114](./114-c4-packed-q8-kv-hd128-column.md) then showed the two prefill 
 packed one pays **+44.8%** per launch for staging its blocks into the f16 tile — that is
 [#858](https://github.com/yusiwen/minfer/issues/858). At hd 64 **neither** arm took it: the dispatch
 gate was `hd == 128`, so both ran the legacy kernel, one block per (token, head), which re-reads
-every K row once per query token (record
-[03](./03-fa-tiled-prefill-attention-8n.md): 176 ms/layer, 76% of a 2K prefill). The packed arm paid
-one extra per-element dequant on top.
+every K row once per query token (record [03](./03-fa-tiled-prefill-attention-8n.md): 176 ms/layer,
+76% of a 2K prefill's GPU time). The packed arm paid one extra per-element dequant on top.
 
 A kernel trace on the tree this step starts from (`33ea56c`, Qwen2.5-0.5B q4_0, `bench -p 2048
 -n 32 -r 1 --n-ctx 4096`) priced it:
@@ -137,8 +136,9 @@ anticipated. Kernel-level, against the CPU reference over the same KV bytes (5e-
 Model level, `a_packed_kv_cache_answers_like_the_f32_one` on the CUDA arm (the packed engine's
 prefill now takes FA at hd 64): **greedy 9/9** steps agree with the f32 engine, max |Δlogit|
 **2.366** of a 37.821 spread, max |Δ| at the reference argmax 0.559; the packed-row-shift twin reads
-**8/8** greedy. These are the numbers that test reported before this change as well — the FA body
-does not move the format-level class.
+**8/8** greedy. The test's earlier numbers were 2.4795 / 0.5201 (records 112/114; the dp4a arm
+read 2.479504 / 0.552662, record 109); the new readings stay inside the same tolerance class
+(tail ≤ 4.0, argmax ≤ 1.0), so the FA body does not move the format-level class.
 
 ### 4.3 The gates can fail (mutation evidence)
 
@@ -196,6 +196,9 @@ nsys medians per launch, hd 64, same 2 048-token prompt, both bodies of each lay
 | packed attention | `gqa_attn_f32<(int)2,(bool)1,(bool)0>` **32.34 ms**, 78.1% | `fa_prefill_kv<1,0,2,64>` **227.92 µs**, **2.5%** |
 | packed/f16 per launch | 1.295x | **1.289x** |
 | `mmq_nt_kernel` share | 17.6% / 14.7% | **65.7% / 65.8%** |
+
+The tables give the packed attention share as 78.1%; the summary line's 78.5% differs by 0.4
+points, and the tables are the measured figures.
 
 The prompt is now weight-matmul bound. Attention costs 24 x 176.75 µs = **4.24 ms** of the 178.7 ms
 prompt (2.4%), and the packed arm's staging adds 24 x 51.2 µs = **1.23 ms** (0.7%), against the

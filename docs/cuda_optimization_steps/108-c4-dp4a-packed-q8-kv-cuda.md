@@ -179,11 +179,13 @@ same K/V and differ only in the accessor:
 | Qwen3 hd128 nh16 nk2 nkv1024 | 16.379 | 22.559 | 18.448 | +37.7% | +12.6% |
 | Qwen3 hd128 nh16 nk2 nkv2176 | 21.546 | 40.955 | 28.703 | +90.1% | +31.5% |
 
+The probe table's Qwen3 rows read `nh16 nk2`; Qwen3-0.6B has 16 query heads and 8 KV heads.
+
 At hd 64 both layouts take the identical 1-warp body, so the delta is the load alone;
-dp4a removes **56-58% of it**. (The probe's absolute times are smaller than the real
-path's because the probe re-reads one layer's region back to back and keeps it L2-hot;
-the real decode interleaves 24 layers and streams the weights. That is why the real
-path is measured with nsys as well.)
+dp4a removes **58–60% of it** (58.4% and 60.0% for the two rows). (The probe's absolute
+times are smaller than the real path's because the probe re-reads one layer's region back
+to back and keeps it L2-hot; the real decode interleaves 24 layers and streams the
+weights. That is why the real path is measured with nsys as well.)
 
 **nsys, real decode path** (`MINFER_CACHE_TYPE=q8_0 nsys profile --trace=cuda
 --cuda-graph-trace=node -o ... ./target/release/minfer bench -p 2048 -n 128 --n-ctx
@@ -218,7 +220,7 @@ blocks, so `kv4<Q8_0>` issues four separate byte loads plus a scattered f16 scal
 load per four elements. Each is its own L1 request, and the L1 cannot merge them the
 way it merges the f16 arm's two 8-byte `__half2` loads. **That is what the residual
 1.242x is: an L1 request-count cost of the block layout, not DRAM traffic, and no
-longer the arithmetic.** It is also why dp4a recovers 56% of the load delta and not
+longer the arithmetic.** It is also why dp4a recovers ~58–60% of the load delta and not
 all of it: it deletes the converts and multiplies, not the requests. (The same
 34-byte-stride L1TEX mechanism is what doc 104 found for the q8_0 *weight* kernels.)
 
@@ -285,7 +287,7 @@ bumped, and the counter assertion fails. The A/B runs above use exactly that lev
   (136.73).
 - **`pp2048` flat** on both models (the decode kernel is not on the prefill path at
   hd 64; hd-128 prefill uses the FA kernel, which dp4a does not touch).
-- The isolated load delta at hd 64 is cut by ~56-58%, and the real-path partial kernel
+- The isolated load delta at hd 64 is cut by ~58–60%, and the real-path partial kernel
   by 41% (67.4 → 39.9 µs).
 - **The residual is filed, not just named.** The ncu attribution in §4 leaves a
   concrete remainder: the packed arm's **1.71x** L1 load-sector count against f16's,

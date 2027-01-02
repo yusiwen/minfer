@@ -95,7 +95,10 @@ the L2 5× re-reads) plus the wave tail, not each chain's depth. To fit the
 prefetch ring's buffers into registers, `__launch_bounds__`'s minBlocks must
 drop from 8 to 4 (register budget 64→128). Occupancy then goes 32→16
 warps/SM and waves 3.33→4.44: **the occupancy tax for shortening the chain is
-1:2**, and a shortened chain cannot save a bytes-bound kernel.
+1:2**, and a shortened chain cannot save a bytes-bound kernel. On GB10's 48 SMs
+the 1280-block grid is 3.33 waves at 32 warps/SM (8 blocks/SM) but about 6.7 at
+16 warps/SM (4 blocks/SM); the 4.44 recorded in §5.2 corresponds to 24 warps/SM,
+so the wave-tail tax is at least as large as the veto states.
 
 ## 3. Implementation
 

@@ -397,7 +397,7 @@ The Q4_K value formula is `value = q · d_s − min_s` per sub-block `s`, a *non
 = d_s · Σ(q·a)  −  min_s · Σa     ← the min term is a sum over ACTIVATIONS only
 ```
 
-`Σ(q·a)` is the integer dot ②. `Σa` per sub-block is exactly what Q8_K's `bsums` carry: they are precomputed once at quantization time (doc 10's §3.2 ③), so the kernel never re-touches the activation bytes for the min correction ①. That is the entire reason the Q8_K format exists, and why doc 02's byte-size table and this kernel must agree on where `bsums` live (offset 274 in the 306-byte block, visible in both `quantize_row_q8_k_buf_neon` and `dot_q4_k_q8_k_scalar`).
+`Σ(q·a)` is the integer dot ②. `Σa` per sub-block is exactly what Q8_K's `bsums` carry: they are precomputed once at quantization time (§3.2 ③), so the kernel never re-touches the activation bytes for the min correction ①. That is the entire reason the Q8_K format exists, and why doc 02's byte-size table and this kernel must agree on where `bsums` live (offset 274 in the 306-byte block, visible in both `quantize_row_q8_k_buf_neon` and `dot_q4_k_q8_k_scalar`).
 
 **The persistent thread pool.** Decode runs ~250 matmuls per token (doc 13), each one tiny: one token row through `od` rows of weights. Spawning threads per matmul measured **~170 µs** (kernel.rs's own comment). Against a per-token budget of a few milliseconds, that alone would be the bottleneck:
 

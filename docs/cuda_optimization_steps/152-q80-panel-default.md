@@ -60,7 +60,7 @@ pointer that had already been used, which the suite never did.
 A model loaded on CUDA with q8_0 weights now:
 1. builds **one** padded weight plane instead of a raw + chunk-major pair (−29 % weight bytes, +41 % per plane);
 2. runs prefill through the 128-row panel kernel when the shape allows;
-3. produces *the same tokens* as before, about **47 % faster** than the campaign's starting point
-   (`pp2048` 8 129 → 15 835).
+3. produces *the same tokens* as before, with about **49 % less wall time** (1.95× the throughput) than
+   the campaign's starting point (`pp2048` 8 129 → 15 835).
 
 <- [151 · #955 P3: the q8_0 rescale drops the dmin term](./151-q80-rescale-dmv-free.md) · [Index](./index.md)

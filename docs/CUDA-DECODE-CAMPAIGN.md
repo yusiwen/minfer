@@ -92,11 +92,11 @@
 
 ## 1. Where the gap is
 
-Use the README Performance table (records 245, 244, 226, 219, 218 and 216) as the current ledger. It
-covers GB10, the default CUDA path, an f16 key-value (KV) cache, `n_ctx=4096`, `pp2048` prefill and `tg128` decode, with
-3 reps × 5 strict alternating rounds and the same-window llama.cpp `ca3d5a3e1`. The table below is the
-**record-204 pre-gate snapshot** used for the gap analysis; the record-214 and record-209 updates
-follow it. Decode only:
+Use the README Performance table (records 245, 244, 239, 237, 226, 219, 218 and 216) as the current
+ledger. It covers GB10, the default CUDA path, an f16 key-value (KV) cache, `n_ctx=4096`, `pp2048`
+prefill and `tg128` decode, with 3 reps × 5 strict alternating rounds and the same-window llama.cpp
+`ca3d5a3e1`. The table below is the **record-204 pre-gate snapshot** used for the gap analysis; the
+record-214 and record-209 updates follow it. Decode only:
 
 | model | decode tg128 | vs llama | raw offload | effective GB/s* | verdict |
 |---|---:|---:|---:|---:|---|
@@ -155,7 +155,7 @@ rows. Qwen3-0.6B Q4_K_M decode rose from record 214's 0.844× to **0.987×** lla
 tok/s; prefill 1.318×). The #1108 small-id MMVQ shape table lifted the q4_K/q6_K matmul kernels, and
 #1109 folded the 14 mixed-QKV layers' per-head Q/K norm, Rotary Position Embedding (RoPE) and K/V store into one
 `attn_norm_rope_store_f32` epilogue. The result: full decode census **633 → 549 launches/token**
-(−84/token; QKV spine 196 → 126, −70), replaced-kernel group **103.84 → 42.63 µs/token** (−61.2 µs),
+(−84/token; QKV spine 196 → 126, −70), replaced-kernel group **106.26 → 41.54 µs/token** (−64.7 µs),
 bit-identical to the unfused chain. Qwen3 Q8_0 decode is 0.965× (record 214 0.962×); 7B Q4_K_M 1.118×, 7B Q5_K_M
 0.951×, 7B Q4_0 1.031×, 0.5B 0.994×, 7B Q8_0 0.975× and 14B 1.047×; prefill 1.055–1.318×. As in
 record 214, the 14B and 7B Q8_0 cells were re-run after page-cache pressure skipped optional planes
@@ -351,7 +351,7 @@ The fusion family, and where Qwen3 differs:
   non-weight kernel time is ~22 % vs ~19 % (attention ~4 % in both). **Landed in #1109** (record 216):
   `FusedQkvNormWeights::Mixed` + `attn_norm_rope_store_f32` fold the 14 mixed layers' per-head Q/K
   norm, no-bias RoPE and K/V store into one launch. Full decode census 633 → 549/token, bit-identical,
-  replaced-kernel group 103.84 → 42.63 µs/token. **#1135 (record 217)** then folded the homogeneous
+  replaced-kernel group 106.26 → 41.54 µs/token. **#1135 (record 217)** then folded the homogeneous
   concat class into the same epilogue for f32/f16 KV and preserved its pre-norm `MmqCache` plane:
   concat layers 5 → 2 launches, full census Q8_0 563 → 479 and Q4_K_M 549 → 507/token, bitwise. The
   Qwen3 Q8_0 target remains open. Record 217 measured **0.972× llama / 1.0198× baseline**, missing
@@ -539,7 +539,7 @@ Attribution and cross-checks:
 - **Why Qwen3 Q4_K_M reached 0.987× → 0.990× (records 215/216/217)**: the levers named in the probe
   have landed — (a) #1108's shape table removed the 16–32/256 active-lane wall at id 1024 (Q4_K
   half-warp r8 at `od >= 2048`, Q6_K dpl 64/128-thread blocks); (b) #1109's mixed-quant QKV epilogue
-  folds the per-head Q/K norm + RoPE + store (633 → 549 launches/token, −61.2 µs/token on the
+  folds the per-head Q/K norm + RoPE + store (633 → 549 launches/token, −64.7 µs/token on the
   replaced group); and (c) #1135's concat epilogue folds the 14 homogeneous layers' tail and preserves
   the pre-norm `MmqCache` plane (549 → 507 launches/token, +1.21 %; record 217). Qwen3 Q8_0 moved
   **0.965× → 0.972×** with the same #1135 lever (563 → 479 launches/token, +1.98 %). Its small-id Q8_0
@@ -571,7 +571,7 @@ attention ~3.9 %, and the rest ~14.7 %. Q4_K_M carries `rope_f32` + `store_kv_f1
 that Q8_0 does not. That is consistent with the unfused mixed-quant chain and was a
 several-percent-class item. The
 launch census in record 216 §4.3 quantified it: **633 → 549 launches/token** (−84 vs master, −154 vs
-`MINFER_NO_FUSE_QKV=1`) and a −61.2 µs/token replaced-group kernel time. Record 217 then folded the
+`MINFER_NO_FUSE_QKV=1`) and a −64.7 µs/token replaced-group kernel time. Record 217 then folded the
 remaining concat tail: Q4_K_M is **507/token** and Q8_0 **479/token**, and the replaced kernels saved
 ~30.8 / ~67.5 µs/token (matching the wall deltas). The 0.990×/0.972× rows are fixed-cost-bound, not
 launch-gap-bound. Record 218 then memoized the positions/cells conversion: 84 → **4.00**
@@ -611,7 +611,7 @@ not measurements and must be re-registered in each ticket before implementation.
 path (record 214), #1108 the general geometry lever for Q8_0/Q4_K/Q6_K (record 215), #1109 the
 Qwen3 mixed-QKV epilogue (record 216), #1135 the concat epilogue (record 217; partial — primary
 bars missed), #1142 the positions/cells memo (record 218; partial — Q4_K_M bar passed, Q8_0
-passed at 0.23 points short) and #1110 the q5_K v1/v2 shape table ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md); 7B Q5_K_M
+missed by 0.23 points) and #1110 the q5_K v1/v2 shape table ([record 219](./cuda_optimization_steps/219-q5k-decode-shape-table.md); 7B Q5_K_M
 1.024× llama, Qwen3 Q5_K_M 1.136× baseline, 14B control 1.035×). #851 landed the hd-64 f16/f32 attention body ([record 221](./cuda_optimization_steps/221-hd64-elem-4cell-attention.md);
 0.5B depth-2048 decode 1.061× baseline / 0.961× llama, empty-KV row flat), #848 the hd-128 packed hybrid ([record 222](./cuda_optimization_steps/222-hd128-packed-hybrid.md);
 depth-2048 decode 1.095× baseline, q8_0/f16 ratio 0.976× → 1.067×, prefill unchanged), and #849 decided the q8_0

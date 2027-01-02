@@ -20,6 +20,8 @@
 
 (record 156's L1-sector numbers are reproduced exactly.)
 
+The table's sectors-per-request ratio is 3.0× (17.2 against 5.69); the Result's "4× larger" overstates it.
+
 ## 2. What the shapes mean
 
 - **17.2 sectors per request** is the signature of the padded plane's **16-byte `cp.async` copies**: 32 lanes ×

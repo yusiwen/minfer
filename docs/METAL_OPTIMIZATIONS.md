@@ -1514,9 +1514,9 @@ softmax + output). Measured minfer attention was 46 ms of the 135 ms pp325
 (34 %) against llama's ~3 ms. The port brings over
 `kernel_flash_attn_blk_f32/_f16` (fixed-shape NSG=4, DK=DV=64, 7168 B shmem,
 inline causal mask, and `kernel_kv_tail_pad` for the partial last KV block). It
-is isolation-verified (`tests/flash_attn_blk_isolation.rs`: cos vs CPU
->0.999 across 16 nt/nkv configs incl. partial blocks + GQA, f32+f16,
-deterministic), A/B **byte-identical to the classic `gqa_attn_f32`** at every
+is isolation-verified (`tests/flash_attn_blk_isolation.rs`: cos vs CPU >0.999
+across 16 nt/nkv configs incl. partial blocks + GQA, f32+f16, deterministic),
+A/B **byte-identical to the classic `gqa_attn_f32`** at every
 layer (f32 AND f16 cache, maxabs 0.0), with interleaved MINFER_TIMING prefill GPU
 **~110 → ~93 ms (~16 %)**. **Bonus: it fixes the f16-cache prefill 3-pass bug**
 (the 3-pass kernels read the f16 KV cache as `float*` and produced garbage

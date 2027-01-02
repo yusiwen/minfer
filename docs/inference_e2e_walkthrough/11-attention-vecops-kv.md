@@ -200,7 +200,7 @@ pub(crate) fn cpu_rope(x: &mut [f32], pos: &[usize], nh: usize, hd: usize,
 
 - ①: the angular speeds. Subspace 0 spins fastest and the last subspace slowest (§2.3). The table holds `hd/2` entries, and the fixed `[128; ...]` bound covers every supported head dim.
 - ②: the angle is `position × speed` — position enters *only* here, from the `pos` input.
-- ③: the two **layout styles** are a pure memory convention: which two slots form a rotating pair. Qwen2/Qwen3 put the pairs at `(i, i+half)`, with all "first halves" contiguous (GGUF's NEOX convention); Llama interleaves `(2i, 2i+1)`. The rotation math is the same; only the addresses differ. `ModelDef::rope_style()` (doc 03) picks per model, and getting it wrong silently scrambles position information (it is one of the first things the Qwen2.5 bring-up docs checked; see `docs/DEBUGGING-PLAN.md` H1).
+- ③: the two **layout styles** are a pure memory convention: which two slots form a rotating pair. Qwen2/Qwen3 put the pairs at `(i, i+half)`, with all "first halves" contiguous (GGUF's NEOX convention); Llama interleaves `(2i, 2i+1)`. The rotation math is the same; only the addresses differ. `ModelDef::rope_style()` (doc 03) picks per model, and getting it wrong silently scrambles position information.
 - ④: the 2-D rotation, straight from §2.3.
 
 Worked example: `hd = 4` (`half = 2`), `base = 10⁴` → `freqs = [1.0, 10⁻¹]`. Token at `pos = 2`, pair 0: angle `2×1.0 = 2 rad` → `(x0,x1) ← (x0·cos2 − x1·sin2, x0·sin2 + x1·cos2)`. Pair 1 rotates 10× slower, exactly the "fine vs coarse" structure of §2.3.
@@ -441,7 +441,7 @@ It is the FFN's activation (doc 05's `silu(gate) × up`). Doc 06 fused it into `
 
 - **A resolved cell must be `< n_ctx`** — the store arm enforces it with `Err` (① in §3.2.3), and the allocator's cell store refuses to resolve one that is not. Silent clamping would be a data-corruption bug.
 - **Store must execute before the attention that reads the region** — guaranteed only by build-order execution (doc 08's invariant 5); a "smart" reordering that hoisted attention above store would read stale rows. This is why `kvcache_store`/`kvcache_load` are explicit nodes rather than hidden side effects.
-- **RoPE styles are model-level, not per-call** — mixing `NonInterleaved` and `Interleaved` on one model silently produces wrong scores with plausible magnitudes; it was suspect #1 in the Qwen2.5 bring-up (`docs/DEBUGGING-PLAN.md` H1) precisely because nothing crashes.
+- **RoPE styles are model-level, not per-call** — mixing `NonInterleaved` and `Interleaved` on one model silently produces wrong scores with plausible magnitudes and nothing crashes.
 - **The attention window is an input, never a counter** — `attn_span`/`kv_map`, resolved by the allocator. If you find yourself reaching for `n_past` inside a kernel, you are breaking the reuse invariant (docs 05/07).
 - **Softmax needs the max first** — skipping the subtraction works on toy inputs and overflows on real logits (score magnitudes grow with context); the AVX2 path preserves the same subtract-then-exp order.
 - **There is no padded reduction any more** — the softmax and the V accumulation both loop over exactly the token's window, so the old `exp(−∞) = 0.0` argument is no longer load-bearing. If a padded reduction is ever reintroduced, that is the trap: an `−∞` score multiplied by a zero V element can produce NaN depending on order.

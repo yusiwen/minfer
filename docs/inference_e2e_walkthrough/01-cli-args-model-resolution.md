@@ -42,10 +42,12 @@ The **model file** is a GGUF file — "GGUF" (GPT-Generated Unified Format) is
 the single-file container llama.cpp popularized: one file holds the model's
 metadata (layer counts, tokenizer, chat template) *and* all of its weights in
 a compressed, quantized form ("quantized" means each weight is stored in a
-few bytes instead of a full 4-byte float, so a 0.5-billion-parameter model
-fits in ~350 MB instead of ~2 GB; doc 02 reads the format, doc 10 reads the
-compressed numbers). Doc 02 is what *opens* that file; this stage's whole
-job is to guarantee it has a valid path to hand over.
+few bytes instead of a full 4-byte float, so the Qwen2.5-0.5B model used in
+this walkthrough — 630M parameters by its own `general.size_label` metadata,
+doc 02 §2.3 — is 409 MiB on disk instead of the ~2.3 GiB its f32 form would
+take; doc 02 reads the format, doc 10 reads the compressed numbers). Doc 02 is
+what *opens* that file; this stage's whole job is to guarantee it has a valid
+path to hand over.
 
 A whole stage exists for this because "the model" is not a path — it is a
 *reference*. minfer accepts four spellings of the same idea: a local path, a
@@ -167,9 +169,9 @@ arrives in two steps:
   (value) vector pair per token per layer (docs 07 and 11 explain fully) —
   is allocated with room for `n_ctx` tokens. `n_ctx` therefore decides a
   *memory* number. For Qwen3-4B (36 layers, KV width 1024, f32), each token
-  of headroom costs 36 × 2 × 1024 × 4 B = **288 KB**, so the default 4096
-  reserves ≈ 1.2 GB while the model's maximum (40960 tokens) would reserve
-  ≈ 11.8 GB — the "12 GB+" the code comment warns about
+  of headroom costs 36 × 2 × 1024 × 4 B = **294,912 B (288 KiB)**, so the
+  default 4096 reserves ≈ 1.2 GB while the model's maximum (40960 tokens)
+  would reserve ≈ 12.1 GB — the "12 GB+" the code comment warns about
   (`src/engine/generate.rs:108-116`, citing `docs/PERF-QWEN3-4B-VS-LLAMACPP.md` §2).
 - **And it is clamped once, in the engine.** `src/engine/generate.rs:116`
   computes `p.n_ctx.max(p.tokens.len()).min(model.max_seq_len())`. The `max`

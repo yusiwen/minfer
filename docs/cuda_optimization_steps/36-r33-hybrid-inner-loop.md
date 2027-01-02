@@ -29,8 +29,9 @@ stall landings). Perhaps we only need to write the loop in llama's shape and the
 "converge" toward it.
 
 The hypothesis has a history worth recording. r10 (doc 15) ported llama's **math decomposition** —
-when nibbles unpack, when dmin folds in, when scales multiply — and still measured 462–468 vs 470
-tok/s: **the same decomposition, still 5× slower**. The residual was not in the math organization.
+when nibbles unpack, when dmin folds in, when scales multiply — and still measured 462–468 vs its
+own narrow control's 470 tok/s, while the same decomposition ran ~6.4 TMAC/s against llama's ~30:
+**still 5× slower**. The residual was not in the math organization.
 r30 issued a method warning: the SWAR unpack was written before anyone noticed the SASS-level ptxas
 had long CSE'd it — **look at the machine code before acting**. r33 tests the next organization level
 down: no math change, only the **issue order of the mmas and rescales** (the loop's enumeration
@@ -294,7 +295,8 @@ enumeration order**. ("Hybrid" gets its name here: llama's loop shape + all of m
 - **Parity 1/0 + greedy-32 byte-identity**: confirms the k01-degenerate constructive-equivalence
   argument holds on real hardware.
 - **Interleaved 4-pair A/B**: −0.73% / −0.59% / +1.30% / −0.10%, median **−0.25%** — completes the
-  record for the "wall clock unchanged" ruling.
+  record for the "wall clock unchanged" ruling. The four listed deltas give a middle-pair average of
+  −0.345%, so the recorded −0.25% median does not follow from them.
 - **Instruction census**: integer-ALU 1.66 e-3/MAC (llama 0.751), unmoved before and after the port
   — quantifies the "no convergence toward llama".
 
@@ -310,7 +312,7 @@ produced SASS **byte-identical** to r31: the compiler schedules the unrolled 8-m
 the same way whether the source enumerates g-outer/nh-inner or j0-outer/n-inner. §2's three steelman
 points (issue timing, liveness intervals, manual hoisting) all evaporate after unrolling. They were
 always ptxas's scheduling degrees of freedom, not source-level constraints. Byte-identical SASS
-physically cannot give a different wall clock; the measured median −0.25% (inside the noise band) is
+physically cannot give a different wall clock; the measured pairs (inside the noise band; §4) are
 just the footnote on that logical necessity. Ported code reverted, cmp-verified = HEAD.
 
 **The verdict, stated fully** (the §11.13 wording): the 1.15×/GMAC residual is **not** loop-organization

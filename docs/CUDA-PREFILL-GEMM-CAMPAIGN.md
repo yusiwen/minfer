@@ -292,7 +292,7 @@ Its own structure, numerics and SASS census are in
 [LLAMA-CPP-MMQ-ANALYSIS.md](./LLAMA-CPP-MMQ-ANALYSIS.md); note that its §9–§10 contrast refers to minfer's
 **raw K-quant** kernel (`mmq_raw_wide_nt_kernel`), not to the Q8_0 kernel this page is about.
 
-### 4.7 The block geometry is a hard constraint on transport, not a detail
+### 4.9 The block geometry is a hard constraint on transport, not a detail
 
 The raw-panel kernel wins on q4_K/q6_K because their **144-byte super-block is 16-byte aligned and 16-byte
 granular**: a super-block moves wholesale through `cp.async`, and a fragment is a `uint32` read. Q8_0's block is
@@ -354,10 +354,10 @@ panels measured flat (records 139/140/142), the B side and the cross-k-tile pipe
 (143), the q8_0 port correct but 2× slower (147). The candidate that is left is not on this ladder: it is a
 schedule (records 158/159).*
 
-**The three cheap levers after that were measured and none paid**: the 64-row B tile reaches two blocks/SM and
+**The five candidates after that were measured and none paid**: the 64-row B tile reaches two blocks/SM and
 loses 1.3 % (record [153](./cuda_optimization_steps/153-q80-tile64-negative.md)), `cp.async` for the B payload is
-flat (record [154](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)), and per-class tile selection for small
-`nt` is flat (record [155](./cuda_optimization_steps/155-q80-tile-select-negative.md)). Stream-K was judged "not
+flat (record [154](./cuda_optimization_steps/154-q80-cpasync-b-negative.md)), per-class tile selection for small
+`nt` is flat (record [155](./cuda_optimization_steps/155-q80-tile-select-negative.md)), stream-K was judged "not
 indicated" on *our* grid (record [156](./cuda_optimization_steps/156-panel-kernel-counters.md)), and reading the
 raw 34-byte blocks in the panel arm is slower (record [157](./cuda_optimization_steps/157-q80-raw-arm-read.md)).
 

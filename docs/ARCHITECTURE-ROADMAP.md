@@ -239,12 +239,14 @@ enabled.~~ **Fixed in A5**: the map is keyed by `(node, destination backend)`,
 one node can feed two foreign consumers, and the consumer-side filter is gone.
 
 **Recommendation.** Add an assignment pass that (a) propagates support backwards
-from unsupported ops and (b) scores a candidate assignment by crossing count. Also
-replace the host round trip with an async copy plus a recorded event when the
-source and destination are different devices (**F5 landed the CUDA half of this;
-the Metal half and the actual consumer-side waiting that would let a copy overlap
-independent work are the remaining follow-ups**). Neither is urgent *today*; both
-are prerequisites for multi-device execution and for any heterogeneous split.
+from unsupported ops and (b) scores a candidate assignment by crossing count. The
+host round trip is already an async copy plus a recorded event when the source and
+destination are different devices (**F5 landed the CUDA half,
+[#137](https://github.com/yusiwen/minfer/issues/137) the Metal half, and
+[#138](https://github.com/yusiwen/minfer/issues/138) deferred the consumer-side
+wait; true *cross-split* overlap remains open only as a multi-device need**).
+The assignment pass is not urgent *today*; it is a prerequisite for multi-device
+execution and for any heterogeneous split.
 
 ---
 
@@ -533,9 +535,9 @@ notable one still for reach is Q2_K/Q3_K (running large models on small machines
 its f16-weight gap closed by [#141](https://github.com/yusiwen/minfer/issues/141) (2026-09-25).**
 A GGUF v3 *writer* (`src/gguf_write.rs`), byte-verified weight encoders
 (`src/quantize.rs`), a HuggingFace Qwen2 converter that satisfies the strict
-loader (`crates/minfer-cli/src/src/convert.rs`), and the `convert` / `quantize` / `split` subcommands
-(`crates/minfer-cli/src/src/tooling.rs`, `docs/GGUF-TOOLING.md`). A converted f16 model runs **on the
-CPU and on CUDA**. The CPU graph path gained f16 weight dispatch in F6, and #141
+loader (`crates/minfer-cli/src/convert.rs`), and the `convert` / `quantize` / `split` subcommands
+(`crates/minfer-cli/src/tooling.rs`, `docs/GGUF-TOOLING.md`). A converted f16 model runs **on the
+CPU, CUDA and Metal**. The CPU graph path gained f16 weight dispatch in F6, and #141
 vectorized that dot (AVX2 `F16C` / NEON `FCVTL`) and moved the multi-token row
 loop onto the shared CPU pool (3.2 → 207 tok/s prefill on the 0.5B). CUDA
 registers the raw 2 B/element weights and converts in-register. Both supported
@@ -543,13 +545,13 @@ architectures now work: [#141](https://github.com/yusiwen/minfer/issues/141)'s f
 registration and graph type gate landed in qwen2's loader/graph only, so
 [#167](https://github.com/yusiwen/minfer/issues/167) completed the qwen3 pair and
 gave the two loaders one shared registration rule (`models::weight_reg`, which
-also carries the q4_K `W_dsc` plane gate). **Metal refuses
-f16 weights** until [#164](https://github.com/yusiwen/minfer/issues/164). A
+also carries the q4_K `W_dsc` plane gate). **Metal gained f16 weights** in
+[#164](https://github.com/yusiwen/minfer/issues/164). A
 rewrite/split round-trip is bit-exact, and the HF conversion's f16 output is
 byte-identical to llama.cpp's converter on the same checkpoint, per tensor.
-**What remains** is scope F6 did not claim: the K-quant/I-quant encoders are
-still refused by name ([#140](https://github.com/yusiwen/minfer/issues/140)) and
-bf16 output is refused ([#142](https://github.com/yusiwen/minfer/issues/142)).
+**What remains** is scope F6 did not claim: the Q2_K/Q3_K/Q8_K and I-quant
+encoders are still refused by name (the K-quant ones landed in
+[#140](https://github.com/yusiwen/minfer/issues/140)).
 🟢 for conversion/quantization of the supported set.
 
 **CPU SIMD.** AVX2 (Advanced Vector Extensions 2) dot kernels exist for
@@ -1048,8 +1050,8 @@ in §6.2–§6.6; Tier 3 is in §6.7.
 | CPU execution | `src/graph/cpu_backend.rs`, `src/kernel.rs`, `src/quants.rs` |
 | CUDA execution | `src/graph/cuda_backend.rs`, `src/cuda.rs`, `src/cuda/kernels/*.cu` |
 | Metal execution | `src/graph/metal_backend.rs`, `src/metal/`, `src/metal/kernels/` |
-| Models | `src/models/mod.rs`, `models/qwen2/graph.rs`, `models/qwen3/graph.rs` |
-| Serving | `src/server/{mod,chat,slot}.rs`, `src/conversation.rs` |
+| Models | `src/models/mod.rs`, `src/models/qwen2/graph.rs`, `src/models/qwen3/graph.rs` |
+| Serving | `crates/minfer-cli/src/server/{mod,chat,slot}.rs`, `src/conversation.rs` |
 | Sampling | `src/sampler.rs`, `src/tokenizer.rs`, `src/template.rs` |
 | Speculative | `src/spec.rs` |
 | Docs | `AGENTS.md`, `README.md`, `docs/{ARCHITECTURE,COMPUTE-GRAPH-DESIGN,MODEL-SUPPORT-ROADMAP,SUPPORT-MATRIX,METAL_OPTIMIZATIONS,CUDA_OPTIMIZATION,CUDA-BACKEND-DESIGN,DEVICE-ADAPTATION-PLAN,OPENAI-CHAT-API-PLAN,SPECULATIVE-DECODING-PLAN}.md` |

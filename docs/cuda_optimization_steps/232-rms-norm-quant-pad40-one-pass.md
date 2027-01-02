@@ -117,9 +117,9 @@ strict alternating rounds, medians. Baseline = master `1aabcfd6` (binary `c50c44
 this branch (merged `9bb38d5f`, binary `8f3221f6…`), llama.cpp `ca3d5a3e1` (binary `ba18aeb9…`).
 One exploratory window (`~/.cache/minfer/1182/bench-gb10/`) ran first while the host still held
 ~97 GB of page cache. The 0.6B and 0.5B cells had zero plane skips and gave 1.0150× / 1.0133×, but
-the 7B/8B/14B controls loaded under the default optional-plane cap and skipped 251–595 planes per
-arm (the raw-weight fallback; both arms identically; 251–607 skipped per arm). The reported window
-was then taken after `echo 3 > /proc/sys/vm/drop_caches`
+the 7B/8B/14B controls loaded under the default optional-plane cap and skipped 251–607 planes per
+arm (251–595 in the baseline arm; the raw-weight fallback, the same families on both arms). The
+reported window was then taken after `echo 3 > /proc/sys/vm/drop_caches`
 (`~/.cache/minfer/1182/bench-gb10-clean/`), where every cell admits its full plane set (0 skipped;
 253/193/394/506/628 admitted).
 

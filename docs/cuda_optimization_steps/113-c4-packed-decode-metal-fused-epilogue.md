@@ -192,8 +192,11 @@ rewritten with the measurement rather than left standing.
   on Qwen3-0.6B (16.887 / 9.506) identically on clean `master` — pre-existing, filed as
   [#856](https://github.com/yusiwen/minfer/issues/856).
 - Suites: Metal serial `cargo test --release --lib -- --test-threads=1` **640 / 0 / 18**
-  (637 baseline + the four new gates − ... the four are in that count); CUDA feature build
-  and the CPU suite green on `dgxspark`; CI 9/9 on both PRs with zero code annotations.
+  (637 baseline + the four new `qkv_epilogue` gates = 641 in the tree; the 640 matches the
+  pass count of the #855 merge run, which read 640 passed / 1 failed on
+  `support_table_matches_support_matrix_doc` before the doc row was fixed in that commit);
+  CUDA feature build and the CPU suite green on `dgxspark`; CI 9/9 on both PRs with zero
+  code annotations.
 - The pre-registered bar (`-p 8` q8_0 ≤ 3 300 µs, `-p 2048` gap ≤ 300 µs and ratio ≤ 1.09,
   hd 128 `-p 8` gap ≤ 350 µs, packed cells byte-identical, CUDA/f16/f32 frozen) is cleared
   on every rung: 3 145.2, 233.8 / 1.068, 282.7, byte-identical.

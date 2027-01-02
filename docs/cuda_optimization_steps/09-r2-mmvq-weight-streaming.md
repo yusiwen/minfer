@@ -259,7 +259,9 @@ tolerance gate needed no change.
 
 Under the contention window (sglang on the same machine) the gain held at +5–8% relative. The
 remaining 14% gap at @2K is mostly split-attention, which the next step (R4) handles; the
-tg128-side matmul gap narrowed to ~4%. At the kernel level, load instructions per weight byte
+tg128-side matmul gap narrowed to ~4%. Read against the table, the gap narrowed by about 60% on
+tg128 (~10% → ~4%) and by about a quarter at @2K (~18% → ~14%), not by about half in both cases.
+At the kernel level, load instructions per weight byte
 per row halved (the re-reads were eliminated) and q6_K's ql/qh went from 8×2B to 1×16B, lifting
 the decode kernels' effective stream rate after v2 shipped. The record defers to whole-step
 tok/s and the two-window consistency and does not list a separate kernel GB/s after value.

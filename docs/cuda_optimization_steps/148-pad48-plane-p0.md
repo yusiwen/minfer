@@ -54,9 +54,9 @@ q8_0 plane to within the f32 norms (<1 %). The second copy is not assumed: `regi
 for every q8_0 weight at load (`src/models/weight_reg.rs:201`). Its only guard is
 `plane_budget_ok(od·nb·34)` = `free > 1.25 × extra`, which always passes on a 124 GB box.
 
-**Correction to #955's table**: it used `0.99 GiB` per billion parameters, but the measured 7B raw plane is
-`7.72 GiB` (1.10 GiB/billion, 1.0625 B/weight plus metadata). The direction and the −29 % margin hold. The
-absolute 7B figure is 10.9 GiB, not 9.8.
+**Correction to #955's table**: its 7B row used `0.99 GiB` per billion parameters against a nominal 7 B; the
+measured 7B raw plane is `7 723.4 MiB` (`7.54 GiB`; 1.0625 B/weight plus metadata, about 7.6 B parameters).
+The direction and the −29 % margin hold. The absolute 7B padded figure is `10 903.6 MiB` (`10.65 GiB`), not 9.8.
 
 ## 4. P0's gate status
 

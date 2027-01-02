@@ -198,6 +198,9 @@ nkv ≈ 155 < 1921, so the unchanged 1-warp body owns it), Qwen2.5-7B Q4_K_M `03
 | decode q8_0/f16 throughput (latency) | 0.9758× (1.0248×) | **1.0666× (0.9376×)** |
 | prefill q8_0/f16 throughput (latency) | 0.9515× (1.0509×) | 0.9561× (1.0460×) |
 
+The 0.9777× baseline in the Result and §1 is the separate calibration run; the formal-window
+baseline above is 0.9758×, so the same-window move is 0.9758× → 1.0666×.
+
 Decode now has **q8_0 ahead of f16 at depth 2048** (239.28 vs 224.34 tok/s); prefill stays a
 packed-staging cost (the FA tile staging, record 116) and is unchanged in kind. Record
 [114](./114-c4-packed-q8-kv-hd128-column.md) gets a dated note; #842 gets the new numbers.

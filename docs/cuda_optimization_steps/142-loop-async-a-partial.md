@@ -35,22 +35,24 @@ for (kt = 0; kt < nktile; ++kt, buf ^= 1) {
 | `ffn_down` instructions | 65 667 072 | 89 884 672 | **+37 %** |
 | wall (`pp2048`, 5-round A/B) | 10 809.3 tok/s | 10 847.7 | **1.0036×** |
 
-The wall barely moves for an arithmetic reason: `ffn_down` is one of four classes in the 22.1 % group
-(record 134), i.e. ≈8 % of the wall, so a 4.6 % cut there is ≈0.4 % of the wall — exactly what was measured.
-`attn_q` (31 % of the wall) did not gain at all, and that is the informative part: the A panel is **54 %** of
-the staged bytes for `attn_q` and **70 %** for `ffn_down`, so the overlap only pays where the activation side
-dominates.
+The wall barely moves for an arithmetic reason: the 46.8 %, 31.1 % and 22.1 % shares in record 134 are shares
+of the GEMM family's time, not of the wall, and `ffn_down` is one of the four classes in the 22.1 % group. A
+4.6 % cut in that one class is ≈0.4 % of the wall — exactly what was measured. `attn_q` (31 % of the family)
+did not gain at all, and that is the informative part: the A panel is **54 %** of the staged bytes for
+`attn_q` and **70 %** for `ffn_down`, so the overlap only pays where the activation side dominates.
 
 ## 3. Why this is the most useful negative result in the series
 
-Records 132/133/135/139/140 all removed work and changed nothing. This one **changes time while the counters
-move the wrong way** — cycles down 4.6 % while instructions rise 37 % — which isolates the mechanism: **the win
-is the overlap, not the instruction count**, and the instruction growth is the price of the raw-block transport.
+Records 132/133/139/140 each changed the staging and left the wall flat; record 135 grew the token tile instead
+and lost 39 % of the wall (0.61×) with 3× the profiled class's global-load sectors. This one **changes time
+while the counters move the wrong way** — cycles down 4.6 % while instructions rise 37 % — which isolates the
+mechanism: **the win is the overlap, not the instruction count**, and the instruction growth is the price of the
+raw-block transport.
 
 It also names the next increment precisely: the **B (weight) panel** has never been async. For the wide classes
-`ffn_gate`/`ffn_up` (46.8 % of the wall) and `attn_q` (31.1 %), B is **46 %** of the staged bytes, and their
-staging is still the synchronous per-element scatter. Applying this same cross-k-tile shape to B can touch
-78 % of the wall instead of 8 %.
+`ffn_gate`/`ffn_up` (46.8 % of the family) and `attn_q` (31.1 %), B is **46 %** of the staged bytes, and their
+staging is still the synchronous per-element scatter. Applying this same cross-k-tile shape to B can reach
+classes holding 78 % of the family's time, not just the one class holding ≈8 % of the wall.
 
 ## 4. The two candidates this leaves in #944
 

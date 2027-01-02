@@ -189,8 +189,8 @@ close the gap those tickets tracked (closing comments posted).
   remains, §6 tickets); all doc gates green (links, hashes, line anchors, counts, includes, copies,
   citations, pins, anchor drift, status, baselines, book, figures, ADR, env vars, support matrix,
   dead code, source layout, `git diff --check`).
-- **Record numbering**: the #1157 branch record was renumbered **240 → 241** (branch
-  `fix/1157-c4-pre-divergence`, record 241) before this record took 240.
+- **Record numbering**: the #1157 branch record was renumbered **240 → 242** (branch
+  `fix/1157-c4-pre-divergence`, record 242; record 241 is #1179) before this record took 240.
 
 ## 7. Follow-ups and lessons
 
@@ -199,7 +199,7 @@ close the gap those tickets tracked (closing comments posted).
 - **The decode campaign has no open committed front after record 240**: the Qwen3-0.6B Q8_0 gap
   (#1135/#1142) is closed by records 232–239 (record 239 window: 1.0485× llama), and the cross-GPU
   7B prefill residual is accepted/redirected here. Open non-decode items: #1179 (classifier
-  Metal-trigger scope), #1157 (fix verified on branch, record 241, held for the MacBook record),
+  Metal-trigger scope), #1157 (fix verified on branch, record 242, held for the MacBook record),
   #1197 (Repoint-pins), #1193 (Qwen2 `cells` precreate, blocked by #678), #1151's `od = 1024`
   residual, #1149 (RoPE cos/sin candidate), #1153/#856 (Metal), #1112 (TMA).
 - **A bigger M-tile is not a drop-in when the fusion window is coupled to the kernel family.** The

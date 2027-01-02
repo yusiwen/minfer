@@ -558,10 +558,12 @@ this port gave each staging copy its **own** command buffer, committed from
 split's, and on the measurement box it changed the kernels' results: the same
 mixed 0.5B offload graph run twice with the copy mode toggled differed by
 max |Δlogit| ≈ 1.4, while each mode compared with itself was bitwise stable. The
-staged bytes were **identical** (the source was read at enqueue and compared with
-the staging buffer at the wait), so the divergence was the extra in-flight
-command buffer perturbing Metal kernel execution — a pre-existing fragility of the
-backend, not the copy.
+staged bytes read as **identical** (the source was read at enqueue and compared with
+the staging buffer at the wait), so the F5 S3 record attributed the divergence to
+the extra in-flight command buffer perturbing Metal kernel execution. That
+explanation is superseded: the [#300] result (§11.6) measured a missing-dependency
+race on the shared command queue, not a kernel perturbation, and showed the
+staged-bytes check was stale-to-stale.
 
 Encoding the blit into the **producer split's own** command buffer fixes it and
 restores the one-command-buffer invariant: `copy_across` for a Metal→CPU boundary

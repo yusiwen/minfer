@@ -36,15 +36,16 @@ First version (branchy): **0.9789×**. After hoisting the plane geometry out of 
 The campaign's plan for the remaining 1.15× gap assumed the **memory traffic** was the limiter: records 158/159
 put llama at 0.5× our sector count and 0.56× our L2 reads, and P2/P3 were designed to close those. This plane
 closes **30 % of the L2 reads**, yet the wall does not move. So the remaining gap is **not** DRAM/L2 bandwidth:
-the per-launch instruction count (24.8 M against llama's 20.6 M, 1.21×) and per-instruction latency track the
+the per-launch instruction count (24.8 M against llama's 20.6 M, 1.20×) and per-instruction latency track the
 cycle ratio (720 596 against 552 276) much more closely than traffic does.
 
 ## 4. Verdict and what is left
 
 **Reverted** on the +3 % wall bar. P2 has now tried and rejected the raw 34-byte reads (record 164), the split
 plane (this record), the raw read in the earlier structure (157), and small-tile/transport variants (153–155).
-The remaining #977 candidate is **P3's schedule** — but note that stream-K attacks *wave/tail* and *L2 reuse*,
-not instruction count. With the memory premise now falsified, a P3 rewrite would need a new justification
-(e.g. a measured per-instruction or occupancy gap against llama's kernel), not the sector ratio.
+The remaining #977 work is the `K_vram` tiling of P2 (record 160) and **P3's stream-K schedule** — but note that
+stream-K attacks *wave/tail* and *L2 reuse*, not instruction count. With the memory premise now falsified, a P3
+rewrite would need a new justification (e.g. a measured per-instruction or occupancy gap against llama's
+kernel), not the sector ratio.
 
 <- [164 · #977 P2: the raw 34-byte weight blocks in the panel arm — 0.941×](./164-q80-panel-raw34-negative.md) · [Index](./index.md)

@@ -118,7 +118,9 @@ budget feeding a nonexistent fourth consumer.
 
 The excerpts below all come from the **current tree's** `mmq_raw_wide_nt_kernel` in
 `src/cuda_kernels.cu` (r14's changes survive verbatim after the adjacent r20/r22/r15
-changes; line numbers measured against the current tree).
+changes; line numbers measured against the tree when this record was written). The CUDA
+source split (#263) later moved this code to `src/cuda/kernels/mmq_raw.cu`, so the
+`current tree` line numbers below are pre-split.
 
 **(a) smem layout and `MMQ_WBQ` (current tree 5861–5888)** — the 48 B slot's definition and
 the four planes' arrangement.
